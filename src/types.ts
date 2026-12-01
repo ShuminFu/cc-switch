@@ -192,6 +192,9 @@ export interface ProviderMeta {
   partnerPromotionKey?: string;
   // 供应商成本倍率
   costMultiplier?: string;
+  // FEAT-11: spend limits in USD, enforced by the proxy
+  limitDailyUsd?: string;
+  limitMonthlyUsd?: string;
   // 供应商计费模式来源
   pricingModelSource?: string;
   // API 格式（Claude / Codex 供应商使用）

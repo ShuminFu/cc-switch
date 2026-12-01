@@ -184,7 +184,12 @@
       }
     },
     "duplicateName": "{{name}} のコピー",
-    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。"
+    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。",
+    "spendLimit": {
+      "reached": "上限に到達",
+      "dailyTooltip": "本日の利用額 ${{usage}} / ${{limit}}：翌日までプロキシはこのプロバイダーをスキップします（または 429 を返します）",
+      "monthlyTooltip": "今月の利用額 ${{usage}} / ${{limit}}：翌月までプロキシはこのプロバイダーをスキップします（または 429 を返します）"
+    }
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -1438,7 +1443,12 @@
     "pricingModelSourceInherit": "グローバル設定を継承",
     "pricingModelSourceRequest": "リクエストモデル",
     "pricingModelSourceResponse": "レスポンスモデル",
-    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択"
+    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
+    "spendLimitDaily": "1日の利用上限（USD）",
+    "spendLimitMonthly": "月間の利用上限（USD）",
+    "spendLimitPlaceholder": "上限なし",
+    "spendLimitHint": "プロキシ使用時、上限を超えたプロバイダーはスキップされ（フェイルオーバー）、それ以外はその日 / 月が終わるまでリクエストに 429 が返されます。",
+    "spendLimitInvalid": "利用上限には 0 以上の数値を入力してください"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2911,6 +2921,16 @@
     "captureActive": {
       "badge": "記録中",
       "tooltip": "トラフィックキャプチャが有効です（CC_SWITCH_BRIDGE_CAPTURE_DIR）：マスク済みのリクエスト本文がディスクに書き込まれています。"
+    },
+    "lanTls": {
+      "label": "他のデバイスからの通信を暗号化（HTTPS）",
+      "description": "他のデバイスは自己署名証明書を使う別の HTTPS ポートに接続します。各デバイスでフィンガープリントを固定してください。有効にすると、他のデバイスからの平文 HTTP は拒否されます。このコンピューター上のアプリには影響しません。",
+      "listening": "HTTPS はポート {{port}} で待ち受けています。",
+      "restartToApply": "プロキシを（再）起動すると、HTTPS はポート {{port}} で待ち受けます。",
+      "certFingerprint": "証明書の SHA-256 フィンガープリント",
+      "publicKeyPin": "公開鍵ピン（curl --pinnedpubkey）",
+      "copyPin": "{{label}}をコピー",
+      "copied": "コピーしました"
     }
   },
   "streamCheck": {

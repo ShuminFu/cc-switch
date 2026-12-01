@@ -18,6 +18,7 @@ import { ProviderAdvancedConfig } from "./ProviderAdvancedConfig";
 import { useProviderCategory } from "./hooks";
 import {
   COST_MULTIPLIER_INVALID_KEY,
+  SPEND_LIMIT_INVALID_KEY,
   initialShellFormMeta,
   providerFormSchema,
   type ProviderFormMeta,
@@ -205,6 +206,13 @@ export function ProviderFormShell({
       COST_MULTIPLIER_INVALID_KEY
     ) {
       toast.error(t(COST_MULTIPLIER_INVALID_KEY));
+    }
+    const pricingErrors = errors.formMeta?.pricing;
+    if (
+      pricingErrors?.limitDailyUsd?.message === SPEND_LIMIT_INVALID_KEY ||
+      pricingErrors?.limitMonthlyUsd?.message === SPEND_LIMIT_INVALID_KEY
+    ) {
+      toast.error(t(SPEND_LIMIT_INVALID_KEY));
     }
   };
 

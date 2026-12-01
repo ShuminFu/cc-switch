@@ -89,6 +89,8 @@ pub struct Database {
     /// FIX-04: bumped whenever routing-relevant tables change, so hot-path
     /// caches (provider routing) can be invalidated without re-querying.
     pub(crate) routing_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// PERF-10 / FEAT-11: in-memory price table and provider spend.
+    pub(crate) hot: std::sync::Arc<crate::services::usage_stats::HotCaches>,
 }
 
 /// Tables whose contents decide how the proxy routes a request.
@@ -102,12 +104,17 @@ const ROUTING_TABLES: &[&str] = &[
 fn register_db_change_hook(
     conn: &mut Connection,
     routing_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    hot: std::sync::Arc<crate::services::usage_stats::HotCaches>,
 ) {
     let registered = conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 if ROUTING_TABLES.contains(&table) {
                     routing_generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
+                if table == "model_pricing" {
+                    hot.pricing_generation
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
                 }
                 crate::services::auto_sync::notify_db_changed(table);
             }
@@ -162,13 +169,15 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         let routing_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        register_db_change_hook(&mut conn, routing_generation.clone());
+        let hot = std::sync::Arc::new(crate::services::usage_stats::HotCaches::default());
+        register_db_change_hook(&mut conn, routing_generation.clone(), hot.clone());
 
         let mut db = Self {
             conn: pool::ConnMutex::new(conn),
             readers: None,
             usage_writer: None,
             routing_generation,
+            hot,
         };
 
         // FIX-10：升级前备份必须在任何 DDL 之前进行，且备份失败时中止升级——
@@ -227,6 +236,7 @@ impl Database {
     pub(crate) fn bump_routing_generation(&self) {
         self.routing_generation
             .fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.hot.invalidate_all();
     }
 
     /// FIX-11：启动维护（周期备份检查、清理旧日志、汇总归档、增量 vacuum）全部放到
@@ -364,13 +374,15 @@ impl Database {
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         let routing_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        register_db_change_hook(&mut conn, routing_generation.clone());
+        let hot = std::sync::Arc::new(crate::services::usage_stats::HotCaches::default());
+        register_db_change_hook(&mut conn, routing_generation.clone(), hot.clone());
 
         let db = Self {
             conn: pool::ConnMutex::new(conn),
             readers: None,
             usage_writer: None,
             routing_generation,
+            hot,
         };
         db.initialize_schema()?;
         db.ensure_model_pricing_seeded()?;

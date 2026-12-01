@@ -184,7 +184,12 @@
       }
     },
     "duplicateName": "{{name}} 副本",
-    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試"
+    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試",
+    "spendLimit": {
+      "reached": "已達上限",
+      "dailyTooltip": "今日消費 ${{usage}} / ${{limit}}：代理將略過此供應商（或回傳 429），直到明天",
+      "monthlyTooltip": "本月消費 ${{usage}} / ${{limit}}：代理將略過此供應商（或回傳 429），直到下個月"
+    }
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -1438,7 +1443,12 @@
     "pricingModelSourceInherit": "繼承全域預設",
     "pricingModelSourceRequest": "請求模型",
     "pricingModelSourceResponse": "回傳模型",
-    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對"
+    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對",
+    "spendLimitDaily": "每日消費上限（USD）",
+    "spendLimitMonthly": "每月消費上限（USD）",
+    "spendLimitPlaceholder": "不限制",
+    "spendLimitHint": "啟用代理時，超出上限的供應商會被略過（故障轉移），否則請求將回傳 429，直到當日 / 當月結束。",
+    "spendLimitInvalid": "消費上限必須是非負數"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2911,6 +2921,16 @@
     "captureActive": {
       "badge": "擷取中",
       "tooltip": "流量擷取已開啟（CC_SWITCH_BRIDGE_CAPTURE_DIR）：遮罩後的請求內容正寫入磁碟。"
+    },
+    "lanTls": {
+      "label": "加密其他裝置的流量（HTTPS）",
+      "description": "其他裝置透過獨立的 HTTPS 連接埠連線（自簽憑證），請在每台裝置上固定其指紋。開啟後將拒絕其他裝置的明文 HTTP 請求。本機應用程式不受影響。",
+      "listening": "HTTPS 正在連接埠 {{port}} 上監聽。",
+      "restartToApply": "代理（重新）啟動後，HTTPS 將在連接埠 {{port}} 上監聽。",
+      "certFingerprint": "憑證 SHA-256 指紋",
+      "publicKeyPin": "公鑰固定值（curl --pinnedpubkey）",
+      "copyPin": "複製{{label}}",
+      "copied": "已複製"
     }
   },
   "streamCheck": {

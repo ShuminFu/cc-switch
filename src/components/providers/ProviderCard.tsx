@@ -19,6 +19,7 @@ import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
+import { SpendLimitBadge } from "@/components/providers/SpendLimitBadge";
 import {
   isCodexAnthropicWireApi,
   isCodexChatWireApi,
@@ -429,6 +430,11 @@ function ProviderCardImpl({
                 failoverPriority && (
                   <FailoverPriorityBadge priority={failoverPriority} />
                 )}
+
+              {(provider.meta?.limitDailyUsd ||
+                provider.meta?.limitMonthlyUsd) && (
+                <SpendLimitBadge providerId={provider.id} appType={appId} />
+              )}
 
               {provider.category === "third_party" &&
                 provider.meta?.isPartner && (

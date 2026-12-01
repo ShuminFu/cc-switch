@@ -184,7 +184,12 @@
       }
     },
     "duplicateName": "{{name}} copy",
-    "duplicateLiveIdsLoadFailed": "Failed to read provider keys from the app config. Fix the config and try again."
+    "duplicateLiveIdsLoadFailed": "Failed to read provider keys from the app config. Fix the config and try again.",
+    "spendLimit": {
+      "reached": "Limit reached",
+      "dailyTooltip": "Daily spend ${{usage}} of ${{limit}}: the proxy skips this provider (or returns 429) until tomorrow",
+      "monthlyTooltip": "Monthly spend ${{usage}} of ${{limit}}: the proxy skips this provider (or returns 429) until next month"
+    }
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -1438,7 +1443,12 @@
     "pricingModelSourceInherit": "Inherit global default",
     "pricingModelSourceRequest": "Request model",
     "pricingModelSourceResponse": "Response model",
-    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model"
+    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model",
+    "spendLimitDaily": "Daily spend limit (USD)",
+    "spendLimitMonthly": "Monthly spend limit (USD)",
+    "spendLimitPlaceholder": "No limit",
+    "spendLimitHint": "When the proxy is on, a provider over its limit is skipped (failover) or requests get a 429 until the day / month ends.",
+    "spendLimitInvalid": "Spend limits must be non-negative numbers"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2911,6 +2921,16 @@
     "captureActive": {
       "badge": "REC",
       "tooltip": "Traffic capture is on (CC_SWITCH_BRIDGE_CAPTURE_DIR): redacted request bodies are written to disk."
+    },
+    "lanTls": {
+      "label": "Encrypt traffic from other devices (HTTPS)",
+      "description": "Other devices connect to a separate HTTPS port with a self-signed certificate; pin its fingerprint on each device. Plain HTTP from other devices is then refused. Apps on this computer are not affected.",
+      "listening": "HTTPS is listening on port {{port}}.",
+      "restartToApply": "HTTPS will listen on port {{port}} after the proxy is (re)started.",
+      "certFingerprint": "Certificate SHA-256 fingerprint",
+      "publicKeyPin": "Public key pin (curl --pinnedpubkey)",
+      "copyPin": "Copy {{label}}",
+      "copied": "Copied"
     }
   },
   "streamCheck": {

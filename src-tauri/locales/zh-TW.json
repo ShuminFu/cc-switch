@@ -755,5 +755,9 @@
   "window.configNotFound": "找不到主視窗設定",
   "window.createFailed": "建立主視窗失敗：{e}",
   "window.destroyFailed": "銷毀主視窗失敗：{e}",
-  "window.loadConfigFailed": "載入主視窗設定失敗：{e}"
+  "window.loadConfigFailed": "載入主視窗設定失敗：{e}",
+  "proxyError.dailyLimitReached": "供應商「{provider}」已達到每日消費上限（${spent} / ${limit}），請求已拒絕",
+  "proxyError.monthlyLimitReached": "供應商「{provider}」已達到每月消費上限（${spent} / ${limit}），請求已拒絕",
+  "proxy.lanTlsCertInvalid": "區域網路 TLS 憑證錯誤：{e}",
+  "proxy.lanTlsBindFailed": "無法在 {addr} 上監聽 HTTPS：{e}"
 }

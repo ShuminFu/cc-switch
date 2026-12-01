@@ -666,6 +666,120 @@ async fn steady_state_proxying_costs_at_most_one_db_read_per_request() {
     service.stop().await.expect("stop");
 }
 
+// ─── FEAT-11: spend limits ───────────────────────────────────
+
+/// Price `claude-test` (the mock upstream's model, 3 input + 5 output tokens)
+/// at $1 per token, so every request costs $8, and give provider `limited`
+/// a daily limit of $5.
+fn price_and_limit(db: &crate::database::Database, limited: &mut crate::provider::Provider) {
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million,
+                output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES ('claude-test', 'claude-test', '1000000', '1000000', '0', '0')",
+            [],
+        )
+        .unwrap();
+    limited.meta = Some(crate::provider::ProviderMeta {
+        limit_daily_usd: Some("5".to_string()),
+        ..Default::default()
+    });
+    db.save_provider("claude", limited).unwrap();
+}
+
+/// Wait (bounded, QA-12) until the provider's logged spend reaches its limit.
+async fn wait_for_limit(db: &crate::database::Database, provider: &crate::provider::Provider) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if db
+            .provider_limit_reached(provider, "claude")
+            .unwrap()
+            .is_some()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("spend of {} never reached its limit", provider.id);
+}
+
+/// FEAT-11 AC: with failover on, the request after the limit goes to the
+/// next provider.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn request_after_spend_limit_fails_over() {
+    let _home = TestHome::new();
+    let a = MockUpstream::spawn("a").await;
+    let b = MockUpstream::spawn("b").await;
+    let mut provider_a = a.claude_provider("a");
+    let db = db_with_claude_providers(&[provider_a.clone(), b.claude_provider("b")]).await;
+    price_and_limit(&db, &mut provider_a);
+    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    app_config.enabled = true;
+    app_config.auto_failover_enabled = true;
+    db.update_proxy_config_for_app(app_config).await.unwrap();
+    db.add_to_failover_queue("claude", "a").unwrap();
+    db.add_to_failover_queue("claude", "b").unwrap();
+    let token = token(&db);
+    let service = ProxyService::new(db.clone());
+    let info = service.start().await.expect("start");
+    let client = client();
+
+    let resp = post_messages(&client, info.port, &token).await.unwrap();
+    assert_eq!(response_text(resp).await, "hello from a");
+    wait_for_limit(&db, &provider_a).await;
+
+    let resp = post_messages(&client, info.port, &token).await.unwrap();
+    assert_eq!(response_text(resp).await, "hello from b");
+    assert_eq!(a.hit_count(), 1, "the provider over its limit is skipped");
+
+    service.stop().await.expect("stop");
+}
+
+/// FEAT-11 AC: a single provider over its limit gets a 429 with a clear
+/// message, without reaching the upstream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn request_after_spend_limit_is_refused_with_429() {
+    let _home = TestHome::new();
+    let a = MockUpstream::spawn("a").await;
+    let mut provider_a = a.claude_provider("a");
+    let db = db_with_claude_providers(&[provider_a.clone()]).await;
+    price_and_limit(&db, &mut provider_a);
+    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    app_config.enabled = true;
+    db.update_proxy_config_for_app(app_config).await.unwrap();
+    crate::settings::set_current_provider(&crate::app_config::AppType::Claude, Some("a")).unwrap();
+    let token = token(&db);
+    let service = ProxyService::new(db.clone());
+    let info = service.start().await.expect("start");
+    let client = client();
+
+    let resp = post_messages(&client, info.port, &token).await.unwrap();
+    assert_eq!(response_text(resp).await, "hello from a");
+    wait_for_limit(&db, &provider_a).await;
+
+    let resp = post_messages(&client, info.port, &token).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 429);
+    let body = resp.text().await.unwrap();
+    let expected = crate::tr!(
+        "proxyError.dailyLimitReached",
+        provider = provider_a.name,
+        spent = "8.00",
+        limit = "5.00"
+    );
+    assert!(body.contains(&expected), "{body}");
+    assert_eq!(
+        a.hit_count(),
+        1,
+        "the refused request never reached upstream"
+    );
+
+    service.stop().await.expect("stop");
+}
+
 /// Wait until background DB work (usage logs, health flushes) goes quiet:
 /// the access counter is unchanged for 300 ms, bounded by 5 s (QA-12).
 async fn settle_db_accesses(db: &crate::database::Database) {

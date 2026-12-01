@@ -16,26 +16,53 @@ pub(crate) fn find_model_pricing_row(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
+    find_pricing_with(
+        model_id,
+        |candidate| query_model_pricing_exact(conn, candidate),
+        |candidate| query_model_pricing_prefix(conn, candidate),
+    )
+}
+
+/// Candidate search shared by the SQL lookup and the in-memory price table
+/// (PERF-10): every exact candidate first, then prefix matches.
+pub(crate) fn find_pricing_with<E>(
+    model_id: &str,
+    mut exact: impl FnMut(&str) -> Result<Option<(String, String, String, String)>, E>,
+    mut prefix: impl FnMut(&str) -> Result<Option<(String, String, String, String)>, E>,
+) -> Result<Option<(String, String, String, String)>, E> {
     let candidates = model_pricing_candidates(model_id);
     if candidates.is_empty() {
         return Ok(None);
     }
 
     for candidate in &candidates {
-        if let Some(row) = query_model_pricing_exact(conn, candidate)? {
+        if let Some(row) = exact(candidate)? {
             return Ok(Some(row));
         }
     }
 
     for candidate in &candidates {
         if should_try_pricing_prefix_match(candidate) {
-            if let Some(row) = query_model_pricing_prefix(conn, candidate)? {
+            if let Some(row) = prefix(candidate)? {
                 return Ok(Some(row));
             }
         }
     }
 
     Ok(None)
+}
+
+/// PERF-10: escape `LIKE` wildcards (`%`, `_`) and the escape character so a
+/// model id matches literally (used with `ESCAPE '\'`).
+pub(crate) fn escape_like(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// 精准回填的行筛选：log 的任一模型字段归一化后与目标模型的 candidates 相交，
@@ -97,12 +124,12 @@ pub(super) fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    let pattern = format!("{model_id}-%");
+    let pattern = format!("{}-%", escape_like(model_id));
     conn.query_row(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
-         WHERE model_id LIKE ?1
+         WHERE model_id LIKE ?1 ESCAPE '\\'
          ORDER BY LENGTH(model_id) ASC
          LIMIT 1",
         [pattern],

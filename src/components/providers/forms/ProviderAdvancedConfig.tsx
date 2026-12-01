@@ -17,6 +17,8 @@ export type PricingModelSourceOption = "inherit" | "request" | "response";
 interface ProviderPricingConfig {
   enabled: boolean;
   costMultiplier?: string;
+  limitDailyUsd?: string;
+  limitMonthlyUsd?: string;
   pricingModelSource: PricingModelSourceOption;
 }
 
@@ -90,7 +92,7 @@ export function ProviderAdvancedConfig({
           className={cn(
             "overflow-hidden transition-all duration-200",
             isPricingConfigOpen
-              ? "max-h-[500px] opacity-100"
+              ? "max-h-[800px] opacity-100"
               : "max-h-0 opacity-0",
           )}
         >
@@ -156,7 +158,42 @@ export function ProviderAdvancedConfig({
                   {t("providerAdvanced.pricingModelSourceHint")}
                 </p>
               </div>
+              {(
+                [
+                  ["limitDailyUsd", "spend-limit-daily", "spendLimitDaily"],
+                  [
+                    "limitMonthlyUsd",
+                    "spend-limit-monthly",
+                    "spendLimitMonthly",
+                  ],
+                ] as const
+              ).map(([field, id, labelKey]) => (
+                <div className="space-y-2" key={field}>
+                  <Label htmlFor={id}>
+                    {t(`providerAdvanced.${labelKey}`)}
+                  </Label>
+                  <Input
+                    id={id}
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    inputMode="decimal"
+                    value={pricingConfig[field] || ""}
+                    onChange={(e) =>
+                      onPricingConfigChange({
+                        ...pricingConfig,
+                        [field]: e.target.value || undefined,
+                      })
+                    }
+                    placeholder={t("providerAdvanced.spendLimitPlaceholder")}
+                    disabled={!pricingConfig.enabled}
+                  />
+                </div>
+              ))}
             </div>
+            <p className="text-xs text-muted-foreground">
+              {t("providerAdvanced.spendLimitHint")}
+            </p>
           </div>
         </div>
       </div>

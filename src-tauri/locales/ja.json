@@ -755,5 +755,9 @@
   "window.configNotFound": "メインウィンドウの設定が見つかりません",
   "window.createFailed": "メインウィンドウの作成に失敗しました: {e}",
   "window.destroyFailed": "メインウィンドウの破棄に失敗しました: {e}",
-  "window.loadConfigFailed": "メインウィンドウ設定の読み込みに失敗しました: {e}"
+  "window.loadConfigFailed": "メインウィンドウ設定の読み込みに失敗しました: {e}",
+  "proxyError.dailyLimitReached": "プロバイダー「{provider}」が1日の利用上限に達しました（${spent} / ${limit}）。リクエストは拒否されました",
+  "proxyError.monthlyLimitReached": "プロバイダー「{provider}」が月間の利用上限に達しました（${spent} / ${limit}）。リクエストは拒否されました",
+  "proxy.lanTlsCertInvalid": "LAN 用 TLS 証明書のエラー: {e}",
+  "proxy.lanTlsBindFailed": "{addr} で HTTPS を待ち受けできませんでした: {e}"
 }

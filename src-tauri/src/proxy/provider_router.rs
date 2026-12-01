@@ -22,6 +22,31 @@ use tokio::sync::RwLock;
 /// PERF-07: provider health rows are written at most this often.
 pub(crate) const HEALTH_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
+/// FEAT-11: `AppError::Localized` key for a request refused because every
+/// candidate provider reached its spend limit (mapped to HTTP 429).
+pub(crate) const SPEND_LIMIT_ERROR_KEY: &str = "proxy.spend_limit_reached";
+
+fn spend_limit_message(
+    provider: &Provider,
+    reached: crate::services::usage_stats::LimitReached,
+) -> String {
+    use crate::services::usage_stats::LimitReached;
+    match reached {
+        LimitReached::Daily { spent, limit } => crate::tr!(
+            "proxyError.dailyLimitReached",
+            provider = provider.name,
+            spent = format!("{spent:.2}"),
+            limit = format!("{limit:.2}")
+        ),
+        LimitReached::Monthly { spent, limit } => crate::tr!(
+            "proxyError.monthlyLimitReached",
+            provider = provider.name,
+            spent = format!("{spent:.2}"),
+            limit = format!("{limit:.2}")
+        ),
+    }
+}
+
 /// PERF-04: everything the proxy reads from the database to route and account
 /// for one request of an app, read once and reused while the database's
 /// routing generation (and the device-local current provider) are unchanged.
@@ -367,7 +392,17 @@ impl ProviderRouter {
             snapshot.providers.clone()
         };
 
+        // FEAT-11: providers over a spend limit are skipped (failover) or,
+        // when none is left, the request is refused with a 429.
+        let (result, limit_message) = self.apply_spend_limits(app_type, result).await;
         if result.is_empty() {
+            if let Some(message) = limit_message {
+                log::warn!("[{app_type}] [FO-006] {message}");
+                return Err(AppError::Localized {
+                    key: SPEND_LIMIT_ERROR_KEY,
+                    message,
+                });
+            }
             if total_providers > 0 {
                 log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
                 return Err(AppError::AllProvidersCircuitOpen);
@@ -378,6 +413,67 @@ impl ProviderRouter {
         }
 
         Ok(result)
+    }
+
+    /// FEAT-11: drop providers that reached a spend limit. Returns the
+    /// remaining providers and, if any was dropped, the first refusal message.
+    /// Providers without limits cost nothing here (no database access).
+    async fn apply_spend_limits(
+        &self,
+        app_type: &str,
+        providers: Arc<Vec<Provider>>,
+    ) -> (Arc<Vec<Provider>>, Option<String>) {
+        let limited: Vec<usize> = providers
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                let (daily, monthly) = crate::services::usage_stats::provider_limits(p);
+                daily.is_some() || monthly.is_some()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if limited.is_empty() {
+            return (providers, None);
+        }
+        let checked = {
+            let (providers, app) = (providers.clone(), app_type.to_string());
+            self.db
+                .run_blocking(move |db| {
+                    Ok(limited
+                        .into_iter()
+                        .map(|i| (i, db.provider_limit_reached(&providers[i], &app)))
+                        .collect::<Vec<_>>())
+                })
+                .await
+        };
+        let mut blocked = Vec::new();
+        let mut message = None;
+        for (index, reached) in checked.unwrap_or_default() {
+            match reached {
+                Ok(Some(reached)) => {
+                    blocked.push(index);
+                    message.get_or_insert_with(|| spend_limit_message(&providers[index], reached));
+                }
+                Ok(None) => {}
+                // Fail open: a spend lookup error never blocks traffic.
+                Err(e) => log::warn!("[{app_type}] 读取供应商消费额失败: {e}"),
+            }
+        }
+        if blocked.is_empty() {
+            return (providers, None);
+        }
+        let remaining = providers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !blocked.contains(i))
+            .map(|(_, p)| p.clone())
+            .collect::<Vec<_>>();
+        if !remaining.is_empty() {
+            if let Some(message) = &message {
+                log::info!("[{app_type}] [FO-006] {message}");
+            }
+        }
+        (Arc::new(remaining), message)
     }
 
     /// 请求执行前获取熔断器“放行许可”
