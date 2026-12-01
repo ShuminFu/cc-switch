@@ -405,7 +405,6 @@ impl Database {
         }
 
         self.backup_database_file()?;
-        let local_snapshot = self.snapshot_to_memory()?;
 
         let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
             context: "创建临时数据库文件失败".to_string(),
@@ -479,15 +478,19 @@ impl Database {
         store_unknown_data(&temp_conn, bundle)?;
 
         Self::validate_basic_state(&temp_conn)?;
-        Self::restore_tables(
-            &local_snapshot,
-            &temp_conn,
-            &super::sync_tables::preserved_tables(),
-        )?;
-        super::sync_tables::restore_device_local_columns(&local_snapshot, &temp_conn)?;
 
         {
+            // CCS-1017: device-local tables and columns are read from the
+            // live database under the connection lock, right before it is
+            // replaced, so writes made while the bundle was imported
+            // (request logs, a concurrent switch's `is_current`) survive.
             let mut main_conn = lock_conn!(self.conn);
+            Self::restore_tables(
+                &main_conn,
+                &temp_conn,
+                &super::sync_tables::preserved_tables(),
+            )?;
+            super::sync_tables::restore_device_local_columns(&main_conn, &temp_conn)?;
             let backup = rusqlite::backup::Backup::new(&temp_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             backup

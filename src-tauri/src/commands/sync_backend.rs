@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tauri::State;
 
 use crate::commands::sync_support::{
-    attach_warning, post_sync_warning_from_result, run_post_import_sync,
+    attach_warning, post_sync_warning_from_result, run_post_import_sync_locked,
 };
 use crate::error::AppError;
 use crate::services::sync_auto::AutoSyncSuppressionGuard;
@@ -52,20 +52,41 @@ where
 }
 
 /// Post-download/restore sync of the live configs is best-effort: the
-/// snapshot has already been applied.
+/// snapshot has already been applied. The caller holds every app's switch
+/// lock (CCS-1017).
 async fn attach_post_import_warning<B: SyncBackend>(
-    state: &State<'_, AppState>,
+    state: &AppState,
     result: Value,
     operation: &str,
 ) -> Value {
-    let db_for_sync = state.inner().shared_handle();
+    let warning = post_import_sync::<B>(state, operation).await;
+    attach_warning(result, warning)
+}
+
+async fn post_import_sync<B: SyncBackend>(state: &AppState, operation: &str) -> Option<String> {
+    let db_for_sync = state.shared_handle();
     let warning = post_sync_warning_from_result(
-        tauri::async_runtime::spawn_blocking(move || run_post_import_sync(db_for_sync))
+        tauri::async_runtime::spawn_blocking(move || run_post_import_sync_locked(db_for_sync))
             .await
             .map_err(|e| e.to_string()),
     );
     if let Some(msg) = warning.as_ref() {
         log::warn!("[{}] post-{operation} sync warning: {msg}", B::LABEL);
+    }
+    warning
+}
+
+/// CCS-1018: an upload that merged another device's rows re-syncs the live
+/// files (under the switch locks the caller holds) and tells the UI.
+pub(crate) async fn after_upload<B: SyncBackend>(state: &AppState, result: Value) -> Value {
+    if !crate::services::sync_auto::upload_merged_remote(&result) {
+        return result;
+    }
+    let warning = post_sync_warning_from_result(Ok(
+        crate::services::sync_auto::resync_after_merge(state).await,
+    ));
+    if let Some(msg) = warning.as_ref() {
+        log::warn!("[{}] post-merge sync warning: {msg}", B::LABEL);
     }
     attach_warning(result, warning)
 }
@@ -96,6 +117,9 @@ pub(crate) async fn upload<B: SyncBackend>(
     let db = state.db.clone();
     let mut settings = require_enabled_settings::<B>()?;
 
+    // CCS-1017: an upload may merge remote rows; no switch may interleave
+    // with that merge and the live re-sync after it.
+    let _switch_guards = crate::services::provider::lock_all_switches(&state.proxy_service).await;
     let result = sync_backend::run_with_sync_lock(B::upload(
         &db,
         &mut settings,
@@ -103,9 +127,10 @@ pub(crate) async fn upload<B: SyncBackend>(
         reinitialize.unwrap_or(false),
     ))
     .await;
-    map_sync_result(result, |error| {
+    let result = map_sync_result(result, |error| {
         sync_backend::persist_sync_error::<B>(&mut settings, error, "manual")
-    })
+    })?;
+    Ok(after_upload::<B>(state.inner(), result).await)
 }
 
 pub(crate) async fn download<B: SyncBackend>(state: State<'_, AppState>) -> Result<Value, String> {
@@ -113,12 +138,14 @@ pub(crate) async fn download<B: SyncBackend>(state: State<'_, AppState>) -> Resu
     let mut settings = require_enabled_settings::<B>()?;
     let _auto_sync_suppression = AutoSyncSuppressionGuard::new::<B>();
 
+    // CCS-1017: every switch lock across the import and the live sync.
+    let _switch_guards = crate::services::provider::lock_all_switches(&state.proxy_service).await;
     let sync_result = sync_backend::run_with_sync_lock(B::download(&db, &mut settings)).await;
     let result = map_sync_result(sync_result, |error| {
         sync_backend::persist_sync_error::<B>(&mut settings, error, "manual")
     })?;
 
-    Ok(attach_post_import_warning::<B>(&state, result, "download").await)
+    Ok(attach_post_import_warning::<B>(state.inner(), result, "download").await)
 }
 
 pub(crate) async fn save_settings<B: SyncBackend>(
@@ -168,12 +195,14 @@ pub(crate) async fn restore_snapshot<B: SyncBackend>(
     let settings = require_enabled_settings::<B>()?;
     let _auto_sync_suppression = AutoSyncSuppressionGuard::new::<B>();
 
+    // CCS-1017: every switch lock across the import and the live sync.
+    let _switch_guards = crate::services::provider::lock_all_switches(&state.proxy_service).await;
     let result =
         sync_backend::run_with_sync_lock(B::restore_snapshot(&db, &settings, &snapshot_id))
             .await
             .map_err(|e| e.to_string())?;
 
-    Ok(attach_post_import_warning::<B>(&state, result, "restore").await)
+    Ok(attach_post_import_warning::<B>(state.inner(), result, "restore").await)
 }
 
 /// The same suite runs against every backend (CCS-609 AC).
