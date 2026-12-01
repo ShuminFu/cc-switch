@@ -1,6 +1,6 @@
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
-import { useProviderHealth } from "@/lib/query/failover";
-import type { ProxyStatus } from "@/types/proxy";
+import { useAppProvidersHealth } from "@/lib/query/failover";
+import type { ProviderHealth, ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 
 // REF-26: presentational parts of ProxyPanel.
@@ -52,6 +52,9 @@ export function ProviderQueueGroup({
   targets,
   status,
 }: ProviderQueueGroupProps) {
+  // PERF-11: one batched health query per app (polled every 5 s), not one
+  // per provider in the queue
+  const { data: healthById } = useAppProvidersHealth(appType, true);
   // 查找该应用类型的当前活跃目标
   const activeTarget = status.active_targets?.find(
     (t) => t.app_type === appType,
@@ -74,7 +77,7 @@ export function ProviderQueueGroup({
             key={target.id}
             provider={target}
             priority={index + 1}
-            appType={appType}
+            health={healthById?.[target.id]}
             isCurrent={activeTarget?.provider_id === target.id}
           />
         ))}
@@ -89,18 +92,18 @@ interface ProviderQueueItemProps {
     name: string;
   };
   priority: number;
-  appType: string;
+  /** Absent: no breaker record yet, i.e. healthy. */
+  health?: ProviderHealth;
   isCurrent: boolean;
 }
 
 function ProviderQueueItem({
   provider,
   priority,
-  appType,
+  health,
   isCurrent,
 }: ProviderQueueItemProps) {
   const { t } = useTranslation();
-  const { data: health } = useProviderHealth(provider.id, appType);
 
   return (
     <div

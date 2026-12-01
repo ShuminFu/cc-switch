@@ -26,6 +26,7 @@ const { proxyApiMock, failoverApiMock, toastMock, proxyStatusMock } =
     failoverApiMock: {
       getFailoverQueue: vi.fn(),
       getProviderHealth: vi.fn(),
+      getProvidersHealth: vi.fn(),
     },
     toastMock: { success: vi.fn(), error: vi.fn() },
     proxyStatusMock: vi.fn(),
@@ -115,16 +116,7 @@ describe("ProxyPanel (QA-09)", () => {
     proxyApiMock.getGlobalProxyConfig.mockResolvedValue(baseConfig);
     proxyApiMock.updateGlobalProxyConfig.mockResolvedValue(undefined);
     failoverApiMock.getFailoverQueue.mockResolvedValue([]);
-    failoverApiMock.getProviderHealth.mockResolvedValue({
-      provider_id: "x",
-      app_type: "claude",
-      is_healthy: true,
-      consecutive_failures: 0,
-      last_success_at: null,
-      last_failure_at: null,
-      last_error: null,
-      updated_at: "",
-    });
+    failoverApiMock.getProvidersHealth.mockResolvedValue([]);
   });
 
   describe("service switches", () => {
@@ -321,12 +313,51 @@ describe("ProxyPanel (QA-09)", () => {
       expect(screen.getByText("Relay A")).toBeInTheDocument();
       // Relay B is both the active target and queue P2.
       expect(screen.getAllByText("Relay B")).toHaveLength(2);
+      // PERF-11: one batched health query per app, never per provider
       await waitFor(() =>
-        expect(failoverApiMock.getProviderHealth).toHaveBeenCalledWith(
-          "a",
+        expect(failoverApiMock.getProvidersHealth).toHaveBeenCalledWith(
           firstApp,
         ),
       );
+      expect(failoverApiMock.getProvidersHealth).toHaveBeenCalledTimes(1);
+      expect(failoverApiMock.getProviderHealth).not.toHaveBeenCalled();
+    });
+
+    it("shows each queued provider's breaker health from the batched query (PERF-11)", async () => {
+      setRunning({ ...runningStatus, active_targets: [] });
+      failoverApiMock.getFailoverQueue.mockImplementation(
+        async (app: string) =>
+          app === firstApp
+            ? [
+                { providerId: "a", providerName: "Relay A" },
+                { providerId: "b", providerName: "Relay B" },
+              ]
+            : [],
+      );
+      failoverApiMock.getProvidersHealth.mockResolvedValue([
+        {
+          provider_id: "b",
+          app_type: firstApp,
+          is_healthy: false,
+          consecutive_failures: 5,
+          last_success_at: null,
+          last_failure_at: null,
+          last_error: "boom",
+          updated_at: "",
+        },
+      ]);
+      renderPanel();
+      const rowB = (await screen.findByText("Relay B")).closest(
+        "div.rounded-md",
+      ) as HTMLElement;
+      const rowA = screen
+        .getByText("Relay A")
+        .closest("div.rounded-md") as HTMLElement;
+      await waitFor(() =>
+        expect(within(rowB).getByText("health.circuitOpen")).toBeVisible(),
+      );
+      expect(within(rowA).queryByText("health.circuitOpen")).toBeNull();
+      expect(failoverApiMock.getProviderHealth).not.toHaveBeenCalled();
     });
   });
 
