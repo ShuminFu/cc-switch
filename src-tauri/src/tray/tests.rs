@@ -1,4 +1,3 @@
-
 use super::{format_script_summary, format_subscription_summary, tray_sections, TRAY_ID};
 use crate::app_config::AppType;
 use crate::provider::{UsageData, UsageResult};

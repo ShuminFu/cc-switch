@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::{
+use super::{SessionHooks, SqliteSessionHooks, 
     skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv,
     DoctorProfile,
 };
@@ -59,6 +59,19 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
     terminal_env: TerminalEnv::NONE,
     tray: None,
     doctor: DoctorProfile::DEFAULT,
+    sessions: Some(SessionHooks {
+        scan: crate::session_manager::providers::hermes::scan_sessions,
+        roots: || vec![crate::hermes_config::get_hermes_dir().join("sessions")],
+        load_messages: crate::session_manager::providers::hermes::load_messages,
+        delete: crate::session_manager::providers::hermes::delete_session,
+        sqlite: Some(SqliteSessionHooks {
+            load_messages: crate::session_manager::providers::hermes::load_messages_sqlite,
+            delete: crate::session_manager::providers::hermes::delete_session_sqlite,
+        }),
+    }),
+    subscription_quota: None,
+    env_conflict_keywords: &[],
+    deeplink_merge: Some(crate::deeplink::provider::merge_additive_config),
 };
 
 /// Hermes (config.yaml) flattens credentials at the top level, snake_case.

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
+use super::{SessionHooks, home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
 use crate::services::app_registry::LivePaths;
 use crate::services::provider::live::OpenClawLive;
 use crate::services::stream_check::StreamCheckService;
@@ -46,6 +46,16 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         json_is_json5: true,
         ..DoctorProfile::DEFAULT
     },
+    sessions: Some(SessionHooks {
+        scan: crate::session_manager::providers::openclaw::scan_sessions,
+        roots: || vec![crate::openclaw_config::get_openclaw_dir().join("agents")],
+        load_messages: crate::session_manager::providers::openclaw::load_messages,
+        delete: crate::session_manager::providers::openclaw::delete_session,
+        sqlite: None,
+    }),
+    subscription_quota: None,
+    env_conflict_keywords: &[],
+    deeplink_merge: Some(crate::deeplink::provider::merge_additive_config),
 };
 
 /// OpenClaw (openclaw.json) flattens credentials at the top level, camelCase.

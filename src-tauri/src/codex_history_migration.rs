@@ -2,6 +2,23 @@
 //!
 //! 只迁移本机 `~/.codex` 历史数据；完成标记写入设备级 `settings.json`，
 //! 失败时不写标记，下一次启动自动重试。
+//!
+//! ## Retirement (REF-23)
+//!
+//! - The one-shot startup migrations
+//!   [`maybe_migrate_codex_third_party_history_provider_bucket`] and
+//!   [`maybe_migrate_codex_provider_template_bucket`] (shipped May 2026)
+//!   are retired on **2027-06-01** or in v4.0, whichever comes first: by then
+//!   every install that still runs them has had a year of startups to
+//!   complete. Retiring means deleting both functions, their helpers and their
+//!   `settings.json` markers, and the call in `bootstrap/startup_tasks.rs`.
+//! - The official-history unify migration and its restore path
+//!   ([`maybe_migrate_codex_official_history_to_unified_bucket`],
+//!   [`restore_codex_official_history_from_backups`]) back the user-facing
+//!   "unified sessions" switch and are not retired.
+//!
+//! Until then the module stays, kept under the 1,500-line limit by holding its
+//! tests in `codex_history_migration/tests.rs`.
 
 use crate::codex_config::{
     get_codex_config_dir, read_codex_config_text, CC_SWITCH_CODEX_MODEL_PROVIDER_ID,

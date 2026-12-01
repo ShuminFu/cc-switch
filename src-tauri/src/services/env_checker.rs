@@ -31,14 +31,13 @@ pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, String> {
     Ok(conflicts)
 }
 
-/// Get relevant keywords for each app
-fn get_keywords_for_app(app: &str) -> Vec<&str> {
-    match app.to_lowercase().as_str() {
-        "claude" => vec!["ANTHROPIC"],
-        "codex" => vec!["OPENAI"],
-        "gemini" => vec!["GEMINI", "GOOGLE_GEMINI"],
-        _ => vec![],
-    }
+/// Get relevant keywords for each app (REF-21: from the app's registry entry)
+fn get_keywords_for_app(app: &str) -> Vec<&'static str> {
+    let app = app.to_lowercase();
+    crate::app_config::AppType::all()
+        .find(|entry| entry.as_str() == app)
+        .map(|entry| entry.entry().env_conflict_keywords.to_vec())
+        .unwrap_or_default()
 }
 
 /// Check system environment variables (Windows Registry or Unix env)

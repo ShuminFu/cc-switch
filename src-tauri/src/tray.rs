@@ -643,6 +643,240 @@ fn matched_rule_menu_label(
     Some(format!("{prefix}: {} → {}", m.rule_path, profile.name))
 }
 
+/// One app's entry in the tray menu (REF-23: split out of `create_tray_menu`).
+enum SectionMenuItem {
+    /// Disabled "no providers" hint.
+    Empty(MenuItem<tauri::Wry>),
+    /// Submenu with one check item per provider.
+    Providers(Submenu<tauri::Wry>),
+}
+
+fn app_section_menu_item(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    section: &TrayAppSection,
+    tray_texts: &TrayTexts,
+    is_proxy_running: bool,
+) -> Result<SectionMenuItem, AppError> {
+    let app_type_str = section.app_type.as_str();
+    let providers = app_state.db.get_all_providers(app_type_str)?;
+    let current_id =
+        crate::settings::get_effective_current_provider(&app_state.db, &section.app_type)?
+            .unwrap_or_default();
+
+    if providers.is_empty() {
+        // 空供应商：显示禁用的菜单项
+        let label = format!("{} {}", section.header_label, tray_texts.no_providers_label);
+        let empty_item = MenuItem::with_id(app, section.empty_id, &label, false, None::<&str>)
+            .map_err(|e| {
+                AppError::Message(crate::tr!(
+                    "tray.menuEmptyHintFailed",
+                    log_name = section.log_name,
+                    e
+                ))
+            })?;
+        return Ok(SectionMenuItem::Empty(empty_item));
+    }
+
+    let submenu_label = match providers.get(&current_id) {
+        Some(p) => {
+            let suffix = format_usage_suffix(app_state, &section.app_type, p, &current_id)
+                .unwrap_or_default();
+            format!("{} · {}{}", section.header_label, p.name, suffix)
+        }
+        None => section.header_label.to_string(),
+    };
+    let submenu_id = format!("submenu_{}", app_type_str);
+
+    // Check if this app is under proxy takeover (for disabling official providers)
+    let is_app_taken_over = is_proxy_running
+        && (app_state
+            .db
+            .get_live_backup_sync(app_type_str)
+            .ok()
+            .flatten()
+            .is_some()
+            || app_state
+                .proxy_service
+                .detect_takeover_in_live_config_for_app(&section.app_type));
+
+    let mut submenu_builder = SubmenuBuilder::with_id(app, &submenu_id, &submenu_label);
+    for (id, provider) in sort_providers(&providers) {
+        let is_official_blocked = is_app_taken_over
+            && provider.category.as_deref() == Some("official")
+            && !crate::services::provider::official_provider_supports_proxy_takeover(
+                &section.app_type,
+                provider,
+            );
+        let label = provider_menu_label(
+            app_state,
+            provider,
+            app_type_str,
+            tray_texts,
+            is_official_blocked,
+        );
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("{}{}", section.prefix, id),
+            &label,
+            !is_official_blocked, // disabled when blocked
+            current_id == *id,
+            None::<&str>,
+        )
+        .map_err(|e| {
+            AppError::Message(crate::tr!(
+                "tray.menuItemFailed",
+                log_name = section.log_name,
+                e
+            ))
+        })?;
+        submenu_builder = submenu_builder.item(&item);
+    }
+
+    let submenu = submenu_builder.build().map_err(|e| {
+        AppError::Message(crate::tr!(
+            "tray.submenuFailed",
+            log_name = section.log_name,
+            e
+        ))
+    })?;
+    Ok(SectionMenuItem::Providers(submenu))
+}
+
+fn provider_menu_label(
+    app_state: &AppState,
+    provider: &crate::provider::Provider,
+    app_type_str: &str,
+    tray_texts: &TrayTexts,
+    is_official_blocked: bool,
+) -> String {
+    let mut label = if is_official_blocked {
+        format!("{} \u{26D4}", &provider.name) // ⛔ emoji
+    } else {
+        provider.name.clone()
+    };
+    // FEAT-11: providers over a spend limit (no DB access for
+    // providers without limits; spend is cached).
+    if matches!(
+        app_state.db.provider_limit_reached(provider, app_type_str),
+        Ok(Some(_))
+    ) {
+        label = format!("{label} · {}", tray_texts.limit_reached_label);
+    }
+    label
+}
+
+/// The "Projects" submenu, or `None` when no group has a visible app and a
+/// project (REF-23: split out of `create_tray_menu`).
+fn profiles_submenu(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    visible_apps: &crate::settings::VisibleApps,
+    tray_texts: &TrayTexts,
+) -> Result<Option<Submenu<tauri::Wry>>, AppError> {
+    use crate::services::profile::ProfileScope;
+
+    let scope_visible = |scope: &ProfileScope| {
+        scope
+            .apps()
+            .iter()
+            .any(|app_type| visible_apps.is_visible(app_type))
+    };
+    if !ProfileScope::ALL.iter().any(scope_visible) {
+        return Ok(None);
+    }
+    let profiles = app_state.db.get_all_profiles()?;
+    if profiles.is_empty() {
+        return Ok(None);
+    }
+
+    let mut scope_submenus = Vec::new();
+    for scope in ProfileScope::ALL
+        .iter()
+        .filter(|scope| scope_visible(scope))
+    {
+        scope_submenus.push(profile_scope_submenu(
+            app, app_state, *scope, &profiles, tray_texts,
+        )?);
+    }
+
+    // FEAT-10: the directory rule that matched most recently (session
+    // resume or `cc-switch profile apply`), shown read-only in the menu.
+    let last_match = crate::services::profile::last_directory_rule_match(&app_state.db);
+
+    let mut profiles_builder =
+        SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
+    for scope_submenu in &scope_submenus {
+        profiles_builder = profiles_builder.item(scope_submenu);
+    }
+    if let Some(label) = last_match
+        .as_ref()
+        .and_then(|m| matched_rule_menu_label(tray_texts.matched_rule_label, m, &profiles))
+    {
+        let matched_item = MenuItem::with_id(app, "matched_rule_info", &label, false, None::<&str>)
+            .map_err(|e| AppError::Message(crate::tr!("tray.menuDirRuleFailed", e)))?;
+        profiles_builder = profiles_builder.separator().item(&matched_item);
+    }
+    let profiles_submenu = profiles_builder
+        .build()
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectsFailed", e)))?;
+    Ok(Some(profiles_submenu))
+}
+
+fn profile_scope_submenu(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    scope: crate::services::profile::ProfileScope,
+    profiles: &[crate::database::Profile],
+    tray_texts: &TrayTexts,
+) -> Result<Submenu<tauri::Wry>, AppError> {
+    use crate::services::profile::ProfileScope;
+
+    let current_profile_id = app_state
+        .db
+        .get_current_profile_id(scope.as_str())?
+        .unwrap_or_default();
+    // 分组标签用产品名，不进 i18n
+    let scope_name = match scope {
+        ProfileScope::Claude => "Claude Code",
+        ProfileScope::ClaudeDesktop => "Claude Desktop",
+        ProfileScope::Codex => "Codex",
+    };
+    // FEAT-10: show the active project next to the group name.
+    let scope_label = profile_scope_label(scope_name, profiles, &current_profile_id);
+    let mut scope_builder = SubmenuBuilder::with_id(
+        app,
+        format!("submenu_profiles_{}", scope.as_str()),
+        &scope_label,
+    );
+    for profile in profiles {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("profile_{}_{}", scope.as_str(), profile.id),
+            &profile.name,
+            true,
+            current_profile_id == profile.id,
+            None::<&str>,
+        )
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectItemFailed", e)))?;
+        scope_builder = scope_builder.item(&item);
+    }
+    let none_item = CheckMenuItem::with_id(
+        app,
+        format!("profile_none_{}", scope.as_str()),
+        tray_texts.no_project_label,
+        true,
+        current_profile_id.is_empty(),
+        None::<&str>,
+    )
+    .map_err(|e| AppError::Message(crate::tr!("tray.menuNoProjectFailed", e)))?;
+    scope_builder
+        .separator()
+        .item(&none_item)
+        .build()
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectGroupFailed", e)))
+}
+
 /// 创建动态托盘菜单
 pub fn create_tray_menu(
     app: &tauri::AppHandle,
@@ -689,206 +923,20 @@ pub fn create_tray_menu(
         if !visible_apps.is_visible(&section.app_type) {
             continue;
         }
-
-        let app_type_str = section.app_type.as_str();
-        let providers = app_state.db.get_all_providers(app_type_str)?;
-
-        let current_id =
-            crate::settings::get_effective_current_provider(&app_state.db, &section.app_type)?
-                .unwrap_or_default();
-
-        if providers.is_empty() {
-            // 空供应商：显示禁用的菜单项
-            let label = format!("{} {}", section.header_label, tray_texts.no_providers_label);
-            let empty_item = MenuItem::with_id(app, section.empty_id, &label, false, None::<&str>)
-                .map_err(|e| {
-                    AppError::Message(crate::tr!(
-                        "tray.menuEmptyHintFailed",
-                        log_name = section.log_name,
-                        e
-                    ))
-                })?;
-            menu_builder = menu_builder.item(&empty_item);
-        } else {
-            let current_provider = providers.get(&current_id);
-            let submenu_label = match current_provider {
-                Some(p) => {
-                    let suffix = format_usage_suffix(app_state, &section.app_type, p, &current_id)
-                        .unwrap_or_default();
-                    format!("{} · {}{}", section.header_label, p.name, suffix)
-                }
-                None => section.header_label.to_string(),
-            };
-            let submenu_id = format!("submenu_{}", app_type_str);
-
-            // Check if this app is under proxy takeover (for disabling official providers)
-            let is_app_taken_over = is_proxy_running
-                && (app_state
-                    .db
-                    .get_live_backup_sync(app_type_str)
-                    .ok()
-                    .flatten()
-                    .is_some()
-                    || app_state
-                        .proxy_service
-                        .detect_takeover_in_live_config_for_app(&section.app_type));
-
-            let mut submenu_builder = SubmenuBuilder::with_id(app, &submenu_id, &submenu_label);
-
-            for (id, provider) in sort_providers(&providers) {
-                let is_current = current_id == *id;
-                let is_official_blocked = is_app_taken_over
-                    && provider.category.as_deref() == Some("official")
-                    && !crate::services::provider::official_provider_supports_proxy_takeover(
-                        &section.app_type,
-                        provider,
-                    );
-                let mut label = if is_official_blocked {
-                    format!("{} \u{26D4}", &provider.name) // ⛔ emoji
-                } else {
-                    provider.name.clone()
-                };
-                // FEAT-11: providers over a spend limit (no DB access for
-                // providers without limits; spend is cached).
-                if matches!(
-                    app_state.db.provider_limit_reached(provider, app_type_str),
-                    Ok(Some(_))
-                ) {
-                    label = format!("{label} · {}", tray_texts.limit_reached_label);
-                }
-                let item = CheckMenuItem::with_id(
-                    app,
-                    format!("{}{}", section.prefix, id),
-                    &label,
-                    !is_official_blocked, // disabled when blocked
-                    is_current,
-                    None::<&str>,
-                )
-                .map_err(|e| {
-                    AppError::Message(crate::tr!(
-                        "tray.menuItemFailed",
-                        log_name = section.log_name,
-                        e
-                    ))
-                })?;
-                submenu_builder = submenu_builder.item(&item);
+        match app_section_menu_item(app, app_state, section, &tray_texts, is_proxy_running)? {
+            SectionMenuItem::Empty(item) => menu_builder = menu_builder.item(&item),
+            SectionMenuItem::Providers(submenu) => {
+                section_handles.insert(section.app_type.clone(), submenu.clone());
+                menu_builder = menu_builder.item(&submenu);
             }
-
-            let submenu = submenu_builder.build().map_err(|e| {
-                AppError::Message(crate::tr!(
-                    "tray.submenuFailed",
-                    log_name = section.log_name,
-                    e
-                ))
-            })?;
-            section_handles.insert(section.app_type.clone(), submenu.clone());
-            menu_builder = menu_builder.item(&submenu);
         }
-
         menu_builder = menu_builder.separator();
     }
 
     // 项目 Profile 子菜单：项目列表全应用共享，按分组嵌套子菜单各自勾选/应用
     // （组内应用可见且存在项目时才显示该组）
-    {
-        use crate::services::profile::ProfileScope;
-
-        let any_scope_visible = ProfileScope::ALL.iter().any(|scope| {
-            scope
-                .apps()
-                .iter()
-                .any(|app_type| visible_apps.is_visible(app_type))
-        });
-        let profiles = if any_scope_visible {
-            app_state.db.get_all_profiles()?
-        } else {
-            Vec::new()
-        };
-
-        // FEAT-10: the directory rule that matched most recently (session
-        // resume or `cc-switch profile apply`), shown read-only in the menu.
-        let last_match = if profiles.is_empty() {
-            None
-        } else {
-            crate::services::profile::last_directory_rule_match(&app_state.db)
-        };
-
-        let mut scope_submenus = Vec::new();
-        for scope in ProfileScope::ALL {
-            if profiles.is_empty()
-                || !scope
-                    .apps()
-                    .iter()
-                    .any(|app_type| visible_apps.is_visible(app_type))
-            {
-                continue;
-            }
-            let current_profile_id = app_state
-                .db
-                .get_current_profile_id(scope.as_str())?
-                .unwrap_or_default();
-            // 分组标签用产品名，不进 i18n
-            let scope_name = match scope {
-                ProfileScope::Claude => "Claude Code",
-                ProfileScope::ClaudeDesktop => "Claude Desktop",
-                ProfileScope::Codex => "Codex",
-            };
-            // FEAT-10: show the active project next to the group name.
-            let scope_label = profile_scope_label(scope_name, &profiles, &current_profile_id);
-            let mut scope_builder = SubmenuBuilder::with_id(
-                app,
-                format!("submenu_profiles_{}", scope.as_str()),
-                &scope_label,
-            );
-            for profile in &profiles {
-                let item = CheckMenuItem::with_id(
-                    app,
-                    format!("profile_{}_{}", scope.as_str(), profile.id),
-                    &profile.name,
-                    true,
-                    current_profile_id == profile.id,
-                    None::<&str>,
-                )
-                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectItemFailed", e)))?;
-                scope_builder = scope_builder.item(&item);
-            }
-            let none_item = CheckMenuItem::with_id(
-                app,
-                format!("profile_none_{}", scope.as_str()),
-                tray_texts.no_project_label,
-                true,
-                current_profile_id.is_empty(),
-                None::<&str>,
-            )
-            .map_err(|e| AppError::Message(crate::tr!("tray.menuNoProjectFailed", e)))?;
-            let scope_submenu = scope_builder
-                .separator()
-                .item(&none_item)
-                .build()
-                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectGroupFailed", e)))?;
-            scope_submenus.push(scope_submenu);
-        }
-
-        if !scope_submenus.is_empty() {
-            let mut profiles_builder =
-                SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
-            for scope_submenu in &scope_submenus {
-                profiles_builder = profiles_builder.item(scope_submenu);
-            }
-            if let Some(label) = last_match
-                .as_ref()
-                .and_then(|m| matched_rule_menu_label(tray_texts.matched_rule_label, m, &profiles))
-            {
-                let matched_item =
-                    MenuItem::with_id(app, "matched_rule_info", &label, false, None::<&str>)
-                        .map_err(|e| AppError::Message(crate::tr!("tray.menuDirRuleFailed", e)))?;
-                profiles_builder = profiles_builder.separator().item(&matched_item);
-            }
-            let profiles_submenu = profiles_builder
-                .build()
-                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectsFailed", e)))?;
-            menu_builder = menu_builder.item(&profiles_submenu).separator();
-        }
+    if let Some(profiles_submenu) = profiles_submenu(app, app_state, &visible_apps, &tray_texts)? {
+        menu_builder = menu_builder.item(&profiles_submenu).separator();
     }
 
     let lightweight_item = CheckMenuItem::with_id(

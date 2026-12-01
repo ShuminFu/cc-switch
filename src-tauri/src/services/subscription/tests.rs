@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -212,4 +211,23 @@ fn unix_timestamps_render_as_rfc3339() {
         Some("1970-01-01T00:00:00+00:00")
     );
     assert_eq!(unix_ts_to_iso(i64::MAX), None);
+}
+
+/// REF-21: the quota query is a registry hook; unknown tools and apps
+/// without one report "not found" without touching credentials.
+#[tokio::test]
+async fn quota_queries_come_from_the_registry() {
+    let with_quota: Vec<&str> = AppType::all()
+        .filter(|app| app.entry().subscription_quota.is_some())
+        .map(|app| app.entry().id)
+        .collect();
+    assert_eq!(with_quota, ["claude", "codex", "gemini"]);
+    for tool in ["opencode", "claude-desktop", "unknown"] {
+        let quota = get_subscription_quota(tool).await.expect("not found is Ok");
+        assert!(
+            matches!(quota.credential_status, CredentialStatus::NotFound),
+            "{tool}"
+        );
+        assert_eq!(quota.tool, tool);
+    }
 }

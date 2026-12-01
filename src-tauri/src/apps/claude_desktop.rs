@@ -49,6 +49,10 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
     },
     tray: None,
     doctor: DoctorProfile::DEFAULT,
+    sessions: None,
+    subscription_quota: None,
+    env_conflict_keywords: &[],
+    deeplink_merge: None,
 };
 
 /// Deep-link imported Claude Desktop providers start in direct mode.

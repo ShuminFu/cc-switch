@@ -1,4 +1,3 @@
-
 use super::Database;
 use crate::error::AppError;
 use crate::settings::{update_settings, AppSettings};

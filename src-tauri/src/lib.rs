@@ -57,6 +57,8 @@ mod usage_events;
 mod usage_script;
 
 #[cfg(test)]
+mod file_size_guard;
+#[cfg(test)]
 mod sec06_log_tests;
 #[cfg(test)]
 pub(crate) mod test_log_capture;

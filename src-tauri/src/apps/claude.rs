@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{
+use super::{SessionHooks, 
     first_non_empty, home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType,
     ProxyProfile, TerminalEnv,
     DoctorProfile,
@@ -74,6 +74,16 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         extra_json_files: &[("liveConfig.claudeMcp", crate::config::get_claude_mcp_path)],
         ..DoctorProfile::DEFAULT
     },
+    sessions: Some(SessionHooks {
+        scan: crate::session_manager::providers::claude::scan_sessions,
+        roots: || vec![crate::config::get_claude_config_dir().join("projects")],
+        load_messages: crate::session_manager::providers::claude::load_messages,
+        delete: crate::session_manager::providers::claude::delete_session,
+        sqlite: None,
+    }),
+    subscription_quota: Some(crate::services::subscription::claude_quota),
+    env_conflict_keywords: &["ANTHROPIC"],
+    deeplink_merge: Some(crate::deeplink::provider::merge_claude_config),
 };
 
 /// Claude and Claude Desktop both use the Anthropic-style env map, keeping

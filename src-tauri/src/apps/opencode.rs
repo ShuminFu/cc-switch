@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
+use super::{SessionHooks, SqliteSessionHooks, home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
 use crate::services::app_registry::{LivePaths, McpProjection};
 use crate::services::provider::live::OpenCodeLive;
 use crate::services::stream_check::StreamCheckService;
@@ -54,6 +54,19 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         json_is_json5: true,
         ..DoctorProfile::DEFAULT
     },
+    sessions: Some(SessionHooks {
+        scan: crate::session_manager::providers::opencode::scan_sessions,
+        roots: || vec![crate::session_manager::providers::opencode::get_opencode_data_dir()],
+        load_messages: crate::session_manager::providers::opencode::load_messages,
+        delete: crate::session_manager::providers::opencode::delete_session,
+        sqlite: Some(SqliteSessionHooks {
+            load_messages: crate::session_manager::providers::opencode::load_messages_sqlite,
+            delete: crate::session_manager::providers::opencode::delete_session_sqlite,
+        }),
+    }),
+    subscription_quota: None,
+    env_conflict_keywords: &[],
+    deeplink_merge: Some(crate::deeplink::provider::merge_additive_config),
 };
 
 /// OpenCode (OMO) nests credentials under `options` (the SDK options object).
