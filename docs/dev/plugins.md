@@ -25,11 +25,11 @@ Put it in `~/.cc-switch/plugins/<name>.json` (or `<name>/plugin.json`; the folde
 | Key | Meaning |
 |---|---|
 | `id`, `name`, `homepage` | Must not clash with a built-in app id or alias |
-| `files[]` | `{ id, path, windowsPath?, format }`; `path` is `~/`-relative, `format` is `json` (object, dotted key paths) or `env` (`KEY=VALUE` lines) |
+| `files[]` | `{ id, path, windowsPath?, format }`; `path` is `~/`-relative, `format` is `json` (object, dotted key paths), `toml` / `yaml` (EX-07: same dotted key paths; TOML is edited with `toml_edit`, YAML line by line, so comments and keys CC Switch does not write are kept; YAML flow-style parents are rewritten as a whole, and an edit that would not read back as written is refused) or `env` (`KEY=VALUE` lines) |
 | `provider.fields[]` | Subset of `apiKey`, `baseUrl`, `model`, each with `required` and `placeholder` |
 | `provider.writes[]` | `{ file, path, value }`: on switch, `value` (any JSON; string leaves may contain `{{apiKey}}` / `{{baseUrl}}` / `{{model}}`) is written at `path`. If a referenced field is empty the key is removed instead |
 | `presets[]` | `{ name, website?, values: { baseUrl?, model? } }` |
-| `mcp` | `{ file, path, format }`: where the app keeps its MCP servers; `format` is `standard` (Claude Code: `command`/`args`/`env`, `type` + `url`/`headers`), `gemini` (`httpUrl` for streamable HTTP, `url` for SSE) or `typed` (Crush: `type` on every entry) |
+| `mcp` | `{ file, path, format }`: where the app keeps its MCP servers; `format` is `standard` (Claude Code: `command`/`args`/`env`, `type` + `url`/`headers`), `gemini` (`httpUrl` for streamable HTTP, `url` for SSE), `typed` (Crush: `type` on every entry) or `goose` (Goose `extensions`: `cmd`/`args`/`envs`, `uri` with `type` `streamable_http` / `sse`, plus `name`, `enabled`, `timeout`). The file may be JSON, TOML or YAML |
 
 ## Rules enforced by the loader
 

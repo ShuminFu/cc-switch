@@ -8,6 +8,7 @@
 //! files through the engine.
 
 pub mod engine;
+pub mod formats;
 pub mod plugins;
 pub mod spec;
 

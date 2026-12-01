@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use super::formats::Document;
 use super::spec::{check_declared_path, AppSpec, FileFormat, McpFormat};
 use crate::error::AppError;
 
@@ -79,49 +80,6 @@ pub fn read_json(path: &Path) -> Result<Map<String, Value>, AppError> {
                 source,
             }),
         },
-    }
-}
-
-fn write_json(path: &Path, doc: &Map<String, Value>) -> Result<(), AppError> {
-    let mut text =
-        serde_json::to_string_pretty(doc).map_err(|source| AppError::JsonSerialize { source })?;
-    text.push('\n');
-    crate::config::write_text_file(path, &text)
-}
-
-pub fn get_path<'a>(doc: &'a Map<String, Value>, dotted: &str) -> Option<&'a Value> {
-    let mut segs = dotted.split('.');
-    let mut cur = doc.get(segs.next()?)?;
-    for seg in segs {
-        cur = cur.as_object()?.get(seg)?;
-    }
-    Some(cur)
-}
-
-/// Set (`Some`) or remove (`None`) a dotted key, creating parent objects.
-pub fn set_path(doc: &mut Map<String, Value>, dotted: &str, value: Option<Value>) {
-    let segs: Vec<&str> = dotted.split('.').collect();
-    let (last, parents) = segs.split_last().expect("validated non-empty path");
-    let mut cur = doc;
-    for seg in parents {
-        if value.is_none() && !cur.get(*seg).is_some_and(Value::is_object) {
-            return; // nothing to remove
-        }
-        let entry = cur
-            .entry(seg.to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !entry.is_object() {
-            *entry = Value::Object(Map::new());
-        }
-        cur = entry.as_object_mut().expect("object");
-    }
-    match value {
-        Some(v) => {
-            cur.insert(last.to_string(), v);
-        }
-        None => {
-            cur.remove(*last);
-        }
     }
 }
 
@@ -257,12 +215,14 @@ pub fn apply_provider(
                 let format = spec.file(file_id).expect("validated").format;
                 let writes = &by_file[file_id];
                 match format {
-                    FileFormat::Json => {
-                        let mut doc = read_json(path)?;
+                    FileFormat::Json | FileFormat::Toml | FileFormat::Yaml => {
+                        // EX-07: TOML / YAML keep comments and unknown keys.
+                        let mut doc = Document::load(path, format)?;
                         for w in writes {
-                            set_path(&mut doc, &w.path, render(&w.value, values));
+                            let segs: Vec<&str> = w.path.split('.').collect();
+                            doc.set(&segs, render(&w.value, values))?;
                         }
-                        write_json(path, &doc)?;
+                        doc.save(path)?;
                     }
                     FileFormat::Env => {
                         let text = read_text(path)?.unwrap_or_default();
@@ -311,6 +271,9 @@ fn copy(from: &Value, to: &mut Map<String, Value>, keys: &[&str]) {
 pub fn mcp_to_app(format: McpFormat, spec: &Value) -> Value {
     let mut out = Map::new();
     let kind = kind_of(spec);
+    if format == McpFormat::Goose {
+        return goose_entry(spec, kind);
+    }
     match (format, kind) {
         (_, "stdio") => {
             if format == McpFormat::Typed {
@@ -334,9 +297,85 @@ pub fn mcp_to_app(format: McpFormat, spec: &Value) -> Value {
     Value::Object(out)
 }
 
+/// Goose extension entry (EX-08). `name` is added by [`update_mcp_servers`].
+fn goose_entry(spec: &Value, kind: &str) -> Value {
+    let mut out = Map::new();
+    if kind == "stdio" {
+        out.insert("type".into(), "stdio".into());
+        if let Some(c) = spec.get("command") {
+            out.insert("cmd".into(), c.clone());
+        }
+        out.insert(
+            "args".into(),
+            spec.get("args")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())),
+        );
+        if let Some(env) = spec.get("env") {
+            out.insert("envs".into(), env.clone());
+        }
+    } else {
+        let t = if kind == "sse" {
+            "sse"
+        } else {
+            "streamable_http"
+        };
+        out.insert("type".into(), t.into());
+        copy(spec, &mut out, &["url"]);
+        if let Some(u) = out.remove("url") {
+            out.insert("uri".into(), u);
+        }
+        copy(spec, &mut out, &["headers"]);
+    }
+    out.insert("enabled".into(), true.into());
+    out.insert("timeout".into(), 300.into());
+    Value::Object(out)
+}
+
+fn goose_from_app(obj: &Map<String, Value>) -> Option<Value> {
+    let mut out = Map::new();
+    match obj.get("type").and_then(Value::as_str)? {
+        "stdio" => {
+            out.insert("type".into(), "stdio".into());
+            out.insert("command".into(), obj.get("cmd")?.as_str()?.into());
+            if let Some(a) = obj
+                .get("args")
+                .filter(|a| a.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                out.insert("args".into(), a.clone());
+            }
+            if let Some(e) = obj
+                .get("envs")
+                .filter(|e| e.as_object().is_some_and(|e| !e.is_empty()))
+            {
+                out.insert("env".into(), e.clone());
+            }
+        }
+        t @ ("streamable_http" | "sse") => {
+            out.insert(
+                "type".into(),
+                if t == "sse" { "sse" } else { "http" }.into(),
+            );
+            out.insert("url".into(), obj.get("uri")?.as_str()?.into());
+            if let Some(h) = obj
+                .get("headers")
+                .filter(|h| h.as_object().is_some_and(|h| !h.is_empty()))
+            {
+                out.insert("headers".into(), h.clone());
+            }
+        }
+        // `builtin` / `platform` / `frontend` extensions are Goose's own.
+        _ => return None,
+    }
+    Some(Value::Object(out))
+}
+
 /// The app's entry → CC Switch's server spec (`None` if unrecognised).
 pub fn mcp_from_app(format: McpFormat, entry: &Value) -> Option<Value> {
     let obj = entry.as_object()?;
+    if format == McpFormat::Goose {
+        return goose_from_app(obj);
+    }
     let mut out = Map::new();
     if obj.get("command").and_then(Value::as_str).is_some() {
         out.insert("type".into(), "stdio".into());
@@ -361,50 +400,77 @@ pub fn mcp_from_app(format: McpFormat, entry: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-fn mcp_location(spec: &AppSpec) -> Result<(PathBuf, String, McpFormat), AppError> {
+struct McpLocation {
+    path: PathBuf,
+    file_format: FileFormat,
+    key: String,
+    format: McpFormat,
+}
+
+fn mcp_location(spec: &AppSpec) -> Result<McpLocation, AppError> {
     let mcp = spec
         .mcp
         .as_ref()
         .ok_or_else(|| AppError::InvalidInput(format!("{} has no MCP support", spec.name)))?;
-    Ok((resolve_file(spec, &mcp.file)?, mcp.path.clone(), mcp.format))
+    let file_format = spec
+        .file(&mcp.file)
+        .map(|f| f.format)
+        .unwrap_or(FileFormat::Json);
+    Ok(McpLocation {
+        path: resolve_file(spec, &mcp.file)?,
+        file_format,
+        key: mcp.path.clone(),
+        format: mcp.format,
+    })
 }
 
 /// MCP servers in the app's file, as CC Switch specs.
 pub fn read_mcp_servers(spec: &AppSpec) -> Result<BTreeMap<String, Value>, AppError> {
-    let (path, key, format) = mcp_location(spec)?;
-    let doc = read_json(&path)?;
-    Ok(get_path(&doc, &key)
+    let loc = mcp_location(spec)?;
+    let doc = Document::load(&loc.path, loc.file_format)?;
+    let segs: Vec<&str> = loc.key.split('.').collect();
+    Ok(doc
+        .get(&segs)
+        .as_ref()
         .and_then(Value::as_object)
         .map(|servers| {
             servers
                 .iter()
-                .filter_map(|(id, e)| mcp_from_app(format, e).map(|s| (id.clone(), s)))
+                .filter_map(|(id, e)| mcp_from_app(loc.format, e).map(|s| (id.clone(), s)))
                 .collect()
         })
         .unwrap_or_default())
 }
 
 /// Add/replace (`Some`) or remove (`None`) MCP servers in the app's file.
+/// Only the changed servers' entries are rewritten (EX-07: comments and
+/// other entries of TOML / YAML files stay untouched).
 pub fn update_mcp_servers(
     spec: &AppSpec,
     changes: &BTreeMap<String, Option<Value>>,
 ) -> Result<(), AppError> {
-    let (path, key, format) = mcp_location(spec)?;
-    let mut doc = read_json(&path)?;
-    let mut servers = get_path(&doc, &key)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for (id, change) in changes {
-        match change {
-            Some(server) => {
-                servers.insert(id.clone(), mcp_to_app(format, server));
-            }
-            None => {
-                servers.remove(id);
-            }
-        }
+    let loc = mcp_location(spec)?;
+    let mut doc = Document::load(&loc.path, loc.file_format)?;
+    let base: Vec<&str> = loc.key.split('.').collect();
+    if doc.get(&base).is_none() && changes.values().any(Option::is_some) {
+        doc.set(&base, Some(Value::Object(Map::new())))?;
     }
-    set_path(&mut doc, &key, Some(Value::Object(servers)));
-    write_json(&path, &doc)
+    for (id, change) in changes {
+        let mut segs = base.clone();
+        segs.push(id);
+        let entry = change.as_ref().map(|server| {
+            let mut entry = mcp_to_app(loc.format, server);
+            if loc.format == McpFormat::Goose {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert("name".into(), id.as_str().into());
+                }
+            }
+            entry
+        });
+        if entry.is_none() && doc.get(&segs).is_none() {
+            continue;
+        }
+        doc.set(&segs, entry)?;
+    }
+    doc.save(&loc.path)
 }

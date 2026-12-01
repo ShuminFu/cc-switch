@@ -1480,7 +1480,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Round-trip tests keep comments and unknown keys in both formats; existing plugins validate unchanged.
+- [x] Round-trip tests keep comments and unknown keys in both formats; existing plugins validate unchanged.
 
 **Depends on:** —
 

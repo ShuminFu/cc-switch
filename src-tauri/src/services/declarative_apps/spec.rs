@@ -53,6 +53,17 @@ pub enum FileFormat {
     Json,
     /// `KEY=VALUE` lines; the write path is the variable name.
     Env,
+    /// A TOML document (EX-07); dotted keys, edited in place with comments kept.
+    Toml,
+    /// A YAML mapping (EX-07); dotted keys, only the written keys' lines change.
+    Yaml,
+}
+
+impl FileFormat {
+    /// JSON, TOML and YAML: key-path documents that can also hold MCP servers.
+    pub fn is_structured(self) -> bool {
+        !matches!(self, FileFormat::Env)
+    }
 }
 
 #[cfg_attr(
@@ -152,6 +163,10 @@ pub enum McpFormat {
     Gemini,
     /// Crush style: an explicit `type` (`stdio` / `http` / `sse`) on every entry.
     Typed,
+    /// Goose `extensions` (EX-08): `{name, type: stdio, cmd, args, envs}` /
+    /// `{name, type: streamable_http | sse, uri, headers}`, plus `enabled` and
+    /// `timeout`.
+    Goose,
 }
 
 #[cfg_attr(
@@ -296,8 +311,8 @@ impl AppSpec {
                 .file(&w.file)
                 .ok_or_else(|| invalid(format!("write targets undeclared file '{}'", w.file)))?;
             let path_ok = match file.format {
-                FileFormat::Json => valid_key_path(&w.path),
                 FileFormat::Env => valid_key_path(&w.path) && !w.path.contains('.'),
+                _ => valid_key_path(&w.path),
             };
             if !path_ok {
                 return Err(invalid(format!("write path '{}' is not valid", w.path)));
@@ -329,9 +344,9 @@ impl AppSpec {
             let file = self
                 .file(&mcp.file)
                 .ok_or_else(|| invalid(format!("MCP targets undeclared file '{}'", mcp.file)))?;
-            if file.format != FileFormat::Json || !valid_key_path(&mcp.path) {
+            if !file.format.is_structured() || !valid_key_path(&mcp.path) {
                 return Err(invalid(
-                    "MCP servers must live at a key path of a JSON file",
+                    "MCP servers must live at a key path of a JSON, TOML or YAML file",
                 ));
             }
         }

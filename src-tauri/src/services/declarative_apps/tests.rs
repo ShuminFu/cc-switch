@@ -572,3 +572,157 @@ fn provider_api_keys_live_in_the_keychain_not_the_database() {
         }
     });
 }
+
+// ---------------------------------------------------------------------------
+// EX-07: TOML and YAML files
+// ---------------------------------------------------------------------------
+
+fn structured_spec(format: &str, file: &str) -> AppSpec {
+    parse(json!({
+        "id": "structured", "name": "Structured",
+        "files": [{ "id": "cfg", "path": file, "format": format }],
+        "provider": {
+            "fields": [{ "key": "apiKey" }, { "key": "baseUrl" }, { "key": "model" }],
+            "writes": [
+                { "file": "cfg", "path": "model", "value": "{{model}}" },
+                { "file": "cfg", "path": "provider.openai.base_url", "value": "{{baseUrl}}" },
+                { "file": "cfg", "path": "provider.openai.api_key", "value": "{{apiKey}}" }
+            ]
+        },
+        "mcp": { "file": "cfg", "path": "mcp_servers", "format": "standard" }
+    }))
+    .unwrap()
+}
+
+#[test]
+#[serial]
+fn toml_and_yaml_specs_switch_and_round_trip_mcp_keeping_comments() {
+    let cases = [
+        (
+            "toml",
+            "~/.structured/config.toml",
+            "# my settings\ntheme = \"dark\" # keep\n\n[provider.openai]\n# org comment\norganization = \"me\"\n\n[mcp_servers.mine]\ncommand = \"node\"\n",
+            vec!["# my settings", "theme = \"dark\" # keep", "# org comment", "organization = \"me\""],
+        ),
+        (
+            "yaml",
+            "~/.structured/config.yaml",
+            "# my settings\ntheme: dark # keep\nprovider:\n  openai:\n    # org comment\n    organization: me\nmcp_servers:\n  mine:\n    command: node\n",
+            vec!["# my settings", "theme: dark # keep", "    # org comment", "    organization: me"],
+        ),
+    ];
+    for (format, file, original, kept) in cases {
+        with_home(|home| {
+            let spec = structured_spec(format, file);
+            let path = home.join(file.trim_start_matches("~/"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, original).unwrap();
+
+            engine::apply_provider(
+                &spec,
+                &values(&[
+                    ("apiKey", "sk-1"),
+                    ("baseUrl", "https://u/v1"),
+                    ("model", "m1"),
+                ]),
+            )
+            .unwrap();
+            let mut changes = BTreeMap::new();
+            changes.insert(
+                "gh".to_string(),
+                Some(json!({"type": "stdio", "command": "npx", "args": ["gh"], "env": {"T": "x"}})),
+            );
+            changes.insert(
+                "remote".to_string(),
+                Some(json!({"type": "http", "url": "https://mcp.example/mcp"})),
+            );
+            engine::update_mcp_servers(&spec, &changes).unwrap();
+
+            let text = std::fs::read_to_string(&path).unwrap();
+            for k in &kept {
+                assert!(text.contains(k), "{format}: {k:?} missing\n{text}");
+            }
+            let doc = formats::Document::load(&path, spec.files[0].format).unwrap();
+            assert_eq!(doc.get(&["model"]), Some(json!("m1")), "{format}");
+            assert_eq!(
+                doc.get(&["provider", "openai", "api_key"]),
+                Some(json!("sk-1")),
+                "{format}"
+            );
+            let servers = engine::read_mcp_servers(&spec).unwrap();
+            assert_eq!(servers.len(), 3, "{format}: {servers:?}");
+            assert_eq!(servers["gh"]["env"]["T"], "x");
+            assert_eq!(servers["remote"]["url"], "https://mcp.example/mcp");
+            assert_eq!(servers["mine"]["command"], "node");
+
+            // Switching again and removing our servers restores the rest.
+            engine::apply_provider(&spec, &values(&[("model", "m2")])).unwrap();
+            let removals = changes.keys().map(|k| (k.clone(), None)).collect();
+            engine::update_mcp_servers(&spec, &removals).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for k in &kept {
+                assert!(
+                    text.contains(k),
+                    "{format}: {k:?} missing after removal\n{text}"
+                );
+            }
+            let doc = formats::Document::load(&path, spec.files[0].format).unwrap();
+            assert_eq!(doc.get(&["model"]), Some(json!("m2")));
+            assert_eq!(doc.get(&["provider", "openai", "api_key"]), None);
+            assert_eq!(
+                engine::read_mcp_servers(&spec)
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>(),
+                vec!["mine"]
+            );
+        });
+    }
+}
+
+#[test]
+fn toml_and_yaml_specs_validate_and_env_rules_stay() {
+    assert!(parse(json!({
+        "id": "t", "name": "T",
+        "files": [{ "id": "f", "path": "~/.t/c.toml", "format": "toml" }],
+        "provider": { "fields": [{ "key": "model" }],
+                      "writes": [{ "file": "f", "path": "a.b-c.d_e", "value": "{{model}}" }] },
+        "mcp": { "file": "f", "path": "mcp.servers", "format": "goose" }
+    }))
+    .is_ok());
+    // MCP still cannot live in an env file.
+    assert!(parse(json!({
+        "id": "t", "name": "T",
+        "files": [{ "id": "f", "path": "~/.t/.env", "format": "env" }],
+        "provider": { "fields": [{ "key": "model" }],
+                      "writes": [{ "file": "f", "path": "MODEL", "value": "{{model}}" }] },
+        "mcp": { "file": "f", "path": "mcp", "format": "standard" }
+    }))
+    .is_err());
+    // Broken TOML is never overwritten.
+    with_home(|home| {
+        let spec = structured_spec("toml", "~/.structured/config.toml");
+        let path = home.join(".structured/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "model = = broken").unwrap();
+        assert!(engine::apply_provider(&spec, &values(&[("model", "m")])).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "model = = broken");
+    });
+}
+
+#[test]
+fn existing_example_plugins_validate_unchanged() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/plugins/examples");
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        let manifest = plugins::parse_manifest(&bytes, &Default::default())
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        if let Some(app) = manifest.app {
+            app.validate().unwrap();
+        }
+        n += 1;
+    }
+    assert!(n >= 1);
+}

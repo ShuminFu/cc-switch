@@ -64,7 +64,7 @@
               "id": { "$ref": "#/$defs/id" },
               "path": { "$ref": "#/$defs/homePath" },
               "windowsPath": { "$ref": "#/$defs/homePath" },
-              "format": { "enum": ["json", "env"] }
+              "format": { "enum": ["json", "toml", "yaml", "env"], "description": "toml / yaml: dotted key paths like json; comments and unknown keys are kept (EX-07)." }
             }
           }
         },
@@ -125,9 +125,9 @@
           "additionalProperties": false,
           "required": ["file", "path", "format"],
           "properties": {
-            "file": { "type": "string", "description": "Id of a declared JSON file." },
+            "file": { "type": "string", "description": "Id of a declared JSON, TOML or YAML file." },
             "path": { "$ref": "#/$defs/keyPath" },
-            "format": { "enum": ["standard", "gemini", "typed"] }
+            "format": { "enum": ["standard", "gemini", "typed", "goose"] }
           }
         }
       }
