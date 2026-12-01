@@ -126,7 +126,7 @@ function LimitRow({
  */
 export function BudgetPanel({ appType }: { appType: string }) {
   const { t } = useTranslation();
-  const { policy, save, isSaving } = useRoutingPolicy();
+  const { policy, savePolicy, isSaving } = useRoutingPolicy();
   const { data: status } = useQuery({
     queryKey: queryKeys.routing.budget(appType),
     queryFn: () => routingApi.getBudgetStatus(appType),
@@ -173,20 +173,22 @@ export function BudgetPanel({ appType }: { appType: string }) {
         providerBudgets[id] = { ...limits, action: draft.action };
       }
     }
-    void save({
-      ...policy,
+    // Only the budget fields change; the rest is taken from the stored
+    // policy at write time (CCS-1026).
+    void savePolicy((stored) => ({
+      ...stored,
       globalBudget: fromDraft(globalDraft),
       globalBudgetAction: globalDraft.action,
       apps: {
-        ...policy.apps,
+        ...stored.apps,
         [appType]: {
-          ...app,
+          ...appPolicy(stored, appType),
           budget: fromDraft(appDraft),
           budgetAction: appDraft.action,
           providerBudgets,
         },
       },
-    });
+    }));
   };
 
   return (

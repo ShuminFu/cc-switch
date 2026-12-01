@@ -4,7 +4,8 @@
  * through a deep link are only started after the user approves them.
  */
 import { useEffect } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Activity, Loader2, ShieldQuestion } from "lucide-react";
@@ -62,7 +63,7 @@ function useStore() {
 export function McpHealthToolbar() {
   const { t } = useTranslation();
   const store = useStore();
-  const checkAll = useMutation({
+  const checkAll = useAppMutation({
     mutationFn: () => mcpApi.checkAllHealth(),
     onSuccess: store,
     onError: (error) => toast.error(extractErrorMessage(error)),
@@ -98,12 +99,12 @@ export function McpHealthBadge({
   const queryClient = useQueryClient();
   const health = useHealth().data?.[serverId];
   const store = useStore();
-  const check = useMutation({
+  const check = useAppMutation({
     mutationFn: () => mcpApi.checkHealth(serverId),
     onSuccess: (result) => store([result]),
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const approve = useMutation({
+  const approve = useAppMutation({
     mutationFn: () => mcpApi.approveServer(serverId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });

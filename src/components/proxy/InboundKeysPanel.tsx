@@ -6,7 +6,8 @@
  * proxy settings tab.
  */
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
@@ -131,7 +132,7 @@ export default function InboundKeysPanel() {
   const onError = (error: unknown) =>
     toast.error(extractErrorMessage(error) || t("common.unknown"));
 
-  const create = useMutation({
+  const create = useAppMutation({
     mutationFn: inboundKeysApi.create,
     onSuccess: (created) => {
       setSecret(created.secret);
@@ -143,7 +144,7 @@ export default function InboundKeysPanel() {
     },
     onError,
   });
-  const update = useMutation({
+  const update = useAppMutation({
     mutationFn: ({
       view,
       enabled,
@@ -161,7 +162,7 @@ export default function InboundKeysPanel() {
     onSuccess: () => void invalidate(),
     onError,
   });
-  const remove = useMutation({
+  const remove = useAppMutation({
     mutationFn: inboundKeysApi.remove,
     onSuccess: () => void invalidate(),
     onError,

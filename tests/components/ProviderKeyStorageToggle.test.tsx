@@ -61,7 +61,7 @@ describe("ProviderKeyStorageToggle (CCS-304)", () => {
     const report = await screen.findByTestId("provider-key-migration");
     expect(report).toHaveTextContent("settings.providerKeyStorage.reportIn");
     expect(report).toHaveTextContent("settings.providerKeyStorage.unresolved");
-    expect(toastMock.success).toHaveBeenCalled();
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalled());
   });
 
   it("is disabled with an explanation without a keychain", async () => {

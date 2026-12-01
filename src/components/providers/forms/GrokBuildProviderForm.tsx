@@ -34,6 +34,7 @@ import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import {
   buildGrokBuildConfig,
   parseGrokBuildConfig,
+  isGrokBuildConfigParseable,
   updateGrokBuildConfig,
   validateGrokBuildConfig,
 } from "@/utils/grokBuildConfig";
@@ -195,7 +196,12 @@ export function GrokBuildProviderForm({
       contextWindow: Number.parseInt(contextWindow, 10),
       ...overrides,
     };
-    setRawConfig((current) => updateGrokBuildConfig(current, next));
+    // An unparseable raw config is never rewritten (CCS-1029).
+    setRawConfig((current) =>
+      isGrokBuildConfigParseable(current)
+        ? updateGrokBuildConfig(current, next)
+        : current,
+    );
   };
 
   const handlePresetChange = (presetId: string) => {
@@ -313,6 +319,9 @@ export function GrokBuildProviderForm({
   };
 
   const rawConfigError = validateGrokBuildConfig(rawConfig);
+  // While config.toml does not parse, the structured fields are locked so
+  // typing in them cannot discard the hand-edited text.
+  const structuredLocked = !isGrokBuildConfigParseable(rawConfig);
 
   return (
     <Form {...form}>
@@ -333,118 +342,135 @@ export function GrokBuildProviderForm({
 
         <BasicFormFields form={form} />
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <FormItem>
-            <FormLabel htmlFor="grokbuild-profile">
-              {t("grokBuild.profile")}
-            </FormLabel>
-            <Input
-              id="grokbuild-profile"
-              value={profile}
-              onChange={(event) => {
-                const value = event.target.value;
-                setProfile(value);
-                syncStructuredConfig({ model: value });
-              }}
-              placeholder="grok-4.5"
-              autoComplete="off"
-            />
-          </FormItem>
+        <fieldset
+          disabled={structuredLocked}
+          aria-describedby={
+            structuredLocked ? "grokbuild-structured-locked" : undefined
+          }
+          className="m-0 min-w-0 space-y-6 border-0 p-0"
+        >
+          {structuredLocked && (
+            <p
+              id="grokbuild-structured-locked"
+              role="status"
+              className="text-xs text-destructive"
+            >
+              {t("grokBuild.fixRawConfigFirst")}
+            </p>
+          )}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <FormItem>
+              <FormLabel htmlFor="grokbuild-profile">
+                {t("grokBuild.profile")}
+              </FormLabel>
+              <Input
+                id="grokbuild-profile"
+                value={profile}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setProfile(value);
+                  syncStructuredConfig({ model: value });
+                }}
+                placeholder="grok-4.5"
+                autoComplete="off"
+              />
+            </FormItem>
 
-          <FormItem>
-            <FormLabel htmlFor="grokbuild-api-backend">
-              {t("grokBuild.apiBackend")}
-            </FormLabel>
-            <Input
-              id="grokbuild-api-backend"
-              value={apiBackend}
-              onChange={(event) => {
-                const value = event.target.value;
-                setApiBackend(value);
-                syncStructuredConfig({ apiBackend: value });
-              }}
-              placeholder="responses"
-              autoComplete="off"
-            />
-          </FormItem>
+            <FormItem>
+              <FormLabel htmlFor="grokbuild-api-backend">
+                {t("grokBuild.apiBackend")}
+              </FormLabel>
+              <Input
+                id="grokbuild-api-backend"
+                value={apiBackend}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setApiBackend(value);
+                  syncStructuredConfig({ apiBackend: value });
+                }}
+                placeholder="responses"
+                autoComplete="off"
+              />
+            </FormItem>
 
-          <FormItem>
-            <FormLabel htmlFor="grokbuild-context-window">
-              {t("grokBuild.contextWindow")}
-            </FormLabel>
-            <Input
-              id="grokbuild-context-window"
-              type="number"
-              min={1}
-              step={1}
-              value={contextWindow}
-              onChange={(event) => {
-                const value = event.target.value;
-                setContextWindow(value);
-                syncStructuredConfig({
-                  contextWindow: Number.parseInt(value, 10),
-                });
-              }}
-            />
-          </FormItem>
-        </div>
+            <FormItem>
+              <FormLabel htmlFor="grokbuild-context-window">
+                {t("grokBuild.contextWindow")}
+              </FormLabel>
+              <Input
+                id="grokbuild-context-window"
+                type="number"
+                min={1}
+                step={1}
+                value={contextWindow}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setContextWindow(value);
+                  syncStructuredConfig({
+                    contextWindow: Number.parseInt(value, 10),
+                  });
+                }}
+              />
+            </FormItem>
+          </div>
 
-        <CodexFormFields
-          appId="grokbuild"
-          providerId={providerId}
-          codexApiKey={apiKey}
-          onApiKeyChange={(value) => {
-            setApiKey(value);
-            syncStructuredConfig({ apiKey: value });
-          }}
-          category={category}
-          shouldShowApiKeyLink={Boolean(websiteUrl)}
-          websiteUrl={websiteUrl}
-          isPartner={isPartner}
-          partnerPromotionKey={partnerPromotionKey}
-          shouldShowSpeedTest
-          codexBaseUrl={baseUrl}
-          onBaseUrlChange={(value) => {
-            setBaseUrl(value);
-            syncStructuredConfig({ baseUrl: value });
-          }}
-          isFullUrl={isFullUrl}
-          onFullUrlChange={setIsFullUrl}
-          isEndpointModalOpen={isEndpointModalOpen}
-          onEndpointModalToggle={setIsEndpointModalOpen}
-          onCustomEndpointsChange={setDraftCustomEndpoints}
-          autoSelect={endpointAutoSelect}
-          onAutoSelectChange={setEndpointAutoSelect}
-          codexModel={upstreamModel}
-          onModelChange={(value) => {
-            setUpstreamModel(value);
-            syncStructuredConfig({ upstreamModel: value });
-          }}
-          apiFormat={apiFormat}
-          onApiFormatChange={(value) => {
-            const backend = grokApiBackendFromApiFormat(value);
-            setApiFormat(value);
-            setApiBackend(backend);
-            syncStructuredConfig({ apiBackend: backend });
-          }}
-          anthropicAuthField={anthropicAuthField}
-          onAnthropicAuthFieldChange={setAnthropicAuthField}
-          impersonateClaudeCode={impersonateClaudeCode}
-          onImpersonateClaudeCodeChange={setImpersonateClaudeCode}
-          maxOutputTokens={maxOutputTokens}
-          onMaxOutputTokensChange={setMaxOutputTokens}
-          codexChatReasoning={codexChatReasoning}
-          onCodexChatReasoningChange={setCodexChatReasoning}
-          promptCacheRouting={promptCacheRouting}
-          onPromptCacheRoutingChange={setPromptCacheRouting}
-          speedTestEndpoints={speedTestEndpoints}
-          customUserAgent={customUserAgent}
-          onCustomUserAgentChange={setCustomUserAgent}
-          localProxyHeadersOverride={headersOverride}
-          onLocalProxyHeadersOverrideChange={setHeadersOverride}
-          localProxyBodyOverride={bodyOverride}
-          onLocalProxyBodyOverrideChange={setBodyOverride}
-        />
+          <CodexFormFields
+            appId="grokbuild"
+            providerId={providerId}
+            codexApiKey={apiKey}
+            onApiKeyChange={(value) => {
+              setApiKey(value);
+              syncStructuredConfig({ apiKey: value });
+            }}
+            category={category}
+            shouldShowApiKeyLink={Boolean(websiteUrl)}
+            websiteUrl={websiteUrl}
+            isPartner={isPartner}
+            partnerPromotionKey={partnerPromotionKey}
+            shouldShowSpeedTest
+            codexBaseUrl={baseUrl}
+            onBaseUrlChange={(value) => {
+              setBaseUrl(value);
+              syncStructuredConfig({ baseUrl: value });
+            }}
+            isFullUrl={isFullUrl}
+            onFullUrlChange={setIsFullUrl}
+            isEndpointModalOpen={isEndpointModalOpen}
+            onEndpointModalToggle={setIsEndpointModalOpen}
+            onCustomEndpointsChange={setDraftCustomEndpoints}
+            autoSelect={endpointAutoSelect}
+            onAutoSelectChange={setEndpointAutoSelect}
+            codexModel={upstreamModel}
+            onModelChange={(value) => {
+              setUpstreamModel(value);
+              syncStructuredConfig({ upstreamModel: value });
+            }}
+            apiFormat={apiFormat}
+            onApiFormatChange={(value) => {
+              const backend = grokApiBackendFromApiFormat(value);
+              setApiFormat(value);
+              setApiBackend(backend);
+              syncStructuredConfig({ apiBackend: backend });
+            }}
+            anthropicAuthField={anthropicAuthField}
+            onAnthropicAuthFieldChange={setAnthropicAuthField}
+            impersonateClaudeCode={impersonateClaudeCode}
+            onImpersonateClaudeCodeChange={setImpersonateClaudeCode}
+            maxOutputTokens={maxOutputTokens}
+            onMaxOutputTokensChange={setMaxOutputTokens}
+            codexChatReasoning={codexChatReasoning}
+            onCodexChatReasoningChange={setCodexChatReasoning}
+            promptCacheRouting={promptCacheRouting}
+            onPromptCacheRoutingChange={setPromptCacheRouting}
+            speedTestEndpoints={speedTestEndpoints}
+            customUserAgent={customUserAgent}
+            onCustomUserAgentChange={setCustomUserAgent}
+            localProxyHeadersOverride={headersOverride}
+            onLocalProxyHeadersOverrideChange={setHeadersOverride}
+            localProxyBodyOverride={bodyOverride}
+            onLocalProxyBodyOverrideChange={setBodyOverride}
+          />
+        </fieldset>
 
         <div className="space-y-2">
           <FormLabel htmlFor="grokbuild-config-toml">

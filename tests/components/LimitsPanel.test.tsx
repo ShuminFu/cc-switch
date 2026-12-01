@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import type { RoutingPolicy } from "@/types/routing";
+import type { AppPolicy, RoutingPolicy } from "@/types/routing";
 import { makeAppPolicy } from "../utils/routingPolicy";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { useEnLocale } from "../utils/enLocale";
@@ -18,12 +18,14 @@ const policy: RoutingPolicy = {
   },
 };
 
-const setPolicy = vi.fn(async (_policy: RoutingPolicy) => undefined);
+const setAppPolicy = vi.fn(
+  async (_appType: string, _policy: AppPolicy) => undefined,
+);
 
 vi.mock("@/lib/api/routing", () => ({
   routingApi: {
     getPolicy: vi.fn(async () => policy),
-    setPolicy: (p: RoutingPolicy) => setPolicy(p),
+    setAppPolicy: (appType: string, p: AppPolicy) => setAppPolicy(appType, p),
     getLimitUsage: vi.fn(async () => [
       {
         providerId: "a",
@@ -100,8 +102,9 @@ describe("LimitsPanel (CCS-705)", () => {
       target: { value: "30" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(setPolicy).toHaveBeenCalled());
-    const saved = setPolicy.mock.calls[0][0].apps.claude.providerLimits;
+    await waitFor(() => expect(setAppPolicy).toHaveBeenCalled());
+    expect(setAppPolicy.mock.calls[0][0]).toBe("claude");
+    const saved = setAppPolicy.mock.calls[0][1].providerLimits;
     expect(saved?.a?.maxConcurrency).toBe(2);
     expect(saved?.a?.whenExhausted).toBe("failover");
     expect(saved?.b).toEqual({

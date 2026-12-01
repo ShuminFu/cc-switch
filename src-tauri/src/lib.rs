@@ -643,6 +643,7 @@ pub fn run() {
             commands::get_routing_journal,
             commands::get_routing_policy,
             commands::set_routing_policy,
+            commands::set_app_routing_policy,
             commands::get_budget_status,
             commands::preview_routing,
             commands::get_rate_limit_headers,

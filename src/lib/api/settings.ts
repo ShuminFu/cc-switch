@@ -11,6 +11,11 @@ import type {
   RemoteSnapshotInfo,
 } from "@/types";
 import type { AppId } from "./types";
+
+/** A key-level settings update; `null` unsets an optional key. */
+export type SettingsPatch = {
+  [K in keyof Settings]?: Settings[K] | null;
+};
 import type {
   BackupEntry,
   CodexUnifyHistoryRestoreResult,
@@ -85,8 +90,11 @@ export const settingsApi = {
    * Key-level patch under the backend settings lock (CCS-528): only the given
    * keys change, everything else keeps its current backend value.
    */
-  async patch(patch: Partial<Settings>): Promise<boolean> {
-    return await typedInvoke("patch_settings", { patch });
+  async patch(patch: SettingsPatch): Promise<boolean> {
+    // `null` unsets an optional key; JSON drops `undefined`.
+    return await typedInvoke("patch_settings", {
+      patch: patch as Partial<Settings>,
+    });
   },
 
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */

@@ -4,12 +4,20 @@ import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { providersApi, settingsApi } from "@/lib/api";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
-import { useSettingsQuery, useSaveSettingsMutation } from "@/lib/query";
+import {
+  usePatchSettingsMutation,
+  useSettingsQuery,
+  useSaveSettingsMutation,
+} from "@/lib/query";
+import type { SettingsPatch } from "@/lib/api/settings";
 import type { Settings } from "@/types";
 import { useSettingsForm, type SettingsFormState } from "./useSettingsForm";
 import {
+  DIRECTORY_KEY_TO_SETTINGS_FIELD,
   useDirectorySettings,
+  type AppDirectoryKey,
   type DirectoryAppId,
+  type DirectorySettingsField,
   type ResolvedDirectories,
 } from "./useDirectorySettings";
 import { useSettingsMetadata } from "./useSettingsMetadata";
@@ -53,6 +61,53 @@ const sanitizeDir = (value?: string | null): string | undefined => {
   return trimmed.length > 0 ? trimmed : undefined;
 };
 
+const DIRECTORY_FIELDS = Object.values(
+  DIRECTORY_KEY_TO_SETTINGS_FIELD,
+) as DirectorySettingsField[];
+
+/** Every app directory of `settings`, trimmed; blank means unset. */
+const sanitizedDirectories = (
+  settings: Partial<Settings> | null | undefined,
+): Record<DirectorySettingsField, string | undefined> =>
+  Object.fromEntries(
+    DIRECTORY_FIELDS.map((field) => [field, sanitizeDir(settings?.[field])]),
+  ) as Record<DirectorySettingsField, string | undefined>;
+
+/** Whether any app directory in `next` differs from `previous` (CCS-1027). */
+const directoriesChanged = (
+  previous: Partial<Settings> | null | undefined,
+  next: Partial<Settings>,
+): boolean =>
+  DIRECTORY_FIELDS.some(
+    (field) =>
+      field in next &&
+      sanitizeDir(next[field]) !== sanitizeDir(previous?.[field]),
+  );
+
+/** Settings keys `patch_settings` refuses (see PATCH_FORBIDDEN_KEYS). */
+const FULL_SAVE_KEYS: ReadonlyArray<keyof Settings> = [
+  "unifyCodexSessionHistory",
+];
+
+/**
+ * The autosave patch (CCS-1028): only the changed keys, directories
+ * sanitized and a blank one sent as `null` (unset).
+ */
+const toSettingsPatch = (
+  updates: Partial<SettingsFormState>,
+): SettingsPatch => {
+  const {
+    webdavSync: _ignoredWebdavSync,
+    s3Sync: _ignoredS3Sync,
+    ...rest
+  } = updates;
+  const patch: SettingsPatch = { ...rest };
+  for (const field of DIRECTORY_FIELDS) {
+    if (field in patch) patch[field] = sanitizeDir(updates[field]) ?? null;
+  }
+  return patch;
+};
+
 /**
  * useSettings - 组合层
  * 负责：
@@ -64,6 +119,7 @@ export function useSettings(): UseSettingsResult {
   const { t } = useTranslation();
   const { data } = useSettingsQuery();
   const saveMutation = useSaveSettingsMutation();
+  const patchMutation = usePatchSettingsMutation();
   const queryClient = useQueryClient();
 
   // 1️⃣ 表单状态管理
@@ -107,15 +163,14 @@ export function useSettings(): UseSettingsResult {
   const resetSettings = useCallback(() => {
     resetForm(data ?? null);
     syncLanguage(initialLanguage);
-    resetAllDirectories({
-      claude: sanitizeDir(data?.claudeConfigDir),
-      codex: sanitizeDir(data?.codexConfigDir),
-      gemini: sanitizeDir(data?.geminiConfigDir),
-      grokbuild: sanitizeDir(data?.grokConfigDir),
-      opencode: sanitizeDir(data?.opencodeConfigDir),
-      openclaw: sanitizeDir(data?.openclawConfigDir),
-      hermes: sanitizeDir(data?.hermesConfigDir),
-    });
+    resetAllDirectories(
+      Object.fromEntries(
+        Object.entries(DIRECTORY_KEY_TO_SETTINGS_FIELD).map(([key, field]) => [
+          key,
+          sanitizeDir(data?.[field]),
+        ]),
+      ) as Partial<Record<AppDirectoryKey, string | undefined>>,
+    );
     setRequiresRestart(false);
   }, [
     data,
@@ -170,57 +225,46 @@ export function useSettings(): UseSettingsResult {
     [t],
   );
 
-  // 即时保存设置（用于 General 标签页的实时更新）
-  // 保存基础配置 + 独立的系统 API 调用（开机自启）
+  // Immediate save for the General and other tabs.
+  // CCS-1028: only the changed keys are sent (settingsApi.patch), so values
+  // changed meanwhile by the tray, the onboarding wizard, acknowledge flags
+  // or the backend are not reverted by a stale form snapshot. Side effects
+  // run for the patched keys only.
   const autoSaveSettings = useCallback(
     async (updates: Partial<SettingsFormState>): Promise<SaveResult | null> => {
-      const mergedSettings = settings ? { ...settings, ...updates } : null;
-      if (!mergedSettings) return null;
+      if (!settings) return null;
 
       try {
-        const sanitizedClaudeDir = sanitizeDir(mergedSettings.claudeConfigDir);
-        const sanitizedCodexDir = sanitizeDir(mergedSettings.codexConfigDir);
-        const sanitizedGeminiDir = sanitizeDir(mergedSettings.geminiConfigDir);
-        const sanitizedGrokDir = sanitizeDir(mergedSettings.grokConfigDir);
-        const sanitizedOpencodeDir = sanitizeDir(
-          mergedSettings.opencodeConfigDir,
-        );
-        const sanitizedOpenclawDir = sanitizeDir(
-          mergedSettings.openclawConfigDir,
-        );
-        const {
-          webdavSync: _ignoredWebdavSync,
-          s3Sync: _ignoredS3Sync,
-          ...restSettings
-        } = mergedSettings;
+        const patch = toSettingsPatch(updates);
+        // Read the last persisted values from the live cache before the
+        // write; `data` in this closure can lag behind a re-render.
+        const previous =
+          queryClient.getQueryData<Settings>(queryKeys.settings) ?? data;
 
-        const payload: Settings = {
-          ...restSettings,
-          claudeConfigDir: sanitizedClaudeDir,
-          codexConfigDir: sanitizedCodexDir,
-          geminiConfigDir: sanitizedGeminiDir,
-          grokConfigDir: sanitizedGrokDir,
-          opencodeConfigDir: sanitizedOpencodeDir,
-          openclawConfigDir: sanitizedOpenclawDir,
-          language: mergedSettings.language,
-        };
-
-        // 在 mutate 之前从实时缓存捕获上一次持久化的插件集成状态，
-        // 避免 closure 里的 data 因 React 尚未 re-render 而滞后
-        const prevPluginEnabled = queryClient.getQueryData<Settings>(
-          queryKeys.settings,
-        )?.enableClaudePluginIntegration;
-
-        // 保存到配置文件
-        await saveMutation.mutateAsync(payload);
+        if (FULL_SAVE_KEYS.some((key) => key in patch)) {
+          // These keys have side effects only save_settings performs; save
+          // them on top of the current backend settings, not the form.
+          const {
+            webdavSync: _ignoredWebdavSync,
+            s3Sync: _ignoredS3Sync,
+            ...current
+          } = await settingsApi.get();
+          const next = { ...current } as Record<string, unknown>;
+          for (const [key, value] of Object.entries(patch)) {
+            next[key] = value ?? undefined;
+          }
+          await saveMutation.mutateAsync(next as Settings);
+        } else {
+          await patchMutation.mutateAsync(patch);
+        }
 
         // 如果开机自启状态改变，调用系统 API
         if (
-          payload.launchOnStartup !== undefined &&
-          payload.launchOnStartup !== data?.launchOnStartup
+          updates.launchOnStartup !== undefined &&
+          updates.launchOnStartup !== previous?.launchOnStartup
         ) {
           try {
-            await settingsApi.setAutoLaunch(payload.launchOnStartup);
+            await settingsApi.setAutoLaunch(updates.launchOnStartup);
           } catch (error) {
             console.error("Failed to update auto-launch:", error);
             toast.error(t("settings.autoLaunchFailed"));
@@ -228,11 +272,10 @@ export function useSettings(): UseSettingsResult {
         }
 
         // Claude Code 初次安装确认：开=写入 hasCompletedOnboarding=true；关=删除该字段
-        // 仅在本次更新包含 skipClaudeOnboarding 时触发，避免其它自动保存误触发
         const nextSkipClaudeOnboarding = updates.skipClaudeOnboarding;
         if (
           nextSkipClaudeOnboarding !== undefined &&
-          nextSkipClaudeOnboarding !== (data?.skipClaudeOnboarding ?? false)
+          nextSkipClaudeOnboarding !== (previous?.skipClaudeOnboarding ?? false)
         ) {
           try {
             if (nextSkipClaudeOnboarding) {
@@ -253,10 +296,20 @@ export function useSettings(): UseSettingsResult {
           }
         }
 
-        await syncClaudePluginIfChanged(
-          payload.enableClaudePluginIntegration,
-          prevPluginEnabled,
+        const pluginSynced = await syncClaudePluginIfChanged(
+          updates.enableClaudePluginIntegration,
+          previous?.enableClaudePluginIntegration,
         );
+
+        if (!pluginSynced && directoriesChanged(previous, updates)) {
+          const syncResult = await syncCurrentProvidersLiveSafe();
+          if (!syncResult.ok) {
+            console.warn(
+              "[useSettings] Failed to sync current providers after directory change",
+              syncResult.error,
+            );
+          }
+        }
 
         // 持久化语言偏好
         try {
@@ -288,7 +341,15 @@ export function useSettings(): UseSettingsResult {
         throw error;
       }
     },
-    [data, queryClient, saveMutation, settings, syncClaudePluginIfChanged, t],
+    [
+      data,
+      patchMutation,
+      queryClient,
+      saveMutation,
+      settings,
+      syncClaudePluginIfChanged,
+      t,
+    ],
   );
 
   // 完整保存设置（用于 Advanced 标签页的手动保存）
@@ -302,23 +363,7 @@ export function useSettings(): UseSettingsResult {
       if (!mergedSettings) return null;
       try {
         const sanitizedAppDir = sanitizeDir(appConfigDir);
-        const sanitizedClaudeDir = sanitizeDir(mergedSettings.claudeConfigDir);
-        const sanitizedCodexDir = sanitizeDir(mergedSettings.codexConfigDir);
-        const sanitizedGeminiDir = sanitizeDir(mergedSettings.geminiConfigDir);
-        const sanitizedGrokDir = sanitizeDir(mergedSettings.grokConfigDir);
-        const sanitizedOpencodeDir = sanitizeDir(
-          mergedSettings.opencodeConfigDir,
-        );
-        const sanitizedOpenclawDir = sanitizeDir(
-          mergedSettings.openclawConfigDir,
-        );
         const previousAppDir = initialAppConfigDir;
-        const previousClaudeDir = sanitizeDir(data?.claudeConfigDir);
-        const previousCodexDir = sanitizeDir(data?.codexConfigDir);
-        const previousGeminiDir = sanitizeDir(data?.geminiConfigDir);
-        const previousGrokDir = sanitizeDir(data?.grokConfigDir);
-        const previousOpencodeDir = sanitizeDir(data?.opencodeConfigDir);
-        const previousOpenclawDir = sanitizeDir(data?.openclawConfigDir);
         const {
           webdavSync: _ignoredWebdavSync,
           s3Sync: _ignoredS3Sync,
@@ -327,12 +372,7 @@ export function useSettings(): UseSettingsResult {
 
         const payload: Settings = {
           ...restSettings,
-          claudeConfigDir: sanitizedClaudeDir,
-          codexConfigDir: sanitizedCodexDir,
-          geminiConfigDir: sanitizedGeminiDir,
-          grokConfigDir: sanitizedGrokDir,
-          opencodeConfigDir: sanitizedOpencodeDir,
-          openclawConfigDir: sanitizedOpenclawDir,
+          ...sanitizedDirectories(mergedSettings),
           language: mergedSettings.language,
         };
 
@@ -404,23 +444,10 @@ export function useSettings(): UseSettingsResult {
           console.warn("[useSettings] Failed to refresh tray menu", error);
         }
 
-        // 如果 Claude/Codex/Gemini/OpenCode/OpenClaw 的目录覆盖发生变化，则立即将"当前使用的供应商"写回对应应用的 live 配置
-        // 如果插件同步已经执行过 syncCurrentProvidersLiveSafe，则跳过避免重复
-        const claudeDirChanged = sanitizedClaudeDir !== previousClaudeDir;
-        const codexDirChanged = sanitizedCodexDir !== previousCodexDir;
-        const geminiDirChanged = sanitizedGeminiDir !== previousGeminiDir;
-        const grokDirChanged = sanitizedGrokDir !== previousGrokDir;
-        const opencodeDirChanged = sanitizedOpencodeDir !== previousOpencodeDir;
-        const openclawDirChanged = sanitizedOpenclawDir !== previousOpenclawDir;
-        if (
-          !pluginSynced &&
-          (claudeDirChanged ||
-            codexDirChanged ||
-            geminiDirChanged ||
-            grokDirChanged ||
-            opencodeDirChanged ||
-            openclawDirChanged)
-        ) {
+        // When any app directory override changed (Hermes included,
+        // CCS-1027), write the current providers back to the live configs,
+        // unless the plugin sync already did.
+        if (!pluginSynced && directoriesChanged(data, payload)) {
           const syncResult = await syncCurrentProvidersLiveSafe();
           if (!syncResult.ok) {
             console.warn(

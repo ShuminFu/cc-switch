@@ -1,9 +1,9 @@
 import {
-  useMutation,
   useQuery,
   useQueryClient,
   keepPreviousData,
 } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import {
   skillsApi,
   type SkillBackupEntry,
@@ -42,7 +42,7 @@ export function useSkillBackups() {
 
 export function useDeleteSkillBackup() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (backupId: string) => skillsApi.deleteBackup(backupId),
     onSuccess: () => {
@@ -71,7 +71,7 @@ export function useDiscoverableSkills() {
  */
 export function useInstallSkill() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       skill,
@@ -119,7 +119,7 @@ export function useInstallSkill() {
  */
 export function useUninstallSkill() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({ id, skillKey }: { id: string; skillKey: string }) =>
       skillsApi
@@ -154,7 +154,7 @@ export function useUninstallSkill() {
 
 export function useRestoreSkillBackup() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       backupId,
@@ -175,7 +175,7 @@ export function useRestoreSkillBackup() {
  */
 export function useToggleSkillApp() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       id,
@@ -216,7 +216,7 @@ export function useScanUnmanagedSkills(options?: { enabled?: boolean }) {
  */
 export function useImportSkillsFromApps() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (imports: ImportSkillSelection[]) =>
       skillsApi.importFromApps(imports),
@@ -247,7 +247,7 @@ export function useSkillRepos() {
  */
 export function useAddSkillRepo() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: skillsApi.addRepo,
     onSuccess: () => {
@@ -264,7 +264,7 @@ export function useAddSkillRepo() {
  */
 export function useRemoveSkillRepo() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({ owner, name }: { owner: string; name: string }) =>
       skillsApi.removeRepo(owner, name),
@@ -283,7 +283,7 @@ export function useRemoveSkillRepo() {
  */
 export function useInstallSkillsFromZip() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       filePath,
@@ -324,7 +324,7 @@ export function useCheckSkillUpdates() {
  */
 export function useUpdateSkill() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (
       args: string | { id: string; overwriteLocalChanges?: boolean },

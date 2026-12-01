@@ -1096,7 +1096,8 @@
     "contextWindowInvalid": "Das Kontextfenster muss eine positive ganze Zahl sein",
     "profile": "Modellprofil des Clients",
     "rawConfig": "config.toml",
-    "invalidToml": "Ungültige config.toml: {{error}}"
+    "invalidToml": "Ungültige config.toml: {{error}}",
+    "fixRawConfigFirst": "Korrigieren Sie zuerst die config.toml unten; solange sie nicht lesbar ist, bleiben die Felder oben gesperrt."
   },
   "sessionManager": {
     "title": "Sitzungsverwaltung",

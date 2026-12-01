@@ -2,7 +2,8 @@
  * 代理配置管理 Hook
  */
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -24,7 +25,7 @@ export function useProxyConfig() {
   });
 
   // 更新配置
-  const updateMutation = useMutation({
+  const updateMutation = useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (newConfig: ProxyConfig) =>
       proxyApi.updateProxyConfig(newConfig),

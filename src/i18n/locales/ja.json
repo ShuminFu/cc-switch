@@ -1096,7 +1096,8 @@
     "contextWindowInvalid": "コンテキストウィンドウは正の整数で指定してください",
     "profile": "クライアントモデルプロファイル",
     "rawConfig": "config.toml",
-    "invalidToml": "config.toml の形式が不正です: {{error}}"
+    "invalidToml": "config.toml の形式が不正です: {{error}}",
+    "fixRawConfigFirst": "先に下の config.toml を修正してください。解析できない間は上のフィールドはロックされます。"
   },
   "sessionManager": {
     "title": "セッション管理",
