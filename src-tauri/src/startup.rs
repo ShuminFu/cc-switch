@@ -868,6 +868,15 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 crate::services::usage_controls::PERIODIC_INTERVAL_SECS,
             ));
             interval.tick().await; // startup maintenance already applied retention
+                                   // OB-04 / QA-07: fill the latency day cache once at start-up, in
+                                   // the background, so the first latency report reads the cache.
+            let db = db_for_usage_controls.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = db.warm_latency_day_cache() {
+                    log::warn!("Warming the latency day cache failed: {e}");
+                }
+            })
+            .await;
             loop {
                 interval.tick().await;
                 let db = db_for_usage_controls.clone();

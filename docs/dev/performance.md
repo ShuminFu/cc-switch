@@ -66,6 +66,8 @@ QA-07 brought the latency report under its budget without giving up exact percen
 | `1m_rows` (cache warm, the steady state) | 583 ms | **44 ms** |
 | `1m_rows_cold` (empty cache: first report after the upgrade fills 30 days) | — | 700 ms (once) |
 
+The cold case is kept out of the user's path: `Database::warm_latency_day_cache` fills every closed day in the background at start-up and from the periodic usage job (a week per lock, skipping cached days), so a report reads the cache. Only a report requested before the first warm-up after the v35 upgrade has finished fills days itself (`warm_up_fills_every_closed_day_before_the_first_report`).
+
 What else changed: the row filter keeps SQLite on the `created_at` index (`+l.status_code`, `+l.latency_ms`; with the status index a few hours of log took ~230 ms because the planner walked every successful row), `select_percentiles` counts the top 16 significant bits instead of selecting for inputs of 4,096 values or more (exact; latencies below 65 s are counted directly), and the sparkline bucket no longer uses i128 arithmetic per row. Equality with the log-only report is tested (`day_cache_gives_the_same_report_as_the_log`).
 
 The status line never runs `Database::init` (no migrations, no keychain); it opens the file read-only and runs indexed queries. Percentiles are exact (nearest rank).

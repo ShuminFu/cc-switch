@@ -488,3 +488,47 @@ fn todays_rows_are_never_cached() {
         .unwrap();
     assert_eq!(cached_today, 0);
 }
+
+#[test]
+fn warm_up_fills_every_closed_day_before_the_first_report() {
+    let db = Database::memory().unwrap();
+    let day = super::latency_cache::DAY_SECS;
+    let now = chrono::Utc::now().timestamp();
+    let today_start = now - now.rem_euclid(day);
+    // Rows on 20 closed days (more than two warm-up chunks) and today.
+    for i in 0..20i64 {
+        let ts = today_start - (20 - i) * day + 3600;
+        row(
+            &db,
+            &format!("d{i}"),
+            "p0",
+            "m0",
+            100 + i,
+            Some(40),
+            200,
+            ts,
+        );
+    }
+    row(&db, "today", "p0", "m0", 900, None, 200, now);
+
+    assert_eq!(cached_day_count(&db), 0);
+    assert_eq!(db.warm_latency_day_cache().unwrap(), 20);
+    assert_eq!(cached_day_count(&db), 20);
+    // Running it again changes nothing.
+    db.warm_latency_day_cache().unwrap();
+    assert_eq!(cached_day_count(&db), 20);
+
+    // The report now only reads cached days plus today's rows from the log,
+    // and matches the report straight from the log.
+    let range = (Some(today_start - 20 * day), Some(now));
+    let cached = db.get_latency_report(range.0, range.1, None).unwrap();
+    assert_eq!(cached, report_without_cache(&db, range.0, range.1, None));
+    assert_eq!(cached_day_count(&db), 20);
+}
+
+#[test]
+fn warm_up_with_an_empty_log_does_nothing() {
+    let db = Database::memory().unwrap();
+    assert_eq!(db.warm_latency_day_cache().unwrap(), 0);
+    assert_eq!(cached_day_count(&db), 0);
+}

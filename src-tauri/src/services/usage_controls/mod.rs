@@ -75,6 +75,11 @@ pub fn run_periodic(db: &Database, now: DateTime<Local>) {
     if let Err(e) = db.rebuild_provider_uptime(Some(now.timestamp() - 2 * 3600)) {
         log::warn!("[usage-controls] provider uptime rollup failed: {e}");
     }
+    // OB-04 / QA-07: keep the latency day cache filled (closed days only;
+    // already cached days are skipped), so reports never fill it on demand.
+    if let Err(e) = db.warm_latency_day_cache() {
+        log::warn!("[usage-controls] warming the latency cache failed: {e}");
+    }
     // PX-03: captured bodies expire after 24 h; PX-04/05 tagged logs after 30 days.
     let ts = now.timestamp();
     if let Err(e) = crate::proxy::inspector::purge_expired(db, ts) {

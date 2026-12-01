@@ -277,6 +277,46 @@ impl Database {
         latency_report_on_conn(&conn, start, end, app_type)
     }
 
+    /// OB-04 / QA-07: fill `latency_day_cache` for every closed UTC day that
+    /// has eligible log rows, a week at a time (the connection is released
+    /// between chunks), so the first latency report after start-up or after
+    /// the v35 migration does not pay for filling it. Days already cached
+    /// are skipped. Returns the number of days covered.
+    pub fn warm_latency_day_cache(&self) -> Result<i64, AppError> {
+        const CHUNK_DAYS: i64 = 7;
+        let first_ts = {
+            let conn = lock_conn!(self.conn);
+            if !latency_cache::table_exists(&conn) {
+                return Ok(0);
+            }
+            let sql = format!(
+                "SELECT MIN(l.created_at) FROM proxy_request_logs l WHERE {}",
+                latency_eligible_conds().join(" AND ")
+            );
+            conn.query_row(&sql, [], |r| r.get::<_, Option<i64>>(0))?
+        };
+        let Some(first_ts) = first_ts else {
+            return Ok(0);
+        };
+        let today = latency_cache::day_of(chrono::Utc::now().timestamp());
+        let first_day = latency_cache::day_of(first_ts);
+        let last_day = today - 1;
+        if last_day < first_day {
+            return Ok(0);
+        }
+        let eligible = latency_eligible_conds().join(" AND ");
+        let model = effective_model_sql("l");
+        let mut day = first_day;
+        while day <= last_day {
+            let end = (day + CHUNK_DAYS - 1).min(last_day);
+            let conn = lock_conn!(self.conn);
+            latency_cache::ensure_filled(&conn, day, end, &eligible, &model)?;
+            drop(conn);
+            day = end + 1;
+        }
+        Ok(last_day - first_day + 1)
+    }
+
     /// OB-05: prompt-cache and response-cache savings per provider and model.
     pub fn get_cache_savings(
         &self,
