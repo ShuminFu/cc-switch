@@ -515,6 +515,14 @@ pub(crate) fn run_startup_imports(app_state: &AppState) -> StepResult {
         }
     }
 
+    // CCS-903: servers awaiting approval no longer reach live configs; remove
+    // the ones older versions already wrote there.
+    match crate::services::mcp::McpService::remove_unapproved_from_live_once(app_state) {
+        Ok(0) => {}
+        Ok(n) => log::info!("Removed {n} unapproved MCP server entr(ies) from live configs"),
+        Err(e) => log::warn!("Failed to remove unapproved MCP servers from live configs: {e}"),
+    }
+
     // 4. 导入提示词文件（表空时触发）
     if app_state.db.is_prompts_table_empty().unwrap_or(false) {
         log::info!("Prompts table empty, importing from live configurations...");

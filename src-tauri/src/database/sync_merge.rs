@@ -87,6 +87,18 @@ fn primary_key_columns(conn: &Connection, table: &str) -> Result<Vec<String>, Ap
     Ok(cols)
 }
 
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+        .map_err(db_err("读取表结构失败"))?;
+    let cols = stmt
+        .query_map([table], |r| r.get::<_, String>(0))
+        .map_err(db_err("读取表结构失败"))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(cols)
+}
+
 fn table_exists(conn: &Connection, table: &str) -> Result<bool, AppError> {
     conn.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -151,14 +163,38 @@ pub(crate) fn ensure_sync_merge_meta(conn: &Connection) -> Result<(), AppError> 
                     .join(", ")
             )
         };
+        // CCS-905: an UPDATE only counts when a synced column changed, so a
+        // no-op write or a device-local column (e.g. `is_current`) leaves
+        // the row's metadata alone.
+        let local_cols = super::sync_tables::device_local_columns_of(table);
+        let changed_cols: Vec<String> = table_columns(conn, table)?
+            .into_iter()
+            .filter(|c| !local_cols.contains(&c.as_str()))
+            .map(|c| format!("OLD.{q} IS NOT NEW.{q}", q = quote(&c)))
+            .collect();
         for (event, row, deleted) in [
             ("INSERT", "NEW", 0),
             ("UPDATE", "NEW", 0),
             ("DELETE", "OLD", 1),
         ] {
+            let trigger = quote(&format!("sync_meta_{table}_{}", event.to_lowercase()));
+            let mut when = vec!["NOT EXISTS (SELECT 1 FROM sync_apply_guard)".to_string()];
+            if event == "UPDATE" && !changed_cols.is_empty() {
+                when.push(format!("({})", changed_cols.join(" OR ")));
+            }
+            // CCS-909: device-local settings keys are not sync changes.
+            if *table == "settings" {
+                when.push(format!(
+                    "NOT {}",
+                    super::sync_tables::device_local_setting_sql(&format!("{row}.\"key\""))
+                ));
+            }
+            // Recreated on every start, so the guards follow the schema.
+            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {trigger};"))
+                .map_err(db_err("创建同步合并触发器失败"))?;
             let sql = format!(
-                "CREATE TRIGGER IF NOT EXISTS {trigger} AFTER {event} ON {table}
-                 WHEN NOT EXISTS (SELECT 1 FROM sync_apply_guard)
+                "CREATE TRIGGER {trigger} AFTER {event} ON {table}
+                 WHEN {when}
                  BEGIN
                    INSERT OR REPLACE INTO sync_row_meta (tbl, row_key, updated_at, device_id, deleted)
                    VALUES ('{name}', {key},
@@ -166,7 +202,7 @@ pub(crate) fn ensure_sync_merge_meta(conn: &Connection) -> Result<(), AppError> 
                            COALESCE((SELECT device_id FROM sync_device WHERE id = 1), ''),
                            {deleted});
                  END;",
-                trigger = quote(&format!("sync_meta_{table}_{}", event.to_lowercase())),
+                when = when.join(" AND "),
                 table = quote(table),
                 name = table.replace('\'', "''"),
                 key = key(row),
@@ -315,9 +351,97 @@ fn row_object(columns: &[String], row: &[JsonValue]) -> BTreeMap<String, JsonVal
         .collect()
 }
 
-fn row_hash(columns: &[String], row: &[JsonValue]) -> String {
-    let canonical = serde_json::to_string(&row_object(columns, row)).unwrap_or_default();
+fn hash_object(object: &BTreeMap<String, JsonValue>) -> String {
+    let canonical = serde_json::to_string(object).unwrap_or_default();
     format!("{:x}", Sha256::digest(canonical.as_bytes()))
+}
+
+/// Hash of a row's synced content: device-local columns (CCS-905) are left
+/// out, so a provider switch never makes a row differ between devices.
+fn row_hash(table: &str, columns: &[String], row: &[JsonValue]) -> String {
+    let local = super::sync_tables::device_local_columns_of(table);
+    let mut object = row_object(columns, row);
+    object.retain(|column, _| !local.contains(&column.as_str()));
+    hash_object(&object)
+}
+
+/// The hash a base stored before CCS-905 holds for `row` if its
+/// device-local columns had held `local_values`.
+fn legacy_row_hash(
+    columns: &[String],
+    row: &[JsonValue],
+    local_values: &BTreeMap<String, JsonValue>,
+) -> String {
+    let mut object = row_object(columns, row);
+    for (column, value) in local_values {
+        if let Some(slot) = object.get_mut(column) {
+            *slot = value.clone();
+        }
+    }
+    hash_object(&object)
+}
+
+/// One-time re-hash of a merge base written before CCS-905, whose hashes
+/// covered the device-local columns: a base entry that matches the local or
+/// remote row up to those columns is replaced by the row's current hash.
+/// Without it the first sync after the upgrade would see every provider as
+/// changed on both sides (a conflict). The candidate values of the
+/// device-local columns are each side's own, the other side's, and all-0 /
+/// all-1 (the base's `is_current` may differ from both sides). The base
+/// stored after that sync uses the current hash, so this only matters once.
+fn rehash_legacy_base(
+    table: &str,
+    columns: &[String],
+    base: &BTreeMap<String, String>,
+    local_rows: &BTreeMap<String, Vec<JsonValue>>,
+    remote_rows: &BTreeMap<String, Vec<JsonValue>>,
+) -> BTreeMap<String, String> {
+    let local_cols: Vec<&str> = super::sync_tables::device_local_columns_of(table)
+        .iter()
+        .copied()
+        .filter(|c| columns.iter().any(|col| col == c))
+        .collect();
+    if local_cols.is_empty() {
+        return base.clone();
+    }
+    let values_of = |row: &[JsonValue]| -> BTreeMap<String, JsonValue> {
+        row_object(columns, row)
+            .into_iter()
+            .filter(|(c, _)| local_cols.contains(&c.as_str()))
+            .collect()
+    };
+    let constant = |value: i64| -> BTreeMap<String, JsonValue> {
+        local_cols
+            .iter()
+            .map(|c| (c.to_string(), JsonValue::from(value)))
+            .collect()
+    };
+    let mut out = base.clone();
+    for (key, stored) in out.iter_mut() {
+        let lr = local_rows.get(key);
+        let rr = remote_rows.get(key);
+        let sides = [lr, rr];
+        if sides
+            .iter()
+            .flatten()
+            .any(|row| &row_hash(table, columns, row) == stored)
+        {
+            continue;
+        }
+        let mut options: Vec<BTreeMap<String, JsonValue>> =
+            sides.iter().flatten().map(|row| values_of(row)).collect();
+        options.push(constant(0));
+        options.push(constant(1));
+        let matched = sides.iter().flatten().find(|row| {
+            options
+                .iter()
+                .any(|values| &legacy_row_hash(columns, row, values) == stored)
+        });
+        if let Some(row) = matched {
+            *stored = row_hash(table, columns, row);
+        }
+    }
+    out
 }
 
 fn tables_of(bundle: &SyncBundle) -> BTreeMap<String, (String, &TableData)> {
@@ -339,10 +463,10 @@ pub(crate) fn base_of(bundle: &SyncBundle, pks: &BTreeMap<String, Vec<String>>) 
         let Some(pk) = pks.get(&table).filter(|pk| !pk.is_empty()) else {
             continue;
         };
-        let rows = base.entry(table).or_default();
+        let rows = base.entry(table.clone()).or_default();
         for row in &data.rows {
             if let Some(key) = row_key(&data.columns, row, pk) {
-                rows.insert(key, row_hash(&data.columns, row));
+                rows.insert(key, row_hash(&table, &data.columns, row));
             }
         }
     }
@@ -481,15 +605,21 @@ pub(crate) fn merge(
         };
         let remote_rows = keyed(rd);
         let local_rows = l.map(|(_, d)| keyed(d)).unwrap_or_default();
-        let table_base = base.get(table).unwrap_or(&empty);
+        let table_base = rehash_legacy_base(
+            table,
+            &columns,
+            base.get(table).unwrap_or(&empty),
+            &local_rows,
+            &remote_rows,
+        );
 
         let keys: BTreeSet<&String> = local_rows.keys().chain(remote_rows.keys()).collect();
         let mut out_rows = Vec::new();
         for key in keys {
             let lr = local_rows.get(key);
             let rr = remote_rows.get(key);
-            let lh = lr.map(|row| row_hash(&columns, row));
-            let rh = rr.map(|row| row_hash(&columns, row));
+            let lh = lr.map(|row| row_hash(table, &columns, row));
+            let rh = rr.map(|row| row_hash(table, &columns, row));
             if lh == rh {
                 if let Some(row) = rr {
                     out_rows.push(row.clone());
@@ -822,6 +952,177 @@ mod tests {
              UPDATE sync_row_meta SET updated_at = 0;",
         );
         assert_eq!(prune(&db, t), 0);
+    }
+
+    fn current(db: &Database) -> Option<String> {
+        db.get_current_provider("claude").unwrap()
+    }
+
+    /// CCS-905: two devices that each switched providers merge both ways
+    /// without a conflict and keep their own current provider.
+    #[test]
+    #[serial_test::serial]
+    fn provider_switches_on_two_devices_do_not_conflict() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        // Both devices on the fully migrated schema (an import migrates).
+        let a = Database::memory().unwrap();
+        Database::apply_schema_migrations_on_conn(&a.conn.lock().unwrap()).unwrap();
+        exec(
+            &a,
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES
+               ('p1', 'claude', 'One', '{}'), ('p2', 'claude', 'Two', '{}'),
+               ('p3', 'claude', 'Three', '{}');",
+        );
+        let snapshot = a.export_sync_bundle().unwrap();
+        let b = Database::memory().unwrap();
+        b.import_sync_bundle(&snapshot).unwrap();
+        let base = base_of(&snapshot, &pks(&a, &[&snapshot]));
+        a.set_current_provider("claude", "p1").unwrap();
+        b.set_current_provider("claude", "p2").unwrap();
+
+        let remote = a.export_sync_bundle().unwrap();
+        let local = b.export_sync_bundle().unwrap();
+        let outcome = merge(&base, &local, &remote, &pks(&b, &[&local, &remote]));
+        assert!(outcome.conflicts.is_empty(), "{:?}", outcome.conflicts);
+        assert!(outcome.local_changed.is_empty());
+        b.import_sync_bundle(&outcome.bundle).unwrap();
+        assert_eq!(current(&b).as_deref(), Some("p2"));
+
+        let remote = b.export_sync_bundle().unwrap();
+        let local = a.export_sync_bundle().unwrap();
+        let outcome = merge(&base, &local, &remote, &pks(&a, &[&local, &remote]));
+        assert!(outcome.conflicts.is_empty(), "{:?}", outcome.conflicts);
+        a.import_sync_bundle(&outcome.bundle).unwrap();
+        assert_eq!(current(&a).as_deref(), Some("p1"));
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    fn meta_at(db: &Database, table: &str, key: &str) -> Option<i64> {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT updated_at FROM sync_row_meta WHERE tbl = ?1 AND row_key = ?2",
+                [table, key],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// CCS-905 / CCS-909: only changes to synced values touch the metadata.
+    #[test]
+    fn unchanged_or_device_local_writes_leave_row_meta_alone() {
+        let db = Database::memory().unwrap();
+        exec(
+            &db,
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES
+               ('p1', 'claude', 'One', '{}'), ('p2', 'claude', 'Two', '{}');",
+        );
+        let p1 = json!(["p1", "claude"]).to_string();
+        exec(&db, "UPDATE sync_row_meta SET updated_at = 1;");
+
+        exec(
+            &db,
+            "UPDATE providers SET name = name, settings_config = settings_config;",
+        );
+        db.set_current_provider("claude", "p1").unwrap();
+        db.set_current_provider("claude", "p2").unwrap();
+        exec(
+            &db,
+            "UPDATE providers SET is_current = 0 WHERE app_type = 'claude';",
+        );
+        assert_eq!(meta_at(&db, "providers", &p1), Some(1));
+
+        exec(
+            &db,
+            "UPDATE providers SET name = 'Renamed' WHERE id = 'p1';",
+        );
+        assert!(meta_at(&db, "providers", &p1).unwrap() > 1);
+
+        // Device-local settings keys are not sync changes; synced ones are.
+        db.set_setting("quick_switch_recent", "{}").unwrap();
+        db.set_setting("claude_desktop_gateway_token", "t").unwrap();
+        assert_eq!(
+            meta_at(&db, "settings", &json!(["quick_switch_recent"]).to_string()),
+            None
+        );
+        assert_eq!(
+            meta_at(
+                &db,
+                "settings",
+                &json!(["claude_desktop_gateway_token"]).to_string()
+            ),
+            None
+        );
+        db.set_setting("log_config", "{}").unwrap();
+        assert!(meta_at(&db, "settings", &json!(["log_config"]).to_string()).is_some());
+    }
+
+    /// A base as stored before CCS-905: hashes over every column.
+    fn legacy_base(bundle: &SyncBundle, pks: &BTreeMap<String, Vec<String>>) -> MergeBase {
+        let mut base = MergeBase::new();
+        for (table, (_, data)) in tables_of(bundle) {
+            let Some(pk) = pks.get(&table).filter(|pk| !pk.is_empty()) else {
+                continue;
+            };
+            let rows = base.entry(table).or_default();
+            for row in &data.rows {
+                if let Some(key) = row_key(&data.columns, row, pk) {
+                    rows.insert(key, legacy_row_hash(&data.columns, row, &BTreeMap::new()));
+                }
+            }
+        }
+        base
+    }
+
+    /// CCS-905 upgrade: the first merge against a base written by an older
+    /// version re-hashes it instead of reporting every provider.
+    #[test]
+    #[serial_test::serial]
+    fn base_from_before_the_upgrade_is_rehashed_not_conflicting() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let a = Database::memory().unwrap();
+        exec(
+            &a,
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES
+               ('p1', 'claude', 'One', '{}'), ('p2', 'claude', 'Two', '{}'),
+               ('p3', 'claude', 'Three', '{}');",
+        );
+        a.set_current_provider("claude", "p1").unwrap();
+        let snapshot = a.export_sync_bundle().unwrap();
+        let b = Database::memory().unwrap();
+        b.import_sync_bundle(&snapshot).unwrap();
+        let base = legacy_base(&snapshot, &pks(&a, &[&snapshot]));
+        assert_ne!(base, base_of(&snapshot, &pks(&a, &[&snapshot])));
+
+        // After the upgrade: A switches and renames p3, B switches.
+        a.set_current_provider("claude", "p2").unwrap();
+        exec(
+            &a,
+            "UPDATE providers SET name = 'Three (A)' WHERE id = 'p3';",
+        );
+        b.set_current_provider("claude", "p3").unwrap();
+        let remote = a.export_sync_bundle().unwrap();
+        let local = b.export_sync_bundle().unwrap();
+        let outcome = merge(&base, &local, &remote, &pks(&b, &[&local, &remote]));
+        assert!(outcome.conflicts.is_empty(), "{:?}", outcome.conflicts);
+        assert!(outcome.local_changed.is_empty());
+        assert!(outcome.remote_changed.contains("providers"));
+        b.import_sync_bundle(&outcome.bundle).unwrap();
+        assert_eq!(current(&b).as_deref(), Some("p3"));
+        assert!(provider_names(&b).contains(&("p3".into(), "Three (A)".into())));
+
+        // A real edit on both sides is still a conflict under a legacy base.
+        exec(
+            &b,
+            "UPDATE providers SET name = 'Three (B)' WHERE id = 'p3';",
+        );
+        let local = b.export_sync_bundle().unwrap();
+        let outcome = merge(&base, &local, &remote, &pks(&b, &[&local, &remote]));
+        assert_eq!(outcome.conflicts.len(), 1);
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 
     #[test]

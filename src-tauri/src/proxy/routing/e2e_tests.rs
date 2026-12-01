@@ -712,8 +712,18 @@ async fn accounting_works_with_request_logging_off() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_ne!(ratio, 1.0, "TPM charge corrected with the reported usage");
+    // The cost counter is updated by the same writer callback; under load it
+    // can land a moment after the limit correction, so poll for it too.
+    let mut cost_delta = 0.0;
+    for _ in 0..100 {
+        cost_delta = exported_cost("a") - cost_before;
+        if cost_delta > 0.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
-        exported_cost("a") - cost_before > 0.0,
+        cost_delta > 0.0,
         "ccswitch_cost_usd_total grows with logging off"
     );
 

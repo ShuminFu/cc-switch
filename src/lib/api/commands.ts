@@ -164,6 +164,7 @@ import type {
   InboundKeyView,
 } from "@/types/proxy";
 import type {
+  AppPolicy,
   BudgetStatus,
   CooldownView,
   LimitUsage,
@@ -841,6 +842,10 @@ export interface Commands {
   };
   set_routing_policy: {
     args: { policy: RoutingPolicy };
+    result: void;
+  };
+  set_app_routing_policy: {
+    args: { appType: string; policy: AppPolicy };
     result: void;
   };
   get_budget_status: {
@@ -1974,6 +1979,7 @@ export const COMMAND_NAMES = [
   "preview_routing",
   "get_routing_policy",
   "set_routing_policy",
+  "set_app_routing_policy",
   "get_budget_status",
   "get_provider_cooldowns",
   "clear_provider_cooldown",

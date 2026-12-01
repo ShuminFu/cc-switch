@@ -3,6 +3,7 @@ import { parse as parseToml } from "smol-toml";
 import {
   buildGrokBuildConfig,
   extractGrokBuildBaseUrl,
+  isGrokBuildConfigParseable,
   parseGrokBuildConfig,
   updateGrokBuildConfig,
   validateGrokBuildConfig,
@@ -144,5 +145,21 @@ context_window = 500000
     expect(parsed.models.default).toBe("new-profile");
     expect(parsed.model["new-profile"].model).toBe("grok-upstream");
     expect(parsed.model).not.toHaveProperty("old-profile");
+  });
+
+  it("returns a config.toml that does not parse unchanged (CCS-1029)", () => {
+    const broken = '[custom]\nkeep = "me"\nbroken =\n';
+    expect(isGrokBuildConfigParseable(broken)).toBe(false);
+    expect(isGrokBuildConfigParseable("")).toBe(true);
+    expect(
+      updateGrokBuildConfig(broken, {
+        model: "grok-4.5",
+        baseUrl: "https://relay.example.com/v1",
+        name: "Relay",
+        apiKey: "secret",
+        apiBackend: "responses",
+        contextWindow: 500000,
+      }),
+    ).toBe(broken);
   });
 });

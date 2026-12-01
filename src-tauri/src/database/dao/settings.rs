@@ -48,6 +48,15 @@ impl Database {
     /// 设置值
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        Self::set_setting_on_conn(&conn, key, value)
+    }
+
+    /// [`Self::set_setting`] on an already locked connection (CCS-906).
+    pub(crate) fn set_setting_on_conn(
+        conn: &rusqlite::Connection,
+        key: &str,
+        value: &str,
+    ) -> Result<(), AppError> {
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
             params![key, value],

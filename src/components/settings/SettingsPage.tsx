@@ -298,10 +298,8 @@ export function SettingsPage({
   const handleAutoSave = useCallback(
     async (updates: Partial<SettingsFormState>): Promise<boolean> => {
       if (!settings) return false;
-      // 乐观更新前捕获旧值：autoSaveSettings 发送的是全量表单状态，后端按
-      // diff 触发副作用（如统一会话开关的 live 重写与历史迁移）。保存失败
-      // 不回滚的话，失败的变更会滞留在表单里，被之后任意一次无关保存原样
-      // 重放，绕过确认弹窗。
+      // Capture the old values before the optimistic update so a failed
+      // save is rolled back in the form instead of lingering there.
       const previousValues = Object.fromEntries(
         Object.keys(updates).map((key) => [
           key,
@@ -315,11 +313,11 @@ export function SettingsPage({
       } catch (error) {
         logError("[SettingsPage] Failed to autosave settings", error);
         updateSettings(previousValues);
-        toast.error(t("settings.saveFailedGeneric"));
+        // autoSaveSettings already showed the failure (CCS-1025).
         return false;
       }
     },
-    [autoSaveSettings, settings, t, updateSettings],
+    [autoSaveSettings, settings, updateSettings],
   );
 
   const isBusy = useMemo(() => isLoading && !settings, [isLoading, settings]);

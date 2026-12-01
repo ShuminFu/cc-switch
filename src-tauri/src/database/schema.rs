@@ -583,6 +583,9 @@ impl Database {
                 }
                 version = Self::get_user_version(conn)?;
             }
+            // CCS-905: rebuild the sync triggers so their change guards cover
+            // columns that a migration added.
+            super::sync_merge::ensure_sync_merge_meta(conn)?;
             Ok(())
         })();
 

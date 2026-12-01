@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
@@ -10,8 +10,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { routingApi } from "@/lib/api/routing";
 import { copyText } from "@/lib/clipboard";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 import type {
   ModelAlias,
+  RoutingPolicy,
   RoutingPreview,
   RoutingRule,
   Strategy,
@@ -102,6 +104,7 @@ function RuleCard({
           size="sm"
           className="h-7 px-1.5"
           disabled={index === 0}
+          data-move="up"
           aria-label={t("routing.rules.moveUp")}
           onClick={() => onMove(-1)}
         >
@@ -112,6 +115,7 @@ function RuleCard({
           size="sm"
           className="h-7 px-1.5"
           disabled={index === count - 1}
+          data-move="down"
           aria-label={t("routing.rules.moveDown")}
           onClick={() => onMove(1)}
         >
@@ -315,7 +319,7 @@ function PreviewBox({ appType }: { appType: string }) {
   const [contextTokens, setContextTokens] = useState("");
   const [at, setAt] = useState("");
   const [result, setResult] = useState<RoutingPreview | null>(null);
-  const preview = useMutation({
+  const preview = useAppMutation({
     mutationFn: () =>
       routingApi.preview(appType, {
         model,
@@ -402,11 +406,31 @@ function PreviewBox({ appType }: { appType: string }) {
   );
 }
 
+/** A draft row with a stable id, so edits and moves follow the row. */
+interface Row<T> {
+  id: string;
+  value: T;
+}
+
+let nextRowId = 0;
+const toRows = <T,>(values: T[]): Row<T>[] =>
+  values.map((value) => ({ id: `row-${++nextRowId}`, value }));
+const values = <T,>(rows: Row<T>[]): T[] => rows.map((row) => row.value);
+
+const storedKey = (policy: RoutingPolicy, appType: string) => {
+  const current = appPolicy(policy, appType);
+  return JSON.stringify([appType, current.rules ?? [], current.aliases ?? []]);
+};
+
 /**
  * Model routing rules and aliases of an app (CCS-702): ordered rules (first
  * match wins) on model pattern, images, tools, context size and time
  * window → providers, outbound model, API format and strategy; aliases;
  * a "test a request" preview; JSON export/import.
+ *
+ * The draft is re-seeded from the stored policy only while it has no
+ * unsaved edits; saving another routing panel leaves it alone, and a
+ * change to the stored rules made elsewhere offers a reload (CCS-1026).
  */
 export function RulesEditor({
   appType,
@@ -417,25 +441,96 @@ export function RulesEditor({
 }) {
   const { t } = useTranslation();
   const { policy, saveApp, isSaving } = useRoutingPolicy();
-  const [rules, setRules] = useState<RoutingRule[]>([]);
-  const [aliases, setAliases] = useState<ModelAlias[]>([]);
+  const [rules, setRuleRows] = useState<Row<RoutingRule>[]>([]);
+  const [aliases, setAliasRows] = useState<Row<ModelAlias>[]>([]);
   const [importText, setImportText] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
+  // The stored rules/aliases the draft was seeded from.
+  const seededFrom = useRef<string | null>(null);
+  const seededApp = useRef<string | null>(null);
+  const saving = useRef(false);
+  const pendingFocus = useRef<{ id: string; delta: number } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  useDirtyGuard(dirty);
 
   useEffect(() => {
-    const current = appPolicy(policy, appType);
-    setRules(current.rules ?? []);
-    setAliases(current.aliases ?? []);
-  }, [policy, appType]);
+    const key = storedKey(policy, appType);
+    const appChanged = seededApp.current !== appType;
+    if (!dirty || appChanged) {
+      if (seededFrom.current !== key) {
+        const current = appPolicy(policy, appType);
+        setRuleRows(toRows(current.rules ?? []));
+        setAliasRows(toRows(current.aliases ?? []));
+        seededFrom.current = key;
+      }
+      seededApp.current = appType;
+      setDirty(false);
+      setChangedElsewhere(false);
+    } else if (!saving.current && seededFrom.current !== key) {
+      setChangedElsewhere(true);
+    }
+  }, [policy, appType, dirty]);
 
-  const save = (nextRules = rules, nextAliases = aliases) =>
-    saveApp(appType, (current) => ({
+  // Keep keyboard focus on a moved row's move button (CCS-1026).
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = null;
+    const row = listRef.current?.querySelector(
+      `[data-rule-row="${target.id}"]`,
+    );
+    const preferred = row?.querySelector<HTMLButtonElement>(
+      `[data-move="${target.delta < 0 ? "up" : "down"}"]`,
+    );
+    const other = row?.querySelector<HTMLButtonElement>(
+      `[data-move="${target.delta < 0 ? "down" : "up"}"]`,
+    );
+    (preferred && !preferred.disabled ? preferred : other)?.focus();
+  }, [rules]);
+
+  const editRules = (
+    update: (rows: Row<RoutingRule>[]) => Row<RoutingRule>[],
+  ) => {
+    setRuleRows(update);
+    setDirty(true);
+  };
+  const editAliases = (
+    update: (rows: Row<ModelAlias>[]) => Row<ModelAlias>[],
+  ) => {
+    setAliasRows(update);
+    setDirty(true);
+  };
+
+  const save = async (
+    nextRules = values(rules),
+    nextAliases = values(aliases),
+  ) => {
+    saving.current = true;
+    const ok = await saveApp(appType, (current) => ({
       ...current,
       rules: nextRules,
       aliases: nextAliases.filter((a) => a.alias.trim() && a.model.trim()),
     }));
+    saving.current = false;
+    if (ok) {
+      // Re-seed from what is stored now.
+      seededFrom.current = null;
+      setDirty(false);
+    }
+  };
+
+  const reload = () => {
+    seededFrom.current = null;
+    setDirty(false);
+  };
 
   const exportJson = async () => {
-    const json = JSON.stringify({ rules, aliases }, null, 2);
+    const json = JSON.stringify(
+      { rules: values(rules), aliases: values(aliases) },
+      null,
+      2,
+    );
     try {
       await copyText(json);
       toast.success(t("routing.rules.copied"));
@@ -445,58 +540,89 @@ export function RulesEditor({
   };
 
   const applyImport = () => {
+    let nextRules: RoutingRule[];
+    let nextAliases: ModelAlias[];
     try {
       const parsed = JSON.parse(importText ?? "") as {
         rules?: RoutingRule[];
         aliases?: ModelAlias[];
       };
-      const nextRules = Array.isArray(parsed.rules) ? parsed.rules : [];
-      const nextAliases = Array.isArray(parsed.aliases) ? parsed.aliases : [];
-      setRules(nextRules);
-      setAliases(nextAliases);
-      setImportText(null);
-      void save(nextRules, nextAliases);
+      nextRules = Array.isArray(parsed.rules) ? parsed.rules : [];
+      nextAliases = Array.isArray(parsed.aliases) ? parsed.aliases : [];
     } catch (error) {
       toast.error(extractErrorMessage(error));
+      return;
     }
+    setRuleRows(toRows(nextRules));
+    setAliasRows(toRows(nextAliases));
+    setDirty(true);
+    setImportText(null);
+    void save(nextRules, nextAliases);
+  };
+
+  const move = (id: string, index: number, delta: number) => {
+    pendingFocus.current = { id, delta };
+    editRules((r) => moveRule(r, index, delta));
   };
 
   return (
     <div className="space-y-3">
+      {changedElsewhere && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs"
+        >
+          <span>{t("routing.rules.changedElsewhere")}</span>
+          <Button size="sm" variant="outline" className="h-7" onClick={reload}>
+            {t("routing.rules.reload")}
+          </Button>
+        </div>
+      )}
       {rules.length === 0 && (
         <p className="text-xs text-muted-foreground">
           {t("routing.rules.empty")}
         </p>
       )}
-      {rules.map((rule, index) => (
-        <RuleCard
-          key={index}
-          rule={rule}
-          index={index}
-          count={rules.length}
-          providers={providers}
-          showApiFormat={appType === "claude" || appType === "claude-desktop"}
-          onChange={(next) =>
-            setRules((r) => r.map((x, i) => (i === index ? next : x)))
-          }
-          onMove={(delta) => setRules((r) => moveRule(r, index, delta))}
-          onDelete={() => setRules((r) => r.filter((_, i) => i !== index))}
-        />
-      ))}
+      <div ref={listRef} className="space-y-3">
+        {rules.map((row, index) => (
+          <div key={row.id} data-rule-row={row.id}>
+            <RuleCard
+              rule={row.value}
+              index={index}
+              count={rules.length}
+              providers={providers}
+              showApiFormat={
+                appType === "claude" || appType === "claude-desktop"
+              }
+              onChange={(next) =>
+                editRules((r) =>
+                  r.map((x) => (x.id === row.id ? { ...x, value: next } : x)),
+                )
+              }
+              onMove={(delta) => move(row.id, index, delta)}
+              onDelete={() =>
+                editRules((r) => r.filter((x) => x.id !== row.id))
+              }
+            />
+          </div>
+        ))}
+      </div>
 
       <div className="space-y-1.5">
         <p className="text-xs font-medium">{t("routing.rules.aliases")}</p>
-        {aliases.map((alias, index) => (
-          <div key={index} className="flex items-center gap-2">
+        {aliases.map((row) => (
+          <div key={row.id} className="flex items-center gap-2">
             <Input
               className="h-7 text-xs"
               placeholder={t("routing.rules.alias")}
               aria-label={t("routing.rules.alias")}
-              value={alias.alias}
+              value={row.value.alias}
               onChange={(e) =>
-                setAliases((a) =>
-                  a.map((x, i) =>
-                    i === index ? { ...x, alias: e.target.value } : x,
+                editAliases((a) =>
+                  a.map((x) =>
+                    x.id === row.id
+                      ? { ...x, value: { ...x.value, alias: e.target.value } }
+                      : x,
                   ),
                 )
               }
@@ -506,11 +632,13 @@ export function RulesEditor({
               className="h-7 text-xs"
               placeholder={t("routing.rules.aliasModel")}
               aria-label={t("routing.rules.aliasModel")}
-              value={alias.model}
+              value={row.value.model}
               onChange={(e) =>
-                setAliases((a) =>
-                  a.map((x, i) =>
-                    i === index ? { ...x, model: e.target.value } : x,
+                editAliases((a) =>
+                  a.map((x) =>
+                    x.id === row.id
+                      ? { ...x, value: { ...x.value, model: e.target.value } }
+                      : x,
                   ),
                 )
               }
@@ -520,7 +648,9 @@ export function RulesEditor({
               size="sm"
               className="h-7 px-1.5"
               aria-label={t("routing.rules.delete")}
-              onClick={() => setAliases((a) => a.filter((_, i) => i !== index))}
+              onClick={() =>
+                editAliases((a) => a.filter((x) => x.id !== row.id))
+              }
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -532,7 +662,7 @@ export function RulesEditor({
         <Button
           size="sm"
           variant="outline"
-          onClick={() => setRules((r) => [...r, emptyRule()])}
+          onClick={() => editRules((r) => [...r, ...toRows([emptyRule()])])}
         >
           <Plus className="mr-1 h-3.5 w-3.5" />
           {t("routing.rules.add")}
@@ -540,7 +670,9 @@ export function RulesEditor({
         <Button
           size="sm"
           variant="outline"
-          onClick={() => setAliases((a) => [...a, { alias: "", model: "" }])}
+          onClick={() =>
+            editAliases((a) => [...a, ...toRows([{ alias: "", model: "" }])])
+          }
         >
           <Plus className="mr-1 h-3.5 w-3.5" />
           {t("routing.rules.addAlias")}

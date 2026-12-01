@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import {
   CheckCircle2,
   CircleDashed,
@@ -343,7 +344,7 @@ function ImportStep() {
   const [outcomes, setOutcomes] = useState<
     Partial<Record<AppId, ImportOutcome>>
   >({});
-  const importMutation = useMutation({
+  const importMutation = useAppMutation({
     mutationFn: async (app: AppId) => providersApi.importDefault(app),
     onSuccess: async (imported, app) => {
       setOutcomes((prev) => ({
@@ -517,13 +518,13 @@ function ProxyStep() {
   const enabled = settings?.enableLocalProxy ?? false;
   const switchId = useId();
 
-  const toggle = useMutation({
+  const toggle = useAppMutation({
     mutationFn: (value: boolean) =>
       settingsApi.patch({ enableLocalProxy: value }),
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.settings }),
   });
-  const start = useMutation({
+  const start = useAppMutation({
     mutationFn: () => proxyApi.startProxyServer(),
     onSuccess: async () => {
       setStarted("ok");
@@ -578,7 +579,7 @@ function ProxyStep() {
 
 function TestStep({ progress }: { progress: OnboardingProgress }) {
   const { t } = useTranslation();
-  const test = useMutation({
+  const test = useAppMutation({
     mutationFn: () => streamCheckProvider("claude", progress.addedProviderId!),
   });
 

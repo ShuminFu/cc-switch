@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use tauri::State;
 
-use crate::services::mcp_health::{self, McpHealth, DEFAULT_TIMEOUT, UNAPPROVED_TAG};
+use crate::services::mcp_health::{self, McpHealth, DEFAULT_TIMEOUT};
 use crate::services::McpService;
 use crate::store::AppState;
 
@@ -41,20 +41,9 @@ pub async fn check_all_mcp_health(state: State<'_, AppState>) -> Result<Vec<McpH
     Ok(mcp_health::check_all(servers, DEFAULT_TIMEOUT).await)
 }
 
-/// Approves a server imported via deep link, so health checks may run it.
+/// Approves a server imported via deep link or team bundle: health checks
+/// may run it and it is written into the enabled apps' configs (CCS-903).
 #[tauri::command]
 pub fn approve_mcp_server(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let mut server = state
-        .db
-        .get_all_mcp_servers()
-        .map_err(|e| e.to_string())?
-        .shift_remove(&id)
-        .ok_or_else(|| format!("MCP server {id} not found"))?;
-    let before = server.tags.len();
-    server.tags.retain(|t| t != UNAPPROVED_TAG);
-    if server.tags.len() == before {
-        return Ok(false);
-    }
-    McpService::upsert_server(&state, server).map_err(|e| e.to_string())?;
-    Ok(true)
+    McpService::approve(&state, &id).map_err(|e| e.to_string())
 }

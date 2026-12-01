@@ -49,7 +49,10 @@ const importBundle = vi.fn(
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
-  providersApi: { getAll: vi.fn(async () => ({})) },
+  providersApi: {
+    getAll: vi.fn(async () => ({})),
+    getCurrent: vi.fn(async () => ""),
+  },
   settingsApi: {
     openFileDialog: vi.fn(async () => "/tmp/team.json"),
     saveFileDialog: vi.fn(async () => null),

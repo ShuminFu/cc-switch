@@ -79,7 +79,9 @@
       "import": "Import JSON",
       "applyImport": "Import and save",
       "cancel": "Cancel",
-      "copied": "Rules copied to the clipboard"
+      "copied": "Rules copied to the clipboard",
+      "changedElsewhere": "The stored rules changed elsewhere. Reload them? Unsaved edits here are discarded.",
+      "reload": "Reload"
     },
     "preview": {
       "title": "Test a request",

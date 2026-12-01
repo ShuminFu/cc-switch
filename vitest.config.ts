@@ -13,6 +13,8 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./tests/setupGlobals.ts", "./tests/setupTests.ts"],
     globals: true,
+    // CCS-1402: one per-test budget instead of per-test overrides.
+    testTimeout: 15000,
     // Local agent worktrees live under .claude/ and must not be collected.
     // e2e/ is the tauri-driver suite (pnpm test:e2e), not a vitest suite.
     exclude: [...configDefaults.exclude, ".claude/**", "e2e/**"],

@@ -3,8 +3,7 @@ import { useTranslation } from "react-i18next";
 import JsonEditor from "@/components/JsonEditor";
 import { Label } from "@/components/ui/label";
 import type { OpenCodeProviderPreset } from "@/config/opencodeProviderPresets";
-import { providersApi } from "@/lib/api";
-import { queryKeys } from "@/lib/query/keys";
+import { opencodeLiveProviderIdsOptions } from "@/lib/query/queries";
 import { formAdapters } from "../adapters";
 import {
   useOmoDraftState,
@@ -60,8 +59,7 @@ export function OpenCodeSection({
   } = useOmoModelSource({ isOmoCategory: isOmo, providerId });
 
   const { data: liveKeys = [], isLoading: isLiveKeysLoading } = useQuery({
-    queryKey: queryKeys.opencodeLiveProviderIds,
-    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
+    ...opencodeLiveProviderIdsOptions(),
     enabled: !isOmo,
   });
 

@@ -4,7 +4,8 @@
  * signature verification and the deep-link review (CCS-407).
  */
 import { useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -29,7 +30,7 @@ import {
 } from "@/components/ui/dialog";
 import { McpConfirmation } from "@/components/deeplink/McpConfirmation";
 import { UnusualEnvConsent } from "@/components/deeplink/UnusualEnvConsent";
-import { providersApi, settingsApi, type AppId } from "@/lib/api";
+import { settingsApi, type AppId } from "@/lib/api";
 import { mcpApi } from "@/lib/api/mcp";
 import { promptsApi } from "@/lib/api/prompts";
 import {
@@ -40,6 +41,7 @@ import {
 } from "@/lib/api/teamBundles";
 import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
 import { queryKeys } from "@/lib/query/keys";
+import { providersListOptions } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 const APPS: AppId[] = ["claude", "codex", "gemini", "opencode"];
@@ -105,7 +107,7 @@ function ImportReview({
     };
   }, [bundle.mcpServers, selection.mcpServers]);
 
-  const importBundle = useMutation({
+  const importBundle = useAppMutation({
     mutationFn: () =>
       teamBundlesApi.import(path, selection, trustSigner, allowUnusual),
     onSuccess: async (result) => {
@@ -387,10 +389,7 @@ export function TeamBundlesSection() {
     queryKey: queryKeys.teamBundles.trustedKeys,
     queryFn: () => teamBundlesApi.listTrustedKeys(),
   });
-  const providers = useQuery({
-    queryKey: queryKeys.providers.list(app),
-    queryFn: () => providersApi.getAll(app),
-  });
+  const providers = useQuery(providersListOptions(app));
   const prompts = useQuery({
     queryKey: queryKeys.teamBundles.prompts(app),
     queryFn: () => promptsApi.getPrompts(app),
@@ -400,7 +399,7 @@ export function TeamBundlesSection() {
     queryFn: () => mcpApi.getAllServers(),
   });
 
-  const generate = useMutation({
+  const generate = useAppMutation({
     mutationFn: () => teamBundlesApi.generateSigningKey(),
     onSuccess: () =>
       queryClient.invalidateQueries({
@@ -408,7 +407,7 @@ export function TeamBundlesSection() {
       }),
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const exportBundle = useMutation({
+  const exportBundle = useAppMutation({
     mutationFn: async () => {
       const path = await settingsApi.saveFileDialog(
         `${name.trim() || "team"}.ccswitch-bundle.json`,
@@ -426,7 +425,7 @@ export function TeamBundlesSection() {
     },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const openBundle = useMutation({
+  const openBundle = useAppMutation({
     mutationFn: async () => {
       const path = await settingsApi.openFileDialog();
       if (!path) return null;
@@ -435,7 +434,7 @@ export function TeamBundlesSection() {
     onSuccess: (result) => result && setReview(result),
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const removeTrusted = useMutation({
+  const removeTrusted = useAppMutation({
     mutationFn: (keyId: string) => teamBundlesApi.removeTrustedKey(keyId),
     onSuccess: () =>
       queryClient.invalidateQueries({
@@ -520,33 +519,35 @@ export function TeamBundlesSection() {
               <p className="text-xs font-medium">
                 {t("teamBundles.providers")}
               </p>
-              {Object.values(providers.data ?? {}).map((provider) => {
-                const ref = { app, id: provider.id };
-                return (
-                  <label
-                    key={provider.id}
-                    className="flex items-center gap-2 text-xs"
-                  >
-                    <Checkbox
-                      checked={selection.providers.some(
-                        (r) => refKey(r) === refKey(ref),
-                      )}
-                      onCheckedChange={(v) =>
-                        setSelection((s) => ({
-                          ...s,
-                          providers: toggle(
-                            s.providers,
-                            ref,
-                            v === true,
-                            (r) => refKey(r) === refKey(ref),
-                          ),
-                        }))
-                      }
-                    />
-                    {provider.name}
-                  </label>
-                );
-              })}
+              {Object.values(providers.data?.providers ?? {}).map(
+                (provider) => {
+                  const ref = { app, id: provider.id };
+                  return (
+                    <label
+                      key={provider.id}
+                      className="flex items-center gap-2 text-xs"
+                    >
+                      <Checkbox
+                        checked={selection.providers.some(
+                          (r) => refKey(r) === refKey(ref),
+                        )}
+                        onCheckedChange={(v) =>
+                          setSelection((s) => ({
+                            ...s,
+                            providers: toggle(
+                              s.providers,
+                              ref,
+                              v === true,
+                              (r) => refKey(r) === refKey(ref),
+                            ),
+                          }))
+                        }
+                      />
+                      {provider.name}
+                    </label>
+                  );
+                },
+              )}
             </div>
             <div className="space-y-1">
               <p className="text-xs font-medium">{t("teamBundles.prompts")}</p>

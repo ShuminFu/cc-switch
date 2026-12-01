@@ -1,10 +1,10 @@
 import { useCallback } from "react";
 import {
-  useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { hermesApi } from "@/lib/api/hermes";
@@ -94,7 +94,7 @@ export function useHermesMemoryLimits(enabled: boolean) {
 export function useSaveHermesMemory() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       kind,
@@ -123,7 +123,7 @@ export function useSaveHermesMemory() {
 export function useToggleHermesMemoryEnabled() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       kind,
