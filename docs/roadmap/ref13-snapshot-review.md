@@ -96,3 +96,87 @@ index when they start.
 |---|---|---|
 | `chat__stream_corpus_matches_snapshot` `corpus #2` (all 8 variants) | block starts in the order 0, 4, 1, 2 (index 3 never used) → 0, 1, 2, 3 | indices follow the content order the client builds |
 | `chat__stream_corpus_matches_snapshot` `corpus #5` (all 8 variants; the aborted whitespace tool) | text block index 2 (1 left unused by the aborted call) → 1 | no gap for a block that was never sent |
+
+## 7. Claude → OpenAI Chat: no `tool_choice` without `tools`
+
+Spec: OpenAI Chat Completions. `tool_choice` (and `parallel_tool_calls`) are only allowed
+when `tools` is present; OpenAI answers `400 'tool_choice' is only allowed when 'tools'
+are specified`, and vLLM and enterprise gateways reject it too. The Codex → Chat bridge
+already dropped them; with the two Chat codecs merged, the Claude → Chat bridge does the
+same.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `chat__request_edge_cases_match_snapshot` `request corpus #9`–`#21` (both `preserve_reasoning_content` settings; every `tool_choice` form with no `tools`) | `{"messages":[],"tool_choice":…}` → `{"messages":[]}` | `tool_choice` without `tools` is rejected upstream |
+
+## 8. Claude ← OpenAI Chat responses: tool calls without id / name get the stream fallbacks
+
+Spec: Anthropic Messages. A `tool_use` block needs a non-empty `id` (`^[a-zA-Z0-9_-]+$`)
+and `name`; the client answers it with a `tool_result` that names that id. The streaming
+Claude ← Chat path already filled a missing id with `tool_call_{index}` and a missing name
+with `unknown_tool`; the non-streaming path sent `""` for both. Both now use the same
+fallback (`ToolCallFallback` in the merged Chat codec).
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `chat__response_corpus_matches_snapshot` `response corpus #6` | two `tool_use` blocks `{"id":"","name":""}` → `{"id":"tool_call_2","name":"unknown_tool"}`, `{"id":"tool_call_3","name":"unknown_tool"}` | empty id / name are invalid; same as the streaming path |
+| `chat__response_corpus_matches_snapshot` `response corpus #9`, `#10`, `#11` (legacy `function_call` without name / id) | `{"id":"","name":""}` → `{"id":"tool_call_0","name":"unknown_tool"}` | same |
+
+## 9. OpenAI Chat responses: an empty `tool_calls` array does not hide `function_call`
+
+Spec: OpenAI Chat Completions. `function_call` is the deprecated form of a single tool
+call; an empty `tool_calls` array means "no calls in the new form". The Claude-side
+decoder already fell back to `function_call` when `tool_calls` was empty; the Codex-side
+decoder only did when `tool_calls` was absent, so the call was lost. The merged decoder
+uses the Claude-side rule.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `codex__response_corpus_matches_snapshot` `chat response #11` (`"tool_calls":[]` plus `function_call {name:"shell"}`; both tool contexts) | `"output":[]` → `"output":[{"type":"function_call","call_id":"call_0","name":"shell","arguments":"{}",…}]` | the model's call reaches the client |
+| `responses__response_corpus_matches_snapshot` `corpus #36`, `#52` (the same Codex output fed back through Responses → Anthropic) | `"content":[]`, `end_turn` → one `tool_use` `shell`, `tool_use` | follows from the row above |
+
+## 10. Claude ← OpenAI Chat streams: every block is closed, one `message_stop` per message
+
+Spec: Anthropic Messages streaming. Every `content_block_start` is matched by a
+`content_block_stop`, a message is `message_start … message_delta, message_stop`, and
+nothing follows `message_stop`. The old Claude-side stream decoder opened a new block for
+text that arrived after `finish_reason` and never closed it, sent a second `message_stop`
+for a second `[DONE]`, and answered a stream that was only `[DONE]` with a lone
+`message_stop`. The merged decoder closes all blocks before `message_delta`, ignores
+everything after the message ended, and always starts the message it stops. (Streams
+that end without `finish_reason` still end without `message_delta` / `message_stop` on
+the Claude side, as before: `ChatStreamRules::finish_truncated` is off there.)
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `chat__stream_corpus_matches_snapshot` `corpus #4` (all 8 variants; text after `finish_reason`, two `[DONE]`) | text block 1 never stopped, `message_stop` twice → `content_block_stop` for block 1 before `message_delta`, one `message_stop` | blocks are closed; one terminal event |
+| `chat__stream_corpus_matches_snapshot` `corpus #8` (all 8 variants; only `[DONE]`) | `message_stop` → `message_start`, `message_delta(stop_reason:null)`, `message_stop` | a message cannot stop without starting |
+
+## 11. Codex ← OpenAI Chat streams: late reasoning is a new reasoning item
+
+Spec: OpenAI Responses streaming. An output item's events end with
+`response.output_item.done`; no delta for that item follows, and item ids are unique
+within a response. The Codex-side stream decoder kept a single reasoning block, so
+reasoning that arrived after the block was closed (after a tool call or text) was sent as
+`reasoning_summary_text.delta` for the already completed `rs_{id}` item. The merged
+decoder starts a new reasoning block; the Responses encoder gives it a fresh id
+(`rs_{id}_{output_index}`, the Anthropic-upstream shape, used only when `rs_{id}` is
+taken) and the following items move up one output index.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `codex__chat_stream_corpus_matches_snapshot` `corpus #1`, `#3` (all variants) | `reasoning_summary_text.delta(item rs_resp_cN, output_index 0)` after that item's `output_item.done` → `output_item.added(rs_resp_cN_K)`, its delta / done events, `output_item.done`; following items at output index +1 | no events for a completed item; unique item ids |
+| `responses__stream_corpus_matches_snapshot` `corpus #30`, `#32` (the same Codex output fed back through Responses → Anthropic) | a second `content_block_start` for the already stopped block 0 → a new thinking block (next index), started and stopped | follows from the row above; block indices are no longer reused |
+
+## 12. Codex ← OpenAI Chat streams: items are completed at `finish_reason`
+
+Spec: OpenAI Responses streaming. `finish_reason` means the choice is complete, so its
+items are complete. The Codex-side decoder only closed items at `[DONE]`, so when the
+connection broke between `finish_reason` and `[DONE]` the client got `response.failed`
+with an empty `output` although every item had finished. The merged decoder (like the
+Claude side always did) closes the blocks when `finish_reason` arrives; a later transport
+error still ends in `response.failed`, now listing the completed items.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `codex__chat_stream_corpus_matches_snapshot` `corpus #4`, `#14` (the variants with a transport error after the last chunk) | `response.failed{output:[]}` → the items' `…done` / `output_item.done` events, then `response.failed{output:[…the completed items…]}` | the items did complete before the failure |

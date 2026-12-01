@@ -21,7 +21,6 @@ pub(crate) mod anthropic_upstream;
 pub(crate) mod codex_tools;
 pub(crate) mod gemini;
 pub(crate) mod openai_chat;
-pub(crate) mod openai_chat_codex;
 pub(crate) mod openai_responses;
 pub(crate) mod openai_responses_upstream;
 pub(crate) mod stream;
@@ -58,7 +57,7 @@ pub(crate) use super::stop_reason::StopReason;
 /// 两种都合法，统一只会让一侧的输出“不同”而不是“更对”，所以保留。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodexUpstream {
-    /// Codex ⇄ OpenAI Chat 上游（`openai_chat_codex.rs`）
+    /// Codex ⇄ OpenAI Chat 上游（`openai_chat.rs`，`ChatOptions::codex`）
     Chat,
     /// Codex ⇄ Anthropic 上游（`anthropic_upstream.rs`）
     Anthropic,
@@ -469,6 +468,12 @@ pub(crate) trait ProtocolCodec {
         false
     }
 
+    /// 块语义驱动：返回 `true` 时一个 SSE 块里的每行 `data:` 各算一个事件（容忍把
+    /// 多个 chunk 塞进同一块的 OpenAI 兼容上游），否则按 SSE 规范以换行拼接
+    fn sse_data_lines_are_events(&self) -> bool {
+        false
+    }
+
     /// 块语义驱动：返回 `true` 时暂不从缓冲里切 SSE 块（缓冲看起来是一份 JSON 文档）
     fn hold_stream_buffer(&self, _buffer: &str) -> bool {
         false
@@ -489,7 +494,7 @@ pub(crate) fn anthropic_request_to_chat(
     preserve_reasoning_content: bool,
 ) -> Result<Value, ProxyError> {
     let request = anthropic::AnthropicCodec::default().decode_request(body)?;
-    openai_chat::OpenAiChatCodec::new(preserve_reasoning_content).encode_request(request)
+    chat_codec(openai_chat::ChatOptions::claude(preserve_reasoning_content)).encode_request(request)
 }
 
 /// OpenAI Chat Completions 响应 → Anthropic Messages 响应
@@ -502,11 +507,15 @@ pub(crate) fn chat_response_to_anthropic(body: Value) -> Result<Value, ProxyErro
 pub(crate) fn chat_stream_to_anthropic<E: std::error::Error + Send + 'static>(
     upstream: impl futures::Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
 ) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
-    stream::bridge_sse_stream(
+    stream::bridge_sse_block_stream(
         upstream,
         openai_chat::OpenAiChatCodec::default(),
         anthropic::AnthropicCodec::default(),
     )
+}
+
+fn chat_codec(options: openai_chat::ChatOptions) -> openai_chat::OpenAiChatCodec {
+    openai_chat::OpenAiChatCodec::new(options)
 }
 
 fn responses_codec(
@@ -523,7 +532,11 @@ pub(crate) fn responses_request_to_chat(
 ) -> Result<Value, ProxyError> {
     let request =
         responses_codec(CodexUpstream::Chat, CodexToolContext::default()).decode_request(body)?;
-    openai_chat::OpenAiChatCodec::for_codex(reasoning_config.cloned()).encode_request(request)
+    let mut result = chat_codec(openai_chat::ChatOptions::codex(reasoning_config.cloned()))
+        .encode_request(request)?;
+    // 流式下显式要求末尾的 usage chunk（Claude 一侧由 claude.rs 注入）
+    super::transform::inject_openai_stream_include_usage(&mut result);
+    Ok(result)
 }
 
 /// OpenAI Chat Completions 响应 → Codex Responses 响应
@@ -531,7 +544,7 @@ pub(crate) fn chat_response_to_responses(
     body: Value,
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
-    let response = openai_chat::OpenAiChatCodec::for_codex(None).decode_response(body)?;
+    let response = chat_codec(openai_chat::ChatOptions::codex(None)).decode_response(body)?;
     responses_codec(CodexUpstream::Chat, tool_context.clone()).encode_response(response)
 }
 
@@ -542,7 +555,7 @@ pub(crate) fn chat_stream_to_responses<E: std::error::Error + Send + 'static>(
 ) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
     stream::bridge_sse_block_stream(
         upstream,
-        openai_chat::OpenAiChatCodec::for_codex(None),
+        chat_codec(openai_chat::ChatOptions::codex(None)),
         responses_codec(CodexUpstream::Chat, tool_context),
     )
 }

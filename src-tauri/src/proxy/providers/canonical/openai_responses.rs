@@ -72,18 +72,25 @@ impl OpenAiResponsesCodec {
     }
 
     fn message_item_id(&self, response_id: &str, output_index: u32) -> String {
-        if self.target.indexed_item_ids() {
-            format!("{response_id}_msg_{output_index}")
-        } else {
-            format!("{response_id}_msg")
-        }
+        self.item_id(format!("{response_id}_msg"), output_index)
     }
 
     fn reasoning_item_id(&self, response_id: &str, output_index: u32) -> String {
-        if self.target.indexed_item_ids() {
-            format!("rs_{response_id}_{output_index}")
+        self.item_id(format!("rs_{response_id}"), output_index)
+    }
+
+    /// 条目 id 带输出序号（`{plain}_{n}`）：Anthropic 上游总是带；Chat 上游只在
+    /// 这条流里已有同 id 的条目时带，保证一个响应里的条目 id 互不相同
+    fn item_id(&self, plain: String, output_index: u32) -> String {
+        let taken = self
+            .stream
+            .blocks
+            .values()
+            .any(|block| block.item_id == plain);
+        if self.target.indexed_item_ids() || taken {
+            format!("{plain}_{output_index}")
         } else {
-            format!("rs_{response_id}")
+            plain
         }
     }
 }

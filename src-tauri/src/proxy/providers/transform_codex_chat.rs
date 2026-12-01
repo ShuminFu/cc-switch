@@ -5,7 +5,7 @@
 //! OpenAI-compatible Chat Completions endpoint.
 
 //! The conversion runs through the canonical IR (`canonical/openai_responses.rs`,
-//! `canonical/openai_chat_codex.rs`); the shared Codex tool helpers live in
+//! `canonical/openai_chat.rs` with `ChatOptions::codex`); the shared Codex tool helpers live in
 //! `canonical/codex_tools.rs`.
 
 pub(crate) use super::canonical::codex_tools::{
@@ -48,7 +48,7 @@ pub(crate) fn chat_completion_to_response_with_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::providers::canonical::openai_chat_codex::*;
+    use crate::proxy::providers::canonical::openai_chat::*;
     use serde_json::json;
 
     #[test]
@@ -664,7 +664,7 @@ mod tests {
             json!({"role": "system", "content": "S2"}),
             json!({"role": "user", "content": "U2"}),
         ];
-        let out = collapse_system_messages_to_head(input);
+        let out = merge_system_messages(input, ChatOptions::codex(None).system);
 
         assert_eq!(out.len(), 4);
         assert_eq!(out[0]["role"], "system");

@@ -30,71 +30,15 @@ fn log_decode_error(
     })
 }
 
-/// 用 `decoder` 解码上游 SSE、用 `encoder` 编码给客户端。
+/// 流式桥接驱动：上游字节 → SSE 块 → `decoder` → 规范化事件 → `encoder` → 客户端字节。
 ///
-/// 上游传输出错时只发一个 `stream_error` 并结束（不补发收尾事件，避免把失败
-/// 伪装成正常完成）；正常结束时调用 `decoder.finish_stream()`。
-pub(crate) fn bridge_sse_stream<D, E, Err>(
-    upstream: impl Stream<Item = Result<Bytes, Err>> + Send + 'static,
-    mut decoder: D,
-    mut encoder: E,
-) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send
-where
-    D: ProtocolCodec + Send + 'static,
-    E: ProtocolCodec + Send + 'static,
-    Err: std::error::Error + Send + 'static,
-{
-    async_stream::stream! {
-        let mut buffer = String::new();
-        let mut scanned = 0usize;
-        let mut utf8_remainder: Vec<u8> = Vec::new();
-        let mut errored = false;
-
-        tokio::pin!(upstream);
-        while let Some(chunk) = upstream.next().await {
-            match chunk {
-                Ok(bytes) => {
-                    append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
-                    while let Some(block) = take_sse_block_resume(&mut buffer, &mut scanned) {
-                        for sse in SseEvent::parse_block(&block) {
-                            let events = log_decode_error(decoder.decode_stream(sse));
-                            for out in encode_events(&mut encoder, events) {
-                                yield Ok(out);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    log::error!("Stream error: {e}");
-                    errored = true;
-                    let event = StreamEvent::Error {
-                        kind: "stream_error".to_string(),
-                        message: format!("Stream error: {e}"),
-                    };
-                    for out in encode_events(&mut encoder, vec![event]) {
-                        yield Ok(out);
-                    }
-                    break;
-                }
-            }
-        }
-
-        if !errored {
-            let events = log_decode_error(decoder.finish_stream());
-            for out in encode_events(&mut encoder, events) {
-                yield Ok(out);
-            }
-        }
-    }
-}
-
-/// 块语义的流式桥接驱动（REF-13 PR 3，Codex 两条流式桥接使用）。
-///
-/// 与 [`bridge_sse_stream`] 的区别：每个 SSE 块作为一个事件交给解码器
-/// （[`SseEvent::from_block`]）；解码器报告失败（`stream_failed`）后立即停止读取；
-/// 解码器可以要求暂不切块（`hold_stream_buffer`，用于上游无视 `stream:true`
-/// 直接返回 JSON 的情况）；正常结束时把未切出的剩余缓冲交给
-/// `finish_stream_with_residual`。
+/// 每个 SSE 块作为一个事件交给解码器（[`SseEvent::from_block`]；解码器要求时每行
+/// `data:` 各算一个事件，见 `sse_data_lines_are_events`）；解码器报告失败
+/// （`stream_failed`）后立即停止读取；解码器可以要求暂不切块
+/// （`hold_stream_buffer`，用于上游无视 `stream:true` 直接返回 JSON 的情况）。
+/// 上游传输出错时只发一个 `stream_error`（或按 `propagate_transport_error` 原样
+/// 交给客户端）并结束，不补发收尾事件，避免把失败伪装成正常完成；正常结束时把
+/// 未切出的剩余缓冲交给 `finish_stream_with_residual`。
 pub(crate) fn bridge_sse_block_stream<D, E, Err>(
     upstream: impl Stream<Item = Result<Bytes, Err>> + Send + 'static,
     mut decoder: D,
@@ -118,10 +62,18 @@ where
                     append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
                     if !decoder.hold_stream_buffer(&buffer) {
                         while let Some(block) = take_sse_block_resume(&mut buffer, &mut scanned) {
-                            if let Some(sse) = SseEvent::from_block(&block) {
+                            let events = if decoder.sse_data_lines_are_events() {
+                                SseEvent::parse_block(&block)
+                            } else {
+                                SseEvent::from_block(&block).into_iter().collect()
+                            };
+                            for sse in events {
                                 let events = log_decode_error(decoder.decode_stream(sse));
                                 for out in encode_events(&mut encoder, events) {
                                     yield Ok(out);
+                                }
+                                if decoder.stream_failed() {
+                                    break;
                                 }
                             }
                             if decoder.stream_failed() {
