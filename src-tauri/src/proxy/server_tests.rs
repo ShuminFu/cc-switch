@@ -642,7 +642,7 @@ async fn steady_state_proxying_costs_at_most_one_db_read_per_request() {
         let resp = post_messages(&client, info.port, &token).await.unwrap();
         assert_eq!(response_text(resp).await, "hello from a");
     }
-    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    settle_db_accesses(&db).await;
     db.flush_usage_logs();
 
     const N: u64 = 20;
@@ -653,7 +653,7 @@ async fn steady_state_proxying_costs_at_most_one_db_read_per_request() {
         assert_eq!(response_text(resp).await, "hello from a");
     }
     // Let the spawned usage-log and health tasks finish.
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    settle_db_accesses(&db).await;
     let accesses = db.access_count() - before;
     // Health rows are flushed at most once per second (PERF-07).
     let health_flushes = started.elapsed().as_secs() + 1;
@@ -664,4 +664,22 @@ async fn steady_state_proxying_costs_at_most_one_db_read_per_request() {
     );
 
     service.stop().await.expect("stop");
+}
+
+/// Wait until background DB work (usage logs, health flushes) goes quiet:
+/// the access counter is unchanged for 300 ms, bounded by 5 s (QA-12).
+async fn settle_db_accesses(db: &crate::database::Database) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut last = db.access_count();
+    let mut quiet = 0;
+    while quiet < 6 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let now = db.access_count();
+        if now == last {
+            quiet += 1;
+        } else {
+            quiet = 0;
+            last = now;
+        }
+    }
 }

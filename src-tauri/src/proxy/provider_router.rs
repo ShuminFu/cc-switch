@@ -839,12 +839,15 @@ mod tests {
 
         // Stall every database access while A's breaker is created.
         let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let holder = {
             let db = db.clone();
             std::thread::spawn(move || {
                 let _conn = db.conn.lock().unwrap();
                 locked_tx.send(()).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(800));
+                // Hold the connection until app B has been served (QA-12:
+                // wait on a condition, not a fixed sleep).
+                let _ = release_rx.recv();
             })
         };
         locked_rx.recv().unwrap();
@@ -862,6 +865,7 @@ mod tests {
             "app B waited {:?} for app A's breaker",
             started.elapsed()
         );
+        release_tx.send(()).unwrap();
         assert!(creating_a.await.unwrap().allowed);
         holder.join().unwrap();
     }
@@ -906,8 +910,6 @@ mod tests {
         for i in 0..100 {
             let router = router.clone();
             tasks.push(tokio::spawn(async move {
-                // Spread the results over ~1.5 s.
-                tokio::time::sleep(std::time::Duration::from_millis(i * 15)).await;
                 router
                     .record_result("a", "claude", None, false, Some(format!("e{i}")))
                     .await
@@ -921,9 +923,15 @@ mod tests {
         assert_eq!(health.consecutive_failures, 100);
         assert!(health.is_healthy, "threshold 1000 not reached");
 
-        // Let the last batch land, then compare with the stored row.
-        tokio::time::sleep(HEALTH_FLUSH_INTERVAL + std::time::Duration::from_millis(500)).await;
-        let stored = db.get_provider_health("a", "claude").await.unwrap();
+        // Wait (bounded) for the last batch to land, then compare.
+        let deadline = std::time::Instant::now() + HEALTH_FLUSH_INTERVAL * 4;
+        let stored = loop {
+            let stored = db.get_provider_health("a", "claude").await.unwrap();
+            if stored.consecutive_failures == 100 || std::time::Instant::now() > deadline {
+                break stored;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
         assert_eq!(stored.consecutive_failures, 100);
         let elapsed = started.elapsed().as_secs_f64();
         let writes = router.health_writes();
