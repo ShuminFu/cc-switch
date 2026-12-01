@@ -430,38 +430,24 @@ impl ProxyService {
 
     /// 获取各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
     pub async fn get_takeover_status(&self) -> Result<ProxyTakeoverStatus, String> {
-        // 从 proxy_config.enabled 读取（优先），兼容旧的 live_backup 备份检测
-        let claude_enabled = self
-            .db
-            .get_proxy_config_for_app("claude")
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        let codex_enabled = self
-            .db
-            .get_proxy_config_for_app("codex")
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        let gemini_enabled = self
-            .db
-            .get_proxy_config_for_app("gemini")
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        let grokbuild_enabled = self
-            .db
-            .get_proxy_config_for_app("grokbuild")
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        // OpenCode and OpenClaw don't support proxy features, always return false
-        let opencode_enabled = false;
-        let openclaw_enabled = false;
+        // 从 proxy_config.enabled 读取；不支持接管的应用恒为 false
+        let enabled = |app: &AppType| {
+            app.capabilities().proxy_takeover
+                && self
+                    .db
+                    .get_proxy_config_for_app(app.as_str())
+                    .map(|c| c.enabled)
+                    .unwrap_or(false)
+        };
 
         Ok(ProxyTakeoverStatus {
-            claude: claude_enabled,
-            codex: codex_enabled,
-            gemini: gemini_enabled,
-            grokbuild: grokbuild_enabled,
-            opencode: opencode_enabled,
-            openclaw: openclaw_enabled,
+            claude: enabled(&AppType::Claude),
+            codex: enabled(&AppType::Codex),
+            gemini: enabled(&AppType::Gemini),
+            grokbuild: enabled(&AppType::GrokBuild),
+            opencode: enabled(&AppType::OpenCode),
+            openclaw: enabled(&AppType::OpenClaw),
+            hermes: enabled(&AppType::Hermes),
         })
     }
 
@@ -957,7 +943,13 @@ impl ProxyService {
                     }
                 }
             }
-            _ => {}
+            AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => {
+                // 多供应商共存：把 live 中全部供应商同步进数据库（含新建），接管后
+                // 代理才能按 key 找到每个条目的真实地址与密钥。已接管的条目会被跳过。
+                crate::services::provider::import_additive_app_from_live(&self.db, app_type)
+                    .map_err(|e| format!("同步 {} 供应商到数据库失败: {e}", app_type.as_str()))?;
+            }
+            AppType::ClaudeDesktop => {}
         }
 
         Ok(())
@@ -1258,6 +1250,8 @@ impl ProxyService {
     }
 }
 
+mod additive_takeover;
+pub(crate) use additive_takeover::settings_look_taken_over as additive_settings_look_taken_over;
 mod claude_takeover;
 mod hot_switch;
 mod live_adapter;

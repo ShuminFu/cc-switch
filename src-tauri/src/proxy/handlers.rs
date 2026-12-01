@@ -12,7 +12,8 @@ use super::{
     error_mapper::{get_error_message, map_proxy_error_to_status},
     forwarder::ActiveConnectionGuard,
     handler_config::{
-        claude_stream_usage_event_filter, codex_stream_usage_event_filter, CLAUDE_PARSER_CONFIG,
+        claude_stream_usage_event_filter, codex_stream_usage_event_filter,
+        ADDITIVE_GEMINI_PARSER_CONFIG, ADDITIVE_OPENAI_PARSER_CONFIG, CLAUDE_PARSER_CONFIG,
         CODEX_PARSER_CONFIG, GEMINI_PARSER_CONFIG, OPENAI_PARSER_CONFIG,
     },
     handler_context::RequestContext,
@@ -216,6 +217,9 @@ pub use gemini::*;
 mod aggregate;
 #[allow(unused_imports)]
 pub use aggregate::*;
+mod additive;
+#[allow(unused_imports)]
+pub use additive::*;
 
 #[cfg(test)]
 mod tests;

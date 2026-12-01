@@ -218,6 +218,9 @@ export function useProxyStatus() {
       takeoverStatus?.codex ||
       takeoverStatus?.gemini ||
       takeoverStatus?.grokbuild ||
+      takeoverStatus?.opencode ||
+      takeoverStatus?.openclaw ||
+      takeoverStatus?.hermes ||
       false,
 
     // 启动/停止（总开关）

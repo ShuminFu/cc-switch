@@ -555,7 +555,7 @@ active_targets?: ActiveTarget[] }
 /**
  * 各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
  */
-export type ProxyTakeoverStatus = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; openclaw: boolean }
+export type ProxyTakeoverStatus = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; openclaw: boolean; hermes: boolean }
 
 /** tauri-specta globals **/
 

@@ -1124,10 +1124,19 @@ impl RequestForwarder {
             validate_codex_official_authorization(headers)?;
         }
 
+        // 多供应商共存应用的逐供应商透传（FEAT-09）：请求体与客户端协议头原样转发，
+        // 只替换上游地址与凭据；不做模型映射、[1m] 剥离等改写。
+        let additive_passthrough = app_type.is_additive_mode();
+        let additive_anthropic = additive_passthrough
+            && super::providers::additive::protocol_for(app_type, &provider.settings_config)
+                == Some(super::providers::additive::AdditiveProtocol::Anthropic);
+
         // 应用模型映射（独立于格式转换）
         // Claude Desktop proxy 模式必须先把 Desktop 可见的 claude-* route
         // 映射成真实上游模型名，并且未知 route 要直接报错，不能使用默认模型兜底。
-        let mapped_body = if matches!(app_type, AppType::ClaudeDesktop) {
+        let mapped_body = if additive_passthrough {
+            body.clone()
+        } else if matches!(app_type, AppType::ClaudeDesktop) {
             crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
                 .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
         } else {
@@ -1151,7 +1160,7 @@ impl RequestForwarder {
                 super::providers::copilot_model_map::apply_copilot_model_normalization(mapped_body);
             self.apply_copilot_live_model_resolution(provider, &mut mapped_body)
                 .await;
-        } else if !codex_responses_to_anthropic {
+        } else if !codex_responses_to_anthropic && !additive_passthrough {
             // Skip on the Codex→Anthropic path: stripping [1m] here would break both the
             // model-catalog match (apply_codex_upstream_model) and the transform's own
             // strip+`context-1m` beta detection. The marker is stripped later, on the
@@ -1751,16 +1760,25 @@ impl RequestForwarder {
             .ok()
             .and_then(|u| u.authority().map(|a| a.to_string()));
 
-        let should_send_anthropic_headers = adapter.name() == "Claude"
-            && matches!(resolved_claude_api_format.as_deref(), Some("anthropic"));
+        let should_send_anthropic_headers = (adapter.name() == "Claude"
+            && matches!(resolved_claude_api_format.as_deref(), Some("anthropic")))
+            || additive_anthropic;
 
-        // 预计算 anthropic-beta 值（仅 Claude）
-        let anthropic_beta_value = outbound_anthropic_beta(
-            headers,
-            should_send_anthropic_headers,
-            codex_impersonate_claude_code,
-            codex_anthropic_one_m,
-        );
+        // 预计算 anthropic-beta 值（仅 Claude）；透传路径原样保留客户端的值，
+        // 不注入 Claude Code 标记
+        let anthropic_beta_value = if additive_passthrough {
+            headers
+                .get("anthropic-beta")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        } else {
+            outbound_anthropic_beta(
+                headers,
+                should_send_anthropic_headers,
+                codex_impersonate_claude_code,
+                codex_anthropic_one_m,
+            )
+        };
 
         // ============================================================
         // 构建有序 HeaderMap — 内联替换，保持客户端原始顺序

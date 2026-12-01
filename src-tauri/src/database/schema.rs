@@ -124,7 +124,7 @@ impl Database {
 
         // 8. Proxy Config 表（三行结构，app_type 主键）
         conn.execute("CREATE TABLE IF NOT EXISTS proxy_config (
-            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild')),
+            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','opencode','openclaw','hermes')),
             proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
             listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
@@ -180,6 +180,8 @@ impl Database {
                 [],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
+            // OpenCode / OpenClaw / Hermes 逐供应商透传（FEAT-09）：沿用 Codex 默认值
+            Self::seed_additive_proxy_config_rows(conn)?;
         }
 
         // 9. Provider Health 表
@@ -609,6 +611,13 @@ impl Database {
                         Self::migrate_v17_to_v18(conn)?;
                         Self::set_user_version(conn, 18)?;
                     }
+                    18 => {
+                        log::info!(
+                            "迁移数据库从 v18 到 v19（OpenCode / OpenClaw / Hermes 代理接管配置）"
+                        );
+                        Self::migrate_v18_to_v19(conn)?;
+                        Self::set_user_version(conn, 19)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -940,7 +949,7 @@ impl Database {
         // 创建新表
         conn.execute("DROP TABLE IF EXISTS proxy_config_new", [])?;
         conn.execute("CREATE TABLE proxy_config_new (
-            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild')),
+            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','opencode','openclaw','hermes')),
             proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
             listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
@@ -972,6 +981,7 @@ impl Database {
         // 替换表并清理
         conn.execute("DROP TABLE IF EXISTS proxy_config", [])?;
         conn.execute("ALTER TABLE proxy_config_new RENAME TO proxy_config", [])?;
+        Self::seed_additive_proxy_config_rows(conn)?;
         conn.execute("DROP TABLE IF EXISTS circuit_breaker_config", [])?;
         conn.execute("DELETE FROM settings WHERE key LIKE 'proxy_takeover_%'", [])?;
         conn.execute(
@@ -1497,12 +1507,47 @@ impl Database {
         if !Self::table_exists(conn, "proxy_config")? {
             return Ok(());
         }
+        Self::rebuild_proxy_config_table(conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO proxy_config (app_type) VALUES ('grokbuild')",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
 
+    /// v18 -> v19：proxy_config 的 app_type CHECK 加入 OpenCode / OpenClaw / Hermes，
+    /// 并补齐三行配置（FEAT-09 逐供应商透传需要它们的超时、熔断与接管开关）
+    fn migrate_v18_to_v19(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "proxy_config")? {
+            return Ok(());
+        }
+        Self::rebuild_proxy_config_table(conn)?;
+        Self::seed_additive_proxy_config_rows(conn)
+    }
+
+    fn seed_additive_proxy_config_rows(conn: &Connection) -> Result<(), AppError> {
+        for app in ["opencode", "openclaw", "hermes"] {
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
+                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                circuit_error_rate_threshold, circuit_min_requests)
+                VALUES (?1, 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
+                [app],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// 以当前的 app_type CHECK 重建 proxy_config，保留已有行的值
+    fn rebuild_proxy_config_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute("DROP TABLE IF EXISTS proxy_config_v14", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute(
             "CREATE TABLE proxy_config_v14 (
-                app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild')),
+                app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','opencode','openclaw','hermes')),
                 proxy_enabled INTEGER NOT NULL DEFAULT 0,
                 listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
                 listen_port INTEGER NOT NULL DEFAULT 15721,
@@ -1583,11 +1628,6 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("ALTER TABLE proxy_config_v14 RENAME TO proxy_config", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (app_type) VALUES ('grokbuild')",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
 
         Ok(())
     }
@@ -2009,6 +2049,69 @@ mod tests {
         )?;
         assert_eq!(log_default, 1);
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v18_to_v19_allows_additive_proxy_rows_and_preserves_values() -> Result<(), AppError>
+    {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        // 模拟 v18 的表：旧 CHECK（不含三个新应用）
+        conn.execute("DROP TABLE proxy_config", [])?;
+        conn.execute(
+            "CREATE TABLE proxy_config (
+                app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild')),
+                proxy_enabled INTEGER NOT NULL DEFAULT 0,
+                listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
+                listen_port INTEGER NOT NULL DEFAULT 15721,
+                enable_logging INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 3,
+                streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60,
+                streaming_idle_timeout INTEGER NOT NULL DEFAULT 120,
+                non_streaming_timeout INTEGER NOT NULL DEFAULT 600,
+                circuit_failure_threshold INTEGER NOT NULL DEFAULT 4,
+                circuit_success_threshold INTEGER NOT NULL DEFAULT 2,
+                circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60,
+                circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,
+                circuit_min_requests INTEGER NOT NULL DEFAULT 10,
+                default_cost_multiplier TEXT NOT NULL DEFAULT '1',
+                pricing_model_source TEXT NOT NULL DEFAULT 'response',
+                live_takeover_active INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+            [],
+        )?;
+        for app in ["claude", "codex", "gemini", "grokbuild"] {
+            conn.execute("INSERT INTO proxy_config (app_type) VALUES (?1)", [app])?;
+        }
+        conn.execute(
+            "UPDATE proxy_config SET enabled = 1, listen_port = 4321 WHERE app_type = 'claude'",
+            [],
+        )?;
+        assert!(conn
+            .execute("INSERT INTO proxy_config (app_type) VALUES ('hermes')", [])
+            .is_err());
+        Database::set_user_version(&conn, 18)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let rows: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM proxy_config WHERE app_type IN ('opencode','openclaw','hermes')",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(rows, 3);
+        let claude: (i64, i64) = conn.query_row(
+            "SELECT enabled, listen_port FROM proxy_config WHERE app_type = 'claude'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(claude, (1, 4321));
         Ok(())
     }
 

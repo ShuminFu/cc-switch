@@ -163,6 +163,56 @@ pub fn read_hermes_config() -> Result<serde_yaml::Value, AppError> {
         .map_err(|e| AppError::Config(format!("Failed to parse Hermes config as YAML: {e}")))
 }
 
+/// 读取 Hermes 配置文件原文；文件不存在时返回 `None`（FEAT-09 接管备份按原文保存）
+pub(crate) fn read_hermes_config_text() -> Result<Option<String>, AppError> {
+    let path = get_hermes_config_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| AppError::io(&path, e))
+}
+
+/// 按原文写回 Hermes 配置文件（持有写锁，不做任何格式处理）
+pub(crate) fn write_hermes_config_text(text: &str) -> Result<(), AppError> {
+    let _guard = hermes_write_lock().lock()?;
+    let path = get_hermes_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+    }
+    atomic_write_secret(&path, text.as_bytes())
+}
+
+/// 解析 Hermes 配置原文（与 [`read_hermes_config`] 相同的重复键修复）
+pub(crate) fn parse_hermes_config_text(raw: &str) -> Result<serde_yaml::Value, AppError> {
+    if raw.trim().is_empty() {
+        return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    }
+    serde_yaml::from_str(&deduplicate_top_level_keys(raw))
+        .map_err(|e| AppError::Config(format!("Failed to parse Hermes config as YAML: {e}")))
+}
+
+/// 在原文中替换一个顶级段落（保留其余段落、注释与换行风格），并校验结果可解析
+pub(crate) fn replace_hermes_section_text(
+    raw: &str,
+    section_key: &str,
+    value: &serde_yaml::Value,
+) -> Result<String, AppError> {
+    let new_raw = replace_yaml_section(raw, section_key, value)?;
+    let new_raw = if raw.contains("\r\n") {
+        new_raw.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        new_raw
+    };
+    serde_yaml::from_str::<serde_yaml::Value>(&new_raw).map_err(|e| {
+        AppError::Config(format!(
+            "Refusing to write Hermes config: spliced YAML is invalid: {e}"
+        ))
+    })?;
+    Ok(new_raw)
+}
+
 /// Remove duplicate top-level YAML sections, keeping the LAST occurrence of
 /// each key.
 ///

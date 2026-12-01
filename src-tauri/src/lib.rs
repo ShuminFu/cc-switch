@@ -435,19 +435,16 @@ pub(crate) fn remove_tray_icon_before_exit(app_handle: &tauri::AppHandle) {
 ///
 /// 检查 `proxy_config.enabled` 字段，如果有任一应用的状态为 `true`，
 /// 则自动启动代理服务并接管对应应用的 Live 配置。
-const PROXY_STARTUP_APP_TYPES: [&str; 4] = ["claude", "codex", "gemini", "grokbuild"];
-
-async fn enabled_proxy_apps_on_startup(db: &database::Database) -> Vec<&'static str> {
-    let mut apps = Vec::new();
-    for app_type in PROXY_STARTUP_APP_TYPES {
-        if db
-            .get_proxy_config_for_app(app_type)
-            .is_ok_and(|config| config.enabled)
-        {
-            apps.push(app_type);
-        }
-    }
-    apps
+async fn enabled_proxy_apps_on_startup(db: &database::Database) -> Vec<String> {
+    // 支持接管的应用以功能表为准（FEAT-09 起含 OpenCode / OpenClaw / Hermes）
+    crate::app_config::AppType::all()
+        .filter(|app| app.capabilities().proxy_takeover)
+        .map(|app| app.as_str().to_string())
+        .filter(|app_type| {
+            db.get_proxy_config_for_app(app_type)
+                .is_ok_and(|config| config.enabled)
+        })
+        .collect()
 }
 
 async fn restore_proxy_state_on_startup(state: &store::AppState) {
@@ -465,7 +462,7 @@ async fn restore_proxy_state_on_startup(state: &store::AppState) {
     for app_type in apps_to_restore {
         match state
             .proxy_service
-            .set_takeover_for_app(app_type, true)
+            .set_takeover_for_app(&app_type, true)
             .await
         {
             Ok(()) => {
@@ -476,7 +473,7 @@ async fn restore_proxy_state_on_startup(state: &store::AppState) {
                 // 失败时清除该应用的状态，避免下次启动再次尝试
                 if let Err(clear_err) = state
                     .proxy_service
-                    .set_takeover_for_app(app_type, false)
+                    .set_takeover_for_app(&app_type, false)
                     .await
                 {
                     log::error!("清除 {app_type} 代理状态失败: {clear_err}");
@@ -682,5 +679,20 @@ mod tests {
         let apps = enabled_proxy_apps_on_startup(&db).await;
 
         assert_eq!(apps, vec!["grokbuild"]);
+    }
+
+    #[tokio::test]
+    async fn startup_restore_includes_enabled_additive_apps() {
+        let db = Database::memory().expect("initialize database");
+        for app in ["opencode", "hermes"] {
+            let mut config = db.get_proxy_config_for_app(app).expect("read proxy config");
+            config.enabled = true;
+            db.update_proxy_config_for_app(config)
+                .expect("enable proxy config");
+        }
+
+        let apps = enabled_proxy_apps_on_startup(&db).await;
+
+        assert_eq!(apps, vec!["opencode", "hermes"]);
     }
 }

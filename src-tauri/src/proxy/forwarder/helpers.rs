@@ -569,7 +569,7 @@ pub(super) fn should_preserve_exact_header_case(
     resolved_claude_api_format: Option<&str>,
     is_copilot: bool,
 ) -> bool {
-    if matches!(adapter_name, "Codex" | "Gemini") {
+    if matches!(adapter_name, "Codex" | "Gemini" | "Additive") {
         return false;
     }
 

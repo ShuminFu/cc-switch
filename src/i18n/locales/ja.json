@@ -2830,6 +2830,7 @@
       "tooltip": {
         "active": "{{appLabel}} がルーティング中 - {{address}}:{{port}}\nホットスイッチングのためプロバイダを切り替え",
         "broken": "{{appLabel}} がルーティング中ですが、ルーティングサービスが実行されていません",
+        "activePerProvider": "{{appLabel}} がルーティング中 - {{address}}:{{port}}\nプロバイダーごとに個別にルーティングされます（フェイルオーバーなし）",
         "inactive": "{{appLabel}} のリクエストをローカルルーティング経由でルーティング"
       },
       "brokenBadge": "引き継ぎが有効ですがローカルルーティングが停止しています",

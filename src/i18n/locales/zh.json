@@ -2830,6 +2830,7 @@
       "tooltip": {
         "active": "{{appLabel}} 路由中 - {{address}}:{{port}}\n切换该应用供应商为热切换",
         "broken": "{{appLabel}} 路由中，但路由服务未运行",
+        "activePerProvider": "{{appLabel}} 路由中 - {{address}}:{{port}}\n每个供应商单独经本地路由转发（无故障转移）",
         "inactive": "路由 {{appLabel}} 的请求，让该应用请求走本地路由"
       },
       "brokenBadge": "接管异常：本地路由未运行",

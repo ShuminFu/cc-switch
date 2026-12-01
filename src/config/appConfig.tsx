@@ -50,12 +50,28 @@ export const PROXY_TAKEOVER_APPS = [
   "codex",
   "gemini",
   "grokbuild",
+  "opencode",
+  "openclaw",
+  "hermes",
 ] as const satisfies readonly AppId[];
 
 export type ProxyTakeoverAppId = (typeof PROXY_TAKEOVER_APPS)[number];
 
 export const isProxyTakeoverApp = (id: AppId): id is ProxyTakeoverAppId =>
   (PROXY_TAKEOVER_APPS as readonly AppId[]).includes(id);
+
+/**
+ * 多供应商共存的应用（FEAT-09）：接管时每个供应商条目单独经本地代理转发，
+ * 请求指明了供应商与模型，因此没有故障转移队列。
+ */
+export const PER_PROVIDER_ROUTING_APPS = [
+  "opencode",
+  "openclaw",
+  "hermes",
+] as const satisfies readonly ProxyTakeoverAppId[];
+
+export const isPerProviderRoutingApp = (id: AppId): boolean =>
+  (PER_PROVIDER_ROUTING_APPS as readonly AppId[]).includes(id);
 
 /** App IDs shown in MCP panels (excludes OpenClaw) */
 export const MCP_APP_IDS: AppId[] = appsWith("mcp");

@@ -926,3 +926,354 @@ async fn breaker_opens_skips_and_recovers_through_half_open() {
 
     server.stop().await.unwrap();
 }
+
+// ============================================================================
+// FEAT-09: per-provider passthrough for OpenCode / OpenClaw / Hermes
+// ============================================================================
+
+/// What an additive-app upstream saw: (path+query, headers, body).
+type SeenRequests = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
+
+/// Start an upstream that records every request (any method, any path) and
+/// answers with `respond(path)`.
+async fn start_recording_upstream(
+    respond: fn(&str) -> axum::response::Response,
+) -> (u16, SeenRequests) {
+    use axum::response::IntoResponse;
+    let seen: SeenRequests = Arc::default();
+    let seen_up = seen.clone();
+    let app = Router::new().fallback(move |req: axum::extract::Request| {
+        let seen = seen_up.clone();
+        async move {
+            let path = req
+                .uri()
+                .path_and_query()
+                .map(|pq| pq.as_str().to_string())
+                .unwrap_or_default();
+            let headers = req.headers().clone();
+            let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                .await
+                .unwrap_or_default();
+            let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            seen.lock().unwrap().push((path.clone(), headers, body));
+            respond(&path).into_response()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (port, seen)
+}
+
+async fn start_additive_proxy(app: &str, provider: Provider) -> (ProxyServer, u16, Arc<Database>) {
+    let db = Arc::new(Database::memory().unwrap());
+    db.save_provider(app, &provider).unwrap();
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            enable_logging: true,
+            ..ProxyConfig::default()
+        },
+        db.clone(),
+        None,
+    );
+    let port = server.start().await.expect("proxy starts").port;
+    (server, port, db)
+}
+
+/// Poll `proxy_request_logs` for the token-bearing row the batch writer records
+/// asynchronously (body-less calls such as GET /models log a zero-token row).
+async fn wait_usage_row(db: &Database, provider_id: &str) -> Option<(String, i64, i64)> {
+    for _ in 0..75 {
+        let row = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT app_type, input_tokens, output_tokens FROM proxy_request_logs
+                 WHERE provider_id = ?1 AND output_tokens > 0 LIMIT 1",
+                [provider_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+        };
+        if row.is_some() {
+            return row;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    None
+}
+
+fn openai_chat_reply(_path: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    Json(json!({
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "model": "deepseek-chat",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": 50,
+            "completion_tokens": 7,
+            "prompt_tokens_details": {"cached_tokens": 20}
+        }
+    }))
+    .into_response()
+}
+
+/// OpenCode `@ai-sdk/openai-compatible` provider: the request reaches the real
+/// base URL + rest with `Authorization: Bearer <real key>`, the body is
+/// unchanged, and usage is recorded under app_type `opencode` with fresh input.
+#[tokio::test]
+async fn opencode_provider_route_forwards_to_the_real_upstream() {
+    let (upstream_port, seen) = start_recording_upstream(openai_chat_reply).await;
+    let provider = Provider::with_id(
+        "deepseek".to_string(),
+        "DeepSeek".to_string(),
+        json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": {
+                "baseURL": format!("http://127.0.0.1:{upstream_port}/v1"),
+                "apiKey": "sk-opencode-real"
+            }
+        }),
+        None,
+    );
+    let (server, port, db) = start_additive_proxy("opencode", provider).await;
+
+    let request = json!({
+        "model": "deepseek-chat",
+        "messages": [{"role": "user", "content": "hi"}],
+        "temperature": 0.5
+    });
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/opencode/p/deepseek/chat/completions?trace=1"
+        ))
+        .header("authorization", "Bearer PROXY_MANAGED")
+        .header("cookie", "secret=1")
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "hi");
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let (path, headers, body) = &seen[0];
+        assert_eq!(path, "/v1/chat/completions?trace=1");
+        assert_eq!(
+            headers.get("authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer sk-opencode-real")
+        );
+        assert!(headers.get("cookie").is_none(), "private headers stripped");
+        assert_eq!(body, &request, "request body forwarded unchanged");
+    }
+
+    // 50 prompt tokens incl. 20 cached → 30 fresh input tokens
+    let row = wait_usage_row(&db, "deepseek").await;
+    assert_eq!(row, Some(("opencode".to_string(), 30, 7)));
+    server.stop().await.unwrap();
+}
+
+fn anthropic_sse_reply(_path: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let body = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_h\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hermes streamed\"}}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+        body,
+    )
+        .into_response()
+}
+
+/// Hermes `anthropic_messages` provider: x-api-key carries the real key, the
+/// client's anthropic-version / anthropic-beta pass through untouched (no
+/// Claude Code beta injected), SSE streams back, and usage is recorded.
+#[tokio::test]
+async fn hermes_anthropic_provider_streams_with_x_api_key() {
+    let (upstream_port, seen) = start_recording_upstream(anthropic_sse_reply).await;
+    let provider = Provider::with_id(
+        "relay one".to_string(),
+        "relay one".to_string(),
+        json!({
+            "name": "relay one",
+            "base_url": format!("http://127.0.0.1:{upstream_port}"),
+            "api_key": "hermes-real-key",
+            "api_mode": "anthropic_messages"
+        }),
+        None,
+    );
+    let (server, port, db) = start_additive_proxy("hermes", provider).await;
+
+    let mut body = request_body();
+    body["stream"] = json!(true);
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/hermes/p/relay%20one/v1/messages"
+        ))
+        .header("x-api-key", "PROXY_MANAGED")
+        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-beta", "interleaved-thinking-2025-05-14")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/event-stream")));
+    let text = resp.text().await.unwrap();
+    assert!(text.contains("hermes streamed"), "body: {text}");
+    assert!(text.contains("message_stop"));
+
+    {
+        let seen = seen.lock().unwrap();
+        let (path, headers, _) = seen.last().expect("upstream was called");
+        assert_eq!(path, "/v1/messages");
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+        assert_eq!(header("x-api-key"), Some("hermes-real-key"));
+        assert!(headers.get("authorization").is_none());
+        assert_eq!(header("anthropic-version"), Some("2023-06-01"));
+        assert_eq!(
+            header("anthropic-beta"),
+            Some("interleaved-thinking-2025-05-14")
+        );
+    }
+
+    let row = wait_usage_row(&db, "relay one").await;
+    assert_eq!(row, Some(("hermes".to_string(), 3, 2)));
+    server.stop().await.unwrap();
+}
+
+fn responses_or_models_reply(path: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if path.starts_with("/v1/models") {
+        return Json(json!({"object": "list", "data": [{"id": "m1"}]})).into_response();
+    }
+    Json(json!({
+        "id": "resp_claw",
+        "object": "response",
+        "model": "gpt-5",
+        "status": "completed",
+        "output": [],
+        "usage": {"input_tokens": 9, "output_tokens": 4, "total_tokens": 13}
+    }))
+    .into_response()
+}
+
+/// OpenClaw `openai-responses` provider and a GET without a body: both reach the
+/// provider's upstream with its Bearer key.
+#[tokio::test]
+async fn openclaw_provider_route_forwards_any_method() {
+    let (upstream_port, seen) = start_recording_upstream(responses_or_models_reply).await;
+    let provider = Provider::with_id(
+        "claw".to_string(),
+        "Claw".to_string(),
+        json!({
+            "baseUrl": format!("http://127.0.0.1:{upstream_port}/v1"),
+            "apiKey": "sk-claw-real",
+            "api": "openai-responses",
+            "models": [{"id": "m1"}]
+        }),
+        None,
+    );
+    let (server, port, db) = start_additive_proxy("openclaw", provider).await;
+
+    let models = client()
+        .get(format!("http://127.0.0.1:{port}/openclaw/p/claw/models"))
+        .header("authorization", "Bearer PROXY_MANAGED")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models.status(), 200);
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/openclaw/p/claw/responses"))
+        .header("authorization", "Bearer PROXY_MANAGED")
+        .json(&json!({"model": "gpt-5", "input": "hi"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    {
+        let seen = seen.lock().unwrap();
+        let paths: Vec<&str> = seen.iter().map(|(p, _, _)| p.as_str()).collect();
+        assert_eq!(paths, vec!["/v1/models", "/v1/responses"]);
+        for (_, headers, _) in seen.iter() {
+            assert_eq!(
+                headers.get("authorization").and_then(|v| v.to_str().ok()),
+                Some("Bearer sk-claw-real")
+            );
+        }
+    }
+    let row = wait_usage_row(&db, "claw").await;
+    assert_eq!(row, Some(("openclaw".to_string(), 9, 4)));
+    server.stop().await.unwrap();
+}
+
+fn empty_ok_reply(_path: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    StatusCode::OK.into_response()
+}
+
+/// An unknown provider key is a clear 404 and never reaches any upstream.
+#[tokio::test]
+async fn unknown_additive_provider_key_is_not_found() {
+    let (upstream_port, seen) = start_recording_upstream(empty_ok_reply).await;
+    let provider = Provider::with_id(
+        "known".to_string(),
+        "Known".to_string(),
+        json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": {
+                "baseURL": format!("http://127.0.0.1:{upstream_port}/v1"),
+                "apiKey": "sk"
+            }
+        }),
+        None,
+    );
+    let (server, port, _db) = start_additive_proxy("opencode", provider).await;
+
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/opencode/p/missing/chat/completions"
+        ))
+        .json(&json!({"model": "m", "messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    let body: Value = resp.json().await.unwrap();
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("missing"), "error body: {body}");
+    assert_eq!(body["error"]["type"], "not_found_error");
+    // Provider keys are scoped by app: the same key under hermes is unknown.
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/hermes/p/known/v1/messages"
+        ))
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "upstream must not be called"
+    );
+    server.stop().await.unwrap();
+}

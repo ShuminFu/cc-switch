@@ -284,7 +284,7 @@ impl ProxyService {
                     "{app_type_str} 备份本身已是代理占位符（异常历史状态），跳过备份，改走 SSOT 重建 Live"
                 );
             } else {
-                self.write_live_config_for_app(app_type, &config)?;
+                live_adapter::require_live_adapter(app_type)?.restore_backup(self, &config)?;
                 log::info!("{app_type_str} Live 配置已从备份恢复");
                 return Ok(());
             }
@@ -317,13 +317,5 @@ impl ProxyService {
         self.cleanup_takeover_placeholders_in_live_for_app(app_type)?;
         log::info!("{app_type_str} Live 接管占位符已清理（无备份兜底）");
         Ok(())
-    }
-
-    pub(super) fn write_live_config_for_app(
-        &self,
-        app_type: &AppType,
-        config: &Value,
-    ) -> Result<(), String> {
-        live_adapter::require_live_adapter(app_type)?.write_live(self, config)
     }
 }

@@ -151,6 +151,24 @@ pub fn write_opencode_config(config: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 读取 OpenCode 配置文件原文；文件不存在时返回 `None`。
+///
+/// 代理接管（FEAT-09）按原文备份与恢复，释放接管后文件逐字节还原。
+pub(crate) fn read_opencode_config_text() -> Result<Option<String>, AppError> {
+    let path = get_opencode_config_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| AppError::io(&path, e))
+}
+
+/// 按原文写回 OpenCode 配置文件（不做任何格式处理）
+pub(crate) fn write_opencode_config_text(text: &str) -> Result<(), AppError> {
+    crate::config::atomic_write_secret(&get_opencode_config_path(), text.as_bytes())
+}
+
 pub fn get_providers() -> Result<Map<String, Value>, AppError> {
     let config = read_opencode_config()?;
     Ok(config

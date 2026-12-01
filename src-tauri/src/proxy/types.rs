@@ -116,6 +116,7 @@ pub struct ProxyTakeoverStatus {
     pub grokbuild: bool,
     pub opencode: bool,
     pub openclaw: bool,
+    pub hermes: bool,
 }
 
 impl ProxyTakeoverStatus {
@@ -129,7 +130,8 @@ impl ProxyTakeoverStatus {
             AppType::GrokBuild => self.grokbuild,
             AppType::OpenCode => self.opencode,
             AppType::OpenClaw => self.openclaw,
-            AppType::ClaudeDesktop | AppType::Hermes => false,
+            AppType::Hermes => self.hermes,
+            AppType::ClaudeDesktop => false,
         }
     }
 }

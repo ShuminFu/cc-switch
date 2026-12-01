@@ -4002,13 +4002,15 @@ async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
 #[tokio::test]
 #[serial]
 async fn takeover_round_trip_restores_live_for_every_adapter() {
-    let cases: Vec<(AppType, Value)> = vec![
+    // (应用, 数据库中的供应商配置, live 种子)；多供应商应用的 live 是配置文件原文
+    let mut cases: Vec<(AppType, Value, Value)> = vec![
         (
             AppType::Claude,
             json!({ "env": {
                 "ANTHROPIC_AUTH_TOKEN": "claude-key",
                 "ANTHROPIC_BASE_URL": "https://claude.example.com"
             }}),
+            Value::Null,
         ),
         (
             AppType::Codex,
@@ -4016,6 +4018,7 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
                 "auth": { "OPENAI_API_KEY": "codex-key" },
                 "config": "model_provider = \"custom\"\nmodel = \"gpt-5\"\n\n[model_providers.custom]\nname = \"Custom\"\nbase_url = \"https://codex.example.com/v1\"\nwire_api = \"responses\"\n"
             }),
+            Value::Null,
         ),
         (
             AppType::Gemini,
@@ -4023,13 +4026,35 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
                 "GEMINI_API_KEY": "gemini-key",
                 "GOOGLE_GEMINI_BASE_URL": "https://gemini.example.com"
             }}),
+            Value::Null,
         ),
         (
             AppType::GrokBuild,
             grok_provider_config("https://grok.example.com/v1", "grok-key"),
+            Value::Null,
+        ),
+        (
+            AppType::OpenCode,
+            additive_fixture(&AppType::OpenCode).0,
+            json!({ "raw": additive_fixture(&AppType::OpenCode).1 }),
+        ),
+        (
+            AppType::OpenClaw,
+            additive_fixture(&AppType::OpenClaw).0,
+            json!({ "raw": additive_fixture(&AppType::OpenClaw).1 }),
+        ),
+        (
+            AppType::Hermes,
+            additive_fixture(&AppType::Hermes).0,
+            json!({ "raw": additive_fixture(&AppType::Hermes).1 }),
         ),
     ];
-    let covered: Vec<AppType> = cases.iter().map(|(app, _)| app.clone()).collect();
+    for case in cases.iter_mut() {
+        if case.2.is_null() {
+            case.2 = case.1.clone();
+        }
+    }
+    let covered: Vec<AppType> = cases.iter().map(|(app, _, _)| app.clone()).collect();
     let registered: Vec<AppType> = super::live_adapter::live_adapters()
         .map(|a| a.app())
         .collect();
@@ -4038,7 +4063,7 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
         "every live adapter needs a round-trip case"
     );
 
-    for (app, settings) in cases {
+    for (app, settings, live_seed) in cases {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("reload settings");
         let db = Arc::new(Database::memory().expect("init db"));
@@ -4049,9 +4074,11 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
 
         let provider = Provider::with_id("p1".into(), "P1".into(), settings.clone(), None);
         db.save_provider(name, &provider).expect("save provider");
-        db.set_current_provider(name, "p1").expect("set db current");
-        crate::settings::set_current_provider(&app, Some("p1")).expect("set local current");
-        adapter.write_live(&service, &settings).expect("seed live");
+        if !app.is_additive_mode() {
+            db.set_current_provider(name, "p1").expect("set db current");
+            crate::settings::set_current_provider(&app, Some("p1")).expect("set local current");
+        }
+        adapter.write_live(&service, &live_seed).expect("seed live");
         let before = adapter.read_live(&service).expect("read seeded live");
         assert!(
             !adapter.detect_takeover(&before),
@@ -4068,6 +4095,26 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
             "{name}: takeover not detected"
         );
         assert!(service.detect_takeover_in_live_config_for_app(&app));
+        assert!(
+            service
+                .get_takeover_status()
+                .await
+                .expect("takeover status")
+                .is_taken_over(&app),
+            "{name}: takeover status"
+        );
+        if app.is_additive_mode() {
+            let raw = during["raw"].as_str().expect("raw live");
+            let port = service.get_status().await.expect("status").port;
+            assert!(
+                raw.contains(&format!("http://127.0.0.1:{port}/{name}/p/p1")),
+                "{name}: provider entry must point at the proxy route: {raw}"
+            );
+            assert!(
+                !raw.contains(&format!("{name}-key")) && !raw.contains("oc-key"),
+                "{name}: real key must not stay in the taken-over live: {raw}"
+            );
+        }
 
         // 端口变更时的尽力而为刷新必须幂等：再次接管后内容不变、仍可释放
         service
@@ -4093,6 +4140,145 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
 
         service.stop().await.ok();
     }
+}
+
+/// 多供应商应用的测试夹具：(数据库中 p1 的配置, live 配置文件原文)
+fn additive_fixture(app: &AppType) -> (Value, String) {
+    match app {
+        AppType::OpenCode => (
+            json!({
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "P1",
+                "options": { "baseURL": "https://oc.example.com/v1", "apiKey": "oc-key" },
+                "models": { "m1": { "name": "M1" } }
+            }),
+            "{\n  // user comment survives takeover\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"provider\": {\n    \"p1\": {\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"name\": \"P1\",\n      \"options\": { \"baseURL\": \"https://oc.example.com/v1\", \"apiKey\": \"oc-key\" },\n      \"models\": { \"m1\": { \"name\": \"M1\" } }\n    }\n  }\n}\n".to_string(),
+        ),
+        AppType::OpenClaw => (
+            json!({
+                "baseUrl": "https://claw.example.com/v1",
+                "apiKey": "openclaw-key",
+                "api": "openai-completions",
+                "models": [{ "id": "m1", "name": "M1" }]
+            }),
+            "{\n  // OpenClaw comment\n  models: {\n    mode: 'merge',\n    providers: {\n      p1: {\n        baseUrl: 'https://claw.example.com/v1',\n        apiKey: 'openclaw-key',\n        api: 'openai-completions',\n        models: [{ id: 'm1', name: 'M1' }],\n      },\n    },\n  },\n}\n".to_string(),
+        ),
+        _ => (
+            json!({
+                "name": "p1",
+                "base_url": "https://hermes.example.com/v1",
+                "api_key": "hermes-key",
+                "api_mode": "anthropic_messages",
+                "model": "m1"
+            }),
+            "# Hermes comment\nmodel:\n  default: m1\n  provider: p1\ncustom_providers:\n- name: p1\n  base_url: https://hermes.example.com/v1\n  api_key: hermes-key\n  api_mode: anthropic_messages\n  model: m1\nagent:\n  max_turns: 50\n".to_string(),
+        ),
+    }
+}
+
+/// FEAT-09：接管期间文件被改动（新增供应商）时，释放只反接管仍指向代理的条目，
+/// 新增的供应商保留；导入 live 不会把代理地址 / 占位符写进数据库。
+#[tokio::test]
+#[serial]
+async fn additive_release_keeps_changes_made_during_takeover() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let app = AppType::OpenCode;
+    let adapter = super::live_adapter::live_adapter(&app).expect("adapter");
+    let (settings, text) = additive_fixture(&app);
+    db.save_provider(
+        "opencode",
+        &Provider::with_id("p1".into(), "P1".into(), settings, None),
+    )
+    .expect("save provider");
+    adapter
+        .write_live(&service, &json!({ "raw": text }))
+        .expect("seed live");
+
+    service
+        .set_takeover_for_app("opencode", true)
+        .await
+        .expect("enable takeover");
+
+    // 接管期间导入 live：占位符条目被跳过，数据库仍是真实配置
+    crate::services::provider::import_additive_app_from_live(&db, &app).expect("import");
+    let stored = db
+        .get_provider_by_id("p1", "opencode")
+        .expect("read provider")
+        .expect("provider exists");
+    assert_eq!(stored.settings_config["options"]["apiKey"], "oc-key");
+
+    // CC Switch 在接管期间新增一个供应商（直写真实地址）
+    crate::opencode_config::set_provider(
+        "p2",
+        json!({
+            "npm": "@ai-sdk/anthropic",
+            "options": { "baseURL": "https://p2.example.com", "apiKey": "p2-key" }
+        }),
+    )
+    .expect("add provider during takeover");
+
+    service
+        .set_takeover_for_app("opencode", false)
+        .await
+        .expect("disable takeover");
+
+    let providers = crate::opencode_config::get_providers().expect("read providers");
+    assert_eq!(
+        providers["p1"]["options"]["baseURL"],
+        "https://oc.example.com/v1"
+    );
+    assert_eq!(providers["p1"]["options"]["apiKey"], "oc-key");
+    assert_eq!(providers["p2"]["options"]["apiKey"], "p2-key");
+    let raw = adapter.read_live(&service).expect("read live")["raw"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(raw.contains("// user comment survives takeover"), "{raw}");
+    assert!(!service.detect_takeover_in_live_configs());
+    service.stop().await.ok();
+}
+
+/// FEAT-09：备份缺失时的兜底清理按数据库恢复真实地址与密钥
+#[tokio::test]
+#[serial]
+async fn additive_strip_takeover_restores_entries_from_database() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let app = AppType::Hermes;
+    let adapter = super::live_adapter::live_adapter(&app).expect("adapter");
+    let (settings, text) = additive_fixture(&app);
+    db.save_provider(
+        "hermes",
+        &Provider::with_id("p1".into(), "P1".into(), settings, None),
+    )
+    .expect("save provider");
+    adapter
+        .write_live(&service, &json!({ "raw": text.clone() }))
+        .expect("seed live");
+
+    service
+        .set_takeover_for_app("hermes", true)
+        .await
+        .expect("enable takeover");
+    // 模拟异常：备份丢失
+    db.delete_live_backup("hermes").expect("drop backup");
+
+    service
+        .set_takeover_for_app("hermes", false)
+        .await
+        .expect("disable takeover");
+    let providers = crate::hermes_config::get_providers().expect("read providers");
+    assert_eq!(providers["p1"]["base_url"], "https://hermes.example.com/v1");
+    assert_eq!(providers["p1"]["api_key"], "hermes-key");
+    assert!(!service.detect_takeover_in_live_config_for_app(&app));
+    service.stop().await.ok();
 }
 
 /// 不支持代理接管的应用必须被拒绝，且不留下备份或启用标记（REF-10）

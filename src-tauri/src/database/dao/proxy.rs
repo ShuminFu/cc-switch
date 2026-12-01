@@ -394,6 +394,20 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // opencode / openclaw / hermes: per-provider passthrough (FEAT-09), Codex defaults.
+        for app in ["opencode", "openclaw", "hermes"] {
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (
+                    app_type, max_retries,
+                    streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                    circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                    circuit_error_rate_threshold, circuit_min_requests
+                ) VALUES (?1, 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
+                [app],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+
         Ok(())
     }
 

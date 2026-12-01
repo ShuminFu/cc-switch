@@ -39,8 +39,7 @@ export interface ProxyTakeoverStatus {
   grokbuild: boolean;
   opencode: boolean;
   openclaw: boolean;
-  /** Hermes 尚不支持代理接管（FEAT-09），后端不返回该字段 */
-  hermes?: boolean;
+  hermes: boolean;
 }
 
 export interface ProviderHealth {

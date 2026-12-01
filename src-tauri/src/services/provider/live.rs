@@ -3,6 +3,7 @@
 //! Handles reading and writing live configuration files for Claude, Codex, and Gemini.
 
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use serde_json::{json, Value};
 use toml_edit::{DocumentMut, Item, TableLike};
@@ -1812,25 +1813,41 @@ impl AdditiveProviderStore for HermesStore {
 pub(crate) fn import_additive_from_live<S: AdditiveProviderStore>(
     state: &AppState,
 ) -> Result<usize, AppError> {
+    import_additive_from_live_db::<S>(state.db.as_ref())
+}
+
+/// 同 [`import_additive_from_live`]，只需要数据库（代理接管前同步 live 用，FEAT-09）
+pub(crate) fn import_additive_from_live_db<S: AdditiveProviderStore>(
+    db: &Database,
+) -> Result<usize, AppError> {
     let entries = S::live_entries()?;
     if entries.is_empty() {
         return Ok(0);
     }
     let (app, label) = (S::APP, S::LABEL);
     let mut changed = 0;
-    let existing_ids = state.db.get_provider_ids(app)?;
+    let existing_ids = db.get_provider_ids(app)?;
+    let app_type = AppType::from_str(app).map_err(|e| AppError::Message(e.to_string()))?;
 
     for entry in entries {
         let id = entry.id;
+        // 代理接管中的条目（指向本地代理 / 占位符密钥）不是真实配置，不能覆盖数据库
+        if crate::services::proxy::additive_settings_look_taken_over(
+            &app_type,
+            &entry.settings_config,
+        ) {
+            log::info!("Skipping {label} provider '{id}': live entry is under proxy takeover");
+            continue;
+        }
         if existing_ids.contains(&id) {
-            match state.db.get_provider_by_id(&id, app) {
+            match db.get_provider_by_id(&id, app) {
                 Ok(Some(existing)) => {
                     let name = entry.update_name.unwrap_or_else(|| existing.name.clone());
                     if existing.settings_config != entry.settings_config || existing.name != name {
                         let mut provider = existing;
                         provider.name = name;
                         provider.settings_config = entry.settings_config;
-                        if let Err(e) = state.db.save_provider(app, &provider) {
+                        if let Err(e) = db.save_provider(app, &provider) {
                             log::warn!(
                                 "Failed to update {label} provider '{id}' from live config: {e}"
                             );
@@ -1854,7 +1871,7 @@ pub(crate) fn import_additive_from_live<S: AdditiveProviderStore>(
             live_config_managed: Some(true),
             ..Default::default()
         });
-        if let Err(e) = state.db.save_provider(app, &provider) {
+        if let Err(e) = db.save_provider(app, &provider) {
             log::warn!("Failed to import {label} provider '{id}': {e}");
             continue;
         }
@@ -1863,6 +1880,19 @@ pub(crate) fn import_additive_from_live<S: AdditiveProviderStore>(
     }
 
     Ok(changed)
+}
+
+/// 按应用把 live 中的供应商同步进数据库（代理接管前调用，FEAT-09）
+pub(crate) fn import_additive_app_from_live(
+    db: &Database,
+    app_type: &AppType,
+) -> Result<usize, AppError> {
+    match app_type {
+        AppType::OpenCode => import_additive_from_live_db::<OpenCodeStore>(db),
+        AppType::OpenClaw => import_additive_from_live_db::<OpenClawStore>(db),
+        AppType::Hermes => import_additive_from_live_db::<HermesStore>(db),
+        _ => Ok(0),
+    }
 }
 
 /// Import all providers from OpenCode live config (~/.config/opencode/opencode.json).

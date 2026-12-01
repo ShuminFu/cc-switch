@@ -4,7 +4,7 @@
  * 放置在主界面头部，用于一键启用/关闭代理模式
  * 启用时自动接管 Live 配置，关闭时恢复原始配置
  */
-import { getAppLabel } from "@/config/appConfig";
+import { getAppLabel, isPerProviderRoutingApp } from "@/config/appConfig";
 
 import { Radio, Loader2, AlertTriangle } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
@@ -45,12 +45,19 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
 
   const tooltipText = takeoverEnabled
     ? isRunning
-      ? t("proxy.takeover.tooltip.active", {
-          appLabel,
-          address: status?.address,
-          port: status?.port,
-          defaultValue: `${appLabel} 已接管 - ${status?.address}:${status?.port}\n切换该应用供应商为热切换`,
-        })
+      ? isPerProviderRoutingApp(activeApp)
+        ? t("proxy.takeover.tooltip.activePerProvider", {
+            appLabel,
+            address: status?.address,
+            port: status?.port,
+            defaultValue: `${appLabel} 已接管 - ${status?.address}:${status?.port}\n每个供应商单独经本地代理转发（无故障转移）`,
+          })
+        : t("proxy.takeover.tooltip.active", {
+            appLabel,
+            address: status?.address,
+            port: status?.port,
+            defaultValue: `${appLabel} 已接管 - ${status?.address}:${status?.port}\n切换该应用供应商为热切换`,
+          })
       : t("proxy.takeover.tooltip.broken", {
           appLabel,
           defaultValue: `${appLabel} 已接管，但代理服务未运行`,

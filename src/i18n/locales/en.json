@@ -2830,6 +2830,7 @@
       "tooltip": {
         "active": "{{appLabel}} is routing - {{address}}:{{port}}\nSwitch provider for hot switching",
         "broken": "{{appLabel}} is routing, but routing service is not running",
+        "activePerProvider": "{{appLabel}} is routing - {{address}}:{{port}}\nEach provider is routed separately (no failover)",
         "inactive": "Route {{appLabel}}'s requests through local routing"
       },
       "brokenBadge": "Takeover is on but local routing is not running",

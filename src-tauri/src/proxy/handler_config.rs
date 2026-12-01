@@ -172,6 +172,58 @@ pub const GEMINI_PARSER_CONFIG: UsageParserConfig = UsageParserConfig {
 };
 
 // ============================================================================
+// 多供应商共存应用的透传（FEAT-09）
+// ============================================================================
+//
+// OpenCode / OpenClaw / Hermes 的请求按供应商透传，协议因供应商而异，而用量表的
+// 输入 token 语义按 app_type 记录（这三个应用记为 fresh，见 `sql_helpers`）。
+// OpenAI / Gemini 协议上报的输入 token 含缓存部分，这里先换算成 fresh 语义再记账，
+// 否则缓存读写会被重复计费。
+
+/// 把"输入含缓存"的用量换算为 fresh 输入（Claude 语义）
+fn to_fresh_input(mut usage: TokenUsage) -> TokenUsage {
+    usage.input_tokens = usage
+        .input_tokens
+        .saturating_sub(usage.cache_read_tokens)
+        .saturating_sub(usage.cache_creation_tokens);
+    usage
+}
+
+fn additive_openai_response(body: &Value) -> Option<TokenUsage> {
+    TokenUsage::from_codex_response_auto(body).map(to_fresh_input)
+}
+
+fn additive_openai_stream(events: &[Value]) -> Option<TokenUsage> {
+    TokenUsage::from_codex_stream_events_auto(events).map(to_fresh_input)
+}
+
+fn additive_gemini_response(body: &Value) -> Option<TokenUsage> {
+    TokenUsage::from_gemini_response(body).map(to_fresh_input)
+}
+
+fn additive_gemini_stream(chunks: &[Value]) -> Option<TokenUsage> {
+    TokenUsage::from_gemini_stream_chunks(chunks).map(to_fresh_input)
+}
+
+/// OpenAI 兼容供应商（Chat Completions 与 Responses 自动识别）
+pub const ADDITIVE_OPENAI_PARSER_CONFIG: UsageParserConfig = UsageParserConfig {
+    stream_parser: additive_openai_stream,
+    response_parser: additive_openai_response,
+    model_extractor: codex_auto_model_extractor,
+    stream_event_filter: Some(codex_stream_usage_event_filter),
+    app_type_str: "additive",
+};
+
+/// Google Generative AI 供应商
+pub const ADDITIVE_GEMINI_PARSER_CONFIG: UsageParserConfig = UsageParserConfig {
+    stream_parser: additive_gemini_stream,
+    response_parser: additive_gemini_response,
+    model_extractor: gemini_model_extractor,
+    stream_event_filter: Some(gemini_stream_usage_event_filter),
+    app_type_str: "additive",
+};
+
+// ============================================================================
 // Handler 配置（预留，用于进一步简化）
 // ============================================================================
 
@@ -254,6 +306,22 @@ mod tests {
         assert!(openai_stream_usage_event_filter(
             r#"{"usage":{"prompt_tokens":1}}"#
         ));
+    }
+
+    #[test]
+    fn additive_parsers_record_fresh_input_tokens() {
+        let body = json!({
+            "model": "m",
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 5,
+                "prompt_tokens_details": { "cached_tokens": 40 }
+            }
+        });
+        let usage = (ADDITIVE_OPENAI_PARSER_CONFIG.response_parser)(&body).unwrap();
+        assert_eq!(usage.input_tokens, 60);
+        assert_eq!(usage.cache_read_tokens, 40);
+        assert_eq!(usage.output_tokens, 5);
     }
 
     #[test]

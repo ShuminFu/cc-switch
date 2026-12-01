@@ -52,7 +52,7 @@
   {
     "app": "opencode",
     "capabilities": {
-      "proxyTakeover": false,
+      "proxyTakeover": true,
       "mcp": true,
       "skills": true,
       "prompts": true,
@@ -62,7 +62,7 @@
   {
     "app": "openclaw",
     "capabilities": {
-      "proxyTakeover": false,
+      "proxyTakeover": true,
       "mcp": false,
       "skills": false,
       "prompts": true,
@@ -72,7 +72,7 @@
   {
     "app": "hermes",
     "capabilities": {
-      "proxyTakeover": false,
+      "proxyTakeover": true,
       "mcp": true,
       "skills": true,
       "prompts": true,

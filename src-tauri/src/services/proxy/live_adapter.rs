@@ -44,6 +44,11 @@ pub(crate) trait AppLiveAdapter: Send + Sync {
         urls: &TakeoverUrls,
         provider: Option<&Provider>,
     ) -> Result<(), String>;
+    /// 释放接管时写回备份（默认原样写回；多供应商应用会保留接管期间的改动，见
+    /// `additive_takeover.rs`）
+    fn restore_backup(&self, svc: &ProxyService, backup: &Value) -> Result<(), String> {
+        self.write_live(svc, backup)
+    }
     /// 落盘接管后的 live 配置
     fn write_takeover(
         &self,
@@ -278,7 +283,11 @@ fn registry(app: &AppType) -> Option<&'static dyn AppLiveAdapter> {
         AppType::Codex => Some(&CodexLive),
         AppType::Gemini => Some(&GeminiLive),
         AppType::GrokBuild => Some(&GrokLive),
-        AppType::ClaudeDesktop | AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => None,
+        // FEAT-09：多供应商共存应用逐条目改写为 `/<app>/p/<provider_key>`
+        AppType::OpenCode => Some(&super::additive_takeover::OPENCODE_LIVE),
+        AppType::OpenClaw => Some(&super::additive_takeover::OPENCLAW_LIVE),
+        AppType::Hermes => Some(&super::additive_takeover::HERMES_LIVE),
+        AppType::ClaudeDesktop => None,
     }
 }
 

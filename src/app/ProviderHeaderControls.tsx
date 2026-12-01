@@ -8,7 +8,10 @@ import { ProxyToggle } from "@/components/proxy/ProxyToggle";
 import { ClaudeDesktopRouteToggle } from "@/components/proxy/ClaudeDesktopRouteToggle";
 import { FailoverToggle } from "@/components/proxy/FailoverToggle";
 import { Button } from "@/components/ui/button";
-import { isProxyTakeoverApp } from "@/config/appConfig";
+import {
+  isPerProviderRoutingApp,
+  isProxyTakeoverApp,
+} from "@/config/appConfig";
 import type { View } from "./views";
 import { AppNavButtons } from "./AppNavButtons";
 
@@ -43,9 +46,11 @@ export function ProxyProfileControls({
           ) : (
             enableLocalProxy && <ProxyToggle activeApp={activeApp} />
           )}
-          {!isDesktop && enableFailoverToggle && (
-            <FailoverToggle activeApp={activeApp} />
-          )}
+          {!isDesktop &&
+            enableFailoverToggle &&
+            !isPerProviderRoutingApp(activeApp) && (
+              <FailoverToggle activeApp={activeApp} />
+            )}
         </div>
       )}
       {showProfileSwitcher && (

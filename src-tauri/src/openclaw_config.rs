@@ -207,6 +207,23 @@ pub fn read_openclaw_config() -> Result<Value, AppError> {
         .map_err(|e| AppError::Config(format!("Failed to parse OpenClaw config as JSON5: {e}")))
 }
 
+/// 读取 OpenClaw 配置文件原文；文件不存在时返回 `None`（FEAT-09 接管备份按原文保存）
+pub(crate) fn read_openclaw_config_text() -> Result<Option<String>, AppError> {
+    let path = get_openclaw_config_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| AppError::io(&path, e))
+}
+
+/// 按原文写回 OpenClaw 配置文件（持有写锁，不做任何格式处理）
+pub(crate) fn write_openclaw_config_text(text: &str) -> Result<(), AppError> {
+    let _guard = openclaw_write_lock().lock()?;
+    atomic_write_secret(&get_openclaw_config_path(), text.as_bytes())
+}
+
 /// 对现有 OpenClaw 配置做健康检查。
 ///
 /// 解析失败时返回单条 parse 警告，不抛出错误。

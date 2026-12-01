@@ -12,6 +12,7 @@
 //! - `transform`: 格式转换
 
 mod adapter;
+pub(crate) mod additive;
 mod auth;
 mod claude;
 mod codex;
@@ -249,7 +250,10 @@ pub fn get_adapter(app_type: &AppType) -> Box<dyn ProviderAdapter> {
         AppType::Codex => Box::new(CodexAdapter::new()),
         AppType::Gemini => Box::new(GeminiAdapter::new()),
         AppType::GrokBuild => Box::new(CodexAdapter::new()),
-        AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => Box::new(CodexAdapter::new()),
+        // FEAT-09: 逐供应商透传（协议与凭据按各应用自己的字段解析）
+        AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => {
+            Box::new(additive::AdditiveAdapter::new(app_type.clone()))
+        }
     }
 }
 

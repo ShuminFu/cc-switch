@@ -441,6 +441,20 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
+            // OpenCode / OpenClaw / Hermes 逐供应商透传（FEAT-09）：接管时每个供应商条目
+            // 指向 `/<app>/p/<provider_key>`，任意方法、任意剩余路径都转发到该供应商
+            .route(
+                "/opencode/p/:key/*rest",
+                any(handlers::handle_opencode_provider),
+            )
+            .route(
+                "/openclaw/p/:key/*rest",
+                any(handlers::handle_openclaw_provider),
+            )
+            .route(
+                "/hermes/p/:key/*rest",
+                any(handlers::handle_hermes_provider),
+            )
             // 提高默认请求体大小限制（避免 413 Payload Too Large）
             .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
             // 访问控制：拒绝浏览器跨站请求；非本机来源必须携带访问令牌（SEC-02）
