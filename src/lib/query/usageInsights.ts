@@ -44,6 +44,12 @@ export const usageInsightKeys = {
       ...scopeKey(range, filters),
       targets.join("\u0000"),
     ] as const,
+  dataQuality: (range: UsageRangeSelection, filters: UsageScopeFilters) =>
+    [
+      ...usageInsightKeys.all,
+      "data-quality",
+      ...scopeKey(range, filters),
+    ] as const,
   projects: (range: UsageRangeSelection, filters: UsageScopeFilters) =>
     [...usageInsightKeys.all, "projects", ...scopeKey(range, filters)] as const,
 };
@@ -118,5 +124,22 @@ export function useRefreshFxRates() {
   return useMutation({
     mutationFn: usageInsightsApi.refreshFxRates,
     onSuccess: (saved) => queryClient.setQueryData(fxConfigKey, saved),
+  });
+}
+
+/** Unpriced models, dedup hits, sync errors and last sync times (USE-F6). */
+export function useDataQuality(
+  range: UsageRangeSelection,
+  filters: UsageScopeFilters,
+  options?: InsightQueryOptions & { enabled?: boolean },
+) {
+  return useQuery({
+    queryKey: usageInsightKeys.dataQuality(range, filters),
+    queryFn: () =>
+      usageInsightsApi.getDataQuality(
+        toUsageScope(resolveUsageRange(range), filters),
+      ),
+    enabled: options?.enabled ?? true,
+    refetchInterval: options?.refetchInterval ?? false,
   });
 }

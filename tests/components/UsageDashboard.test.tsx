@@ -73,6 +73,10 @@ vi.mock("@/components/usage/CurrencySettingsDialog", () => ({
   CurrencySettingsDialog: () => <button type="button">currency</button>,
 }));
 
+vi.mock("@/components/usage/DataQualityPanel", () => ({
+  DataQualityPanel: () => <div data-testid="data-quality" />,
+}));
+
 vi.mock("@/components/usage/ModelComparisonPanel", () => ({
   ModelComparisonPanel: () => <div data-testid="model-comparison" />,
 }));

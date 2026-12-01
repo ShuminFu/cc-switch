@@ -179,6 +179,7 @@ permissions = [
   "allow-get-universal-provider",
   "allow-get-universal-providers",
   "allow-get-upstream-proxy-status",
+  "allow-get-usage-data-quality",
   "allow-get-usage-data-sources",
   "allow-get-usage-summary",
   "allow-get-usage-summary-by-app",

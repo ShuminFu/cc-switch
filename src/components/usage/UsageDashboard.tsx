@@ -8,6 +8,7 @@ import { ProviderStatsTable } from "./ProviderStatsTable";
 import { ModelStatsTable } from "./ModelStatsTable";
 import { ProjectStatsTable } from "./ProjectStatsTable";
 import { ModelComparisonPanel } from "./ModelComparisonPanel";
+import { DataQualityPanel } from "./DataQualityPanel";
 import {
   KNOWN_APP_TYPES,
   type AppType,
@@ -24,6 +25,7 @@ import {
   LayoutGrid,
   FolderTree,
   Scale,
+  ShieldCheck,
 } from "lucide-react";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import {
@@ -470,6 +472,33 @@ export function UsageDashboard({
           </AccordionTrigger>
           <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
             <PricingConfigPanel />
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem
+          value="data-quality"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <ShieldCheck className="h-5 w-5 text-emerald-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("usageInsights.quality.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("usageInsights.quality.description")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <DataQualityPanel
+              range={range}
+              appType={appType}
+              providerName={providerName}
+              model={model}
+              refreshIntervalMs={refreshIntervalMs}
+            />
           </AccordionContent>
         </AccordionItem>
       </Accordion>

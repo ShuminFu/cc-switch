@@ -61,6 +61,13 @@ struct ParsedAssistantUsage {
 
 /// 同步 Claude Code 会话日志到使用统计数据库
 pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppError> {
+    // 记录每个来源的最近同步结果与错误，供数据质量面板展示（USE-F6）
+    let result = sync_claude_session_logs_inner(db);
+    crate::services::usage_stats::insights::sync_status::record("claude", &result);
+    result
+}
+
+fn sync_claude_session_logs_inner(db: &Database) -> Result<SessionSyncResult, AppError> {
     let projects_dir = get_claude_config_dir().join("projects");
     if !projects_dir.exists() {
         return Ok(SessionSyncResult {

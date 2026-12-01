@@ -734,6 +734,7 @@ mod tests {
                 crate::commands::usage_insights::get_fx_config,
                 crate::commands::usage_insights::save_fx_config,
                 crate::commands::usage_insights::refresh_fx_rates,
+                crate::commands::usage_insights::get_usage_data_quality,
             ]),
             "usage_insights.ts",
         );

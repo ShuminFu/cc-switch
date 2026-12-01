@@ -106,3 +106,15 @@ pub async fn refresh_fx_rates(
     let db = state.db.clone();
     blocking(move || db.apply_fetched_fx_rates(&fetched, source.name())).await
 }
+
+/// Unpriced models, dedup hits per source, session sync errors and the last
+/// sync per source (USE-F6).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_usage_data_quality(
+    state: State<'_, AppState>,
+    scope: crate::services::usage_stats::insights::UsageScope,
+) -> Result<crate::services::usage_stats::insights::data_quality::DataQualityReport, AppError> {
+    let db = state.db.clone();
+    blocking(move || db.get_usage_data_quality(&scope)).await
+}

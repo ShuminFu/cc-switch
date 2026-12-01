@@ -297,6 +297,13 @@ fn parse_cumulative_tokens(total_usage: &serde_json::Value) -> Option<Cumulative
 
 /// 同步 Codex 使用数据（从 JSONL 会话日志）
 pub fn sync_codex_usage(db: &Database) -> Result<SessionSyncResult, AppError> {
+    // 记录每个来源的最近同步结果与错误，供数据质量面板展示（USE-F6）
+    let result = sync_codex_usage_inner(db);
+    crate::services::usage_stats::insights::sync_status::record("codex", &result);
+    result
+}
+
+fn sync_codex_usage_inner(db: &Database) -> Result<SessionSyncResult, AppError> {
     let codex_dir = get_codex_config_dir();
 
     let files = collect_codex_session_files(&codex_dir);

@@ -3704,6 +3704,26 @@
       "refreshed": "Exchange rates updated",
       "refreshFailed": "Could not fetch rates; your saved rates are unchanged. {{error}}",
       "invalidRate": "The rate for {{code}} must be a positive number"
+    },
+    "quality": {
+      "title": "Data quality",
+      "description": "What may make the numbers above incomplete: unpriced models, duplicates, failing imports",
+      "unpriced": "Unpriced models",
+      "unpricedHint": "Successful requests with tokens but no price; add the model to the pricing table and recalculate history.",
+      "allPriced": "Every model in this range has a price",
+      "requests_one": "{{count}} request",
+      "requests_other": "{{count}} requests",
+      "dedup": "Duplicates per source",
+      "dedupHint": "Session-log rows already counted by a proxy request are hidden from the totals.",
+      "dedupCounts": "{{superseded}} hidden of {{total}}",
+      "sync": "Session log sync",
+      "syncHint": "Usage imported from CLI session files; errors are from the latest run in this app session.",
+      "errors_one": "{{count}} error",
+      "errors_other": "{{count}} errors",
+      "lastRun": "Last sync: {{time}}",
+      "lastFile_one": "Last file imported: {{time}} ({{count}} file tracked)",
+      "lastFile_other": "Last file imported: {{time}} ({{count}} files tracked)",
+      "lastProxy": "Last proxied request: {{time}}"
     }
   }
 }

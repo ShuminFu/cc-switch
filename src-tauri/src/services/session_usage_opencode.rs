@@ -46,6 +46,13 @@ struct OpenCodeMessageQueryResult {
 
 /// 同步 OpenCode 使用数据
 pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError> {
+    // 记录每个来源的最近同步结果与错误，供数据质量面板展示（USE-F6）
+    let result = sync_opencode_usage_inner(db);
+    crate::services::usage_stats::insights::sync_status::record("opencode", &result);
+    result
+}
+
+fn sync_opencode_usage_inner(db: &Database) -> Result<SessionSyncResult, AppError> {
     let db_path = get_opencode_db_path();
 
     if !db_path.exists() {

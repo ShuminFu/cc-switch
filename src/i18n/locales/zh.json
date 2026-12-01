@@ -3704,6 +3704,26 @@
       "refreshed": "汇率已更新",
       "refreshFailed": "获取汇率失败，已保存的汇率保持不变。{{error}}",
       "invalidRate": "{{code}} 的汇率必须是正数"
+    },
+    "quality": {
+      "title": "数据质量",
+      "description": "可能导致上方数据不完整的原因：未定价模型、重复记录、导入失败",
+      "unpriced": "未定价模型",
+      "unpricedHint": "有 Token 但没有价格的成功请求；请在定价表中添加该模型并重算历史。",
+      "allPriced": "该范围内的所有模型都已定价",
+      "requests_one": "{{count}} 次请求",
+      "requests_other": "{{count}} 次请求",
+      "dedup": "各来源的重复记录",
+      "dedupHint": "已被代理请求计入的会话日志行不会计入总数。",
+      "dedupCounts": "{{total}} 条中隐藏 {{superseded}} 条",
+      "sync": "会话日志同步",
+      "syncHint": "从 CLI 会话文件导入的用量；错误来自本次运行中最近一次同步。",
+      "errors_one": "{{count}} 个错误",
+      "errors_other": "{{count}} 个错误",
+      "lastRun": "最近同步：{{time}}",
+      "lastFile_one": "最近导入文件：{{time}}（跟踪 {{count}} 个文件）",
+      "lastFile_other": "最近导入文件：{{time}}（跟踪 {{count}} 个文件）",
+      "lastProxy": "最近一次代理请求：{{time}}"
     }
   }
 }

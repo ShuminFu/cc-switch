@@ -3704,6 +3704,26 @@
       "refreshed": "為替レートを更新しました",
       "refreshFailed": "レートを取得できませんでした。保存済みのレートは変更されていません。{{error}}",
       "invalidRate": "{{code}} のレートは正の数である必要があります"
+    },
+    "quality": {
+      "title": "データ品質",
+      "description": "上の数値が不完全になりうる要因：価格未設定のモデル、重複、取り込みエラー",
+      "unpriced": "価格未設定のモデル",
+      "unpricedHint": "トークンがあるのに価格がない成功リクエストです。価格表にモデルを追加して履歴を再計算してください。",
+      "allPriced": "この期間のすべてのモデルに価格があります",
+      "requests_one": "{{count}} 件",
+      "requests_other": "{{count}} 件",
+      "dedup": "ソース別の重複",
+      "dedupHint": "プロキシリクエストで計上済みのセッションログ行は合計から除外されます。",
+      "dedupCounts": "{{total}} 件中 {{superseded}} 件を除外",
+      "sync": "セッションログ同期",
+      "syncHint": "CLI のセッションファイルから取り込んだ使用量です。エラーはこの起動中の最新の同期のものです。",
+      "errors_one": "{{count}} 件のエラー",
+      "errors_other": "{{count}} 件のエラー",
+      "lastRun": "最終同期: {{time}}",
+      "lastFile_one": "最終取り込み: {{time}}（{{count}} ファイルを追跡）",
+      "lastFile_other": "最終取り込み: {{time}}（{{count}} ファイルを追跡）",
+      "lastProxy": "最後のプロキシリクエスト: {{time}}"
     }
   }
 }

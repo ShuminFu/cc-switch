@@ -86,6 +86,18 @@ async refreshFxRates() : Promise<Result<FxConfig, CommandErrorPayload>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Unpriced models, dedup hits per source, session sync errors and the last
+ * sync per source (USE-F6).
+ */
+async getUsageDataQuality(scope: UsageScope) : Promise<Result<DataQualityReport, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_usage_data_quality", { scope }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -103,6 +115,7 @@ async refreshFxRates() : Promise<Result<FxConfig, CommandErrorPayload>> {
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type DataQualityReport = { unpricedModels: UnpricedModel[]; dedupBySource: SourceDedup[]; syncSources: SourceSync[]; lastProxyRequestAt: number | null }
 export type FxConfig = { 
 /**
  * ISO 4217 code costs are shown in (`USD` = no conversion)
@@ -153,6 +166,24 @@ project: string | null;
  * Last path component (or the whole label when it is not a path).
  */
 displayName: string | null; requestCount: number; sessionCount: number; totalTokens: number; totalCost: string; lastUsedAt: number }
+export type SourceDedup = { dataSource: string; totalRows: number; 
+/**
+ * Session rows hidden because a proxy row already counted them
+ */
+supersededRows: number }
+export type SourceSync = { 
+/**
+ * claude / codex / gemini / opencode
+ */
+source: string; 
+/**
+ * Last sync run in this app session (None before the first run)
+ */
+lastRunAt: number | null; lastSuccessAt: number | null; 
+/**
+ * Newest `session_log_sync.last_synced_at` for this source (persisted)
+ */
+lastFileSyncedAt: number | null; trackedFiles: number; imported: number; filesScanned: number; errorCount: number; errors: string[] }
 /**
  * Token totals in the scope (fresh-input semantics).
  */
@@ -161,6 +192,7 @@ export type TokenTotals = { freshInput: number; output: number; cacheRead: numbe
  * Share of `cache_creation` written with a 1-hour TTL
  */
 cacheCreation1H: number }
+export type UnpricedModel = { model: string; requestCount: number; totalTokens: number; lastSeenAt: number }
 export type UsageExportDataset = 
 /**
  * One row per request (detail retention window only).

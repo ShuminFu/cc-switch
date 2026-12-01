@@ -12,10 +12,12 @@ use super::{
 use crate::error::AppError;
 use serde::Deserialize;
 
+pub mod data_quality;
 pub mod export;
 pub mod forecast;
 pub mod fx;
 pub mod projects;
+pub mod sync_status;
 pub mod whatif;
 
 /// Dashboard scope shared by the insight queries: the same filters as the

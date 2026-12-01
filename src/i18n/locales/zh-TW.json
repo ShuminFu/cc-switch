@@ -3704,6 +3704,26 @@
       "refreshed": "匯率已更新",
       "refreshFailed": "取得匯率失敗，已儲存的匯率保持不變。{{error}}",
       "invalidRate": "{{code}} 的匯率必須是正數"
+    },
+    "quality": {
+      "title": "資料品質",
+      "description": "可能導致上方資料不完整的原因：未定價模型、重複記錄、匯入失敗",
+      "unpriced": "未定價模型",
+      "unpricedHint": "有 Token 但沒有價格的成功請求；請在定價表中新增該模型並重算歷史。",
+      "allPriced": "該範圍內的所有模型都已定價",
+      "requests_one": "{{count}} 次請求",
+      "requests_other": "{{count}} 次請求",
+      "dedup": "各來源的重複記錄",
+      "dedupHint": "已被代理請求計入的工作階段日誌列不會計入總數。",
+      "dedupCounts": "{{total}} 筆中隱藏 {{superseded}} 筆",
+      "sync": "工作階段日誌同步",
+      "syncHint": "從 CLI 工作階段檔案匯入的用量；錯誤來自本次執行中最近一次同步。",
+      "errors_one": "{{count}} 個錯誤",
+      "errors_other": "{{count}} 個錯誤",
+      "lastRun": "最近同步：{{time}}",
+      "lastFile_one": "最近匯入檔案：{{time}}（追蹤 {{count}} 個檔案）",
+      "lastFile_other": "最近匯入檔案：{{time}}（追蹤 {{count}} 個檔案）",
+      "lastProxy": "最近一次代理請求：{{time}}"
     }
   }
 }

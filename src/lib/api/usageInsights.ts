@@ -1,5 +1,6 @@
 import {
   commands,
+  type DataQualityReport,
   type FxConfig,
   type MonthForecast,
   type ProjectStats,
@@ -13,6 +14,7 @@ import { unwrap } from "@/lib/api/invoke";
 import type { UsageScopeFilters } from "@/types/usage";
 
 export type {
+  DataQualityReport,
   FxConfig,
   MonthForecast,
   ProjectStats,
@@ -74,4 +76,7 @@ export const usageInsightsApi = {
   saveFxConfig: (config: FxConfig): Promise<FxConfig> =>
     unwrap(commands.saveFxConfig(config)),
   refreshFxRates: (): Promise<FxConfig> => unwrap(commands.refreshFxRates()),
+
+  getDataQuality: (scope: UsageScope): Promise<DataQualityReport> =>
+    unwrap(commands.getUsageDataQuality(scope)),
 };
