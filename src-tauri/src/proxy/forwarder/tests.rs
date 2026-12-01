@@ -1472,3 +1472,60 @@ fn rectifier_retry_failover_decision() {
         assert!(!rectifier_retry_should_fail_over(&err), "{err:?}");
     }
 }
+
+/// REF-12: upstream URL choice — append the endpoint normally, but never append
+/// it to a base URL that already is the full endpoint.
+#[test]
+fn resolve_upstream_url_decisions() {
+    let join = |base: &str, endpoint: &str| format!("{}{endpoint}", base.trim_end_matches('/'));
+    let inputs = |base: &'static str, chat: bool, anth: bool, full: bool| UpstreamUrlInputs {
+        base_url: base,
+        effective_endpoint: "/v1/messages",
+        passthrough_query: Some("beta=true"),
+        is_full_url: full,
+        gemini_native: false,
+        codex_responses_to_chat: chat,
+        codex_responses_to_anthropic: anth,
+        build_url: &join,
+    };
+    // normal: adapter joins base + endpoint
+    assert_eq!(
+        resolve_upstream_url(inputs("https://gw.example/", false, false, false)),
+        "https://gw.example/v1/messages"
+    );
+    // user switched "full URL" on: no endpoint appended, query preserved
+    assert_eq!(
+        resolve_upstream_url(inputs("https://gw.example/custom", false, false, true)),
+        "https://gw.example/custom?beta=true"
+    );
+    // Codex → Anthropic with a pasted full endpoint but the switch off: no double append
+    assert_eq!(
+        resolve_upstream_url(inputs(
+            "https://gw.example/api/v1/messages",
+            false,
+            true,
+            false
+        )),
+        "https://gw.example/api/v1/messages?beta=true"
+    );
+    // Codex → Chat with a pasted /chat/completions endpoint
+    assert_eq!(
+        resolve_upstream_url(inputs(
+            "https://gw.example/v1/chat/completions",
+            true,
+            false,
+            false
+        )),
+        "https://gw.example/v1/chat/completions?beta=true"
+    );
+    // the full-endpoint fallback only applies on the matching conversion path
+    assert_eq!(
+        resolve_upstream_url(inputs(
+            "https://gw.example/v1/messages",
+            false,
+            false,
+            false
+        )),
+        "https://gw.example/v1/messages/v1/messages"
+    );
+}

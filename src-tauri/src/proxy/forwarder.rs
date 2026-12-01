@@ -67,6 +67,44 @@ pub(crate) fn rectifier_retry_should_fail_over(err: &ProxyError) -> bool {
     }
 }
 
+/// `resolve_upstream_url` 的输入（REF-12）
+pub(crate) struct UpstreamUrlInputs<'a> {
+    pub base_url: &'a str,
+    pub effective_endpoint: &'a str,
+    pub passthrough_query: Option<&'a str>,
+    pub is_full_url: bool,
+    pub gemini_native: bool,
+    pub codex_responses_to_chat: bool,
+    pub codex_responses_to_anthropic: bool,
+    pub build_url: &'a dyn Fn(&str, &str) -> String,
+}
+
+/// 决定最终上游 URL（REF-12：自 `forward` 拆出的纯函数）。
+///
+/// - Gemini Native：由 `resolve_gemini_native_url` 处理（模型在路径里）；
+/// - 用户开启「完整 URL」，或 Codex 转换路径下 base URL 已以目标端点结尾
+///   （`/chat/completions`、`/v1/messages`，用户粘贴了完整端点却没开开关）：
+///   不再追加端点，只透传查询串，避免 `.../v1/messages/v1/messages` 这类 400；
+/// - 其余：交给适配器拼接 base URL 与端点。
+pub(crate) fn resolve_upstream_url(i: UpstreamUrlInputs<'_>) -> String {
+    if i.gemini_native {
+        return super::gemini_url::resolve_gemini_native_url(
+            i.base_url,
+            i.effective_endpoint,
+            i.is_full_url,
+        );
+    }
+    let codex_chat_base_is_full_endpoint =
+        i.codex_responses_to_chat && base_url_is_full_endpoint(i.base_url, "/chat/completions");
+    let codex_anthropic_base_is_full_endpoint =
+        i.codex_responses_to_anthropic && base_url_is_full_endpoint(i.base_url, "/v1/messages");
+    if i.is_full_url || codex_chat_base_is_full_endpoint || codex_anthropic_base_is_full_endpoint {
+        append_query_to_full_url(i.base_url, i.passthrough_query)
+    } else {
+        (i.build_url)(i.base_url, i.effective_endpoint)
+    }
+}
+
 /// Copilot 优化器的分类结果与确定性 request / interaction id
 type CopilotOptimization = (
     super::copilot_optimizer::CopilotClassification,
@@ -334,6 +372,22 @@ impl RequestForwarder {
                 );
             }
         });
+    }
+
+    /// GitHub Copilot 的动态 API endpoint（企业版等非默认 endpoint；REF-12：自 `forward` 拆出）
+    async fn copilot_api_endpoint(&self, provider: &Provider) -> Option<String> {
+        let app_handle = self.app_handle.as_ref()?;
+        let copilot_state = app_handle.state::<CopilotAuthState>();
+        let copilot_auth = copilot_state.0.read().await;
+        // 从 provider.meta 获取关联的 GitHub 账号 ID
+        let account_id = provider
+            .meta
+            .as_ref()
+            .and_then(|m| m.managed_account_id_for("github_copilot"));
+        Some(match &account_id {
+            Some(id) => copilot_auth.get_api_endpoint(id).await,
+            None => copilot_auth.get_default_api_endpoint().await,
+        })
     }
 
     /// GitHub Copilot：按供应商关联的账号（无则默认账号）取有效 token
@@ -1489,21 +1543,7 @@ impl RequestForwarder {
         // GitHub Copilot 动态 endpoint 路由
         // 从 CopilotAuthManager 获取缓存的 API endpoint（支持企业版等非默认 endpoint）
         if is_copilot && !is_full_url {
-            if let Some(app_handle) = &self.app_handle {
-                let copilot_state = app_handle.state::<CopilotAuthState>();
-                let copilot_auth = copilot_state.0.read().await;
-
-                // 从 provider.meta 获取关联的 GitHub 账号 ID
-                let account_id = provider
-                    .meta
-                    .as_ref()
-                    .and_then(|m| m.managed_account_id_for("github_copilot"));
-
-                let dynamic_endpoint = match &account_id {
-                    Some(id) => copilot_auth.get_api_endpoint(id).await,
-                    None => copilot_auth.get_default_api_endpoint().await,
-                };
-
+            if let Some(dynamic_endpoint) = self.copilot_api_endpoint(provider).await {
                 // 只在动态 endpoint 与当前 base_url 不同时替换
                 if dynamic_endpoint != base_url {
                     log::debug!(
@@ -1567,31 +1607,16 @@ impl RequestForwarder {
             )
         };
 
-        let codex_chat_base_is_full_endpoint =
-            codex_responses_to_chat && base_url_is_full_endpoint(&base_url, "/chat/completions");
-
-        // Defensive fallback mirroring `codex_chat_base_is_full_endpoint`: if a user pastes
-        // a base URL already ending in the Anthropic `/v1/messages` endpoint but leaves the
-        // "full URL" switch off, treat it as a full endpoint so we don't double-append
-        // `/v1/messages` (→ `.../v1/messages/v1/messages`, a non-retryable 400). Matches the
-        // exact endpoint suffix, so prefixed gateways like `.../api/v1/messages` are covered.
-        let codex_anthropic_base_is_full_endpoint =
-            codex_responses_to_anthropic && base_url_is_full_endpoint(&base_url, "/v1/messages");
-
-        let url = if matches!(resolved_claude_api_format.as_deref(), Some("gemini_native")) {
-            super::gemini_url::resolve_gemini_native_url(
-                &base_url,
-                &effective_endpoint,
-                is_full_url,
-            )
-        } else if is_full_url
-            || codex_chat_base_is_full_endpoint
-            || codex_anthropic_base_is_full_endpoint
-        {
-            append_query_to_full_url(&base_url, passthrough_query.as_deref())
-        } else {
-            adapter.build_url(&base_url, &effective_endpoint)
-        };
+        let url = resolve_upstream_url(UpstreamUrlInputs {
+            base_url: &base_url,
+            effective_endpoint: &effective_endpoint,
+            passthrough_query: passthrough_query.as_deref(),
+            is_full_url,
+            gemini_native: matches!(resolved_claude_api_format.as_deref(), Some("gemini_native")),
+            codex_responses_to_chat,
+            codex_responses_to_anthropic,
+            build_url: &|base, endpoint| adapter.build_url(base, endpoint),
+        });
 
         // 记录映射后的出站模型名（此时 mapped_body 已完成接管映射 / [1m] 剥离 /
         // Copilot 归一化）。格式转换后若 body 仍带 model 字段会在下方刷新覆盖；
