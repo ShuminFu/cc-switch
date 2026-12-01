@@ -227,3 +227,224 @@ fn migrate_v14_to_v15_adds_grokbuild_skill_and_mcp_flags() -> Result<(), AppErro
 
     Ok(())
 }
+
+#[test]
+fn migrate_v15_to_v16_adds_trace_id_and_index() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL
+            );
+            INSERT INTO proxy_request_logs (request_id, provider_id) VALUES ('r', 'p');",
+    )?;
+    Database::set_user_version(&conn, 15)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::has_column(
+        &conn,
+        "proxy_request_logs",
+        "trace_id"
+    )?);
+    let trace: Option<String> =
+        conn.query_row("SELECT trace_id FROM proxy_request_logs", [], |r| r.get(0))?;
+    assert_eq!(trace, None, "existing rows have no trace id");
+    let index: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_request_logs_trace'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(index, 1);
+    Ok(())
+}
+
+#[test]
+fn migrate_v18_to_v19_adds_sync_merge_metadata() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO settings (key, value) VALUES ('k', 'v');",
+    )?;
+    Database::set_user_version(&conn, 18)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    for table in ["sync_row_meta", "sync_device", "sync_merge_base"] {
+        assert!(Database::table_exists(&conn, table)?, "{table}");
+    }
+    let devices: i64 = conn.query_row("SELECT COUNT(*) FROM sync_device", [], |r| r.get(0))?;
+    assert_eq!(devices, 1, "a device id is assigned");
+    let value: String = conn.query_row("SELECT value FROM settings WHERE key = 'k'", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(value, "v");
+    Ok(())
+}
+
+// CCS-1410: databases written by shipped releases, upgraded to the current
+// schema the way the app does it on start (`Database::init`). The fixtures
+// are built by `tests/fixtures/db/generate.py` from the schema code of each
+// release commit.
+
+fn fixture_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/db")
+        .join(name)
+}
+
+type TableColumns = Vec<(String, Vec<String>)>;
+
+fn table_columns(conn: &Connection) -> Result<TableColumns, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )?;
+    let tables: Vec<String> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for table in tables {
+        let mut cols = conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+        let mut names: Vec<String> = cols
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        names.sort();
+        out.push((table, names));
+    }
+    Ok(out)
+}
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn assert_upgraded_data(conn: &Connection, name: &str) {
+    for (table, rows) in [
+        ("providers", 4),
+        ("provider_endpoints", 1),
+        ("mcp_servers", 1),
+        ("prompts", 1),
+        ("profiles", 1),
+    ] {
+        assert_eq!(
+            count(conn, &format!("SELECT COUNT(*) FROM {table}")),
+            rows,
+            "{name}: rows of {table}"
+        );
+    }
+
+    let (settings_config, is_current, failover, notes): (String, bool, bool, Option<String>) = conn
+        .query_row(
+            "SELECT settings_config, is_current, in_failover_queue, notes FROM providers
+             WHERE id = 'fixture-claude' AND app_type = 'claude'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert!(settings_config.contains("sk-fixture-claude-0001"), "{name}");
+    assert!(is_current && failover, "{name}");
+    assert_eq!(notes.as_deref(), Some("kept note"));
+    let setting: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'fixture_setting'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(setting, "kept");
+    let (enabled, retries): (bool, i64) = conn
+        .query_row(
+            "SELECT enabled, max_retries FROM proxy_config WHERE app_type = 'claude'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(enabled && retries == 7, "{name}: proxy config kept");
+    assert_eq!(
+        count(
+            conn,
+            "SELECT COUNT(*) FROM proxy_config WHERE app_type = 'grokbuild'"
+        ),
+        1,
+        "{name}: v14 adds the grokbuild proxy row"
+    );
+    // Startup pruning rolls request logs older than 30 days into daily
+    // rollups; together they still account for every fixture request.
+    assert_eq!(
+        count(
+            conn,
+            "SELECT (SELECT COUNT(*) FROM proxy_request_logs)
+                  + (SELECT COALESCE(SUM(request_count), 0) FROM usage_daily_rollups)"
+        ),
+        3,
+        "{name}: request logs kept or rolled up"
+    );
+    assert_eq!(
+        count(
+            conn,
+            "SELECT (SELECT COALESCE(SUM(input_tokens), 0) FROM proxy_request_logs)
+                  + (SELECT COALESCE(SUM(input_tokens), 0) FROM usage_daily_rollups)"
+        ),
+        310,
+        "{name}: request-log tokens kept"
+    );
+    assert!(
+        count(conn, "SELECT COUNT(*) FROM model_pricing") > 0,
+        "{name}: pricing seeded"
+    );
+}
+
+fn upgrade_fixture(name: &str, fixture_version: i32) {
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+    let dir = crate::config::get_app_config_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(fixture_path(name), dir.join("cc-switch.db")).unwrap();
+
+    let db = Database::init().unwrap();
+    let fresh = Database::memory().unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        // Every step ran: the upgraded schema equals a fresh database's.
+        let upgraded = table_columns(&conn).unwrap();
+        let fresh_conn = fresh.conn.lock().unwrap();
+        for (table, columns) in table_columns(&fresh_conn).unwrap() {
+            let got = upgraded.iter().find(|(t, _)| *t == table).map(|(_, c)| c);
+            assert_eq!(got, Some(&columns), "{name}: columns of {table}");
+        }
+
+        assert_upgraded_data(&conn, name);
+    }
+
+    // The pre-migration backup is the untouched fixture.
+    // The first backup is taken before any DDL; a second one may follow
+    // when the upgrade enables incremental auto-vacuum.
+    let mut backups: Vec<_> = std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "db"))
+        .collect();
+    backups.sort();
+    assert!(!backups.is_empty(), "{name}: pre-migration backup");
+    let backup = Connection::open(&backups[0]).unwrap();
+    assert_eq!(
+        Database::get_user_version(&backup).unwrap(),
+        fixture_version
+    );
+    assert_eq!(count(&backup, "SELECT COUNT(*) FROM providers"), 4);
+
+    drop(db);
+    std::env::remove_var("CC_SWITCH_TEST_HOME");
+}
+
+#[test]
+#[serial_test::serial]
+fn shipped_v3_16_5_database_upgrades_to_current_schema() {
+    upgrade_fixture("v3.16.5.db", 12);
+}
+
+#[test]
+#[serial_test::serial]
+fn shipped_v3_17_0_database_upgrades_to_current_schema() {
+    upgrade_fixture("v3.17.0.db", 13);
+}
