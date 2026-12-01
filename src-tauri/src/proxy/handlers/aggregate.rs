@@ -1,7 +1,75 @@
-//! SSE -> JSON aggregation for upstreams that stream a `stream:false` request. (REF-20: split out of `handlers.rs`)
+//! SSE -> JSON aggregation for upstreams that stream a `stream:false` request
+//! (REF-20: split out of `handlers.rs`).
+//!
+//! The Responses and Anthropic aggregators run the streaming converter's
+//! REF-04 decoder over the buffered body and fold its IR events into an IR
+//! response (`bridge::stream_fold`), which the target codec encodes; the
+//! legacy aggregators stay as a test oracle (`aggregate_oracle.rs`). The
+//! OpenAI Chat aggregator still collects the chunks itself (on `sse::Codec`)
+//! and hands `openai_chat::decode_response` one chat.completion: its
+//! non-streaming fixes (refusals, message snapshots, legacy function_call,
+//! error chunks, ...) have no counterpart in the Chat stream decoders yet.
 
 use super::*;
+use crate::proxy::providers::bridge::ir;
+use crate::proxy::providers::bridge::stream_fold::{FoldError, StreamFold};
+use crate::proxy::providers::streaming_codex_anthropic::decode_anthropic_sse_body;
+use crate::proxy::providers::streaming_responses::ResponsesSseDecoder;
 use crate::proxy::sse::SseFrame;
+
+/// A failed fold as the aggregators report it.
+fn fold_error(error: FoldError) -> ProxyError {
+    match error {
+        FoldError::Upstream { message, .. } => ProxyError::TransformError(message),
+        FoldError::NoMessage => {
+            ProxyError::TransformError("No message in upstream SSE".to_string())
+        }
+    }
+}
+
+/// REF-20: an Anthropic Messages SSE body (an unlabeled SSE answer to a
+/// `stream:false` request, #2234) aggregated into one IR response through
+/// the Codex streaming converter's decoder
+/// ([`decode_anthropic_sse_body`]) and [`StreamFold`].
+pub(crate) fn anthropic_sse_to_ir(body: &str) -> Result<ir::Response, ProxyError> {
+    let decoded = decode_anthropic_sse_body(body);
+    let mut fold = StreamFold::default();
+    fold.apply_all(&decoded.events);
+    fold.finish(|_| ir::Usage::AnthropicJson(decoded.usage))
+        .map_err(|error| match error {
+            FoldError::Upstream { error_type, .. } if error_type == "stream_truncated" => {
+                ProxyError::TransformError(
+                    "anthropic SSE aggregation: stream ended before message_stop".to_string(),
+                )
+            }
+            FoldError::Upstream { message, .. } => {
+                ProxyError::TransformError(format!("anthropic SSE error event: {message}"))
+            }
+            FoldError::NoMessage => ProxyError::TransformError(
+                "anthropic SSE aggregation: missing message_start event".to_string(),
+            ),
+        })
+}
+
+/// REF-20: an OpenAI Responses SSE body (Codex OAuth forces SSE even for
+/// `stream:false`) aggregated into one IR response. The body runs through
+/// the streaming converter's decoder ([`ResponsesSseDecoder`]) and the
+/// decoded events are folded ([`StreamFold`]); a stream that never reached
+/// a terminal event is an error, not a partial response.
+pub(crate) fn responses_sse_to_ir(body: &str) -> Result<ir::Response, ProxyError> {
+    let mut decoder = ResponsesSseDecoder::new();
+    let mut events = decoder.push(body.trim_start_matches('\u{feff}').as_bytes(), false);
+    events.extend(decoder.push(&[], true));
+    let mut fold = StreamFold::default();
+    fold.apply_all(&events);
+    if !decoder.terminated() {
+        return Err(ProxyError::TransformError(
+            "No response.completed event in upstream SSE".to_string(),
+        ));
+    }
+    fold.finish(|usage| ir::Usage::AnthropicJson(usage.unwrap_or_else(|| json!({}))))
+        .map_err(fold_error)
+}
 
 pub(crate) fn should_use_claude_transform_streaming(
     requested_streaming: bool,
@@ -10,91 +78,6 @@ pub(crate) fn should_use_claude_transform_streaming(
     is_codex_oauth: bool,
 ) -> bool {
     requested_streaming || upstream_is_sse || (is_codex_oauth && api_format == "openai_responses")
-}
-
-/// 把 OpenAI Responses SSE 流聚合成一个完整的 Responses JSON 对象，供下游转成 Anthropic
-/// 非流响应。仅在 Codex OAuth 把 `stream:false` 强制升级为 SSE 的场景下调用。
-///
-/// 基于 `proxy::sse` 的 `Codec`/`SseFrame`（REF-20）：`Codec` 同时支持
-/// `\n\n` 与 `\r\n\r\n` 两种分隔符，`SseFrame` 兼容带/不带空格的字段写法。
-pub(crate) fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
-    let mut codec = crate::proxy::sse::Codec::from_text(body.trim_start_matches('\u{feff}'));
-    let mut completed_response: Option<Value> = None;
-    let mut output_items = Vec::new();
-
-    // strict=false 用于残余尾块：截断的半截 JSON 忽略而非报错，避免破坏
-    // 已聚合好的完整响应（codex_oauth 聚合路径也复用本函数）
-    let mut process_block = |block: &str, strict: bool| -> Result<(), ProxyError> {
-        // 残余尾块（strict=false）在已拿到 completed 后整体跳过——codex_oauth 聚合
-        // 路径也复用本函数，已完成后再执行残余里的完整 response.failed/杂事件会把
-        // 成功响应翻成 422（C8）。
-        if !strict && completed_response.is_some() {
-            return Ok(());
-        }
-        // REF-20: frames are parsed by the shared SSE codec types.
-        let frame = SseFrame::parse_lenient(block);
-        let event_name = frame.event.as_deref().unwrap_or("");
-        let Some(data_str) = frame.data() else {
-            return Ok(());
-        };
-        if data_str.trim() == "[DONE]" {
-            return Ok(());
-        }
-
-        let data: Value = match serde_json::from_str(&data_str) {
-            Ok(v) => v,
-            Err(_) if !strict => return Ok(()),
-            Err(e) => {
-                return Err(ProxyError::TransformError(format!(
-                    "Failed to parse upstream SSE event: {e}"
-                )))
-            }
-        };
-
-        match event_name {
-            "response.output_item.done" => {
-                if let Some(item) = data.get("item") {
-                    output_items.push(item.clone());
-                }
-            }
-            "response.completed" => {
-                completed_response = Some(data.get("response").cloned().unwrap_or(data));
-            }
-            "response.failed" => {
-                let message = data
-                    .pointer("/response/error/message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("response.failed event received");
-                return Err(ProxyError::TransformError(message.to_string()));
-            }
-            _ => {}
-        }
-        Ok(())
-    };
-
-    while let Some(block) = codec.next_block() {
-        process_block(&block, true)?;
-    }
-    // 最后一个事件后可能没有空行分隔（错标 SSE 兜底/非规范上游常见）：
-    // 残余 buffer 当最后一块处理，否则尾部的 response.completed 会被丢掉。
-    // 已完成时的跳过判定在闭包内（C8）。
-    process_block(codec.pending(), false)?;
-
-    let mut response = completed_response.ok_or_else(|| {
-        ProxyError::TransformError("No response.completed event in upstream SSE".to_string())
-    })?;
-
-    if !output_items.is_empty() {
-        if let Some(obj) = response.as_object_mut() {
-            obj.insert("output".to_string(), Value::Array(output_items));
-        } else {
-            return Err(ProxyError::TransformError(
-                "response.completed payload is not an object".to_string(),
-            ));
-        }
-    }
-
-    Ok(response)
 }
 
 /// 判断响应体是否"看起来像" SSE 文本（#2234 兜底嗅探）。
@@ -228,7 +211,7 @@ pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError
     let mut saw_done = false;
 
     // strict=false 用于残余尾块：截断的半截 JSON 忽略而非报错，与
-    // responses_sse_to_response_value 的残余处理对称（C2），否则一个被掐断的
+    // Responses 聚合的残余处理对称（C2），否则一个被掐断的
     // 尾块会把已聚合完整的响应误杀成 422。
     let mut process_event =
         |event_name: &str, data_str: &str, strict: bool| -> Result<(), ProxyError> {
@@ -535,3 +518,6 @@ pub(crate) fn merge_tool_call_delta(
 // ============================================================================
 // 使用量记录（保留用于 Claude 转换逻辑）
 // ============================================================================
+
+#[cfg(test)]
+mod tests;

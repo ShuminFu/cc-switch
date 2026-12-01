@@ -542,6 +542,133 @@ impl ResponsesToAnthropicStream {
     }
 }
 
+/// The Responses SSE → IR decoder as a push parser (REF-20): the streaming
+/// converter below and the non-streaming SSE aggregator
+/// (`handlers::aggregate`) share it.
+pub(crate) struct ResponsesSseDecoder {
+    codec: Codec,
+    state: ResponsesToAnthropicStream,
+}
+
+impl ResponsesSseDecoder {
+    pub(crate) fn new() -> Self {
+        Self {
+            codec: Codec::default(),
+            state: ResponsesToAnthropicStream::new(),
+        }
+    }
+
+    /// Decode `bytes`. `eof` marks the end-of-stream sentinel (an empty
+    /// push), so a final event without its trailing blank line still counts.
+    pub(crate) fn push(&mut self, bytes: &[u8], eof: bool) -> Vec<StreamEvent> {
+        let mut out = Vec::new();
+        let codec = &mut self.codec;
+        let state = &mut self.state;
+        codec.push(bytes);
+
+        // A few compatible gateways ignore stream:true and return one
+        // JSON document. Hold it intact until EOF, including any pretty-
+        // printed blank lines that would otherwise look like SSE separators.
+        let looks_like_json = matches!(
+            codec
+                .pending()
+                .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
+                .as_bytes()
+                .first(),
+            Some(b'{') | Some(b'[')
+        );
+        if looks_like_json && !eof {
+            return out;
+        }
+        if looks_like_json && eof {
+            match serde_json::from_str::<Value>(codec.pending().trim()) {
+                Ok(body) => {
+                    out.extend(responses_json_to_anthropic_sse(body));
+                    state.terminated = true;
+                }
+                Err(error) => {
+                    out.push(anthropic_error_sse(
+                        &format!("Invalid JSON response from Responses upstream: {error}"),
+                        "response_parse_error",
+                    ));
+                    state.terminated = true;
+                }
+            }
+            codec.clear();
+            return out;
+        }
+
+        if eof {
+            codec.finish();
+        }
+
+        // SSE 事件由 \n\n 分隔
+        while let Some(block) = codec.next_block() {
+            if block.trim().is_empty() {
+                continue;
+            }
+
+            // 解析 SSE 块：提取 event: 和 data: 行
+            let frame = SseFrame::parse(&block);
+            let Some(data_str) = frame.data() else {
+                continue;
+            };
+            let event_type = frame.event;
+
+            // 解析 JSON 数据
+            let data: Value = match serde_json::from_str(&data_str) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+
+            // Official streams use both a named SSE event and `type` in
+            // the JSON payload. Compatible gateways sometimes omit the
+            // `event:` line, so fall back to the payload type.
+            let event_name = event_type
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .or_else(|| data.get("type").and_then(Value::as_str))
+                .unwrap_or("");
+
+            log::debug!("[Claude/Responses] <<< SSE event: {event_name}");
+
+            // Ignore every event after a terminal response. In particular,
+            // do not synthesize message_start if a broken gateway emits a
+            // late delta after response.failed/error.
+            if state.terminated {
+                continue;
+            }
+
+            state.handle_event(event_name, &data, &mut out);
+        }
+        out
+    }
+
+    /// A terminal event (`response.completed` / `failed` / ...) was decoded.
+    pub(crate) fn terminated(&self) -> bool {
+        self.state.terminated
+    }
+
+    /// The transport failed mid-stream.
+    pub(crate) fn stream_error(&mut self, message: &str) -> Vec<StreamEvent> {
+        self.state.terminated = true;
+        vec![anthropic_error_sse(
+            &format!("Stream error: {message}"),
+            "stream_error",
+        )]
+    }
+
+    /// End of input: a stream that never reached a terminal event is
+    /// reported as truncated.
+    pub(crate) fn finish(&mut self) -> Vec<StreamEvent> {
+        let mut out = Vec::new();
+        if !self.state.terminated {
+            self.state.finish_truncated(&mut out);
+        }
+        out
+    }
+}
+
 /// 创建从 Responses API SSE 到 Anthropic SSE 的转换流
 ///
 /// 状态机跟踪: message_id, current_model, has_sent_message_start, item/content index map
@@ -550,8 +677,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut codec = Codec::default();
-        let mut state = ResponsesToAnthropicStream::new();
+        let mut decoder = ResponsesSseDecoder::new();
 
         // Append an EOF sentinel so the same parser handles a final SSE event that
         // omitted its trailing blank line. The boolean distinguishes the sentinel
@@ -566,108 +692,25 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
         while let Some((chunk, is_eof)) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    codec.push(&bytes);
-
-                    // A few compatible gateways ignore stream:true and return one
-                    // JSON document. Hold it intact until EOF, including any pretty-
-                    // printed blank lines that would otherwise look like SSE separators.
-                    let looks_like_json = matches!(
-                        codec
-                            .pending()
-                            .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
-                            .as_bytes()
-                            .first(),
-                        Some(b'{') | Some(b'[')
-                    );
-                    if looks_like_json && !is_eof {
-                        continue;
-                    }
-                    if looks_like_json && is_eof {
-                        match serde_json::from_str::<Value>(codec.pending().trim()) {
-                            Ok(body) => {
-                                for event in &responses_json_to_anthropic_sse(body) {
-                                    yield Ok(encode_stream_event(event));
-                                }
-                                state.terminated = true;
-                            }
-                            Err(error) => {
-                                yield Ok(encode_stream_event(&anthropic_error_sse(
-                                    &format!("Invalid JSON response from Responses upstream: {error}"),
-                                    "response_parse_error",
-                                )));
-                                state.terminated = true;
-                            }
-                        }
-                        codec.clear();
-                        continue;
-                    }
-
-                    if is_eof {
-                        codec.finish();
-                    }
-
-                    // SSE 事件由 \n\n 分隔
-                    while let Some(block) = codec.next_block() {
-                        if block.trim().is_empty() {
-                            continue;
-                        }
-
-                        // 解析 SSE 块：提取 event: 和 data: 行
-                        let frame = SseFrame::parse(&block);
-                        let Some(data_str) = frame.data() else {
-                            continue;
-                        };
-                        let event_type = frame.event;
-
-                        // 解析 JSON 数据
-                        let data: Value = match serde_json::from_str(&data_str) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-
-                        // Official streams use both a named SSE event and `type` in
-                        // the JSON payload. Compatible gateways sometimes omit the
-                        // `event:` line, so fall back to the payload type.
-                        let event_name = event_type
-                            .as_deref()
-                            .filter(|name| !name.is_empty())
-                            .or_else(|| data.get("type").and_then(Value::as_str))
-                            .unwrap_or("");
-
-                        log::debug!("[Claude/Responses] <<< SSE event: {event_name}");
-
-                        // Ignore every event after a terminal response. In particular,
-                        // do not synthesize message_start if a broken gateway emits a
-                        // late delta after response.failed/error.
-                        if state.terminated {
-                            continue;
-                        }
-
-                        let mut out = Vec::new();
-                        state.handle_event(event_name, &data, &mut out);
-                        for event in &out {
-                            yield Ok(encode_stream_event(event));
+                    for event in &decoder.push(&bytes, is_eof) {
+                        let bytes = encode_stream_event(event);
+                        if !bytes.is_empty() {
+                            yield Ok(bytes);
                         }
                     }
                 }
                 Err(e) => {
                     log::error!("Responses stream error: {e}");
-                    yield Ok(encode_stream_event(&anthropic_error_sse(
-                        &format!("Stream error: {e}"),
-                        "stream_error",
-                    )));
-                    state.terminated = true;
+                    for event in &decoder.stream_error(&e.to_string()) {
+                        yield Ok(encode_stream_event(event));
+                    }
                     break;
                 }
             }
         }
 
-        if !state.terminated {
-            let mut out = Vec::new();
-            state.finish_truncated(&mut out);
-            for event in &out {
-                yield Ok(encode_stream_event(event));
-            }
+        for event in &decoder.finish() {
+            yield Ok(encode_stream_event(event));
         }
     }
 }

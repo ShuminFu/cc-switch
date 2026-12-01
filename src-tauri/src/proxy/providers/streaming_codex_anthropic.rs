@@ -339,6 +339,34 @@ impl AnthropicStreamDecoder {
         self.completed = true;
     }
 
+    /// The input ended without `message_stop` (and without an error).
+    fn finish_unterminated(&mut self) -> Vec<StreamEvent> {
+        let mut events = Vec::new();
+        if self.stop_reason.is_some() {
+            // message_delta (stop_reason + final usage) arrived but the stream ended
+            // before message_stop; the turn is semantically complete, finalize normally.
+            self.finalize(&mut events);
+        } else if self.has_substantive_output() {
+            // Upstream truncated mid-stream (e.g. a proxy closed the connection without
+            // an I/O error) after emitting partial output. Report it as incomplete so
+            // Codex does not accept the truncated output as a normal completion.
+            self.stop_reason = Some("max_tokens".to_string());
+            self.stream_truncated = true;
+            events.push(StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::MaxTokens),
+                usage: Value::Null,
+            });
+            self.finalize(&mut events);
+        } else {
+            // Stream ended before any terminal signal or output: surface a failure.
+            events.extend(self.failed(
+                "Upstream Anthropic stream ended before message_stop".to_string(),
+                Some("stream_truncated".to_string()),
+            ));
+        }
+        events
+    }
+
     fn failed(&mut self, message: String, error_type: Option<String>) -> Option<StreamEvent> {
         if self.completed {
             return None;
@@ -520,6 +548,45 @@ pub(crate) fn responses_sse_events_from_anthropic_message(
     encode_all(&mut encoder, &events_from_anthropic_message(body))
 }
 
+/// A whole buffered Anthropic Messages SSE body decoded into IR events
+/// (REF-20: the non-streaming SSE aggregator shares the streaming decoder).
+pub(crate) struct DecodedAnthropicSse {
+    pub events: Vec<StreamEvent>,
+    /// The merged Anthropic usage object (`message_start` + `message_delta`).
+    pub usage: Value,
+}
+
+/// Decode a buffered Anthropic Messages SSE body the way the streaming
+/// converter decodes a stream that ends there: the residual block without a
+/// trailing blank line is processed, and an unterminated stream finalizes
+/// (or fails) exactly as at the end of a live stream.
+pub(crate) fn decode_anthropic_sse_body(body: &str) -> DecodedAnthropicSse {
+    let mut buffer = body.to_string();
+    let mut decoder = AnthropicStreamDecoder::default();
+    let mut events = Vec::new();
+    let mut failed = false;
+    while let Some(block) = take_sse_block(&mut buffer) {
+        let (decoded, block_failed) = decoder.process_sse_block(&block);
+        events.extend(decoded);
+        if block_failed {
+            failed = true;
+            break;
+        }
+    }
+    if !failed && !buffer.trim().is_empty() && !decoder.completed {
+        let (decoded, block_failed) = decoder.process_sse_block(&buffer);
+        events.extend(decoded);
+        failed = block_failed;
+    }
+    if !failed && !decoder.completed {
+        events.extend(decoder.finish_unterminated());
+    }
+    DecodedAnthropicSse {
+        events,
+        usage: Value::Object(decoder.anthropic_usage),
+    }
+}
+
 /// Convert the upstream Anthropic Messages SSE into the Responses SSE that Codex expects.
 #[cfg(test)]
 pub fn create_responses_sse_stream_from_anthropic<E: std::error::Error + Send + 'static>(
@@ -607,29 +674,7 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
         }
 
         if !stream_failed && !decoder.completed {
-            let mut events = Vec::new();
-            if decoder.stop_reason.is_some() {
-                // message_delta (stop_reason + final usage) arrived but the stream ended
-                // before message_stop; the turn is semantically complete, finalize normally.
-                decoder.finalize(&mut events);
-            } else if decoder.has_substantive_output() {
-                // Upstream truncated mid-stream (e.g. a proxy closed the connection without
-                // an I/O error) after emitting partial output. Report it as incomplete so
-                // Codex does not accept the truncated output as a normal completion.
-                decoder.stop_reason = Some("max_tokens".to_string());
-                decoder.stream_truncated = true;
-                events.push(StreamEvent::MessageDelta {
-                    stop_reason: Some(StopReason::MaxTokens),
-                    usage: Value::Null,
-                });
-                decoder.finalize(&mut events);
-            } else {
-                // Stream ended before any terminal signal or output: surface a failure.
-                events.extend(decoder.failed(
-                    "Upstream Anthropic stream ended before message_stop".to_string(),
-                    Some("stream_truncated".to_string()),
-                ));
-            }
+            let events = decoder.finish_unterminated();
             for bytes in encode_all(&mut encoder, &events) {
                 yield Ok(bytes);
             }

@@ -51,6 +51,8 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 
 mod aggregate;
+#[cfg(test)]
+mod aggregate_oracle;
 mod claude;
 mod codex;
 mod codex_transform;

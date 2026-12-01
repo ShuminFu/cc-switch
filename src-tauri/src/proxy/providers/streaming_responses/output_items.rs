@@ -442,6 +442,23 @@ impl ResponsesToAnthropicStream {
                 usage: json!({"input_tokens": 0, "output_tokens": 0}),
             });
             self.has_sent_message_start = true;
+        } else if self.message_id.is_none() {
+            // The message started before the id was known (no
+            // response.created). Anthropic SSE cannot amend it, but a folded
+            // (non-streaming) response takes it from here (REF-20).
+            out.push(StreamEvent::MessageUpdate {
+                id: response_obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                model: response_obj
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_string),
+                created_at: None,
+                usage: None,
+            });
         }
         let terminal_status =
             response_obj

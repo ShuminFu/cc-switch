@@ -1,7 +1,6 @@
 use super::{
     body_looks_like_sse, body_snippet, chat_sse_to_response_value, codex_proxy_error_json,
-    responses_sse_to_response_value, should_use_claude_transform_streaming, transform,
-    upstream_body_parse_error,
+    should_use_claude_transform_streaming, transform, upstream_body_parse_error,
 };
 use crate::proxy::ProxyError;
 
@@ -93,31 +92,6 @@ data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_details\":
         "thinking"
     );
     assert_eq!(response["choices"][0]["message"]["content"], "ok");
-}
-
-#[test]
-fn responses_sse_to_response_value_handles_missing_trailing_blank_line() {
-    // 错标 SSE 兜底/非规范上游：最后的 response.completed 后没有空行分隔
-    let sse = "event: response.completed\n\
-data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_tail\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n";
-
-    let response = responses_sse_to_response_value(sse).unwrap();
-
-    assert_eq!(response["id"], "resp_tail");
-}
-
-#[test]
-fn responses_sse_to_response_value_ignores_truncated_trailing_block() {
-    // 截断的残余尾块不能破坏已聚合好的完整响应（codex_oauth 路径复用本函数）
-    let sse = "event: response.completed\n\
-data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\
-\n\
-event: response.extra\n\
-data: {\"type\":\"resp";
-
-    let response = responses_sse_to_response_value(sse).unwrap();
-
-    assert_eq!(response["id"], "resp_ok");
 }
 
 #[test]
@@ -500,19 +474,6 @@ fn chat_sse_to_response_value_accepts_indented_data_lines() {
 }
 
 #[test]
-fn responses_sse_completed_then_trailing_failed_keeps_success() {
-    // C8：已拿到 response.completed 后，残余里的完整 response.failed 不得翻车
-    // （codex_oauth 聚合路径复用本函数，此前该尾块被忽略=成功）
-    let sse = "event: response.completed\n\
-data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[]}}\n\n\
-event: response.failed\n\
-data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"boom\"}}}\n";
-
-    let response = responses_sse_to_response_value(sse).unwrap();
-    assert_eq!(response["id"], "resp_ok");
-}
-
-#[test]
 fn aggregated_chat_sse_round_trips_through_openai_to_anthropic() {
     // 全链路：错标 Content-Type 的 SSE 体 → 聚合 → 既有非流转换器 → Anthropic JSON
     let sse = "data: {\"id\":\"chatcmpl-9\",\"created\":1,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n\
@@ -556,61 +517,6 @@ fn non_streaming_response_stays_non_streaming_for_regular_openai_responses() {
         "openai_responses",
         false,
     ));
-}
-
-#[test]
-fn responses_sse_to_response_value_collects_output_items() {
-    let sse = r#"event: response.output_item.done
-data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}}
-
-event: response.completed
-data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"gpt-5.4","output":[],"usage":{"input_tokens":10,"output_tokens":2}}}
-
-"#;
-
-    let response = responses_sse_to_response_value(sse).unwrap();
-
-    assert_eq!(response["id"], "resp_1");
-    assert_eq!(response["output"][0]["type"], "message");
-    assert_eq!(response["output"][0]["content"][0]["text"], "hello");
-}
-
-#[test]
-fn responses_sse_to_response_value_handles_crlf_delimiters() {
-    // 真实 HTTP SSE 按规范使用 \r\n\r\n 分隔事件；take_sse_block 必须同时处理两种分隔符，
-    // 否则此路径在任何标准上游（含 Codex OAuth HTTPS 后端）下都会 TransformError。
-    let sse = "event: response.output_item.done\r\n\
-data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\r\n\
-\r\n\
-event: response.completed\r\n\
-data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_crlf\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\r\n\
-\r\n";
-
-    let response = responses_sse_to_response_value(sse).unwrap();
-
-    assert_eq!(response["id"], "resp_crlf");
-    assert_eq!(response["output"][0]["type"], "message");
-    assert_eq!(response["output"][0]["content"][0]["text"], "hi");
-}
-
-#[test]
-fn responses_sse_to_response_value_returns_err_on_response_failed() {
-    let sse = "event: response.failed\n\
-data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"upstream blew up\"}}}\n\n";
-
-    let err = responses_sse_to_response_value(sse).unwrap_err();
-    match err {
-        ProxyError::TransformError(msg) => assert!(msg.contains("upstream blew up")),
-        other => panic!("expected TransformError, got {other:?}"),
-    }
-}
-
-#[test]
-fn responses_sse_to_response_value_errors_when_no_completed_event() {
-    let sse = "event: response.output_item.done\n\
-data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n\n";
-
-    assert!(responses_sse_to_response_value(sse).is_err());
 }
 
 #[test]

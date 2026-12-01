@@ -296,6 +296,9 @@ pub(crate) async fn handle_codex_anthropic_to_responses_transform(
     let (mut response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
+    // REF-20: an unlabeled SSE body is aggregated into the IR (the streaming
+    // decoder + `StreamFold`); the Responses body is encoded from it directly.
+    let mut aggregated: Option<crate::proxy::providers::bridge::ir::Response> = None;
     let anthropic_response: Value = match serde_json::from_slice(&body_bytes) {
         Ok(value) => value,
         // Fallback sniffing symmetric to the chat / claude side (#2234): when the
@@ -303,10 +306,13 @@ pub(crate) async fn handle_codex_anthropic_to_responses_transform(
         // aggregate it back into a message before continuing the conversion.
         Err(_) if body_looks_like_sse(&body_str) => {
             log::warn!("[Codex] Upstream returned an unmarked Anthropic SSE body, falling back to aggregation");
-            transform_codex_anthropic::anthropic_sse_to_message_value(&body_str).map_err(|e| {
+            let response = anthropic_sse_to_ir(&body_str).map_err(|e| {
                 log::error!("[Codex] Failed to aggregate Anthropic SSE body: {e}");
                 e
-            })?
+            })?;
+            let message = crate::proxy::providers::bridge::anthropic::encode_response(&response);
+            aggregated = Some(response);
+            message
         }
         Err(e) => {
             log::error!(
@@ -341,15 +347,20 @@ pub(crate) async fn handle_codex_anthropic_to_responses_transform(
             || json!({ "body": anthropic_response, "request": request }),
         );
     }
-    let responses_response =
-        transform_codex_anthropic::anthropic_response_to_responses_with_context(
+    let responses_response = match aggregated {
+        Some(response) => crate::proxy::providers::bridge::openai_responses::encode_response(
+            &response,
+            &codex_tool_context,
+        ),
+        None => transform_codex_anthropic::anthropic_response_to_responses_with_context(
             anthropic_response,
             &codex_tool_context,
         )
         .map_err(|e| {
             log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
             e
-        })?;
+        })?,
+    };
 
     if let Some(usage) = TokenUsage::from_codex_response_auto(&responses_response)
         .filter(TokenUsage::has_billable_tokens)

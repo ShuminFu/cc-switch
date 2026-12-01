@@ -6,4 +6,3 @@ use crate::proxy::providers::transform_responses::TOOL_RESULT_ERROR_MARKER;
 mod request;
 mod request_thinking;
 mod response;
-mod sse_aggregation;

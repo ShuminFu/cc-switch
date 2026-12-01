@@ -43,6 +43,7 @@ pub(crate) mod openai_chat;
 pub(crate) mod openai_responses;
 pub(crate) mod openai_responses_stream;
 pub(crate) mod schema;
+pub(crate) mod stream_fold;
 
 #[cfg(test)]
 mod corpus;

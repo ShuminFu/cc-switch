@@ -426,12 +426,17 @@ pub(crate) async fn handle_claude_transform(
     if let Some(guard) = connection_guard.as_mut() {
         guard.report_stream_outcome(read.as_ref().map(|_| ()).map_err(|e| e.to_string()));
     }
-    let (mut response_headers, _status, body_bytes) = read?;
+    let (response_headers, _status, body_bytes) = read?;
 
     let body_str = String::from_utf8_lossy(&body_bytes);
 
+    // REF-20: a Responses SSE body is aggregated straight into the IR (the
+    // streaming decoder + `StreamFold`) and encoded as Anthropic below; other
+    // bodies are a source-format JSON document converted as before.
+    let mut aggregated: Option<crate::proxy::providers::bridge::ir::Response> = None;
     let upstream_response: Value = if aggregate_codex_oauth_responses_sse {
-        responses_sse_to_response_value(&body_str)?
+        aggregated = Some(responses_sse_to_ir(&body_str)?);
+        Value::Null
     } else {
         match serde_json::from_slice(&body_bytes) {
             Ok(value) => value,
@@ -443,21 +448,22 @@ pub(crate) async fn handle_claude_transform(
                 log::warn!(
                     "[Claude] 上游对非流请求返回未标记的 SSE 体（api_format={api_format}），按 SSE 聚合兜底"
                 );
-                let aggregated = if api_format == "openai_responses" {
-                    responses_sse_to_response_value(&body_str)
-                } else {
-                    chat_sse_to_response_value(&body_str)
-                };
                 // 聚合也失败时：保留全量 body 服务端日志，并给客户端错误附带同款
                 // 现场诊断（content-type/body 摘要），否则命中嗅探臂的用户只拿到
                 // 裸聚合错误、丢失非嗅探臂已有的诊断增强（C7）
-                aggregated.map_err(|e| {
+                let fallback_error = |e: ProxyError| {
                     log::error!(
                         "[Claude] SSE 聚合兜底失败: {e}, body: {}",
                         crate::log_redact::redact_for_log(&body_str)
                     );
                     aggregate_fallback_error(e, &response_headers, &body_str)
-                })?
+                };
+                if api_format == "openai_responses" {
+                    aggregated = Some(responses_sse_to_ir(&body_str).map_err(fallback_error)?);
+                    Value::Null
+                } else {
+                    chat_sse_to_response_value(&body_str).map_err(fallback_error)?
+                }
             }
             Err(e) => {
                 log::error!(
@@ -473,6 +479,15 @@ pub(crate) async fn handle_claude_transform(
             }
         }
     };
+
+    if let Some(response) = aggregated {
+        crate::proxy::bridge_capture::capture_with("r2a_stream", || {
+            Value::String(body_str.to_string())
+        });
+        let anthropic_response =
+            crate::proxy::providers::bridge::anthropic::encode_response(&response);
+        return claude_json_response(state, ctx, status, response_headers, anthropic_response);
+    }
 
     // Preserve raw Responses usage so a post-upstream conversion failure still
     // records the tokens already consumed by the successful upstream request.
@@ -526,6 +541,18 @@ pub(crate) async fn handle_claude_transform(
         }
     };
 
+    claude_json_response(state, ctx, status, response_headers, anthropic_response)
+}
+
+/// Log usage for a converted non-streaming response and build the client
+/// JSON response from it.
+fn claude_json_response(
+    state: &ProxyState,
+    ctx: &RequestContext,
+    status: StatusCode,
+    mut response_headers: axum::http::HeaderMap,
+    anthropic_response: Value,
+) -> Result<axum::response::Response, ProxyError> {
     // 记录使用量
     // 全 0 usage 不落账（对齐 Codex 流式收集器的 skip）：SSE 聚合兜底救回的流
     // 在上游缺 stream_options.include_usage 时没有 usage，写入只会产生无意义空行
