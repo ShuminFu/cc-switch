@@ -3633,7 +3633,9 @@
         "backupRestore": "Restore backup",
         "externalDiscard": "Discard external changes",
         "revert": "Revert"
-      },
+      }
+    }
+  },
   "usageInsights": {
     "export": {
       "button": "Export",

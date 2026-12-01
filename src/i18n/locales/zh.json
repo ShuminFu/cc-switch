@@ -3633,7 +3633,9 @@
         "backupRestore": "恢复备份",
         "externalDiscard": "丢弃外部修改",
         "revert": "撤销"
-      },
+      }
+    }
+  },
   "usageInsights": {
     "export": {
       "button": "导出",
