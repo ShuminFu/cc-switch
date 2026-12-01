@@ -414,7 +414,7 @@ ipc_types! {
 /// rendered as the `Events` map. tests/lib/tauriEvents.test.ts checks the
 /// names against the `emit` sites.
 macro_rules! ipc_events {
-    ($($name:literal => $ty:ty),* $(,)?) => {
+    ($($name:expr => $ty:ty),* $(,)?) => {
         fn collect_events(c: &mut Collector) -> Vec<(&'static str, String)> {
             vec![$({
                 c.visit::<$ty>();
@@ -434,7 +434,9 @@ ipc_events! {
     "mcp-health-updated" => Vec<crate::services::mcp_health::McpHealth>,
     "profile-applied" => crate::ui_events::ProfileAppliedPayload,
     "provider-health-changed" => (),
-    "provider-switched" => crate::services::provider::post_switch::ProviderSwitchedPayload,
+    // The constant: post_switch.rs is the only file naming this event.
+    crate::services::provider::post_switch::EVENT_PROVIDER_SWITCHED =>
+        crate::services::provider::post_switch::ProviderSwitchedPayload,
     "proxy-flags-changed" => crate::ui_events::ProxyFlagsChangedPayload,
     "proxy-official-warning" => crate::ui_events::ProxyOfficialWarningPayload,
     "proxy-state-changed" => (),
