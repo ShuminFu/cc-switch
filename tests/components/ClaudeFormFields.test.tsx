@@ -156,6 +156,31 @@ describe("ClaudeFormFields", () => {
     expect(copilotApiMock.copilotGetModels).not.toHaveBeenCalled();
   });
 
+  // CCS-1316: the edited provider's id goes with the model fetch.
+  it("passes the provider id to the model fetch", async () => {
+    renderCopilotForm({
+      isCopilotPreset: false,
+      usesOAuth: false,
+      category: "custom",
+      baseUrl: "https://relay.example",
+      apiKey: "sk-test",
+      providerId: "relay-1",
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "providerForm.fetchModels",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(modelFetchApiMock.fetchModelsForConfig).toHaveBeenCalledTimes(1);
+    });
+    const call = modelFetchApiMock.fetchModelsForConfig.mock.calls[0];
+    expect(call[0]).toBe("https://relay.example");
+    expect(call[call.length - 1]).toBe("relay-1");
+  });
+
   it("不会在 Codex OAuth 表单打开时自动获取模型列表", () => {
     renderCodexOauthForm();
 

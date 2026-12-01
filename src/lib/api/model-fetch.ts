@@ -18,6 +18,8 @@ export async function fetchModelsForConfig(
   modelsUrl?: string,
   customUserAgent?: string,
   apiFormat?: ModelListFormat,
+  /** The provider being edited: the learned capabilities go to it (CCS-1316). */
+  providerId?: string,
 ): Promise<FetchedModel[]> {
   return typedInvoke("fetch_models_for_config", {
     baseUrl,
@@ -26,6 +28,7 @@ export async function fetchModelsForConfig(
     modelsUrl,
     customUserAgent,
     apiFormat,
+    providerId,
   });
 }
 
