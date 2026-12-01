@@ -220,7 +220,7 @@ async fn measure(db: std::sync::Arc<Database>, label: &'static str) -> (Duration
             log.request_id = format!("{label}-{i}");
             UsageLogger::new(&db).log_request(&log).unwrap();
             router
-                .record_result(&pid, "claude", false, true, None)
+                .record_result(&pid, "claude", None, true, None)
                 .await
                 .unwrap();
             t0.elapsed()

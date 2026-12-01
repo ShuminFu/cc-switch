@@ -44,6 +44,38 @@ pub struct ClientToken {
     pub name: String,
     pub token: String,
     pub created_at: i64,
+    /// SEC-09: when this device last used the proxy (since the app started;
+    /// not stored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
+    /// SEC-09: the address that last used this token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_peer: Option<String>,
+}
+
+/// SEC-09: last use of each client token in this process, by token value.
+static CLIENT_TOKEN_USE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (i64, String)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Remember that a request from `peer` was accepted with one of `presented`.
+pub(crate) fn record_client_use(presented: &[String], peer: std::net::IpAddr) {
+    let now = chrono::Utc::now().timestamp();
+    let mut uses = CLIENT_TOKEN_USE.lock().unwrap_or_else(|p| p.into_inner());
+    for token in presented.iter().filter(|t| !is_proxy_token(t)) {
+        uses.insert(token.clone(), (now, peer.to_string()));
+    }
+}
+
+fn with_last_use(mut tokens: Vec<ClientToken>) -> Vec<ClientToken> {
+    let uses = CLIENT_TOKEN_USE.lock().unwrap_or_else(|p| p.into_inner());
+    for token in &mut tokens {
+        if let Some((at, peer)) = uses.get(&token.token) {
+            token.last_used_at = Some(*at);
+            token.last_peer = Some(peer.clone());
+        }
+    }
+    tokens
 }
 
 /// Whether `value` is a CC Switch proxy token (current or legacy placeholder),
@@ -90,6 +122,8 @@ pub fn init(db: &Database) -> Result<String, AppError> {
                     name: "LAN".to_string(),
                     token: legacy,
                     created_at: chrono::Utc::now().timestamp(),
+                    last_used_at: None,
+                    last_peer: None,
                 });
                 save_client_tokens(db, &clients)?;
                 // Users who had a LAN token had LAN access configured.
@@ -142,6 +176,11 @@ pub fn set_lan_clients_enabled(db: &Database, enabled: bool) -> Result<(), AppEr
     db.set_setting(ALLOW_LAN_KEY, if enabled { "true" } else { "false" })
 }
 
+/// Client tokens with their last use in this session (SEC-09), for the UI.
+pub fn list_client_tokens_with_usage(db: &Database) -> Result<Vec<ClientToken>, AppError> {
+    list_client_tokens(db).map(with_last_use)
+}
+
 pub fn list_client_tokens(db: &Database) -> Result<Vec<ClientToken>, AppError> {
     Ok(db
         .get_setting(CLIENT_TOKENS_KEY)?
@@ -169,6 +208,8 @@ pub fn create_client_token(db: &Database, name: &str) -> Result<ClientToken, App
         name: name.chars().take(64).collect(),
         token: new_client_token(),
         created_at: chrono::Utc::now().timestamp(),
+        last_used_at: None,
+        last_peer: None,
     };
     tokens.push(created.clone());
     save_client_tokens(db, &tokens)?;

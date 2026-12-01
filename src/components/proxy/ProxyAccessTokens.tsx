@@ -198,6 +198,12 @@ export function ProxyAccessTokens() {
 
       {lanEnabled && (
         <div className="space-y-2" data-testid="proxy-client-tokens">
+          <p
+            role="alert"
+            className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400"
+          >
+            {t("proxy.accessToken.plaintextWarning")}
+          </p>
           <Label>{t("proxy.accessToken.clientsTitle")}</Label>
           {clients.length === 0 && (
             <p className="text-xs text-muted-foreground">
@@ -226,6 +232,16 @@ export function ProxyAccessTokens() {
                   id={`proxy-client-${client.id}`}
                   value={client.token}
                 />
+                <p className="text-xs text-muted-foreground">
+                  {client.lastUsedAt
+                    ? t("proxy.accessToken.lastUsed", {
+                        time: new Date(
+                          client.lastUsedAt * 1000,
+                        ).toLocaleString(),
+                        peer: client.lastPeer ?? "?",
+                      })
+                    : t("proxy.accessToken.notUsedYet")}
+                </p>
               </li>
             ))}
           </ul>

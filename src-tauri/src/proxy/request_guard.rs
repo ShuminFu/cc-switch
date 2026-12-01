@@ -49,6 +49,10 @@ pub enum GuardRejection {
     TokenRequired,
     /// FEAT-03: request from another device while LAN clients are disabled
     LanDisabled,
+    /// SEC-09: another device presented too many bad tokens; it backs off
+    Throttled,
+    /// SEC-09: body larger than the limit for other devices
+    PayloadTooLarge,
 }
 
 impl GuardRejection {
@@ -58,6 +62,8 @@ impl GuardRejection {
             GuardRejection::SimpleContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             GuardRejection::TokenRequired => StatusCode::UNAUTHORIZED,
             GuardRejection::LanDisabled => StatusCode::FORBIDDEN,
+            GuardRejection::Throttled => StatusCode::TOO_MANY_REQUESTS,
+            GuardRejection::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
 
@@ -77,6 +83,12 @@ impl GuardRejection {
             }
             GuardRejection::LanDisabled => {
                 "cc-switch proxy: requests from other devices are disabled; enable \"Allow other devices\" in CC Switch's proxy settings"
+            }
+            GuardRejection::Throttled => {
+                "cc-switch proxy: too many requests with an invalid access token from this device; retry later"
+            }
+            GuardRejection::PayloadTooLarge => {
+                "cc-switch proxy: request body too large for a request from another device"
             }
         }
     }
@@ -188,51 +200,222 @@ pub async fn guard(
     }
     let listen_address = state.config.read().await.listen_address.clone();
     let peer = req.extensions().get::<PeerAddr>().map(|p| p.0);
-    let peer_is_remote = peer.map(|p| !is_loopback_peer(p.ip())).unwrap_or(false);
+    let remote_peer = peer.map(|p| p.ip()).filter(|ip| !is_loopback_peer(*ip));
+    let peer_is_remote = remote_peer.is_some();
+    let now = std::time::Instant::now();
 
     let mut verdict = check_request(&listen_address, req.method(), req.headers());
+    // SEC-09: a remote peer that keeps presenting bad tokens backs off.
+    if verdict.is_ok() {
+        if let Some(ip) = remote_peer {
+            if state.guard.is_throttled(ip, now) {
+                verdict = Err(GuardRejection::Throttled);
+            }
+        }
+    }
+    // SEC-09: smaller body limit for other devices.
+    if verdict.is_ok()
+        && peer_is_remote
+        && declared_body_len(req.headers()) > REMOTE_BODY_LIMIT as u64
+    {
+        verdict = Err(GuardRejection::PayloadTooLarge);
+    }
     // FEAT-03: every route except the liveness probe needs an access token.
     if verdict.is_ok() && !is_public_path(req.method(), req.uri().path()) {
         let presented = access_token::presented_tokens(req.headers(), req.uri().query());
-        let db = state.db.clone();
-        let accepted = tokio::task::spawn_blocking(move || access_token::AcceptedTokens::load(&db))
-            .await
-            .ok();
-        verdict = match accepted {
-            Some(accepted) => {
-                access_token::check(&presented, peer_is_remote, &accepted).map_err(|r| match r {
-                    access_token::TokenRejection::Missing => GuardRejection::TokenRequired,
-                    access_token::TokenRejection::LanDisabled => GuardRejection::LanDisabled,
-                })
-            }
+        verdict = match state.guard.accepted_tokens(&state.db).await {
+            Some(accepted) => match access_token::check(&presented, peer_is_remote, &accepted) {
+                Ok(()) => Ok(()),
+                Err(access_token::TokenRejection::Missing) => Err(GuardRejection::TokenRequired),
+                Err(access_token::TokenRejection::LanDisabled) => Err(GuardRejection::LanDisabled),
+            },
             None => Err(GuardRejection::TokenRequired),
         };
+        if let Some(ip) = remote_peer {
+            match verdict {
+                Ok(()) => {
+                    state.guard.record_success(ip);
+                    access_token::record_client_use(&presented, ip);
+                }
+                Err(GuardRejection::TokenRequired) => state.guard.record_failure(ip, now),
+                Err(_) => {}
+            }
+        }
     }
 
     match verdict {
         Ok(()) => {
             strip_proxy_credentials(&mut req);
+            if peer_is_remote {
+                let (parts, body) = req.into_parts();
+                let body = Body::new(http_body_util::Limited::new(body, REMOTE_BODY_LIMIT));
+                req = Request::from_parts(parts, body);
+            }
             next.run(req).await
         }
         Err(rejection) => {
-            log::warn!(
-                "[ProxyGuard] 拒绝请求 {} {}: {:?}",
-                req.method(),
-                req.uri().path(),
-                rejection
-            );
+            // SEC-09: rejections are logged at most once per window.
+            if state.guard.should_log(now) {
+                log::warn!(
+                    "[ProxyGuard] 拒绝请求 {} {} from {:?}: {:?} (further rejections within {}s are not logged)",
+                    req.method(),
+                    req.uri().path(),
+                    peer.map(|p| p.ip()),
+                    rejection,
+                    FAILURE_WINDOW.as_secs()
+                );
+            }
             let body = serde_json::json!({
                 "error": {
-                    "type": if rejection.status() == StatusCode::UNAUTHORIZED {
-                        "authentication_error"
-                    } else {
-                        "forbidden"
+                    "type": match rejection.status() {
+                        StatusCode::UNAUTHORIZED => "authentication_error",
+                        StatusCode::TOO_MANY_REQUESTS => "rate_limit_error",
+                        StatusCode::PAYLOAD_TOO_LARGE => "request_too_large",
+                        _ => "forbidden",
                     },
                     "message": rejection.message(),
                 }
             });
             (rejection.status(), axum::Json(body)).into_response()
         }
+    }
+}
+
+fn declared_body_len(headers: &HeaderMap) -> u64 {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+// ─── SEC-09: LAN mode hardening ─────────────────────────────────────
+
+/// Largest request body accepted from another device (local clients keep the
+/// server-wide limit).
+pub const REMOTE_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// Failed token attempts from one remote peer before it is throttled.
+pub(crate) const FAILURES_BEFORE_BACKOFF: u32 = 5;
+/// Window for counting failures and rate-limiting the warning log.
+pub(crate) const FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+/// Longest backoff a peer can be given.
+const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
+
+#[derive(Debug)]
+struct PeerFailures {
+    window_start: std::time::Instant,
+    count: u32,
+    blocked_until: Option<std::time::Instant>,
+}
+
+/// Per-server guard state: the accepted-token cache and per-peer failures.
+#[derive(Default)]
+pub struct GuardState {
+    /// Accepted tokens and the database routing generation they were read
+    /// at (settings writes bump it, so changes apply without a restart).
+    tokens: std::sync::Mutex<Option<(u64, std::sync::Arc<access_token::AcceptedTokens>)>>,
+    failures: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, PeerFailures>>,
+    /// Start of the current warning window and whether it already logged.
+    log_window: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Rejections logged (test hook).
+    logged: std::sync::atomic::AtomicU64,
+    /// Accepted-token loads from the database (test hook).
+    token_loads: std::sync::atomic::AtomicU64,
+}
+
+impl GuardState {
+    /// Accepted tokens, re-read only when the database changed.
+    async fn accepted_tokens(
+        &self,
+        db: &std::sync::Arc<crate::database::Database>,
+    ) -> Option<std::sync::Arc<access_token::AcceptedTokens>> {
+        let generation = db.routing_generation();
+        if let Some((cached_at, tokens)) = self
+            .tokens
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            if *cached_at == generation {
+                return Some(tokens.clone());
+            }
+        }
+        let loaded = db
+            .run_blocking(|db| Ok(access_token::AcceptedTokens::load(db)))
+            .await
+            .ok()?;
+        self.token_loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let loaded = std::sync::Arc::new(loaded);
+        // `load` may itself have written (first install token): key the cache
+        // by the generation after the load so it is not re-read next time.
+        *self.tokens.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((db.routing_generation(), loaded.clone()));
+        Some(loaded)
+    }
+
+    /// Whether `peer` is currently backing off.
+    fn is_throttled(&self, peer: std::net::IpAddr, now: std::time::Instant) -> bool {
+        self.failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&peer)
+            .and_then(|f| f.blocked_until)
+            .is_some_and(|until| now < until)
+    }
+
+    /// Count a failed token attempt; after [`FAILURES_BEFORE_BACKOFF`] in one
+    /// window the peer backs off for 1 s, 2 s, 4 s … (at most 5 min).
+    fn record_failure(&self, peer: std::net::IpAddr, now: std::time::Instant) {
+        let mut failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = failures.entry(peer).or_insert(PeerFailures {
+            window_start: now,
+            count: 0,
+            blocked_until: None,
+        });
+        if now.duration_since(entry.window_start) > FAILURE_WINDOW
+            && entry.blocked_until.is_none_or(|u| now >= u)
+        {
+            entry.window_start = now;
+            entry.count = 0;
+        }
+        entry.count = entry.count.saturating_add(1);
+        if entry.count >= FAILURES_BEFORE_BACKOFF {
+            let exponent = (entry.count - FAILURES_BEFORE_BACKOFF).min(16);
+            let backoff = std::time::Duration::from_secs(1u64 << exponent).min(MAX_BACKOFF);
+            entry.blocked_until = Some(now + backoff);
+        }
+    }
+
+    fn record_success(&self, peer: std::net::IpAddr) {
+        self.failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&peer);
+    }
+
+    /// Whether a rejection may be logged now (at most once per window).
+    fn should_log(&self, now: std::time::Instant) -> bool {
+        let mut window = self.log_window.lock().unwrap_or_else(|p| p.into_inner());
+        match *window {
+            Some(start) if now.duration_since(start) < FAILURE_WINDOW => false,
+            _ => {
+                *window = Some(now);
+                self.logged
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn logged_rejections(&self) -> u64 {
+        self.logged.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token_loads(&self) -> u64 {
+        self.token_loads.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -408,5 +591,148 @@ mod tests {
         assert!(is_loopback_listen_address("::1"));
         assert!(!is_loopback_listen_address("0.0.0.0"));
         assert!(!is_loopback_listen_address("192.168.1.2"));
+    }
+
+    // ─── SEC-09 ───────────────────────────────────────────────
+
+    use crate::database::Database;
+    use std::sync::Arc;
+    use tower::Service;
+
+    struct GuardHarness {
+        db: Arc<Database>,
+        state: ProxyState,
+        _server: crate::proxy::server::ProxyServer,
+    }
+
+    async fn harness() -> GuardHarness {
+        let db = Arc::new(Database::memory().unwrap());
+        access_token::set_lan_clients_enabled(&db, true).unwrap();
+        let config = db.get_proxy_config().await.unwrap();
+        let server = crate::proxy::server::ProxyServer::new(config, db.clone(), None);
+        let state = server.state().clone();
+        GuardHarness {
+            db,
+            state,
+            _server: server,
+        }
+    }
+
+    fn router(state: &ProxyState) -> axum::Router {
+        axum::Router::new()
+            .route("/v1/messages", axum::routing::post(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
+            .with_state(state.clone())
+    }
+
+    async fn call(
+        state: &ProxyState,
+        peer: &str,
+        token: &str,
+        content_length: Option<u64>,
+    ) -> StatusCode {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/messages")
+            .header(header::HOST, "127.0.0.1:15721")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-api-key", token);
+        if let Some(len) = content_length {
+            builder = builder.header(header::CONTENT_LENGTH, len);
+        }
+        let mut req = builder.body(Body::from("{}")).unwrap();
+        req.extensions_mut().insert(PeerAddr(peer.parse().unwrap()));
+        let mut router = router(state);
+        router.call(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn bad_tokens_from_one_peer_are_throttled_and_logged_once() {
+        let h = harness().await;
+        let peer = "192.168.1.50:50000";
+        let mut statuses = Vec::new();
+        for i in 0..100 {
+            statuses.push(call(&h.state, peer, &format!("ccs-client-guess-{i}"), None).await);
+        }
+        let unauthorized = statuses
+            .iter()
+            .filter(|s| **s == StatusCode::UNAUTHORIZED)
+            .count();
+        let throttled = statuses
+            .iter()
+            .filter(|s| **s == StatusCode::TOO_MANY_REQUESTS)
+            .count();
+        assert_eq!(unauthorized, FAILURES_BEFORE_BACKOFF as usize);
+        assert_eq!(throttled, 100 - FAILURES_BEFORE_BACKOFF as usize);
+        assert_eq!(
+            h.state.guard.logged_rejections(),
+            1,
+            "one warning per window"
+        );
+        // Throttled requests never reach the token check (no extra DB reads).
+        assert_eq!(h.state.guard.token_loads(), 1);
+        // Other devices are not affected.
+        assert_eq!(
+            call(&h.state, "192.168.1.51:50000", "wrong", None).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_tokens_follow_changes_without_a_restart() {
+        let h = harness().await;
+        let peer = "192.168.1.60:40000";
+        let client = access_token::create_client_token(&h.db, "Laptop").unwrap();
+        assert_eq!(
+            call(&h.state, peer, &client.token, None).await,
+            StatusCode::OK
+        );
+        let loads = h.state.guard.token_loads();
+        for _ in 0..10 {
+            assert_eq!(
+                call(&h.state, peer, &client.token, None).await,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(h.state.guard.token_loads(), loads, "served from the cache");
+
+        access_token::revoke_client_token(&h.db, &client.id).unwrap();
+        assert_eq!(
+            call(&h.state, peer, &client.token, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        let second = access_token::create_client_token(&h.db, "Phone").unwrap();
+        assert_eq!(
+            call(&h.state, peer, &second.token, None).await,
+            StatusCode::OK
+        );
+        access_token::set_lan_clients_enabled(&h.db, false).unwrap();
+        assert_eq!(
+            call(&h.state, peer, &second.token, None).await,
+            StatusCode::FORBIDDEN
+        );
+
+        // The device's last use is reported for the UI.
+        let listed = access_token::list_client_tokens_with_usage(&h.db).unwrap();
+        let phone = listed.iter().find(|t| t.id == second.id).unwrap();
+        assert_eq!(phone.last_peer.as_deref(), Some("192.168.1.60"));
+        assert!(phone.last_used_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn remote_peers_get_a_smaller_body_limit() {
+        let h = harness().await;
+        let client = access_token::create_client_token(&h.db, "Laptop").unwrap();
+        let too_big = Some(REMOTE_BODY_LIMIT as u64 + 1);
+        assert_eq!(
+            call(&h.state, "192.168.1.70:1", &client.token, too_big).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        // The declared length is not enforced for this machine.
+        let install = access_token::get_or_create_install_token(&h.db).unwrap();
+        assert_ne!(
+            call(&h.state, "127.0.0.1:1", &install, too_big).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 }

@@ -14,6 +14,10 @@ export interface ProxyClientToken {
   name: string;
   token: string;
   createdAt: number;
+  /** SEC-09: last use since the app started (unix seconds), if any. */
+  lastUsedAt?: number;
+  /** SEC-09: address of the device that last used the token. */
+  lastPeer?: string;
 }
 
 export const proxyApi = {

@@ -162,6 +162,136 @@ pub fn get_current_proxy_url() -> Option<String> {
         .and_then(|url| url.clone())
 }
 
+/// FIX-32: the proxy the environment asks for when connecting to `url`:
+/// `HTTPS_PROXY` / `HTTP_PROXY` by scheme, then `ALL_PROXY`, unless `NO_PROXY`
+/// matches the host. A proxy that points at CC Switch's own listener is
+/// ignored (it would loop).
+pub fn env_proxy_for(url: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(vars) = TEST_PROXY_ENV.with(|vars| vars.borrow().clone()) {
+        return env_proxy_with(url, |key| {
+            vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        });
+    }
+    env_proxy_with(url, |key| env::var(key).ok())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Proxy variables [`env_proxy_for`] reads instead of the process
+    /// environment on this thread, so tests do not leak a proxy into others.
+    pub(crate) static TEST_PROXY_ENV: std::cell::RefCell<Option<Vec<(String, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Serialises tests that change the process's proxy environment variables.
+#[cfg(test)]
+pub(crate) fn proxy_env_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+pub(crate) fn env_proxy_with(url: &str, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = match parsed.host()? {
+        url::Host::Domain(d) => d.to_ascii_lowercase(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => ip.to_string(),
+    };
+    // Loopback upstreams are never sent through an environment proxy (as in
+    // Go's `httpproxy`): a local gateway behind a remote proxy cannot work.
+    let loopback = host == "localhost"
+        || host.ends_with(".localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback {
+        return None;
+    }
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .filter_map(|key| lookup(key))
+            .map(|value| value.trim().to_string())
+            .find(|value| !value.is_empty())
+    };
+    if let Some(no_proxy) = first(&["NO_PROXY", "no_proxy"]) {
+        if no_proxy_matches(&no_proxy, &host) {
+            return None;
+        }
+    }
+    let by_scheme = match parsed.scheme() {
+        "https" => first(&["HTTPS_PROXY", "https_proxy"]),
+        "http" => first(&["http_proxy", "HTTP_PROXY"]),
+        _ => None,
+    };
+    let proxy = by_scheme.or_else(|| first(&["ALL_PROXY", "all_proxy"]))?;
+    let proxy = if proxy.contains("://") {
+        proxy
+    } else {
+        format!("http://{proxy}")
+    };
+    if proxy_points_to_loopback(&proxy) {
+        return None;
+    }
+    Some(proxy)
+}
+
+/// Whether a `NO_PROXY` list exempts `host` (a lowercase domain or an IP).
+/// Entries: `*`, domains (`example.com` / `.example.com` / `*.example.com`
+/// match the domain and its subdomains), IPs and CIDR ranges; a `:port`
+/// suffix is ignored.
+pub(crate) fn no_proxy_matches(no_proxy: &str, host: &str) -> bool {
+    let host_ip = host.parse::<IpAddr>().ok();
+    no_proxy.split(',').map(str::trim).any(|entry| {
+        if entry.is_empty() {
+            return false;
+        }
+        if entry == "*" {
+            return true;
+        }
+        if let Some((net, bits)) = entry.split_once('/') {
+            return match (host_ip, net.parse::<IpAddr>(), bits.parse::<u32>()) {
+                (Some(ip), Ok(net), Ok(bits)) => ip_in_cidr(ip, net, bits),
+                _ => false,
+            };
+        }
+        let entry = entry.trim_start_matches('[');
+        let entry = match entry.split_once(']') {
+            Some((ip, _)) => ip,
+            None if entry.matches(':').count() == 1 => entry.split(':').next().unwrap_or(entry),
+            None => entry,
+        };
+        if let (Some(ip), Ok(entry_ip)) = (host_ip, entry.parse::<IpAddr>()) {
+            return ip == entry_ip;
+        }
+        let domain = entry
+            .trim_start_matches("*.")
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+    })
+}
+
+fn ip_in_cidr(ip: IpAddr, net: IpAddr, bits: u32) -> bool {
+    match (ip, net) {
+        (IpAddr::V4(ip), IpAddr::V4(net)) if bits <= 32 => {
+            let mask = if bits == 0 {
+                0
+            } else {
+                u32::MAX << (32 - bits)
+            };
+            u32::from(ip) & mask == u32::from(net) & mask
+        }
+        (IpAddr::V6(ip), IpAddr::V6(net)) if bits <= 128 => {
+            let mask = if bits == 0 {
+                0
+            } else {
+                u128::MAX << (128 - bits)
+            };
+            u128::from(ip) & mask == u128::from(net) & mask
+        }
+        _ => false,
+    }
+}
+
 /// 构建 HTTP 客户端
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
     let mut builder = Client::builder()
@@ -287,11 +417,10 @@ pub fn mask_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
 
     fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
+        super::proxy_env_lock()
     }
 
     #[test]
@@ -396,5 +525,53 @@ mod tests {
         for key in &keys {
             std::env::remove_var(key);
         }
+    }
+
+    fn lookup<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            vars.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn env_proxy_follows_scheme_all_proxy_and_no_proxy() {
+        let vars = [
+            ("HTTPS_PROXY", "http://proxy.corp:3128"),
+            ("http_proxy", "proxy.corp:8080"),
+            (
+                "NO_PROXY",
+                "internal.corp,.svc.local,10.0.0.0/8,[fd00::1]:443",
+            ),
+        ];
+        let env = lookup(&vars);
+        assert_eq!(
+            env_proxy_with("https://api.example.com/v1", &env).as_deref(),
+            Some("http://proxy.corp:3128")
+        );
+        assert_eq!(
+            env_proxy_with("http://api.example.com/v1", &env).as_deref(),
+            Some("http://proxy.corp:8080")
+        );
+        for exempt in [
+            "https://internal.corp/x",
+            "https://a.internal.corp/x",
+            "https://api.svc.local/x",
+            "https://10.1.2.3/x",
+            "https://[fd00::1]/x",
+            "https://127.0.0.1:9000/x",
+            "http://localhost:1/x",
+        ] {
+            assert_eq!(env_proxy_with(exempt, &env), None, "{exempt}");
+        }
+        let all = [("ALL_PROXY", "socks5://127.0.0.2:1080")];
+        assert_eq!(
+            env_proxy_with("https://api.example.com", lookup(&all)).as_deref(),
+            Some("socks5://127.0.0.2:1080")
+        );
+        assert_eq!(env_proxy_with("https://api.example.com", lookup(&[])), None);
+        assert!(no_proxy_matches("*", "anything.example"));
+        assert!(!no_proxy_matches("example.com", "notexample.com"));
     }
 }

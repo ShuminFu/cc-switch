@@ -5,6 +5,7 @@
 use super::hyper_client::ProxyResponse;
 use super::{
     body_filter::filter_private_params_with_whitelist,
+    circuit_breaker::HalfOpenPermit,
     content_encoding::{decompress_body, get_content_encoding},
     error::*,
     failover_switch::FailoverSwitchManager,
@@ -19,6 +20,7 @@ use super::{
     thinking_rectifier::{
         normalize_thinking_type, rectify_anthropic_request, should_rectify_thinking_signature,
     },
+    timeout_policy::TimeoutPolicy,
     types::{CopilotOptimizerConfig, OptimizerConfig, ProxyStatus, RectifierConfig},
     ProxyError,
 };
@@ -87,6 +89,8 @@ pub struct ForwardResult {
     /// 活跃连接 RAII guard：随响应一起流转到 response_processor / handle_claude_transform，
     /// 最终被 move 进流式 body future（或非流式响应作用域），覆盖整个响应生命周期。
     pub(crate) connection_guard: Option<ActiveConnectionGuard>,
+    /// FIX-29: set for streamed responses; moved into `connection_guard`.
+    pub(crate) stream_health: Option<StreamHealthReporter>,
 }
 
 pub struct ForwardError {
@@ -106,6 +110,9 @@ pub struct ForwardError {
 /// 不需要每条出口路径都手动调用。
 pub(crate) struct ActiveConnectionGuard {
     status: Arc<RwLock<ProxyStatus>>,
+    /// FIX-29: breaker verdict for a streamed response, decided when the
+    /// stream ends (see [`ActiveConnectionGuard::report_stream_outcome`]).
+    stream_health: Option<StreamHealthReporter>,
 }
 
 impl ActiveConnectionGuard {
@@ -114,7 +121,60 @@ impl ActiveConnectionGuard {
             let mut s = status.write().await;
             s.active_connections = s.active_connections.saturating_add(1);
         }
-        Self { status }
+        Self {
+            status,
+            stream_health: None,
+        }
+    }
+
+    /// Whether the response's outcome still has to be reported.
+    pub(crate) fn awaits_stream_outcome(&self) -> bool {
+        self.stream_health.is_some()
+    }
+
+    /// FIX-29: report how the streamed response ended — a stream error,
+    /// timeout, truncation or SSE `error` event is a provider failure. Only
+    /// the first report counts; dropping the guard without one (client
+    /// disconnect) releases a HalfOpen probe slot without a verdict.
+    pub(crate) fn report_stream_outcome(&mut self, outcome: Result<(), String>) {
+        if let Some(reporter) = self.stream_health.take() {
+            reporter.report(outcome);
+        }
+    }
+}
+
+/// FIX-29: carries a streamed response's breaker bookkeeping (and its HalfOpen
+/// permit) until the stream ends.
+pub(crate) struct StreamHealthReporter {
+    router: Arc<ProviderRouter>,
+    provider_id: String,
+    app_type: String,
+    permit: Option<HalfOpenPermit>,
+}
+
+impl StreamHealthReporter {
+    fn report(mut self, outcome: Result<(), String>) {
+        let (success, error) = match outcome {
+            Ok(()) => (true, None),
+            Err(e) => (false, Some(e)),
+        };
+        let permit = self.permit.take();
+        let (router, provider_id, app_type) = (
+            self.router.clone(),
+            std::mem::take(&mut self.provider_id),
+            std::mem::take(&mut self.app_type),
+        );
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            if let Err(e) = router
+                .record_result(&provider_id, &app_type, permit, success, error)
+                .await
+            {
+                log::warn!("[{app_type}] 记录流式结果失败: provider_id={provider_id}, error={e}");
+            }
+        });
     }
 }
 
@@ -155,10 +215,8 @@ pub struct RequestForwarder {
     optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     copilot_optimizer_config: CopilotOptimizerConfig,
-    /// 非流式请求超时（秒）
-    non_streaming_timeout: std::time::Duration,
-    /// 流式请求响应头等待超时（秒）
-    streaming_first_byte_timeout: std::time::Duration,
+    /// FIX-31: first-byte / idle / total limits shared by both transports
+    timeouts: TimeoutPolicy,
     /// 单个客户端请求最多尝试的 provider 数。
     ///
     /// 由 `AppProxyConfig.max_retries` (UI: "请求失败时的重试次数, 0-10") 派生：
@@ -216,7 +274,7 @@ impl RequestForwarder {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         router: Arc<ProviderRouter>,
-        non_streaming_timeout: u64,
+        timeouts: TimeoutPolicy,
         status: Arc<RwLock<ProxyStatus>>,
         current_providers: Arc<RwLock<std::collections::HashMap<String, (String, String)>>>,
         gemini_shadow: Arc<GeminiShadowStore>,
@@ -226,8 +284,6 @@ impl RequestForwarder {
         current_provider_id_at_start: String,
         session_id: String,
         session_client_provided: bool,
-        streaming_first_byte_timeout: u64,
-        _streaming_idle_timeout: u64,
         rectifier_config: RectifierConfig,
         optimizer_config: OptimizerConfig,
         copilot_optimizer_config: CopilotOptimizerConfig,
@@ -250,10 +306,7 @@ impl RequestForwarder {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
-            non_streaming_timeout: std::time::Duration::from_secs(non_streaming_timeout),
-            streaming_first_byte_timeout: std::time::Duration::from_secs(
-                streaming_first_byte_timeout,
-            ),
+            timeouts,
             max_attempts,
         }
     }
@@ -262,12 +315,12 @@ impl RequestForwarder {
         &self,
         provider_id: &str,
         app_type: &str,
-        used_half_open_permit: bool,
+        permit: Option<HalfOpenPermit>,
     ) {
-        if used_half_open_permit {
+        if permit.is_some() {
             if let Err(e) = self
                 .router
-                .record_result(provider_id, app_type, true, true, None)
+                .record_result(provider_id, app_type, permit, true, None)
                 .await
             {
                 log::warn!(
@@ -282,7 +335,7 @@ impl RequestForwarder {
         let app_type = app_type.to_string();
         tokio::spawn(async move {
             if let Err(e) = router
-                .record_result(&provider_id, &app_type, false, true, None)
+                .record_result(&provider_id, &app_type, None, true, None)
                 .await
             {
                 log::warn!(
@@ -307,7 +360,7 @@ impl RequestForwarder {
         body: Value,
         headers: axum::http::HeaderMap,
         extensions: Extensions,
-        providers: Vec<Provider>,
+        providers: Arc<Vec<Provider>>,
     ) -> Result<ForwardResult, ForwardError> {
         let guard = ActiveConnectionGuard::acquire(self.status.clone()).await;
         {
@@ -317,13 +370,15 @@ impl RequestForwarder {
         }
         let result = self
             .forward_with_retry_inner(
-                app_type, method, endpoint, body, headers, extensions, providers,
+                app_type, method, endpoint, body, headers, extensions, &providers,
             )
             .await;
         // 把 guard 注入到 Ok 结果，让它随响应一起流转到 response_processor，
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
+            let mut guard = guard;
+            guard.stream_health = fr.stream_health.take();
             fr.connection_guard = Some(guard);
             fr
         })
@@ -347,7 +402,7 @@ impl RequestForwarder {
         body: Value,
         headers: axum::http::HeaderMap,
         extensions: Extensions,
-        providers: Vec<Provider>,
+        providers: &[Provider],
     ) -> Result<ForwardResult, ForwardError> {
         // 获取适配器
         let adapter = get_adapter(app_type);
@@ -363,12 +418,15 @@ impl RequestForwarder {
         let mut last_error = None;
         let mut last_provider = None;
         let mut attempted_providers = 0usize;
+        // PERF-06: the body is cloned only while another attempt may follow;
+        // the last attempt takes it by value.
+        let mut body = Some(body);
 
         // 单 Provider 场景下跳过熔断器检查（故障转移关闭时）
         let bypass_circuit_breaker = providers.len() == 1;
 
         // 依次尝试每个供应商
-        for provider in providers.iter() {
+        for (index, provider) in providers.iter().enumerate() {
             // 上限检查：尊重用户在 AppProxyConfig.max_retries 上配置的「重试次数」。
             // 放在熔断器 allow 检查之前，避免在已经超限时还占用 HalfOpen 探测名额。
             if attempted_providers >= self.max_attempts {
@@ -382,35 +440,40 @@ impl RequestForwarder {
 
             // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
             // 单 Provider 场景下跳过此检查，避免熔断器阻塞所有请求
-            let (allowed, used_half_open_permit) = if bypass_circuit_breaker {
-                (true, false)
+            let permit = if bypass_circuit_breaker {
+                None
             } else {
-                let permit = self
+                let allow = self
                     .router
                     .allow_provider_request(&provider.id, app_type_str)
                     .await;
-                (permit.allowed, permit.used_half_open_permit)
+                if !allow.allowed {
+                    continue;
+                }
+                allow.permit
             };
 
-            if !allowed {
-                continue;
-            }
+            let last_attempt =
+                index + 1 == providers.len() || attempted_providers + 1 >= self.max_attempts;
+            let base_body = if last_attempt {
+                body.take()
+            } else {
+                body.clone()
+            };
+            let Some(mut provider_body) = base_body else {
+                break;
+            };
 
             // PRE-SEND 优化器：每个 provider 独立决定是否优化
-            // clone body 以避免 Bedrock 优化字段泄漏到非 Bedrock provider（failover 场景）
-            let mut provider_body =
-                if self.optimizer_config.enabled && is_bedrock_provider(provider) {
-                    let mut b = body.clone();
-                    if self.optimizer_config.thinking_optimizer {
-                        super::thinking_optimizer::optimize(&mut b, &self.optimizer_config);
-                    }
-                    if self.optimizer_config.cache_injection {
-                        super::cache_injector::inject(&mut b, &self.optimizer_config);
-                    }
-                    b
-                } else {
-                    body.clone()
-                };
+            // 每个 provider 用独立副本，避免 Bedrock 优化字段泄漏到非 Bedrock provider（failover 场景）
+            if self.optimizer_config.enabled && is_bedrock_provider(provider) {
+                if self.optimizer_config.thinking_optimizer {
+                    super::thinking_optimizer::optimize(&mut provider_body, &self.optimizer_config);
+                }
+                if self.optimizer_config.cache_injection {
+                    super::cache_injector::inject(&mut provider_body, &self.optimizer_config);
+                }
+            }
 
             attempted_providers += 1;
 
@@ -425,6 +488,8 @@ impl RequestForwarder {
                 status.current_provider_id = Some(provider.id.clone());
             }
 
+            // FIX-28: the permit lives in the attempt context; if this future
+            // is dropped (client disconnect) the permit's Drop frees the slot.
             let ctx = AttemptCtx {
                 app_type,
                 app_type_str,
@@ -434,7 +499,7 @@ impl RequestForwarder {
                 headers: &headers,
                 extensions: &extensions,
                 adapter: adapter.as_ref(),
-                used_half_open_permit,
+                permit: std::sync::Mutex::new(permit),
             };
 
             // 转发请求（每个 Provider 只尝试一次，重试由客户端控制；整流器
@@ -652,3 +717,5 @@ impl RequestForwarder {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transport_tests;

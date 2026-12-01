@@ -148,3 +148,113 @@ pub fn remove_server_from_claude(id: &str) -> Result<(), AppError> {
     // 写回
     crate::claude_mcp::set_mcp_servers_map(&current)
 }
+
+// QA-10: unit tests for the sync / import paths, including their error paths.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::test_upstream::TestHome;
+    use serde_json::json;
+    use serial_test::serial;
+
+    fn entry(enabled: bool, server: Value) -> Value {
+        json!({ "enabled": enabled, "server": server })
+    }
+
+    fn mcp_path() -> std::path::PathBuf {
+        crate::config::get_claude_mcp_path()
+    }
+
+    #[test]
+    #[serial]
+    fn sync_is_a_no_op_when_claude_is_not_installed() {
+        let _home = TestHome::new();
+        let mut config = MultiAppConfig::default();
+        config.mcp.claude.servers.insert(
+            "a".into(),
+            entry(true, json!({"type": "stdio", "command": "npx"})),
+        );
+        sync_enabled_to_claude(&config).unwrap();
+        sync_single_server_to_claude(&config, "a", &json!({"command": "x"})).unwrap();
+        remove_server_from_claude("a").unwrap();
+        assert!(
+            !mcp_path().exists(),
+            "nothing is created for a missing Claude"
+        );
+        assert!(!crate::config::get_claude_config_dir().exists());
+    }
+
+    #[test]
+    #[serial]
+    fn sync_writes_only_enabled_valid_servers() {
+        let _home = TestHome::new();
+        std::fs::create_dir_all(crate::config::get_claude_config_dir()).unwrap();
+        let mut config = MultiAppConfig::default();
+        let servers = &mut config.mcp.claude.servers;
+        servers.insert("on".into(), entry(true, json!({"command": "npx"})));
+        servers.insert("off".into(), entry(false, json!({"command": "npx"})));
+        servers.insert("broken".into(), json!({"enabled": true, "server": "nope"}));
+        sync_enabled_to_claude(&config).unwrap();
+        let written = crate::claude_mcp::read_mcp_servers_map().unwrap();
+        assert_eq!(written.keys().collect::<Vec<_>>(), ["on"]);
+
+        sync_single_server_to_claude(&config, "extra", &json!({"command": "uvx"})).unwrap();
+        remove_server_from_claude("on").unwrap();
+        let written = crate::claude_mcp::read_mcp_servers_map().unwrap();
+        assert_eq!(written.keys().collect::<Vec<_>>(), ["extra"]);
+    }
+
+    #[test]
+    #[serial]
+    fn import_reports_malformed_json_and_skips_invalid_servers() {
+        let _home = TestHome::new();
+        let mut config = MultiAppConfig::default();
+        // Missing file: nothing to import.
+        assert_eq!(import_from_claude(&mut config).unwrap(), 0);
+
+        std::fs::write(mcp_path(), "{ not json").unwrap();
+        assert!(matches!(
+            import_from_claude(&mut config),
+            Err(AppError::McpValidation(_))
+        ));
+
+        std::fs::write(
+            mcp_path(),
+            json!({"mcpServers": {
+                "good": {"type": "stdio", "command": "npx"},
+                "bad-type": {"type": "carrier-pigeon"},
+                "no-command": {"type": "stdio"},
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(import_from_claude(&mut config).unwrap(), 1);
+        let servers = config.mcp.servers.as_ref().unwrap();
+        assert!(servers["good"].apps.claude && !servers["good"].apps.codex);
+        assert!(!servers.contains_key("bad-type") && !servers.contains_key("no-command"));
+
+        // Importing again changes nothing; an existing server only gains Claude.
+        assert_eq!(import_from_claude(&mut config).unwrap(), 0);
+        config
+            .mcp
+            .servers
+            .as_mut()
+            .unwrap()
+            .get_mut("good")
+            .unwrap()
+            .apps
+            .claude = false;
+        assert_eq!(import_from_claude(&mut config).unwrap(), 1);
+        assert!(config.mcp.servers.as_ref().unwrap()["good"].apps.claude);
+    }
+
+    #[test]
+    #[serial]
+    fn sync_surfaces_a_corrupt_live_file() {
+        let _home = TestHome::new();
+        std::fs::write(mcp_path(), "{ not json").unwrap();
+        let config = MultiAppConfig::default();
+        assert!(sync_single_server_to_claude(&config, "a", &json!({"command": "x"})).is_err());
+        assert!(remove_server_from_claude("a").is_err());
+    }
+}

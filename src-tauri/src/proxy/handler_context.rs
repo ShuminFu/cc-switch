@@ -8,10 +8,12 @@ use crate::proxy::{
     extract_session_id,
     forwarder::RequestForwarder,
     server::ProxyState,
+    timeout_policy::TimeoutPolicy,
     types::{AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig},
     ProxyError,
 };
 use axum::http::HeaderMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// 流式超时配置
@@ -40,7 +42,7 @@ pub struct RequestContext {
     /// 选中的 Provider（故障转移链的第一个）
     pub provider: Provider,
     /// 完整的 Provider 列表（用于故障转移）
-    providers: Vec<Provider>,
+    providers: Arc<Vec<Provider>>,
     /// 请求开始时的"当前供应商"（用于判断是否需要同步 UI/托盘）
     ///
     /// 这里使用本地 settings 的设备级 current provider。
@@ -92,17 +94,17 @@ impl RequestContext {
     ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
 
-        // 从数据库读取应用级代理配置（per-app）
-        let app_config = state
-            .db
-            .get_proxy_config_for_app(app_type_str)
+        // PERF-04: per-app config, rectifier / optimizer configs and routing
+        // come from the router's cached snapshot (no DB reads at steady state).
+        let snapshot = state
+            .provider_router
+            .snapshot(app_type_str)
             .await
             .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
-
-        // 从数据库读取整流器配置
-        let rectifier_config = state.db.get_rectifier_config().unwrap_or_default();
-        let optimizer_config = state.db.get_optimizer_config().unwrap_or_default();
-        let copilot_optimizer_config = state.db.get_copilot_optimizer_config().unwrap_or_default();
+        let app_config = snapshot.app_config.clone();
+        let rectifier_config = snapshot.rectifier_config.clone();
+        let optimizer_config = snapshot.optimizer_config.clone();
+        let copilot_optimizer_config = snapshot.copilot_optimizer_config.clone();
 
         let current_provider_id =
             crate::settings::get_current_provider(&app_type).unwrap_or_default();
@@ -191,26 +193,16 @@ impl RequestContext {
     ///
     /// 使用共享的 ProviderRouter，确保熔断器状态跨请求保持
     ///
-    /// 配置生效规则：
+    /// 配置生效规则（FIX-31 [`TimeoutPolicy`]）：
     /// - 故障转移开启：超时配置正常生效（0 表示禁用超时）
-    /// - 故障转移关闭：超时配置不生效（全部传入 0）
+    /// - 故障转移关闭：超时配置不生效（仅保留响应头等待上限）
     pub fn create_forwarder(&self, state: &ProxyState) -> RequestForwarder {
-        let (non_streaming_timeout, first_byte_timeout, idle_timeout) =
-            if self.app_config.auto_failover_enabled {
-                // 故障转移开启：使用配置的值（0 = 禁用超时）
-                (
-                    self.app_config.non_streaming_timeout as u64,
-                    self.app_config.streaming_first_byte_timeout as u64,
-                    self.app_config.streaming_idle_timeout as u64,
-                )
-            } else {
-                // 故障转移关闭：不启用超时配置
-                log::debug!(
-                    "[{}] Failover disabled, timeout configs are bypassed",
-                    self.tag
-                );
-                (0, 0, 0)
-            };
+        if !self.app_config.auto_failover_enabled {
+            log::debug!(
+                "[{}] Failover disabled, timeout configs are bypassed",
+                self.tag
+            );
+        }
 
         // 故障转移关闭时强制 max_retries=0（仅尝试 1 个 provider），与「不超时 + 不切换」语义一致。
         let max_retries = if self.app_config.auto_failover_enabled {
@@ -221,7 +213,7 @@ impl RequestContext {
 
         RequestForwarder::new(
             state.provider_router.clone(),
-            non_streaming_timeout,
+            self.timeout_policy(),
             state.status.clone(),
             state.current_providers.clone(),
             state.gemini_shadow.clone(),
@@ -231,8 +223,6 @@ impl RequestContext {
             self.current_provider_id.clone(),
             self.session_id.clone(),
             self.session_client_provided,
-            first_byte_timeout,
-            idle_timeout,
             self.rectifier_config.clone(),
             self.optimizer_config.clone(),
             self.copilot_optimizer_config.clone(),
@@ -240,10 +230,16 @@ impl RequestContext {
         )
     }
 
+    /// FIX-31: the timeout policy both transports and the stream wrappers use.
+    pub fn timeout_policy(&self) -> TimeoutPolicy {
+        TimeoutPolicy::from_app_config(&self.app_config)
+    }
+
     /// 获取 Provider 列表（用于故障转移）
     ///
-    /// 返回在创建上下文时已选择的 providers，避免重复调用 select_providers()
-    pub fn get_providers(&self) -> Vec<Provider> {
+    /// 返回在创建上下文时已选择的 providers，避免重复调用 select_providers()；
+    /// PERF-06: shared, not cloned per request.
+    pub fn get_providers(&self) -> Arc<Vec<Provider>> {
         self.providers.clone()
     }
 
@@ -260,19 +256,7 @@ impl RequestContext {
     /// - 故障转移关闭：返回 0（禁用超时检查）
     #[inline]
     pub fn streaming_timeout_config(&self) -> StreamingTimeoutConfig {
-        if self.app_config.auto_failover_enabled {
-            // 故障转移开启：使用配置的值（0 = 禁用超时）
-            StreamingTimeoutConfig {
-                first_byte_timeout: self.app_config.streaming_first_byte_timeout as u64,
-                idle_timeout: self.app_config.streaming_idle_timeout as u64,
-            }
-        } else {
-            // 故障转移关闭：禁用流式超时检查
-            StreamingTimeoutConfig {
-                first_byte_timeout: 0,
-                idle_timeout: 0,
-            }
-        }
+        self.timeout_policy().streaming_config()
     }
 }
 

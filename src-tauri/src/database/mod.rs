@@ -50,7 +50,6 @@ use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use rusqlite::{hooks::Action, Connection};
 use serde::Serialize;
-use std::sync::Mutex;
 
 // DAO 方法通过 impl Database 提供，无需额外导出
 
@@ -81,7 +80,7 @@ pub(crate) use lock_conn;
 /// 使用 Mutex 包装 Connection 以支持在多线程环境（如 Tauri State）中共享。
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
-    pub(crate) conn: Mutex<Connection>,
+    pub(crate) conn: pool::ConnMutex,
     /// FIX-04: read-only connection pool (WAL on-disk databases only).
     pub(crate) readers: Option<pool::ReaderPool>,
     /// PERF-03: batched background writer for request logs.
@@ -162,7 +161,7 @@ impl Database {
         register_db_change_hook(&mut conn, routing_generation.clone());
 
         let mut db = Self {
-            conn: Mutex::new(conn),
+            conn: pool::ConnMutex::new(conn),
             readers: None,
             usage_writer: None,
             routing_generation,
@@ -355,7 +354,7 @@ impl Database {
         register_db_change_hook(&mut conn, routing_generation.clone());
 
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: pool::ConnMutex::new(conn),
             readers: None,
             usage_writer: None,
             routing_generation,

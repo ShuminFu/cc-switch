@@ -1484,3 +1484,24 @@ async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
         .expect("backup exists");
     assert_eq!(backup.original_config, original_backup);
 }
+
+// ─── QA-10: hot_switch.rs error paths ────────────────────────
+
+#[tokio::test]
+#[serial]
+async fn hot_switch_rejects_unknown_apps_and_providers() {
+    let _home = TempHome::new();
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    assert!(service
+        .hot_switch_provider("not-an-app", "p")
+        .await
+        .is_err());
+    assert!(service
+        .switch_proxy_target("claude", "missing-provider")
+        .await
+        .is_err());
+    // Nothing was written for the failed switches.
+    assert!(db.get_live_backup("claude").await.unwrap().is_none());
+    assert_eq!(db.get_current_provider("claude").unwrap(), None);
+}

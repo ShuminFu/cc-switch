@@ -48,6 +48,8 @@ pub struct ProxyState {
     pub app_handle: Option<tauri::AppHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
+    /// SEC-09: accepted-token cache and per-peer backoff for the request guard
+    pub guard: Arc<super::request_guard::GuardState>,
 }
 
 /// 代理HTTP服务器
@@ -81,6 +83,7 @@ impl ProxyServer {
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle,
             failover_manager,
+            guard: Arc::new(super::request_guard::GuardState::default()),
         };
 
         Self {
@@ -160,30 +163,18 @@ impl ProxyServer {
                         let app = app.clone();
                         let mut conn_shutdown = conn_shutdown_rx.clone();
                         connections.spawn(async move {
-                            // Peek raw TCP bytes to capture original header casing
-                            // before hyper parses (and lowercases) the header names.
-                            let original_cases = {
-                                let mut peek_buf = vec![0u8; 8192];
-                                match stream.peek(&mut peek_buf).await {
-                                    Ok(n) => {
-                                        let cases = super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
-                                        log::debug!(
-                                            "[ProxyServer] Peeked {} bytes, captured {} header casings",
-                                            n, cases.cases.len()
-                                        );
-                                        cases
-                                    }
-                                    Err(e) => {
-                                        log::debug!("[ProxyServer] peek failed (non-fatal): {e}");
-                                        super::hyper_client::OriginalHeaderCases::default()
-                                    }
-                                }
-                            };
+                            // FIX-32: capture each request's original header casing
+                            // (not just the first one on the connection) from the
+                            // bytes hyper reads, before it lowercases the names.
+                            let tracker = std::sync::Arc::new(std::sync::Mutex::new(
+                                super::header_case_tap::HeadTracker::default(),
+                            ));
+                            let io = super::header_case_tap::TapIo::new(stream, tracker.clone());
 
                             // service_fn 将 axum Router（tower::Service）桥接到 hyper
                             let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                                 let mut router = app.clone();
-                                let cases = original_cases.clone();
+                                let cases = super::header_case_tap::lock_tracker(&tracker).next_request();
                                 async move {
                                     // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
                                     let (mut parts, body) = req.into_parts();
@@ -201,7 +192,7 @@ impl ProxyServer {
 
                             let conn = hyper::server::conn::http1::Builder::new()
                                 .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service);
+                                .serve_connection(TokioIo::new(io), service);
                             tokio::pin!(conn);
                             let finished = tokio::select! {
                                 result = conn.as_mut() => Some(result),
@@ -450,5 +441,22 @@ impl ProxyServer {
             .provider_router
             .reset_provider_breaker(provider_id, app_type)
             .await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> &ProxyState {
+        &self.state
+    }
+
+    /// FIX-32: live statistics of a provider's breaker.
+    pub async fn circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<super::circuit_breaker::CircuitBreakerStats> {
+        self.state
+            .provider_router
+            .breaker_stats(provider_id, app_type)
+            .await
     }
 }

@@ -13,10 +13,23 @@ pub(super) struct UpstreamSend<'a> {
     pub(super) preserve_exact_header_case: bool,
 }
 
+/// FIX-32: the upstream proxy for `url` — the one configured in CC Switch, or
+/// else the environment's (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` with
+/// `NO_PROXY`), which reqwest already follows and the raw path now does too.
+pub(super) fn upstream_proxy_for(url: &str) -> Option<String> {
+    crate::proxy::http_client::get_current_proxy_url()
+        .or_else(|| crate::proxy::http_client::env_proxy_for(url))
+}
+
 impl RequestForwarder {
     /// Send the request through the pooled reqwest client (SOCKS5 proxy, or
     /// upstreams that do not care about header case) or the raw hyper path
     /// that preserves the client's exact header case.
+    ///
+    /// FIX-31: both transports apply the same [`TimeoutPolicy`]: response
+    /// headers within `first_byte` (streaming) or `total` (non-streaming),
+    /// then `first_byte` / `idle` between body chunks of a stream, or the
+    /// rest of `total` for a non-streaming body (which is buffered here).
     pub(super) async fn send_upstream(
         &self,
         req: UpstreamSend<'_>,
@@ -31,77 +44,104 @@ impl RequestForwarder {
             preserve_exact_header_case,
         } = req;
 
-        // 确定超时
-        let timeout = if self.non_streaming_timeout.is_zero() {
-            std::time::Duration::from_secs(600) // 默认 600 秒
-        } else {
-            self.non_streaming_timeout
+        let started = std::time::Instant::now();
+        let header_timeout = self.timeouts.header_timeout(request_is_streaming);
+        let header_timeout_error = || {
+            ProxyError::Timeout(if request_is_streaming {
+                crate::tr!(
+                    "proxy.firstChunkTimeoutNoHeaders",
+                    secs = header_timeout.as_secs()
+                )
+            } else {
+                crate::tr!("proxy.timeoutSecs", secs = header_timeout.as_secs())
+            })
         };
 
-        // 获取全局代理 URL
-        let upstream_proxy_url: Option<String> = crate::proxy::http_client::get_current_proxy_url();
+        let upstream_proxy_url = upstream_proxy_for(url);
 
         // SOCKS5 代理不支持 CONNECT 隧道，需要用 reqwest
         let is_socks_proxy = upstream_proxy_url
             .as_deref()
-            .map(|u| u.starts_with("socks5"))
+            .map(|u| u.starts_with("socks"))
             .unwrap_or(false);
 
-        if is_socks_proxy || !preserve_exact_header_case {
+        let response = if is_socks_proxy || !preserve_exact_header_case {
             // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
-            // 连接池，避免 raw TCP/TLS path 每次请求都重新握手。SOCKS5 也只能走 reqwest。
+            // 连接池。SOCKS5 也只能走 reqwest。
             log::debug!(
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
             );
             let client = crate::proxy::http_client::get();
-            let mut request = client.request(method.clone(), url);
-            if request_is_streaming {
-                // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
-                // 的首包/静默期超时控制，避免长流被总时长误杀。
-                request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-            } else if !self.non_streaming_timeout.is_zero() {
-                request = request.timeout(self.non_streaming_timeout);
-            }
+            // The policy below bounds the exchange; override the client-wide
+            // default so it does not cut long bodies short.
+            let mut request = client
+                .request(method.clone(), url)
+                .timeout(std::time::Duration::from_secs(24 * 60 * 60));
             for (key, value) in &ordered_headers {
                 request = request.header(key, value);
             }
             let send = request.body(body_bytes).send();
-            let send_result = if request_is_streaming {
-                let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-                    timeout
-                } else {
-                    self.streaming_first_byte_timeout
-                };
-                tokio::time::timeout(header_timeout, send)
-                    .await
-                    .map_err(|_| {
-                        ProxyError::Timeout(crate::tr!(
-                            "proxy.firstChunkTimeoutNoHeaders",
-                            secs = header_timeout.as_secs()
-                        ))
-                    })?
-            } else {
-                send.await
-            };
-            let reqwest_resp = send_result.map_err(map_reqwest_send_error)?;
-            Ok(ProxyResponse::Reqwest(reqwest_resp))
+            let response = tokio::time::timeout(header_timeout, send)
+                .await
+                .map_err(|_| header_timeout_error())?
+                .map_err(map_reqwest_send_error)?;
+            ProxyResponse::Reqwest(response)
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
             // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
             let uri: http::Uri = url
                 .parse()
                 .map_err(|e| ProxyError::ForwardFailed(format!("Invalid URL '{url}': {e}")))?;
-            crate::proxy::hyper_client::send_request(
+            let send = crate::proxy::hyper_client::send_request(
                 uri,
                 method.clone(),
                 ordered_headers,
                 extensions.clone(),
                 body_bytes,
-                timeout,
                 upstream_proxy_url.as_deref(),
-            )
+            );
+            tokio::time::timeout(header_timeout, send)
+                .await
+                .map_err(|_| header_timeout_error())??
+        };
+
+        self.apply_body_timeouts(response, request_is_streaming, started)
             .await
+    }
+
+    /// FIX-31: the body half of the timeout policy (same for both transports).
+    pub(super) async fn apply_body_timeouts(
+        &self,
+        response: ProxyResponse,
+        request_is_streaming: bool,
+        started: std::time::Instant,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let status = response.status();
+        if request_is_streaming {
+            let policy = self.timeouts;
+            if policy.first_byte.is_none() && policy.idle.is_none() {
+                return Ok(response);
+            }
+            let headers = response.headers().clone();
+            let stream = crate::proxy::timeout_policy::with_stream_timeouts(
+                response.bytes_stream(),
+                policy.first_byte,
+                policy.idle,
+            );
+            return Ok(ProxyResponse::streamed(status, headers, stream));
         }
+
+        let Some(total) = self.timeouts.total else {
+            return Ok(response);
+        };
+        let remaining = total.saturating_sub(started.elapsed());
+        let headers = response.headers().clone();
+        let body = tokio::time::timeout(remaining, response.bytes())
+            .await
+            .map_err(|_| {
+                ProxyError::Timeout(crate::tr!("proxy.bodyReadTimeout", secs = total.as_secs()))
+            })??;
+        Ok(ProxyResponse::buffered(status, headers, body))
     }
 
     /// 2xx: validate inside the retry loop so semantic failures can still fail

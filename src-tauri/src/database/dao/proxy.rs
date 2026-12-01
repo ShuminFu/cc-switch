@@ -118,6 +118,14 @@ impl Database {
 
     /// 获取默认成本倍率
     pub async fn get_default_cost_multiplier(&self, app_type: &str) -> Result<String, AppError> {
+        self.default_cost_multiplier_blocking(app_type)
+    }
+
+    /// Synchronous body of [`Self::get_default_cost_multiplier`] (PERF-04).
+    pub(crate) fn default_cost_multiplier_blocking(
+        &self,
+        app_type: &str,
+    ) -> Result<String, AppError> {
         let result = {
             let conn = self.read_conn()?;
             conn.query_row(
@@ -164,6 +172,11 @@ impl Database {
 
     /// 获取计费模式来源
     pub async fn get_pricing_model_source(&self, app_type: &str) -> Result<String, AppError> {
+        self.pricing_model_source_blocking(app_type)
+    }
+
+    /// Synchronous body of [`Self::get_pricing_model_source`] (PERF-04).
+    pub(crate) fn pricing_model_source_blocking(&self, app_type: &str) -> Result<String, AppError> {
         let result = {
             let conn = self.read_conn()?;
             conn.query_row(
@@ -252,6 +265,14 @@ impl Database {
         &self,
         app_type: &str,
     ) -> Result<AppProxyConfig, AppError> {
+        self.proxy_config_for_app_blocking(app_type)
+    }
+
+    /// Synchronous body of [`Self::get_proxy_config_for_app`] (PERF-04).
+    pub(crate) fn proxy_config_for_app_blocking(
+        &self,
+        app_type: &str,
+    ) -> Result<AppProxyConfig, AppError> {
         if let Some(config) = self.read_proxy_config_for_app(app_type)? {
             return Ok(config);
         }
@@ -259,17 +280,7 @@ impl Database {
         self.init_proxy_config_rows()?;
         Ok(AppProxyConfig {
             app_type: app_type.to_string(),
-            enabled: false,
-            auto_failover_enabled: false,
-            max_retries: 3,
-            streaming_first_byte_timeout: 60,
-            streaming_idle_timeout: 120,
-            non_streaming_timeout: 600,
-            circuit_failure_threshold: 4,
-            circuit_success_threshold: 2,
-            circuit_timeout_seconds: 60,
-            circuit_error_rate_threshold: 0.6,
-            circuit_min_requests: 10,
+            ..AppProxyConfig::default()
         })
     }
 
@@ -583,7 +594,7 @@ impl Database {
 
     /// 更新Provider健康状态
     ///
-    /// 使用默认阈值（5）判断是否健康，建议使用 `update_provider_health_with_threshold` 传入配置的阈值
+    /// 使用默认阈值判断是否健康，建议使用 `update_provider_health_with_threshold` 传入配置的阈值
     pub async fn update_provider_health(
         &self,
         provider_id: &str,
@@ -591,9 +602,17 @@ impl Database {
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
-        // 默认阈值与 CircuitBreakerConfig::default() 保持一致
-        self.update_provider_health_with_threshold(provider_id, app_type, success, error_msg, 5)
-            .await
+        // FIX-30: 默认阈值与 CircuitBreakerConfig::default() 保持一致
+        let threshold =
+            crate::proxy::circuit_breaker::CircuitBreakerConfig::default().failure_threshold;
+        self.update_provider_health_with_threshold(
+            provider_id,
+            app_type,
+            success,
+            error_msg,
+            threshold,
+        )
+        .await
     }
 
     /// 更新Provider健康状态（带阈值参数）
@@ -681,6 +700,45 @@ impl Database {
         .map_err(|e| AppError::Database(e.to_string()))?;
 
         Ok(())
+    }
+
+    /// PERF-07: persist the router's in-memory health rows in one transaction
+    /// (the router flushes at most once per second).
+    pub(crate) fn write_provider_health_batch(
+        &self,
+        rows: &[ProviderHealth],
+    ) -> Result<(), AppError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut conn = lock_conn!(self.conn);
+        let tx = conn
+            .transaction()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO provider_health
+                     (provider_id, app_type, is_healthy, consecutive_failures,
+                      last_success_at, last_failure_at, last_error, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for row in rows {
+                stmt.execute(rusqlite::params![
+                    row.provider_id,
+                    row.app_type,
+                    row.is_healthy as i64,
+                    row.consecutive_failures as i64,
+                    row.last_success_at,
+                    row.last_failure_at,
+                    row.last_error,
+                    row.updated_at,
+                ])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))
     }
 
     /// 重置Provider健康状态

@@ -37,7 +37,7 @@ use super::{
         usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
-    sse::{strip_sse_field, take_sse_block},
+    sse::strip_sse_field,
     types::*,
     usage::parser::TokenUsage,
     ProxyError,
@@ -54,6 +54,18 @@ use serde_json::{json, Value};
 // ============================================================================
 
 /// 健康检查
+/// FIX-32: a client body that is not valid JSON is the client's error (400),
+/// not an internal one.
+fn invalid_request_body(e: serde_json::Error) -> ProxyError {
+    ProxyError::InvalidRequest(crate::tr!("proxy.invalidRequestBody", e))
+}
+
+/// A body the client did not finish sending (disconnect, or over the size
+/// limit for its peer — SEC-09) is a client error as well.
+fn unreadable_request_body(e: axum::Error) -> ProxyError {
+    ProxyError::InvalidRequest(format!("Failed to read request body: {e}"))
+}
+
 pub async fn health_check() -> (StatusCode, Json<Value>) {
     (
         StatusCode::OK,
@@ -169,10 +181,9 @@ async fn handle_messages_for_app(
     let body_bytes = body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(unreadable_request_body)?
         .to_bytes();
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = serde_json::from_slice(&body_bytes).map_err(invalid_request_body)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -527,8 +538,13 @@ async fn handle_claude_transform(
         } else {
             std::time::Duration::ZERO
         };
-    let (mut response_headers, _status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    // FIX-29: an SSE upstream aggregated here still owes the breaker a verdict.
+    let mut connection_guard = connection_guard;
+    let read = read_decoded_body(response, ctx.tag, body_timeout).await;
+    if let Some(guard) = connection_guard.as_mut() {
+        guard.report_stream_outcome(read.as_ref().map(|_| ()).map_err(|e| e.to_string()));
+    }
+    let (mut response_headers, _status, body_bytes) = read?;
 
     let body_str = String::from_utf8_lossy(&body_bytes);
 
@@ -728,11 +744,10 @@ pub async fn handle_chat_completions(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(unreadable_request_body)?
         .to_bytes();
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = serde_json::from_slice(&body_bytes).map_err(invalid_request_body)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, AppType::Codex, "Codex", "codex").await?;
@@ -818,11 +833,10 @@ async fn handle_responses_for_app(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(unreadable_request_body)?
         .to_bytes();
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = serde_json::from_slice(&body_bytes).map_err(invalid_request_body)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -938,11 +952,10 @@ async fn handle_responses_compact_for_app(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(unreadable_request_body)?
         .to_bytes();
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = serde_json::from_slice(&body_bytes).map_err(invalid_request_body)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -1790,15 +1803,14 @@ pub async fn handle_gemini(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(unreadable_request_body)?
         .to_bytes();
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
     let body: Value = if body_bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+        serde_json::from_slice(&body_bytes).map_err(invalid_request_body)?
     };
 
     // Gemini 的模型名称在 URI 中
@@ -1870,7 +1882,7 @@ fn should_use_claude_transform_streaming(
 /// 复用 `proxy::sse` 的 `take_sse_block`/`strip_sse_field`：`take_sse_block` 同时支持
 /// `\n\n` 与 `\r\n\r\n` 两种分隔符，`strip_sse_field` 兼容带/不带空格的字段写法。
 fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
-    let mut buffer = body.trim_start_matches('\u{feff}').to_string();
+    let mut codec = super::sse::Codec::from_text(body.trim_start_matches('\u{feff}'));
     let mut completed_response: Option<Value> = None;
     let mut output_items = Vec::new();
 
@@ -1935,13 +1947,13 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
         Ok(())
     };
 
-    while let Some(block) = take_sse_block(&mut buffer) {
+    while let Some(block) = codec.next_block() {
         process_block(&block, true)?;
     }
     // 最后一个事件后可能没有空行分隔（错标 SSE 兜底/非规范上游常见）：
     // 残余 buffer 当最后一块处理，否则尾部的 response.completed 会被丢掉。
     // 已完成时的跳过判定在闭包内（C8）。
-    process_block(&buffer, false)?;
+    process_block(codec.pending(), false)?;
 
     let mut response = completed_response.ok_or_else(|| {
         ProxyError::TransformError("No response.completed event in upstream SSE".to_string())
@@ -2080,7 +2092,7 @@ fn sse_block_parts(block: &str) -> Option<(String, String)> {
 fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
     // 剥 BOM：嗅探器接受 BOM 开头，但 strip_sse_field 按行首精确匹配，
     // 不剥会让首个 data 行静默丢失
-    let mut buffer = body.trim_start_matches('\u{feff}').to_string();
+    let mut codec = super::sse::Codec::from_text(body.trim_start_matches('\u{feff}'));
 
     let mut id = Value::Null;
     let mut created = Value::Null;
@@ -2250,14 +2262,14 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
             Ok(())
         };
 
-    while let Some(block) = take_sse_block(&mut buffer) {
+    while let Some(block) = codec.next_block() {
         if let Some((event, data)) = sse_block_parts(&block) {
             process_event(&event, &data, true)?;
         }
     }
     // 最后一个事件后可能没有空行分隔（半截流/非规范上游）：残余 buffer 当最后一块
     // 处理，strict=false 容忍被掐断的尾块（C2）。
-    if let Some((event, data)) = sse_block_parts(&buffer) {
+    if let Some((event, data)) = sse_block_parts(codec.pending()) {
         process_event(&event, &data, false)?;
     }
 
@@ -2468,10 +2480,11 @@ async fn log_usage(
         return;
     }
 
-    let logger = UsageLogger::new(&state.db);
-
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
+    // PERF-04: pricing defaults come from the router's cached snapshot.
+    let (multiplier, pricing_model_source) = state
+        .provider_router
+        .resolve_pricing(provider_id, app_type)
+        .await;
     let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
         outbound_model
     } else {
