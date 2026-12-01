@@ -683,7 +683,7 @@ impl ProfileService {
                 } else {
                     let current = crate::settings::get_effective_current_provider(&state.db, app)?;
                     if current.as_deref() != Some(target_pid.as_str()) {
-                        match ProviderService::switch(state, app.clone(), target_pid).await {
+                        match switch_provider(state, app, target_pid).await {
                             Ok(result) => warnings.extend(result.warnings),
                             Err(e) => {
                                 provider_switch_failed = true;
@@ -838,6 +838,23 @@ impl ProfileService {
         }
         warnings
     }
+}
+
+/// 测试用故障注入：置位后下一次项目内的供应商切换失败（PROF-01 接管恢复路径的测试）
+#[cfg(test)]
+pub(crate) static FAIL_NEXT_PROVIDER_SWITCH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+async fn switch_provider(
+    state: &AppState,
+    app: &AppType,
+    target_pid: &str,
+) -> Result<crate::services::provider::SwitchResult, AppError> {
+    #[cfg(test)]
+    if FAIL_NEXT_PROVIDER_SWITCH.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err(AppError::Message("injected switch failure".into()));
+    }
+    ProviderService::switch(state, app.clone(), target_pid).await
 }
 
 /// [`ProfileService::apply_detailed`] 的结果

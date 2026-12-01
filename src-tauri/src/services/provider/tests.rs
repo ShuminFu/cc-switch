@@ -2116,3 +2116,89 @@ fn claude_switch_keeps_keys_added_by_claude_code_between_switches() {
         );
     });
 }
+
+/// PROF-01：项目应用前处于接管态、供应商切换失败时，不标记当前项目，
+/// 并把该应用交给调用方恢复接管；恢复后接管重新生效
+#[test]
+#[serial]
+fn failed_profile_switch_restores_takeover() {
+    use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    with_test_home(|state, home| {
+        fs::create_dir_all(home.join(".claude")).expect("claude dir");
+        let mut proxy_config = state.db.get_proxy_config().expect("proxy cfg");
+        proxy_config.listen_port = 0;
+        state
+            .db
+            .update_proxy_config(proxy_config)
+            .expect("ephemeral port");
+
+        for (id, key) in [("one", "k1"), ("two", "k2")] {
+            let provider = Provider::with_id(
+                id.into(),
+                id.into(),
+                json!({"env": {"ANTHROPIC_AUTH_TOKEN": key, "ANTHROPIC_BASE_URL": "https://api.test"}}),
+                None,
+            );
+            state
+                .db
+                .save_provider(AppType::Claude.as_str(), &provider)
+                .expect("save provider");
+        }
+        rt.block_on(ProviderService::switch(state, AppType::Claude, "one"))
+            .expect("switch one");
+        rt.block_on(state.proxy_service.set_takeover_for_app("claude", true))
+            .expect("enable takeover");
+        assert!(state.db.get_proxy_flags_sync("claude").0);
+
+        let profile =
+            ProfileService::create(state, "Two", ProfileScope::Claude).expect("create profile");
+        let mut profile = state.db.get_profile(&profile.id).unwrap().unwrap();
+        let mut payload: ProfilePayload = serde_json::from_str(&profile.payload).unwrap();
+        payload.providers.claude = Some("two".into());
+        profile.payload = serde_json::to_string(&payload).unwrap();
+        state.db.save_profile(&profile).unwrap();
+        state.db.set_current_profile_id("claude", None).unwrap();
+
+        crate::services::profile::FAIL_NEXT_PROVIDER_SWITCH
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let outcome = rt
+            .block_on(ProfileService::apply_detailed(
+                state,
+                &profile.id,
+                ProfileScope::Claude,
+            ))
+            .expect("apply returns warnings");
+        assert_eq!(outcome.restore_takeover, vec![AppType::Claude]);
+        assert!(!outcome.should_stop_proxy);
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("was not marked as current")),
+            "{:?}",
+            outcome.warnings
+        );
+        assert_eq!(state.db.get_current_profile_id("claude").unwrap(), None);
+        // apply turned takeover off before the switch...
+        assert!(!state.db.get_proxy_flags_sync("claude").0);
+
+        // ...and the caller's restore puts it back.
+        let warnings = rt.block_on(ProfileService::restore_takeover(
+            state,
+            &outcome.restore_takeover,
+        ));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(state.db.get_proxy_flags_sync("claude").0);
+        assert_eq!(
+            state
+                .db
+                .get_current_provider(AppType::Claude.as_str())
+                .unwrap()
+                .as_deref(),
+            Some("one")
+        );
+        let _ = rt.block_on(state.proxy_service.set_takeover_for_app("claude", false));
+        let _ = rt.block_on(state.proxy_service.stop());
+    });
+}
