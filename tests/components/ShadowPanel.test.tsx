@@ -44,8 +44,13 @@ vi.mock("@/lib/api/routing", () => ({
     setAppPolicy: (appType: string, p: AppPolicy) => setAppPolicy(appType, p),
     getShadowReport: vi.fn(async () => [report]),
     clearShadowReport: vi.fn(async () => undefined),
+    exportShadowSamples: (appType: string) => exportShadowSamples(appType),
   },
 }));
+
+const exportShadowSamples = vi.fn(
+  async (_appType: string): Promise<string | null> => "/tmp/shadow.csv",
+);
 
 import ShadowPanel, {
   cleanShares,
@@ -100,5 +105,25 @@ describe("ShadowPanel (CCS-712)", () => {
     const saved = setAppPolicy.mock.calls[0][1];
     expect(saved.shadow).toEqual([{ providerId: "b", percent: 20 }]);
     expect(saved.split).toEqual([{ providerId: "b", percent: 10 }]);
+  });
+
+  it("shows the stored report with the proxy stopped and exports it (CCS-1310)", async () => {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ShadowPanel
+          appType="claude"
+          providers={[{ id: "b", name: "Candidate" }]}
+          proxyRunning={false}
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId("shadow-row")).toHaveTextContent(
+      "Candidate",
+    );
+    expect(screen.getByText("Comparison (stored samples)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() =>
+      expect(exportShadowSamples).toHaveBeenCalledWith("claude"),
+    );
   });
 });

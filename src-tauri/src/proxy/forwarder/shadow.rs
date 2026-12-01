@@ -1,5 +1,9 @@
-//! Shadow requests (CCS-712): mirror a sampled non-streaming request to a
-//! candidate provider in the background and compare the answers.
+//! Shadow requests (CCS-712): mirror a sampled request to a candidate
+//! provider in the background and compare the answers. Streaming requests
+//! are mirrored as streams (CCS-1311): the client's stream passes through a
+//! copying tee chunk by chunk (its time to first token is unchanged), the
+//! mirror's stream is read to its end in the background, and both answers'
+//! text and usage are gathered from their events.
 //!
 //! The mirror is planned before forwarding (sampling, a mirror slot, then
 //! the request copy) and launched once the client's own response headers
@@ -48,11 +52,13 @@ pub(crate) struct ShadowPlan {
     cools_candidate: bool,
     /// Prompt token estimate of the request (CCS-1107: computed once).
     token_estimate: u64,
+    /// Whether the client streams (the mirror then streams too).
+    streaming: bool,
 }
 
-/// Samples the app's shadow shares for a non-streaming request; `None`
-/// when nothing is mirrored. Called before forwarding (the body is copied
-/// only when sampled).
+/// Samples the app's shadow shares for a request; `None` when nothing is
+/// mirrored. Called before forwarding (the body is copied only when
+/// sampled).
 pub(crate) async fn plan(
     state: &ProxyState,
     ctx: &RequestContext,
@@ -61,7 +67,7 @@ pub(crate) async fn plan(
     headers: &axum::http::HeaderMap,
     is_stream: bool,
 ) -> Option<ShadowPlan> {
-    if is_stream || *method != http::Method::POST || !body.is_object() {
+    if *method != http::Method::POST || !body.is_object() {
         return None;
     }
     let snapshot = state.provider_router.snapshot().await.ok()?;
@@ -79,6 +85,7 @@ pub(crate) async fn plan(
     let store = shadow::store();
     let Some(slot) = store.begin(app) else {
         store.record_skip(app, &candidate.id);
+        persist_skip(state.provider_router.writer(), app, &candidate.id);
         return None;
     };
     let cools_candidate = policy.shadow_cools_candidate;
@@ -98,7 +105,18 @@ pub(crate) async fn plan(
         persist: crate::proxy::usage::recorder::logging_enabled(state),
         cools_candidate,
         token_estimate: ctx.token_estimate(),
+        streaming: is_stream,
     })
+}
+
+/// Stores a skipped mirror (CCS-1310).
+fn persist_skip(writer: &crate::proxy::usage::writer::DbWriter, app: &str, candidate: &str) {
+    writer.shadow_sample(crate::database::shadow_samples::ShadowRow {
+        app_type: app.to_string(),
+        candidate_id: candidate.to_string(),
+        sample: None,
+        at: chrono::Utc::now().timestamp_millis(),
+    });
 }
 
 /// A forwarder for mirrors: one attempt, no failover, its own status and
@@ -191,7 +209,7 @@ impl ShadowPlan {
         primary_model: Option<String>,
         endpoint: &str,
     ) -> ProxyResponse {
-        if primary.id == self.candidate.id || response.is_sse() {
+        if primary.id == self.candidate.id {
             return response;
         }
         let app_str = self.app.as_str().to_string();
@@ -260,6 +278,7 @@ impl ShadowPlan {
                     Ok(permit) => Some(permit),
                     Err(_) => {
                         store.record_skip(&app, &candidate_id);
+                        persist_skip(self.forwarder.router.writer(), &app, &candidate_id);
                         return;
                     }
                 }
@@ -302,17 +321,18 @@ impl ShadowPlan {
             .ok()
             .and_then(Result::ok);
 
-        let primary_json = primary
+        // CCS-1311: one JSON answer, or the events of a stream.
+        let primary_answer = primary
             .as_ref()
-            .and_then(|(bytes, _)| serde_json::from_slice::<Value>(bytes).ok());
-        let primary_cost = primary_json.as_ref().and_then(|body| {
-            let usage = shadow::usage_of(body)?;
+            .and_then(|(bytes, _)| shadow::answer_of(bytes));
+        let primary_cost = primary_answer.as_ref().and_then(|(_, usage)| {
+            let usage = usage.as_ref()?;
             let model = primary_model.clone().or_else(|| usage.model.clone())?;
             shadow::cost_of(
                 &self.snapshot.prices,
                 &app,
                 &model,
-                &usage,
+                usage,
                 routing.pricing_for(&primary_id).0,
             )
         });
@@ -329,26 +349,24 @@ impl ShadowPlan {
             primary_cost_usd: primary_cost,
             shadow_cost_usd: None,
             similarity: None,
+            streaming: self.streaming,
         };
         match outcome {
             Ok((status, body, outbound)) => {
                 sample.status = Some(status);
-                let shadow_json = serde_json::from_slice::<Value>(&body).ok();
+                let shadow_answer = shadow::answer_of(&body);
                 if !(200..300).contains(&status) {
                     sample.error = Some(format!("HTTP {status}"));
-                } else if let Some(shadow_json) = &shadow_json {
+                } else if let Some((shadow_text, shadow_usage)) = shadow_answer {
                     // CCS-1010: the mirror's usage is written and priced like
                     // any request; the report shows that logged cost.
-                    if let Some(usage) = shadow::usage_of(shadow_json) {
+                    if let Some(usage) = shadow_usage {
                         sample.shadow_cost_usd = self
                             .write_usage(&app, usage, outbound.clone(), status, shadow_latency)
                             .await;
                     }
-                    sample.similarity = primary_json.as_ref().and_then(|primary| {
-                        shadow::similarity(
-                            &shadow::response_text(primary),
-                            &shadow::response_text(shadow_json),
-                        )
+                    sample.similarity = primary_answer.as_ref().and_then(|(primary_text, _)| {
+                        shadow::similarity(primary_text, &shadow_text)
                     });
                 } else {
                     sample.error = Some("unreadable response".into());
@@ -369,6 +387,16 @@ impl ShadowPlan {
             sample.similarity,
             sample.error
         );
+        // CCS-1310: stored, so the report survives a restart.
+        self.forwarder
+            .router
+            .writer()
+            .shadow_sample(crate::database::shadow_samples::ShadowRow {
+                app_type: app.clone(),
+                candidate_id: candidate_id.clone(),
+                sample: Some(sample.clone()),
+                at: sample.at,
+            });
         store.record(&app, &candidate_id, sample);
     }
 }
@@ -412,7 +440,7 @@ impl ShadowPlan {
             first_token_ms: None,
             status_code: status,
             session_id: None,
-            is_streaming: false,
+            is_streaming: self.streaming,
             inbound_key_id: self.inbound_key_id.clone(),
             persist: self.persist,
             data_source: crate::proxy::usage::writer::DATA_SOURCE_SHADOW,

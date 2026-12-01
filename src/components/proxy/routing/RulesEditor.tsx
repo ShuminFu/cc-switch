@@ -15,11 +15,15 @@ import type {
   ModelAlias,
   RoutingPolicy,
   RoutingPreview,
+  RequestPriority,
   RoutingRule,
   Strategy,
   UpstreamApiFormat,
 } from "@/types/routing";
 import { STRATEGIES } from "./StrategyPanel";
+
+/** Queue priorities a rule can set (CCS-1314); normal is the default. */
+const PRIORITIES: RequestPriority[] = ["high", "low"];
 import { appPolicy, useRoutingPolicy } from "./usePolicy";
 
 const API_FORMATS: UpstreamApiFormat[] = [
@@ -83,6 +87,10 @@ function RuleCard({
   const setWhen = (patch: Partial<RoutingRule["when"]>) =>
     onChange({ ...rule, when: { ...when, ...patch } });
   const window = when.timeWindow;
+  // Every rule has the same controls; the rule number keeps their
+  // accessible names unique (CCS-1323).
+  const ruleLabel = (label: string) =>
+    t("routing.rules.inRule", { n: index + 1, label });
   return (
     <div className="space-y-2 rounded-md border p-3 text-xs">
       <div className="flex items-center gap-2">
@@ -90,13 +98,13 @@ function RuleCard({
         <Input
           className="h-7 flex-1 text-xs"
           placeholder={t("routing.rules.name")}
-          aria-label={t("routing.rules.name")}
+          aria-label={ruleLabel(t("routing.rules.name"))}
           value={rule.name}
           onChange={(e) => onChange({ ...rule, name: e.target.value })}
         />
         <Switch
           checked={rule.enabled}
-          aria-label={t("routing.rules.enabled")}
+          aria-label={ruleLabel(t("routing.rules.enabled"))}
           onCheckedChange={(enabled) => onChange({ ...rule, enabled })}
         />
         <Button
@@ -105,7 +113,7 @@ function RuleCard({
           className="h-7 px-1.5"
           disabled={index === 0}
           data-move="up"
-          aria-label={t("routing.rules.moveUp")}
+          aria-label={ruleLabel(t("routing.rules.moveUp"))}
           onClick={() => onMove(-1)}
         >
           <ArrowUp className="h-3.5 w-3.5" />
@@ -116,7 +124,7 @@ function RuleCard({
           className="h-7 px-1.5"
           disabled={index === count - 1}
           data-move="down"
-          aria-label={t("routing.rules.moveDown")}
+          aria-label={ruleLabel(t("routing.rules.moveDown"))}
           onClick={() => onMove(1)}
         >
           <ArrowDown className="h-3.5 w-3.5" />
@@ -125,7 +133,7 @@ function RuleCard({
           variant="ghost"
           size="sm"
           className="h-7 px-1.5"
-          aria-label={t("routing.rules.delete")}
+          aria-label={ruleLabel(t("routing.rules.delete"))}
           onClick={onDelete}
         >
           <Trash2 className="h-3.5 w-3.5" />
@@ -137,7 +145,7 @@ function RuleCard({
         <Input
           className="h-7 text-xs"
           placeholder={t("routing.rules.modelPattern")}
-          aria-label={t("routing.rules.modelPattern")}
+          aria-label={ruleLabel(t("routing.rules.modelPattern"))}
           value={when.model ?? ""}
           onChange={(e) => setWhen({ model: e.target.value || undefined })}
         />
@@ -145,6 +153,7 @@ function RuleCard({
           <span>{t("routing.rules.images")}</span>
           <select
             className={selectClass}
+            aria-label={ruleLabel(t("routing.rules.images"))}
             value={toTri(when.hasImages)}
             onChange={(e) =>
               setWhen({ hasImages: fromTri(e.target.value as TriState) })
@@ -161,6 +170,7 @@ function RuleCard({
           <span>{t("routing.rules.tools")}</span>
           <select
             className={selectClass}
+            aria-label={ruleLabel(t("routing.rules.tools"))}
             value={toTri(when.hasTools)}
             onChange={(e) =>
               setWhen({ hasTools: fromTri(e.target.value as TriState) })
@@ -177,7 +187,7 @@ function RuleCard({
           className="h-7 text-xs"
           inputMode="numeric"
           placeholder={t("routing.rules.minContext")}
-          aria-label={t("routing.rules.minContext")}
+          aria-label={ruleLabel(t("routing.rules.minContext"))}
           value={when.minContextTokens ?? ""}
           onChange={(e) =>
             setWhen({ minContextTokens: optNumber(e.target.value) })
@@ -187,7 +197,7 @@ function RuleCard({
           className="h-7 text-xs"
           inputMode="numeric"
           placeholder={t("routing.rules.maxContext")}
-          aria-label={t("routing.rules.maxContext")}
+          aria-label={ruleLabel(t("routing.rules.maxContext"))}
           value={when.maxContextTokens ?? ""}
           onChange={(e) =>
             setWhen({ maxContextTokens: optNumber(e.target.value) })
@@ -197,7 +207,7 @@ function RuleCard({
           <Input
             className="h-7 text-xs"
             placeholder={t("routing.rules.windowStart")}
-            aria-label={t("routing.rules.windowStart")}
+            aria-label={ruleLabel(t("routing.rules.windowStart"))}
             value={window?.start ?? ""}
             onChange={(e) =>
               setWhen({
@@ -215,7 +225,7 @@ function RuleCard({
           <Input
             className="h-7 text-xs"
             placeholder={t("routing.rules.windowEnd")}
-            aria-label={t("routing.rules.windowEnd")}
+            aria-label={ruleLabel(t("routing.rules.windowEnd"))}
             value={window?.end ?? ""}
             onChange={(e) =>
               setWhen({
@@ -241,6 +251,7 @@ function RuleCard({
             <label key={p.id} className="flex items-center gap-1">
               <input
                 type="checkbox"
+                aria-label={ruleLabel(p.name)}
                 checked={checked}
                 onChange={() =>
                   onChange({
@@ -260,7 +271,7 @@ function RuleCard({
         <Input
           className="h-7 text-xs"
           placeholder={t("routing.rules.outboundModel")}
-          aria-label={t("routing.rules.outboundModel")}
+          aria-label={ruleLabel(t("routing.rules.outboundModel"))}
           value={rule.model ?? ""}
           onChange={(e) =>
             onChange({ ...rule, model: e.target.value || undefined })
@@ -269,7 +280,7 @@ function RuleCard({
         {showApiFormat && (
           <select
             className={selectClass}
-            aria-label={t("routing.rules.apiFormat")}
+            aria-label={ruleLabel(t("routing.rules.apiFormat"))}
             value={rule.apiFormat ?? ""}
             onChange={(e) =>
               onChange({
@@ -290,7 +301,7 @@ function RuleCard({
         )}
         <select
           className={selectClass}
-          aria-label={t("routing.strategy.title")}
+          aria-label={ruleLabel(t("routing.strategy.title"))}
           value={rule.strategy ?? ""}
           onChange={(e) =>
             onChange({
@@ -303,6 +314,26 @@ function RuleCard({
           {STRATEGIES.map((s) => (
             <option key={s} value={s}>
               {t(`routing.strategy.option.${s}`)}
+            </option>
+          ))}
+        </select>
+        <select
+          className={selectClass}
+          aria-label={t("routing.rules.priority")}
+          value={rule.priority ?? ""}
+          onChange={(e) =>
+            onChange({
+              ...rule,
+              priority: (e.target.value || undefined) as
+                | RequestPriority
+                | undefined,
+            })
+          }
+        >
+          <option value="">{t("routing.rules.priorityDefault")}</option>
+          {PRIORITIES.map((p) => (
+            <option key={p} value={p}>
+              {t(`routing.rules.priorityOption.${p}`)}
             </option>
           ))}
         </select>
@@ -610,12 +641,15 @@ export function RulesEditor({
 
       <div className="space-y-1.5">
         <p className="text-xs font-medium">{t("routing.rules.aliases")}</p>
-        {aliases.map((row) => (
+        {aliases.map((row, aliasIndex) => (
           <div key={row.id} className="flex items-center gap-2">
             <Input
               className="h-7 text-xs"
               placeholder={t("routing.rules.alias")}
-              aria-label={t("routing.rules.alias")}
+              aria-label={t("routing.rules.inAlias", {
+                n: aliasIndex + 1,
+                label: t("routing.rules.alias"),
+              })}
               value={row.value.alias}
               onChange={(e) =>
                 editAliases((a) =>
@@ -631,7 +665,10 @@ export function RulesEditor({
             <Input
               className="h-7 text-xs"
               placeholder={t("routing.rules.aliasModel")}
-              aria-label={t("routing.rules.aliasModel")}
+              aria-label={t("routing.rules.inAlias", {
+                n: aliasIndex + 1,
+                label: t("routing.rules.aliasModel"),
+              })}
               value={row.value.model}
               onChange={(e) =>
                 editAliases((a) =>
@@ -647,7 +684,10 @@ export function RulesEditor({
               variant="ghost"
               size="sm"
               className="h-7 px-1.5"
-              aria-label={t("routing.rules.delete")}
+              aria-label={t("routing.rules.inAlias", {
+                n: aliasIndex + 1,
+                label: t("routing.rules.delete"),
+              })}
               onClick={() =>
                 editAliases((a) => a.filter((x) => x.id !== row.id))
               }

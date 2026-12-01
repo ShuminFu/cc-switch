@@ -1,5 +1,8 @@
-import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
+/**
+ * Deep link import confirmation (body). A lazy chunk rendered by
+ * DeepLinkImportHost, which listens for the events (CCS-1104).
+ */
+import { lazy, Suspense, useState, useEffect, useMemo } from "react";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
   Dialog,
@@ -24,17 +27,20 @@ import { logError } from "@/lib/log";
 // Signed pack review (CCS-735), loaded only for `resource=pack` links.
 const PackImportPanel = lazy(() => import("./packs/PackImportPanel"));
 
-interface DeeplinkError {
-  url: string;
-  error: string;
+export interface DeepLinkImportDialogProps {
+  request: DeepLinkImportRequest | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }
 
-export function DeepLinkImportDialog() {
+export function DeepLinkImportDialog({
+  request,
+  open: isOpen,
+  onOpenChange: setIsOpen,
+}: DeepLinkImportDialogProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
   const [isImporting, setIsImporting] = useState(false);
-  const [isOpen, setIsOpen] = useState(false);
   // CCS-407: consent for env variables outside the allowlist, per request.
   const [envConsent, setEnvConsent] = useState(false);
   useEffect(() => {
@@ -60,64 +66,6 @@ export function DeepLinkImportDialog() {
       Array.isArray(v.failed)
     );
   };
-
-  // 用 ref 持有 t，避免语言切换时重新订阅事件（CCS-125）
-  const tRef = useRef(t);
-  useEffect(() => {
-    tRef.current = t;
-  }, [t]);
-
-  // 请求序号：只有最新一次 deeplink 事件的结果可以写入状态，
-  // 避免较早请求的异步 merge 晚于较新请求返回时覆盖它（CCS-125）
-  const requestSeqRef = useRef(0);
-
-  useEffect(() => {
-    // Listen for deep link import events
-    const unlistenImport = listen<DeepLinkImportRequest>(
-      "deeplink-import",
-      async (event) => {
-        const seq = ++requestSeqRef.current;
-        const isLatest = () => seq === requestSeqRef.current;
-
-        // If config is present, merge it to get the complete configuration
-        if (event.payload.config || event.payload.configUrl) {
-          try {
-            const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
-              event.payload,
-            );
-            if (!isLatest()) return;
-            setRequest(mergedRequest);
-          } catch (error) {
-            if (!isLatest()) return;
-            logError("Failed to merge config:", error);
-            toast.error(tRef.current("deeplink.configMergeError"), {
-              description:
-                error instanceof Error ? error.message : String(error),
-            });
-            // Fall back to original request
-            setRequest(event.payload);
-          }
-        } else {
-          setRequest(event.payload);
-        }
-
-        setIsOpen(true);
-      },
-    );
-
-    // Listen for deep link error events
-    const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
-      logError("Deep link error:", event.payload);
-      toast.error(tRef.current("deeplink.parseError"), {
-        description: event.payload.error,
-      });
-    });
-
-    return () => {
-      unlistenImport.then((fn) => fn());
-      unlistenError.then((fn) => fn());
-    };
-  }, []);
 
   const handleImport = async () => {
     if (!request) return;

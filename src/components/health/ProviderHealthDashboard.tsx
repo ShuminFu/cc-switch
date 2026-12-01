@@ -7,14 +7,24 @@
  * The whole table is one query (`useProviderHealthDashboard`, one IPC call)
  * refreshed by the app-wide `provider-health-changed` /
  * `proxy-state-changed` / `budget-alert` subscription; rows never fetch or
- * poll on their own. Cooldown countdowns tick locally from their absolute
- * end time.
+ * poll on their own. Countdowns (cooldown, quota demotion, breaker retry)
+ * are leaf components with their own timer counting to an absolute end, so
+ * a tick re-renders one chip, never the table (CCS-1036).
  */
-import { useEffect, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Gauge, Loader2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Meter } from "@/components/ui/meter";
+import { intlLocale } from "@/i18n/languages";
 import {
   Select,
   SelectContent,
@@ -44,7 +54,7 @@ import type {
   RowBudget,
 } from "@/lib/api/health";
 import type { AppId } from "@/lib/api";
-import type { BudgetUsage, CooldownView } from "@/types/routing";
+import type { BudgetUsage } from "@/types/routing";
 import { HealthSparkline } from "./HealthSparkline";
 
 const STATE_STYLES: Record<DashboardBreakerState, string> = {
@@ -66,12 +76,6 @@ export function formatMs(value: number | null | undefined): string {
 export function formatRate(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
   return `${(value * 100).toFixed(value > 0 && value < 0.01 ? 1 : 0)}%`;
-}
-
-/** Seconds left until `view` ends, counted from its absolute end. */
-export function secondsLeft(view: CooldownView | null, now: number): number {
-  if (!view) return 0;
-  return Math.max(0, Math.ceil((view.untilEpochMs - now) / 1000));
 }
 
 /** `45 s`, `4 m 05 s`, `2 h 10 m`. */
@@ -113,14 +117,43 @@ const usageBarColor = (usage: BudgetUsage) =>
       ? "bg-amber-500"
       : "bg-emerald-500";
 
-function BudgetUsageLine({ usage }: { usage: BudgetUsage }) {
+/**
+ * Re-renders itself (and nothing else) every second until `untilMs`
+ * (CCS-1036); `children` gets the seconds left.
+ */
+export function Countdown({
+  untilMs,
+  children,
+}: {
+  untilMs: number;
+  children: (secondsLeft: number, now: number) => ReactNode;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const left = Math.max(0, Math.ceil((untilMs - now) / 1000));
+  const running = left > 0;
+  useEffect(() => {
+    setNow(Date.now());
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [untilMs, running]);
+  return <>{children(left, now)}</>;
+}
+
+function BudgetUsageLine({
+  usage,
+  owner,
+}: {
+  usage: BudgetUsage;
+  /** Whose budget it is, for the meter's accessible name. */
+  owner: string;
+}) {
   const { t } = useTranslation();
+  const period = t(`routing.budget.period.${usage.period}`);
   return (
     <div className="flex min-w-[8rem] flex-col gap-0.5">
       <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
-        <span className="text-muted-foreground">
-          {t(`routing.budget.period.${usage.period}`)}
-        </span>
+        <span className="text-muted-foreground">{period}</span>
         <span className={cn(usage.percent >= 100 && "text-destructive")}>
           {formatUsd(usage.spentUsd)}
           <span className="text-muted-foreground">
@@ -129,17 +162,22 @@ function BudgetUsageLine({ usage }: { usage: BudgetUsage }) {
           </span>
         </span>
       </div>
-      <div className="h-1 w-full overflow-hidden rounded bg-muted">
-        <div
-          className={cn("h-full", usageBarColor(usage))}
-          style={{ width: `${Math.min(100, Math.max(0, usage.percent))}%` }}
-        />
-      </div>
+      <Meter
+        value={usage.percent}
+        label={t("healthDashboard.budgetMeter", { period, name: owner })}
+        indicatorClassName={usageBarColor(usage)}
+      />
     </div>
   );
 }
 
-function BudgetCell({ budget }: { budget: RowBudget | null }) {
+function BudgetCell({
+  budget,
+  owner,
+}: {
+  budget: RowBudget | null;
+  owner: string;
+}) {
   const { t } = useTranslation();
   if (!budget || budget.usage.length === 0) {
     return <span className="text-muted-foreground">—</span>;
@@ -148,7 +186,7 @@ function BudgetCell({ budget }: { budget: RowBudget | null }) {
   return (
     <div className="flex flex-col gap-1">
       {budget.usage.map((usage) => (
-        <BudgetUsageLine key={usage.period} usage={usage} />
+        <BudgetUsageLine key={usage.period} usage={usage} owner={owner} />
       ))}
       {exhausted && (
         <span className="text-xs text-destructive">
@@ -163,10 +201,190 @@ function BudgetCell({ budget }: { budget: RowBudget | null }) {
 
 const rowKey = (row: ProviderHealthRow) => `${row.appType}:${row.providerId}`;
 
-export function ProviderHealthDashboard() {
+/**
+ * One table row. Memoized: a row re-renders only when its data, its probe
+ * result or the fetch time changes, never on a countdown tick (CCS-1036).
+ */
+const HealthRow = memo(function HealthRow({
+  row,
+  probe,
+  fetchedAt,
+  onReset,
+}: {
+  row: ProviderHealthRow;
+  probe: EndpointLatencyResult | undefined;
+  /** When the dashboard was fetched; `nextRetryInSecs` counts from it. */
+  fetchedAt: number;
+  onReset: (row: ProviderHealthRow) => void;
+}) {
   const { t, i18n } = useTranslation();
+  const appName = t(`apps.${row.appType}`);
+  return (
+    <TableRow data-testid={`health-row-${rowKey(row)}`}>
+      <TableCell className="font-medium">
+        <span className="flex items-center gap-2">
+          {row.providerName}
+          {row.isCurrent && (
+            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+              {t("healthDashboard.current")}
+            </span>
+          )}
+        </span>
+      </TableCell>
+      <TableCell className="text-muted-foreground">{appName}</TableCell>
+      <TableCell>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span
+            className={cn(
+              "rounded-full border px-2 py-0.5 font-medium",
+              STATE_STYLES[row.state],
+            )}
+          >
+            {row.state === "unknown"
+              ? t("healthDashboard.stateUnknown")
+              : t(`proxy.circuitState.${row.state}`)}
+          </span>
+          {row.state === "open" && row.openReason && (
+            <span
+              className="text-muted-foreground"
+              data-testid={`health-reason-${rowKey(row)}`}
+            >
+              {t(`proxy.circuitState.reason.${row.openReason}`)}
+            </span>
+          )}
+          {row.state === "open" && row.nextRetryInSecs !== null && (
+            <Countdown untilMs={fetchedAt + row.nextRetryInSecs * 1000}>
+              {(seconds) => (
+                <span
+                  className="text-muted-foreground"
+                  data-testid={`health-retry-${rowKey(row)}`}
+                >
+                  {t("proxy.circuitState.retryIn", { seconds })}
+                </span>
+              )}
+            </Countdown>
+          )}
+          {row.state !== "unknown" && row.state !== "closed" && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              title={t("healthDashboard.resetFor", {
+                name: row.providerName,
+                app: appName,
+              })}
+              aria-label={t("healthDashboard.resetFor", {
+                name: row.providerName,
+                app: appName,
+              })}
+              onClick={() => onReset(row)}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </Button>
+          )}
+          {row.cooldown && (
+            <Countdown untilMs={row.cooldown.untilEpochMs}>
+              {(left) =>
+                left > 0 &&
+                row.cooldown && (
+                  <span
+                    className="rounded-full border border-orange-300/70 bg-orange-50 px-2 py-0.5 text-orange-700 dark:border-orange-500/40 dark:bg-orange-950/40 dark:text-orange-300"
+                    title={t("healthDashboard.cooldownTitle", {
+                      source: row.cooldown.source,
+                    })}
+                    data-testid={`health-cooldown-${rowKey(row)}`}
+                  >
+                    {t("healthDashboard.cooldown", {
+                      remaining: formatDuration(left),
+                    })}
+                  </span>
+                )
+              }
+            </Countdown>
+          )}
+          {row.quotaDemotion && (
+            <Countdown untilMs={row.quotaDemotion.untilEpochMs}>
+              {(left, now) =>
+                left > 0 &&
+                row.quotaDemotion && (
+                  <span
+                    className="rounded-full border border-violet-300/70 bg-violet-50 px-2 py-0.5 text-violet-700 dark:border-violet-500/40 dark:bg-violet-950/40 dark:text-violet-300"
+                    title={t("healthDashboard.quotaDemotedTitle", {
+                      source: row.quotaDemotion.source,
+                    })}
+                    data-testid={`health-quota-${rowKey(row)}`}
+                  >
+                    {t("healthDashboard.quotaDemoted", {
+                      time: formatResetTime(
+                        row.quotaDemotion.untilEpochMs,
+                        now,
+                        intlLocale(i18n.language),
+                      ),
+                    })}
+                  </span>
+                )
+              }
+            </Countdown>
+          )}
+          {row.state === "unknown" && !row.isHealthy && (
+            <span
+              className="text-muted-foreground"
+              title={row.lastError ?? undefined}
+            >
+              {t("health.consecutiveFailures", {
+                count: row.consecutiveFailures,
+              })}
+            </span>
+          )}
+        </div>
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-right tabular-nums">
+        {formatMs(row.stats.p50LatencyMs)}
+        <span className="text-muted-foreground">
+          {" / "}
+          {formatMs(row.stats.p95LatencyMs)}
+        </span>
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-right tabular-nums">
+        {formatMs(row.stats.ttftP50Ms)}
+      </TableCell>
+      <TableCell
+        className="whitespace-nowrap text-right tabular-nums"
+        title={t("proxy.circuitState.requests", {
+          failed: row.stats.errors,
+          total: row.stats.requests,
+        })}
+      >
+        {formatRate(row.stats.errorRate)}
+      </TableCell>
+      <TableCell data-testid={`health-budget-${rowKey(row)}`}>
+        <BudgetCell budget={row.budget} owner={row.providerName} />
+      </TableCell>
+      <TableCell>
+        <HealthSparkline buckets={row.stats.sparkline} />
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-right tabular-nums">
+        {!row.baseUrl ? (
+          "—"
+        ) : !probe ? (
+          ""
+        ) : probe.latency !== null ? (
+          formatMs(probe.latency)
+        ) : (
+          <span className="text-destructive" title={probe.error ?? undefined}>
+            {t("healthDashboard.unreachable")}
+          </span>
+        )}
+      </TableCell>
+    </TableRow>
+  );
+});
+
+export function ProviderHealthDashboard() {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isLoading, error } = useProviderHealthDashboard();
+  const { data, isLoading, error, dataUpdatedAt, refetch, isRefetching } =
+    useProviderHealthDashboard();
   const { data: settings } = useSettingsQuery();
   const resetBreaker = useResetCircuitBreaker();
   const [appFilter, setAppFilter] = useState<string>(ALL);
@@ -197,19 +415,6 @@ export function ProviderHealthDashboard() {
     );
   }, [data, settings, appFilter]);
 
-  // Countdowns tick locally (no refetch) while a cooldown is running.
-  const [now, setNow] = useState(() => Date.now());
-  const counting = useMemo(
-    () => (data?.rows ?? []).some((row) => row.cooldown || row.quotaDemotion),
-    [data],
-  );
-  useEffect(() => {
-    setNow(Date.now());
-    if (!counting) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [counting, data]);
-
   const testAll = async () => {
     const urls = Array.from(
       new Set(
@@ -236,16 +441,20 @@ export function ProviderHealthDashboard() {
     }
   };
 
-  const reset = (row: ProviderHealthRow) =>
-    resetBreaker.mutate(
-      { providerId: row.providerId, appType: row.appType },
-      {
-        onSuccess: () =>
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.providerHealth.dashboard,
-          }),
-      },
-    );
+  const { mutate: resetMutate } = resetBreaker;
+  const reset = useCallback(
+    (row: ProviderHealthRow) =>
+      resetMutate(
+        { providerId: row.providerId, appType: row.appType },
+        {
+          onSuccess: () =>
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.providerHealth.dashboard,
+            }),
+        },
+      ),
+    [resetMutate, queryClient],
+  );
 
   return (
     <div className="flex flex-col gap-4 px-6 pb-6 compact:px-4">
@@ -292,32 +501,46 @@ export function ProviderHealthDashboard() {
 
       {sharedBudgets.length > 0 && (
         <div
+          role="group"
+          aria-label={t("healthDashboard.sharedBudgets")}
           className="flex flex-wrap items-start gap-x-6 gap-y-2 rounded-lg border px-3 py-2"
           data-testid="health-shared-budgets"
         >
-          <span className="text-xs font-medium">
+          <span className="text-xs font-medium" aria-hidden>
             {t("healthDashboard.sharedBudgets")}
           </span>
-          {sharedBudgets.map((usage) => (
-            <div
-              key={`${usage.scope.kind === "app" ? usage.scope.app : usage.scope.kind}:${usage.period}`}
-              className="flex flex-col gap-0.5"
-            >
-              <span className="text-xs text-muted-foreground">
-                {usage.scope.kind === "app"
-                  ? t(`apps.${usage.scope.app}`)
-                  : t("routing.budget.global")}
-              </span>
-              <BudgetUsageLine usage={usage} />
-            </div>
-          ))}
+          {sharedBudgets.map((usage) => {
+            const owner =
+              usage.scope.kind === "app"
+                ? t(`apps.${usage.scope.app}`)
+                : t("routing.budget.global");
+            return (
+              <div
+                key={`${usage.scope.kind === "app" ? usage.scope.app : usage.scope.kind}:${usage.period}`}
+                className="flex flex-col gap-0.5"
+              >
+                <span className="text-xs text-muted-foreground">{owner}</span>
+                <BudgetUsageLine usage={usage} owner={owner} />
+              </div>
+            );
+          })}
         </div>
       )}
 
       {error ? (
-        <p className="text-sm text-destructive">
-          {t("healthDashboard.loadFailed")}
-        </p>
+        <div className="flex items-center gap-3" role="alert">
+          <p className="text-sm text-destructive">
+            {t("healthDashboard.loadFailed")}
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={isRefetching}
+            onClick={() => void refetch()}
+          >
+            {t("healthDashboard.retry")}
+          </Button>
+        </div>
       ) : isLoading ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -352,154 +575,15 @@ export function ProviderHealthDashboard() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visibleRows.map((row) => {
-                const probe = row.baseUrl ? speed[row.baseUrl] : undefined;
-                const cooldownLeft = secondsLeft(row.cooldown, now);
-                const quotaLeft = secondsLeft(row.quotaDemotion, now);
-                return (
-                  <TableRow
-                    key={rowKey(row)}
-                    data-testid={`health-row-${rowKey(row)}`}
-                  >
-                    <TableCell className="font-medium">
-                      <span className="flex items-center gap-2">
-                        {row.providerName}
-                        {row.isCurrent && (
-                          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
-                            {t("healthDashboard.current")}
-                          </span>
-                        )}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {t(`apps.${row.appType}`)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span
-                          className={cn(
-                            "rounded-full border px-2 py-0.5 font-medium",
-                            STATE_STYLES[row.state],
-                          )}
-                        >
-                          {row.state === "unknown"
-                            ? t("healthDashboard.stateUnknown")
-                            : t(`proxy.circuitState.${row.state}`)}
-                        </span>
-                        {row.state === "open" && row.openReason && (
-                          <span
-                            className="text-muted-foreground"
-                            data-testid={`health-reason-${rowKey(row)}`}
-                          >
-                            {t(`proxy.circuitState.reason.${row.openReason}`)}
-                          </span>
-                        )}
-                        {row.state === "open" &&
-                          row.nextRetryInSecs !== null && (
-                            <span className="text-muted-foreground">
-                              {t("proxy.circuitState.retryIn", {
-                                seconds: row.nextRetryInSecs,
-                              })}
-                            </span>
-                          )}
-                        {row.state !== "unknown" && row.state !== "closed" && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-6 w-6"
-                            title={t("healthDashboard.reset")}
-                            aria-label={t("healthDashboard.reset")}
-                            onClick={() => reset(row)}
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                        {row.cooldown && cooldownLeft > 0 && (
-                          <span
-                            className="rounded-full border border-orange-300/70 bg-orange-50 px-2 py-0.5 text-orange-700 dark:border-orange-500/40 dark:bg-orange-950/40 dark:text-orange-300"
-                            title={t("healthDashboard.cooldownTitle", {
-                              source: row.cooldown.source,
-                            })}
-                            data-testid={`health-cooldown-${rowKey(row)}`}
-                          >
-                            {t("healthDashboard.cooldown", {
-                              remaining: formatDuration(cooldownLeft),
-                            })}
-                          </span>
-                        )}
-                        {row.quotaDemotion && quotaLeft > 0 && (
-                          <span
-                            className="rounded-full border border-violet-300/70 bg-violet-50 px-2 py-0.5 text-violet-700 dark:border-violet-500/40 dark:bg-violet-950/40 dark:text-violet-300"
-                            title={t("healthDashboard.quotaDemotedTitle", {
-                              source: row.quotaDemotion.source,
-                            })}
-                            data-testid={`health-quota-${rowKey(row)}`}
-                          >
-                            {t("healthDashboard.quotaDemoted", {
-                              time: formatResetTime(
-                                row.quotaDemotion.untilEpochMs,
-                                now,
-                                i18n.language,
-                              ),
-                            })}
-                          </span>
-                        )}
-                        {row.state === "unknown" && !row.isHealthy && (
-                          <span
-                            className="text-muted-foreground"
-                            title={row.lastError ?? undefined}
-                          >
-                            {t("health.consecutiveFailures", {
-                              count: row.consecutiveFailures,
-                            })}
-                          </span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">
-                      {formatMs(row.stats.p50LatencyMs)}
-                      <span className="text-muted-foreground">
-                        {" / "}
-                        {formatMs(row.stats.p95LatencyMs)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">
-                      {formatMs(row.stats.ttftP50Ms)}
-                    </TableCell>
-                    <TableCell
-                      className="whitespace-nowrap text-right tabular-nums"
-                      title={t("proxy.circuitState.requests", {
-                        failed: row.stats.errors,
-                        total: row.stats.requests,
-                      })}
-                    >
-                      {formatRate(row.stats.errorRate)}
-                    </TableCell>
-                    <TableCell data-testid={`health-budget-${rowKey(row)}`}>
-                      <BudgetCell budget={row.budget} />
-                    </TableCell>
-                    <TableCell>
-                      <HealthSparkline buckets={row.stats.sparkline} />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">
-                      {!row.baseUrl ? (
-                        "—"
-                      ) : !probe ? (
-                        ""
-                      ) : probe.latency !== null ? (
-                        formatMs(probe.latency)
-                      ) : (
-                        <span
-                          className="text-destructive"
-                          title={probe.error ?? undefined}
-                        >
-                          {t("healthDashboard.unreachable")}
-                        </span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
+              {visibleRows.map((row) => (
+                <HealthRow
+                  key={rowKey(row)}
+                  row={row}
+                  probe={row.baseUrl ? speed[row.baseUrl] : undefined}
+                  fetchedAt={dataUpdatedAt}
+                  onReset={reset}
+                />
+              ))}
             </TableBody>
           </Table>
         </div>

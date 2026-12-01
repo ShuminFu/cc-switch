@@ -6,11 +6,15 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { View } from "@/components/app/types";
 import type { AppId } from "@/lib/api";
 import { ThemeProvider } from "@/components/theme-provider";
+import { http, HttpResponse } from "msw";
+import { server } from "../msw/server";
 import { setSettings } from "../msw/state";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { seriousAxeViolations } from "../utils/axe";
 
 vi.mock("@/components/UpdateBadge", () => ({ UpdateBadge: () => null }));
+// sonner needs matchMedia, which jsdom lacks.
+vi.mock("@/components/ui/sonner", () => ({ Toaster: () => null }));
 
 beforeAll(() => {
   if (!Element.prototype.scrollIntoView) {
@@ -120,6 +124,52 @@ describe(
       );
       await user.keyboard("?");
       await screen.findByRole("dialog");
+      expect(await seriousAxeViolations()).toEqual([]);
+    });
+
+    it("mini switcher window (CCS-1321)", async () => {
+      server.use(
+        http.post("http://tauri.local/get_quick_switch_entries", () =>
+          HttpResponse.json([
+            {
+              appType: "claude",
+              entries: [
+                {
+                  appType: "claude",
+                  providerId: "a",
+                  name: "Alpha",
+                  isCurrent: true,
+                  section: "pinned",
+                  pinned: true,
+                  health: "healthy",
+                },
+                {
+                  appType: "claude",
+                  providerId: "b",
+                  name: "Beta",
+                  isCurrent: false,
+                  section: "other",
+                  pinned: false,
+                  health: null,
+                },
+              ],
+            },
+          ]),
+        ),
+      );
+      const { MiniSwitcherRoot } = await import(
+        "@/components/miniSwitcher/MiniSwitcherRoot"
+      );
+      client = createTestQueryClient();
+      render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider>
+            <MiniSwitcherRoot />
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+      await screen.findByText("Beta");
+      await settled(client);
       expect(await seriousAxeViolations()).toEqual([]);
     });
 

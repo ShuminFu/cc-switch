@@ -11,6 +11,7 @@ import { useProviderStats } from "@/lib/query/usage";
 import { fmtUsd } from "./format";
 import type { UsageRangeSelection } from "@/types/usage";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useFormatters } from "@/hooks/useFormatters";
 
 interface ProviderStatsTableProps {
   range: UsageRangeSelection;
@@ -28,6 +29,7 @@ export function ProviderStatsTable({
   refreshIntervalMs,
 }: ProviderStatsTableProps) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const { data: stats, isLoading } = useProviderStats(
     range,
     { appType, providerName, model },
@@ -79,10 +81,10 @@ export function ProviderStatsTable({
                   {stat.providerName}
                 </TableCell>
                 <TableCell className="text-right">
-                  {stat.requestCount.toLocaleString()}
+                  {stat.requestCount.toLocaleString(fmt.locale)}
                 </TableCell>
                 <TableCell className="text-right">
-                  {stat.totalTokens.toLocaleString()}
+                  {stat.totalTokens.toLocaleString(fmt.locale)}
                 </TableCell>
                 <TableCell className="text-right">
                   {fmtUsd(stat.totalCost, 4)}

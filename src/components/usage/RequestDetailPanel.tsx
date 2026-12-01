@@ -1,3 +1,4 @@
+import { Suspense, lazy } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Dialog,
@@ -13,6 +14,15 @@ import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale } from "@/i18n/languages";
+import { useFormatters } from "@/hooks/useFormatters";
+
+// CCS-1306: the stored routing explanation and its copy load only when a
+// request has one.
+const RoutingExplanation = lazy(() =>
+  import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
+    withFeatureLocale("routing", () => import("./RoutingExplanation"))(),
+  ),
+);
 
 interface RequestDetailPanelProps {
   requestId: string;
@@ -24,6 +34,7 @@ export function RequestDetailPanel({
   onClose,
 }: RequestDetailPanelProps) {
   const { t, i18n } = useTranslation();
+  const fmt = useFormatters();
   const { data: request, isLoading } = useRequestDetail(requestId);
   const handleCopyTraceId = async (traceId: string) => {
     try {
@@ -177,6 +188,12 @@ export function RequestDetailPanel({
             </dl>
           </div>
 
+          {request.routingExplanation && (
+            <Suspense fallback={null}>
+              <RoutingExplanation text={request.routingExplanation} />
+            </Suspense>
+          )}
+
           {/* Token 使用量 */}
           <div className="rounded-lg border p-4">
             <h3 className="mb-3 font-semibold">{t("usage.tokenUsage")}</h3>
@@ -186,11 +203,11 @@ export function RequestDetailPanel({
                   {t("usage.inputTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {freshInput.toLocaleString()}
+                  {freshInput.toLocaleString(fmt.locale)}
                   {isCacheInclusive && (
                     <span className="ml-2 text-xs text-muted-foreground/70 font-normal">
                       ({t("usage.rawInputLabel")}:{" "}
-                      {request.inputTokens.toLocaleString()})
+                      {request.inputTokens.toLocaleString(fmt.locale)})
                     </span>
                   )}
                 </dd>
@@ -200,7 +217,7 @@ export function RequestDetailPanel({
                   {t("usage.outputTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {request.outputTokens.toLocaleString()}
+                  {request.outputTokens.toLocaleString(fmt.locale)}
                 </dd>
               </div>
               <div>
@@ -208,7 +225,7 @@ export function RequestDetailPanel({
                   {t("usage.cacheReadTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {request.cacheReadTokens.toLocaleString()}
+                  {request.cacheReadTokens.toLocaleString(fmt.locale)}
                 </dd>
               </div>
               <div>
@@ -216,7 +233,7 @@ export function RequestDetailPanel({
                   {t("usage.cacheCreationTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {request.cacheCreationTokens.toLocaleString()}
+                  {request.cacheCreationTokens.toLocaleString(fmt.locale)}
                 </dd>
               </div>
               <div className="col-span-2">
@@ -224,7 +241,9 @@ export function RequestDetailPanel({
                   {t("usage.totalTokens")}
                 </dt>
                 <dd className="text-lg font-semibold">
-                  {(freshInput + request.outputTokens).toLocaleString()}
+                  {(freshInput + request.outputTokens).toLocaleString(
+                    fmt.locale,
+                  )}
                 </dd>
               </div>
             </dl>

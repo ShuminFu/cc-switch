@@ -44,6 +44,25 @@ const RAW_USE_MUTATION_RESTRICTION = {
     "Use useAppMutation from @/lib/query/useAppMutation so a failure shows exactly one toast.",
 };
 
+// CCS-1030: a raw listen() rejects outside Tauri (or when the IPC bridge
+// fails) and its cleanup turns that into unhandled rejections.
+const RAW_LISTEN_RESTRICTION = {
+  name: "@tauri-apps/api/event",
+  importNames: ["listen", "once"],
+  message:
+    "Subscribe with useTauriEvent (@/hooks/useTauriEvent) or safeListen (@/lib/safeListen), which handle a failed subscription.",
+};
+
+// CCS-1102: the app renders inside <LazyMotion features={domAnimation}
+// strict>; the full `motion` component pulls the projection and drag code
+// into the bundle (and throws under `strict`).
+const FULL_MOTION_RESTRICTION = {
+  name: "framer-motion",
+  importNames: ["motion"],
+  message:
+    "Use the `m` component (LazyMotion with domAnimation, see theme-provider.tsx) instead of `motion` (CCS-1102).",
+};
+
 const RESTRICTED_SYNTAX = [
   {
     selector:
@@ -83,6 +102,14 @@ const RESTRICTED_SYNTAX = [
       "JSXAttribute[name.name=/^on[A-Z]/] > JSXExpressionContainer > :matches(ArrowFunctionExpression[body.callee.property.name='mutateAsync'], MemberExpression[property.name='mutateAsync'])",
     message:
       "An event handler drops the mutateAsync promise; call mutate() instead (CCS-1025).",
+  },
+  // CCS-1037: refetching every query (providers, usage, quotas, health)
+  // after a local change is never needed.
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(invalidateQueries|refetchQueries|resetQueries)$/][arguments.length=0]",
+    message:
+      "Pass a query key (or use invalidateAfterDataReplace from @/lib/query/invalidation) instead of invalidating every query (CCS-1037).",
   },
   // CCS-904: the provider list key has exactly one definition
   // (providersListOptions); this holds even in the legacy files below.
@@ -353,6 +380,8 @@ export default tseslint.config(
               message: RAW_INVOKE_MESSAGE,
             },
             RAW_USE_MUTATION_RESTRICTION,
+            RAW_LISTEN_RESTRICTION,
+            FULL_MOTION_RESTRICTION,
           ],
         },
       ],
@@ -371,6 +400,30 @@ export default tseslint.config(
               importNames: ["invoke"],
               message: RAW_INVOKE_MESSAGE,
             },
+            RAW_LISTEN_RESTRICTION,
+          ],
+        },
+      ],
+    },
+  },
+  // CCS-1030: the subscription helpers and the API layer may call listen().
+  {
+    files: [
+      "src/lib/safeListen.ts",
+      "src/hooks/useTauriEvent.ts",
+      "src/lib/api/**/*.{ts,tsx}",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/core",
+              importNames: ["invoke"],
+              message: RAW_INVOKE_MESSAGE,
+            },
+            RAW_USE_MUTATION_RESTRICTION,
           ],
         },
       ],

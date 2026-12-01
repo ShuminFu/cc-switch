@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { createElement } from "react";
 import { SessionMeta } from "@/types";
+import { appLocale } from "@/lib/intlFormat";
 
 const CODEX_IDE_CONTEXT_PREFIX = "# Context from my IDE setup:";
 const CODEX_REQUEST_MARKER = "my request for codex";
@@ -88,7 +89,7 @@ export const getBaseName = (value?: string | null) => {
 
 export const formatTimestamp = (value?: number) => {
   if (!value) return "";
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString(appLocale());
 };
 
 export const formatRelativeTime = (
@@ -106,7 +107,7 @@ export const formatRelativeTime = (
   if (minutes < 60) return t("sessionManager.minutesAgo", { count: minutes });
   if (hours < 24) return t("sessionManager.hoursAgo", { count: hours });
   if (days < 7) return t("sessionManager.daysAgo", { count: days });
-  return new Date(value).toLocaleDateString();
+  return new Date(value).toLocaleDateString(appLocale());
 };
 
 export const getProviderLabel = (

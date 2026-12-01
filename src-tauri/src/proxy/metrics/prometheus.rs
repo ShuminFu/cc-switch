@@ -86,18 +86,28 @@ fn value(v: f64) -> String {
     }
 }
 
+/// Writes the `# HELP` / `# TYPE` pair of a family to `out`.
+pub(super) fn family(out: &mut String, name: &str, kind: &str, help: &str) {
+    let _ = writeln!(out, "# HELP {name} {}", escape_help(help));
+    let _ = writeln!(out, "# TYPE {name} {kind}");
+}
+
+/// Writes one sample line to `out`.
+pub(super) fn sample(out: &mut String, name: &str, pairs: &[(&str, &str)], v: f64) {
+    let _ = writeln!(out, "{name}{} {}", labels(pairs), value(v));
+}
+
 struct Writer {
     out: String,
 }
 
 impl Writer {
     fn family(&mut self, name: &str, kind: &str, help: &str) {
-        let _ = writeln!(self.out, "# HELP {name} {}", escape_help(help));
-        let _ = writeln!(self.out, "# TYPE {name} {kind}");
+        family(&mut self.out, name, kind, help);
     }
 
     fn sample(&mut self, name: &str, pairs: &[(&str, &str)], v: f64) {
-        let _ = writeln!(self.out, "{name}{} {}", labels(pairs), value(v));
+        sample(&mut self.out, name, pairs, v);
     }
 
     fn histogram(

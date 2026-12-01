@@ -663,6 +663,7 @@ pub fn run() {
             commands::get_provider_limit_usage,
             commands::get_shadow_report,
             commands::clear_shadow_report,
+            commands::export_shadow_samples,
             commands::set_request_inspector_enabled,
             commands::get_request_inspector_enabled,
             commands::list_inspected_requests,

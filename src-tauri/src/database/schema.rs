@@ -213,6 +213,7 @@ impl Database {
             inbound_key_id TEXT
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
         Self::create_inbound_keys_table(conn)?;
+        Self::create_v23_tables(conn)?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -579,6 +580,11 @@ impl Database {
                         log::info!("Migrating database v21 -> v22 (per-key daily rollups)");
                         Self::migrate_v21_to_v22(conn)?;
                         Self::set_user_version(conn, 22)?;
+                    }
+                    22 => {
+                        log::info!("Migrating database v22 -> v23 (routing explanations, shadow samples, learned capabilities, shadow rollups)");
+                        Self::migrate_v22_to_v23(conn)?;
+                        Self::set_user_version(conn, 23)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(

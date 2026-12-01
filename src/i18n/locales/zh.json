@@ -299,10 +299,17 @@
       "budgetWarningTitle": "花费预算已达 80%",
       "budgetExhaustedTitle": "花费预算已用完"
     },
+    "switchPreviewUnavailable": "无法打开切换预览，已取消本次切换。",
     "undo": "撤销",
     "switchUndone": "已撤销切换",
     "undoFailed": "撤销失败：{{error}}",
-    "nothingToUndo": "没有可撤销的切换"
+    "nothingToUndo": "没有可撤销的切换",
+    "lowBalance": {
+      "title": "供应商余额不足",
+      "body": "{{provider}}（{{app}}）余额剩余 {{remaining}}，低于阈值 {{threshold}}。",
+      "demoted": "路由将优先使用其他供应商。",
+      "blocked": "充值前路由将跳过它。"
+    }
   },
   "confirm": {
     "deleteProvider": "删除供应商",
@@ -1024,7 +1031,8 @@
       "syncConflict": "同步冲突",
       "updateAvailable": "有可用更新",
       "switchFailed": "托盘切换失败",
-      "budgetAlert": "花费预算达到 80% / 100%"
+      "budgetAlert": "花费预算达到 80% / 100%",
+      "lowBalance": "供应商余额低于阈值"
     },
     "density": "界面密度",
     "densityHint": "紧凑模式可显示更多供应商，标题栏更窄",
@@ -3622,7 +3630,6 @@
       "healthy": "正常",
       "degraded": "降级",
       "down": "不可用"
-    },
-    "history": "历史"
+    }
   }
 }

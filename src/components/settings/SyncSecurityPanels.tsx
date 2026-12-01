@@ -14,7 +14,9 @@ import {
   type SyncTarget,
 } from "@/lib/api/settings";
 import { queryKeys } from "@/lib/query/keys";
+import { invalidateAfterDataReplace } from "@/lib/query/invalidation";
 import { backendErrorText } from "@/utils/errorUtils";
+import { appLocale } from "@/lib/intlFormat";
 
 /** Minimum passphrase length enforced by the backend (sync_crypto.rs). */
 export const MIN_SYNC_PASSPHRASE_LENGTH = 8;
@@ -51,7 +53,9 @@ export function passphraseError(
 
 function formatSnapshotTime(createdAt: string): string {
   const date = new Date(createdAt);
-  return Number.isNaN(date.getTime()) ? createdAt : date.toLocaleString();
+  return Number.isNaN(date.getTime())
+    ? createdAt
+    : date.toLocaleString(appLocale());
 }
 
 function useRemoteSnapshots(target: SyncTarget, enabled: boolean) {
@@ -267,7 +271,7 @@ export function RemoteSnapshotsPanel({
     try {
       await settingsApi.restoreRemoteSnapshot(target, entry.snapshotId);
       toast.success(t("settings.remoteSnapshots.restoreSuccess"));
-      await queryClient.invalidateQueries();
+      await invalidateAfterDataReplace(queryClient);
     } catch (restoreError) {
       toast.error(
         t("settings.remoteSnapshots.restoreFailed", {

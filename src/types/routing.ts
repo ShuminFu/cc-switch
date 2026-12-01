@@ -41,6 +41,9 @@ export type {
   RoutingPreviewRequest,
   PreviewCandidate,
   RoutingPreview,
+  BalanceAction,
+  BalanceThreshold,
+  RequestPriority,
 } from "./generated/ipc";
 
 /** Payload of the `budget-alert` event; `threshold` is 80 or 100. */

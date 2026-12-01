@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { AppWindow, MonitorUp, Power, EyeOff } from "lucide-react";
 import { ToggleRow } from "@/components/ui/toggle-row";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, m } from "framer-motion";
 import { isLinux } from "@/lib/platform";
 
 interface WindowSettingsProps {
@@ -32,7 +32,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
 
         <AnimatePresence initial={false}>
           {settings.launchOnStartup && (
-            <motion.div
+            <m.div
               key="silent-startup"
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
@@ -47,7 +47,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
                 checked={!!settings.silentStartup}
                 onCheckedChange={(value) => onChange({ silentStartup: value })}
               />
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
 

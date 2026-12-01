@@ -299,10 +299,17 @@
       "budgetWarningTitle": "花費預算已達 80%",
       "budgetExhaustedTitle": "花費預算已用完"
     },
+    "switchPreviewUnavailable": "無法開啟切換預覽，已取消本次切換。",
     "undo": "復原",
     "switchUndone": "已復原切換",
     "undoFailed": "復原失敗：{{error}}",
-    "nothingToUndo": "沒有可復原的切換"
+    "nothingToUndo": "沒有可復原的切換",
+    "lowBalance": {
+      "title": "供應商餘額不足",
+      "body": "{{provider}}（{{app}}）餘額剩餘 {{remaining}}，低於門檻 {{threshold}}。",
+      "demoted": "路由將優先使用其他供應商。",
+      "blocked": "儲值前路由將略過它。"
+    }
   },
   "confirm": {
     "deleteProvider": "刪除供應商",
@@ -1024,7 +1031,8 @@
       "syncConflict": "同步衝突",
       "updateAvailable": "有可用更新",
       "switchFailed": "系統匣切換失敗",
-      "budgetAlert": "花費預算達到 80% / 100%"
+      "budgetAlert": "花費預算達到 80% / 100%",
+      "lowBalance": "供應商餘額低於門檻"
     },
     "density": "介面密度",
     "densityHint": "緊湊模式可顯示更多供應商，標題列更窄",
@@ -3622,7 +3630,6 @@
       "healthy": "正常",
       "degraded": "降級",
       "down": "無法使用"
-    },
-    "history": "歷史"
+    }
   }
 }

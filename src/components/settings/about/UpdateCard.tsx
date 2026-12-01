@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   Download,
   ExternalLink,
@@ -107,7 +107,7 @@ export function UpdateCard({ isPortable }: { isPortable: boolean }) {
   const displayVersion = version ?? t("common.unknown");
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.3, delay: 0.1 }}
@@ -219,7 +219,7 @@ export function UpdateCard({ isPortable }: { isPortable: boolean }) {
       </div>
 
       {hasUpdate && updateInfo && (
-        <motion.div
+        <m.div
           initial={{ opacity: 0, height: 0 }}
           animate={{ opacity: 1, height: "auto" }}
           className="rounded-lg bg-primary/10 border border-primary/20 px-4 py-3 text-sm"
@@ -234,8 +234,8 @@ export function UpdateCard({ isPortable }: { isPortable: boolean }) {
               {updateInfo.notes}
             </p>
           )}
-        </motion.div>
+        </m.div>
       )}
-    </motion.div>
+    </m.div>
   );
 }

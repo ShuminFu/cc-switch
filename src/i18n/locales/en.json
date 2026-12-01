@@ -299,10 +299,17 @@
       "budgetWarningTitle": "Spend budget at 80%",
       "budgetExhaustedTitle": "Spend budget used up"
     },
+    "switchPreviewUnavailable": "The switch preview could not be opened, so the switch was cancelled.",
     "undo": "Undo",
     "switchUndone": "Switch undone",
     "undoFailed": "Undo failed: {{error}}",
-    "nothingToUndo": "There is no switch to undo"
+    "nothingToUndo": "There is no switch to undo",
+    "lowBalance": {
+      "title": "Provider balance is low",
+      "body": "{{provider}} ({{app}}) has {{remaining}} left, below the threshold of {{threshold}}.",
+      "demoted": "Routing now prefers other providers.",
+      "blocked": "Routing skips it until it is topped up."
+    }
   },
   "confirm": {
     "deleteProvider": "Delete Provider",
@@ -1024,7 +1031,8 @@
       "syncConflict": "Sync conflict",
       "updateAvailable": "Update available",
       "switchFailed": "Tray switch failed",
-      "budgetAlert": "Spend budget reached 80% / 100%"
+      "budgetAlert": "Spend budget reached 80% / 100%",
+      "lowBalance": "Provider balance below its threshold"
     },
     "density": "Density",
     "densityHint": "Compact shows more providers and a slimmer header",
@@ -3622,7 +3630,6 @@
       "healthy": "Healthy",
       "degraded": "Degraded",
       "down": "Unavailable"
-    },
-    "history": "History"
+    }
   }
 }

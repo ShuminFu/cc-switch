@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   AlertCircle,
   ArrowUpCircle,
@@ -87,7 +87,7 @@ export function ToolCard({
   const title = tool?.version || tool?.error || t("common.unknown");
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3, delay: 0.15 + index * 0.04 }}
@@ -261,6 +261,6 @@ export function ToolCard({
           </span>
         )}
       </div>
-    </motion.div>
+    </m.div>
   );
 }

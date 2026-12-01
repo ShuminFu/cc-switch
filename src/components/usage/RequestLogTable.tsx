@@ -254,7 +254,7 @@ export function RequestLogTable({
                                 className="tabular-nums"
                                 title={
                                   isCacheInclusive
-                                    ? `Raw: ${log.inputTokens.toLocaleString()}`
+                                    ? `${t("usage.rawInputLabel")}: ${fmtInt(log.inputTokens, locale)}`
                                     : undefined
                                 }
                               >

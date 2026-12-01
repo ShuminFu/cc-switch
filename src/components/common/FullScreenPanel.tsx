@@ -3,7 +3,7 @@ import { useAppearance } from "@/components/theme-provider";
 import React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useTranslation } from "react-i18next";
-import { motion, AnimatePresence } from "framer-motion";
+import { m, AnimatePresence } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -110,7 +110,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                 // 面板铺满全屏，"外部"只可能是 toast 等浮层，不应关闭面板
                 onInteractOutside={(event) => event.preventDefault()}
               >
-                <motion.div
+                <m.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
@@ -192,7 +192,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                       </div>
                     </div>
                   )}
-                </motion.div>
+                </m.div>
               </DialogPrimitive.Content>
             </DialogPrimitive.Portal>
           )}

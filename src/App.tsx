@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { motion, AnimatePresence } from "framer-motion";
+import { m, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
@@ -59,7 +59,7 @@ import type {
   SkillsPageSource,
 } from "@/components/skills/SkillsPage";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
-import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { DeepLinkImportHost } from "@/components/DeepLinkImportHost";
 import { SwitchPreviewHost } from "@/components/providers/SwitchPreviewHost";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 
@@ -147,7 +147,17 @@ function App() {
   const [skillsDiscoverySource, setSkillsDiscoverySource] =
     useState<SkillsPageSource>("repos");
   const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
-  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [isAddOpen, setAddOpenState] = useState(false);
+  // The app a provider form was opened for (CCS-1038): saving goes to it
+  // even if the active app changes while the form is open.
+  const [formApp, setFormApp] = useState<AppId>(activeApp);
+  const setIsAddOpen = useCallback(
+    (open: boolean) => {
+      if (open) setFormApp(activeApp);
+      setAddOpenState(open);
+    },
+    [activeApp],
+  );
 
   useEffect(() => {
     localStorage.setItem(VIEW_STORAGE_KEY, currentView);
@@ -277,7 +287,6 @@ function App() {
 
   const {
     addProvider,
-    updateProvider,
     switchProvider,
     deleteProvider,
     saveUsageScript,
@@ -287,8 +296,14 @@ function App() {
     isProxyRunning,
     isProxyRunning && isCurrentAppTakeoverActive,
   );
+  // Add and edit save through the app captured when the form opened.
+  const formActions = useProviderActions(
+    formApp,
+    isProxyRunning,
+    isProxyRunning && isCurrentAppTakeoverActive,
+  );
 
-  useAppEventBridge({ activeApp, refetchProviders: refetch });
+  useAppEventBridge();
 
   const { envConflicts, showEnvBanner, dismissEnvBanner, recheckEnvConflicts } =
     useStartupChecks(activeApp);
@@ -330,7 +345,7 @@ function App() {
     provider: Provider;
     originalId?: string;
   }) => {
-    await updateProvider(provider, originalId);
+    await formActions.updateProvider(provider, originalId);
     setEditingProvider(null);
   };
 
@@ -429,7 +444,7 @@ function App() {
     <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-12 px-1">
         <AnimatePresence mode="wait">
-          <motion.div
+          <m.div
             key={activeApp}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -447,6 +462,7 @@ function App() {
               activeProviderId={activeProviderId}
               onSwitch={switchProvider}
               onEdit={(provider) => {
+                setFormApp(activeApp);
                 setEditingProvider(provider);
               }}
               onDelete={(provider) =>
@@ -485,7 +501,7 @@ function App() {
                     : undefined
               }
             />
-          </motion.div>
+          </m.div>
         </AnimatePresence>
       </div>
     </div>
@@ -566,8 +582,8 @@ function App() {
         <AddProviderDialog
           open={isAddOpen}
           onOpenChange={setIsAddOpen}
-          appId={activeApp}
-          onSubmit={addProvider}
+          appId={formApp}
+          onSubmit={formActions.addProvider}
         />
       </Suspense>
 
@@ -581,7 +597,7 @@ function App() {
             }
           }}
           onSubmit={handleEditProvider}
-          appId={activeApp}
+          appId={formApp}
           isProxyTakeover={isCurrentAppTakeoverActive}
         />
       </Suspense>
@@ -667,7 +683,7 @@ function App() {
       )}
 
       <LiveAnnouncer />
-      <DeepLinkImportDialog />
+      <DeepLinkImportHost />
       <SwitchPreviewHost />
       {showOnboarding && (
         <Suspense fallback={null}>

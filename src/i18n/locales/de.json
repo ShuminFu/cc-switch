@@ -299,10 +299,17 @@
       "budgetWarningTitle": "Ausgabenbudget bei 80 %",
       "budgetExhaustedTitle": "Ausgabenbudget aufgebraucht"
     },
+    "switchPreviewUnavailable": "Die Wechselvorschau konnte nicht geöffnet werden, daher wurde der Wechsel abgebrochen.",
     "undo": "Rückgängig",
     "switchUndone": "Wechsel rückgängig gemacht",
     "undoFailed": "Rückgängig machen fehlgeschlagen: {{error}}",
-    "nothingToUndo": "Es gibt keinen Wechsel zum Rückgängigmachen"
+    "nothingToUndo": "Es gibt keinen Wechsel zum Rückgängigmachen",
+    "lowBalance": {
+      "title": "Anbieter-Guthaben ist niedrig",
+      "body": "{{provider}} ({{app}}) hat noch {{remaining}}, unter dem Schwellenwert von {{threshold}}.",
+      "demoted": "Das Routing bevorzugt jetzt andere Anbieter.",
+      "blocked": "Das Routing überspringt ihn, bis er aufgeladen ist."
+    }
   },
   "confirm": {
     "deleteProvider": "Anbieter löschen",
@@ -1047,7 +1054,8 @@
       "syncConflict": "Synchronisierungskonflikt",
       "updateAvailable": "Update verfügbar",
       "switchFailed": "Wechsel über die Taskleiste fehlgeschlagen",
-      "budgetAlert": "Ausgabenbudget bei 80 % / 100 %"
+      "budgetAlert": "Ausgabenbudget bei 80 % / 100 %",
+      "lowBalance": "Anbieter-Guthaben unter dem Schwellenwert"
     },
     "lifecycle": {
       "title": "Konfigurationsverlauf",
@@ -3622,7 +3630,6 @@
       "healthy": "In Ordnung",
       "degraded": "Eingeschränkt",
       "down": "Nicht verfügbar"
-    },
-    "history": "Verlauf"
+    }
   }
 }

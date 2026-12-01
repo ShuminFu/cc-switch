@@ -54,10 +54,10 @@ describe("UI languages come from the locale files (CCS-734)", () => {
     const onChange = vi.fn();
     render(<LanguageSettings value="zh" onChange={onChange} />);
     expect(nativeLanguageName("de")).toBe("Deutsch");
-    const german = screen.getByRole("button", { name: "Deutsch" });
+    const german = screen.getByRole("radio", { name: "Deutsch" });
     expect(german).toHaveAttribute("lang", "de");
     await userEvent.setup().click(german);
     expect(onChange).toHaveBeenCalledWith("de");
-    expect(screen.getAllByRole("button")).toHaveLength(localeFiles.length);
+    expect(screen.getAllByRole("radio")).toHaveLength(localeFiles.length);
   });
 });

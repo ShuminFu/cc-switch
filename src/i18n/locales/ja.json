@@ -299,10 +299,17 @@
       "budgetWarningTitle": "支出予算が 80% に到達",
       "budgetExhaustedTitle": "支出予算を使い切りました"
     },
+    "switchPreviewUnavailable": "切り替えプレビューを開けなかったため、切り替えを中止しました。",
     "undo": "元に戻す",
     "switchUndone": "切り替えを元に戻しました",
     "undoFailed": "元に戻せませんでした: {{error}}",
-    "nothingToUndo": "元に戻せる切り替えはありません"
+    "nothingToUndo": "元に戻せる切り替えはありません",
+    "lowBalance": {
+      "title": "プロバイダーの残高が少なくなっています",
+      "body": "{{provider}}（{{app}}）の残高は {{remaining}} で、しきい値 {{threshold}} を下回りました。",
+      "demoted": "ルーティングは他のプロバイダーを優先します。",
+      "blocked": "チャージされるまでルーティングはこのプロバイダーを使いません。"
+    }
   },
   "confirm": {
     "deleteProvider": "プロバイダーを削除",
@@ -1024,7 +1031,8 @@
       "syncConflict": "同期の競合",
       "updateAvailable": "アップデートあり",
       "switchFailed": "トレイからの切り替え失敗",
-      "budgetAlert": "支出予算が 80% / 100% に到達"
+      "budgetAlert": "支出予算が 80% / 100% に到達",
+      "lowBalance": "プロバイダーの残高がしきい値を下回った"
     },
     "density": "表示密度",
     "densityHint": "コンパクトではより多くのプロバイダーを表示し、ヘッダーを細くします",
@@ -3622,7 +3630,6 @@
       "healthy": "正常",
       "degraded": "低下",
       "down": "利用不可"
-    },
-    "history": "履歴"
+    }
   }
 }

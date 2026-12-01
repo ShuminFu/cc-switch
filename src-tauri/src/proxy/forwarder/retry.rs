@@ -310,7 +310,13 @@ impl RequestForwarder {
                 match self
                     .router
                     .limits()
-                    .acquire(&key, limits, estimate, crate::proxy::trace::current())
+                    .acquire_with_priority(
+                        &key,
+                        limits,
+                        estimate,
+                        crate::proxy::trace::current(),
+                        self.route.priority,
+                    )
                     .await
                 {
                     Ok((permit, waited)) => {

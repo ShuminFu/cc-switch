@@ -25,6 +25,7 @@ import {
   SyncUploadConfirmDialog,
 } from "./SyncConfirmDialogs";
 import { NewRemoteEncryptionDialog } from "./NewRemoteEncryptionDialog";
+import { useFormatters } from "@/hooks/useFormatters";
 
 /** Button with a loading spinner while its action runs. */
 function ActionButton({
@@ -75,11 +76,12 @@ export function SyncBackendCard({
   children,
 }: SyncBackendCardProps) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const { ns, actionState } = backend;
 
   const lastSyncAt = status?.lastSyncAt;
   const lastSyncDisplay = lastSyncAt
-    ? new Date(lastSyncAt * 1000).toLocaleString()
+    ? new Date(lastSyncAt * 1000).toLocaleString(fmt.locale)
     : null;
   const lastError = status?.lastError?.trim();
   const showAutoSyncError = !!lastError && status?.lastErrorSource === "auto";

@@ -1,0 +1,9 @@
+{
+  "miniSwitcher": {
+    "actionFailed": "操作失敗：{{error}}",
+    "pinFailed": "無法變更釘選狀態：{{error}}",
+    "pinned": "已釘選",
+    "pinHint": "按 {{shortcut}} 釘選或取消釘選目前醒目提示的供應商",
+    "history": "歷史"
+  }
+}

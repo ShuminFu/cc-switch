@@ -1,6 +1,6 @@
 import { cloneElement, isValidElement, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
 import { useUsageSummaryByApp } from "@/lib/query/usage";
 import { cn } from "@/lib/utils";
@@ -29,6 +29,7 @@ import {
   type UsageSummary,
   type UsageSummaryByApp,
 } from "@/types/usage";
+import { useFormatters } from "@/hooks/useFormatters";
 
 // Budget progress (CCS-701) lives in the routing chunk.
 const BudgetProgress = lazy(
@@ -175,6 +176,7 @@ export function UsageHero({
   refreshIntervalMs,
 }: UsageHeroProps) {
   const { t, i18n } = useTranslation();
+  const fmt = useFormatters();
   const lang = getResolvedLang(i18n);
 
   const { data, isLoading } = useUsageSummaryByApp(
@@ -237,7 +239,7 @@ export function UsageHero({
   const hitPercentLabel = hitPercent.toFixed(hitPercent >= 99.95 ? 0 : 1);
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, y: 5 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
@@ -273,9 +275,9 @@ export function UsageHero({
                   <div className="flex items-baseline gap-2">
                     <span
                       className="text-2xl md:text-3xl font-bold tabular-nums tracking-tight leading-none"
-                      title={realTotal.toLocaleString()}
+                      title={realTotal.toLocaleString(fmt.locale)}
                     >
-                      {realTotal.toLocaleString()}
+                      {realTotal.toLocaleString(fmt.locale)}
                     </span>
                     <span className="text-xs text-muted-foreground font-medium bg-muted/40 px-1.5 py-0.5 rounded-md">
                       ≈ {formatTokensShort(realTotal, lang, 2)}
@@ -291,7 +293,7 @@ export function UsageHero({
                   </span>
                   <span className="font-semibold flex items-center gap-1.5 text-sm tabular-nums">
                     <Activity className="h-3.5 w-3.5 text-blue-500" />
-                    {requests.toLocaleString()}
+                    {requests.toLocaleString(fmt.locale)}
                   </span>
                 </div>
                 <div className="w-px h-8 bg-border/60" />
@@ -345,7 +347,7 @@ export function UsageHero({
                   </span>
                 </div>
                 <div className="relative h-1.5 rounded-full bg-muted/60 overflow-hidden">
-                  <motion.div
+                  <m.div
                     className="absolute inset-y-0 left-0 bg-emerald-500 rounded-full"
                     initial={{ width: 0 }}
                     animate={{ width: `${hitPercent}%` }}
@@ -360,7 +362,7 @@ export function UsageHero({
           </div>
         </CardContent>
       </Card>
-    </motion.div>
+    </m.div>
   );
 }
 

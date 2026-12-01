@@ -4,6 +4,7 @@
 
 pub mod failover;
 pub mod inbound_keys;
+pub mod learned_capabilities;
 pub mod mcp;
 pub mod profiles;
 pub mod prompts;
@@ -11,6 +12,7 @@ pub mod providers;
 pub mod providers_seed;
 pub mod proxy;
 pub mod settings;
+pub mod shadow_samples;
 pub mod skills;
 pub mod stream_check;
 pub mod universal_providers;

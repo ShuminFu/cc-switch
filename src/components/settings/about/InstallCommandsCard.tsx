@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { ChevronDown, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
@@ -22,7 +22,7 @@ export function InstallCommandsCard() {
   }, [t]);
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3, delay: 0.3 }}
@@ -62,6 +62,6 @@ export function InstallCommandsCard() {
           </pre>
         </div>
       )}
-    </motion.div>
+    </m.div>
   );
 }

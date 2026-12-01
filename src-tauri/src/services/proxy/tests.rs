@@ -1479,3 +1479,53 @@ wire_api = "responses"
 
 mod part2;
 mod part3;
+
+/// CCS-1315 AC: changing the listen port restarts the listener but keeps
+/// the router, so an active cooldown survives.
+#[tokio::test]
+#[serial]
+async fn changing_the_port_keeps_active_cooldowns() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let mut config = service.get_config().await.expect("config");
+    config.listen_address = "127.0.0.1".into();
+    config.listen_port = 0;
+    service.update_config(&config).await.expect("save config");
+    let first = service.start().await.expect("start");
+
+    let router = service.provider_router().await.expect("running router");
+    router
+        .set_cooldown(
+            "p1",
+            "claude",
+            std::time::Duration::from_secs(120),
+            crate::proxy::routing::cooldown::CooldownKind::RateLimited,
+            "retry-after: 120".into(),
+        )
+        .await;
+
+    let mut moved = service.get_config().await.expect("config");
+    assert_eq!(
+        moved.listen_port, first.port,
+        "the ephemeral port was saved"
+    );
+    moved.listen_port = 0;
+    service
+        .update_config(&moved)
+        .await
+        .expect("move the listener");
+    let status = service.get_status().await.expect("status");
+    assert!(status.running);
+
+    let after = service.provider_router().await.expect("running router");
+    assert!(
+        std::sync::Arc::ptr_eq(&router, &after),
+        "the router is reused"
+    );
+    let cooldowns = after.list_cooldowns("claude");
+    assert_eq!(cooldowns.len(), 1, "{cooldowns:?}");
+    assert_eq!(cooldowns[0].provider_id, "p1");
+    service.stop().await.expect("stop");
+}

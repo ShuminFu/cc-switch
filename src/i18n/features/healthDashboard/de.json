@@ -29,6 +29,9 @@
     "colBudget": "Ausgabenbudget",
     "overBudget": "Budget überschritten: {{action}}",
     "sharedBudgets": "Gemeinsame Budgets",
-    "footnote": "Latenz und TTFT beziehen sich auf erfolgreiche Anfragen; die Fehlerquote zählt Antworten außer 2xx/3xx. Anbieter mit Rate-Limit werden bis zum Ende des Cooldowns übersprungen; Anbieter mit aufgebrauchtem Kontingent werden bis zum Reset zuletzt versucht. Budgetausgaben zählen heute und den laufenden Monat in Ortszeit."
+    "footnote": "Latenz und TTFT beziehen sich auf erfolgreiche Anfragen; die Fehlerquote zählt Antworten außer 2xx/3xx. Anbieter mit Rate-Limit werden bis zum Ende des Cooldowns übersprungen; Anbieter mit aufgebrauchtem Kontingent werden bis zum Reset zuletzt versucht. Budgetausgaben zählen heute und den laufenden Monat in Ortszeit.",
+    "resetFor": "Breaker für {{name}} ({{app}}) zurücksetzen",
+    "budgetMeter": "Budget für {{name}}: {{period}}",
+    "retry": "Erneut versuchen"
   }
 }

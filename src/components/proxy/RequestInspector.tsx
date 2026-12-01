@@ -13,6 +13,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { cn } from "@/lib/utils";
 import type { CapturedMessage, InspectorEntry } from "@/types/proxy";
 import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
+import { appLocale } from "@/lib/intlFormat";
 
 const PHASES = [
   "clientRequest",
@@ -239,7 +240,9 @@ export function RequestInspector() {
                     )}
                   >
                     <span className="w-16 shrink-0 text-muted-foreground">
-                      {new Date(request.startedAt).toLocaleTimeString()}
+                      {new Date(request.startedAt).toLocaleTimeString(
+                        appLocale(),
+                      )}
                     </span>
                     <span className="w-12 shrink-0 font-mono">
                       {request.method ?? ""}

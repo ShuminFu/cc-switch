@@ -33,7 +33,7 @@ import { useQuery } from "@tanstack/react-query";
 import { inboundKeysApi } from "@/lib/api/inboundKeys";
 import { queryKeys } from "@/lib/query/keys";
 import { useTranslation } from "react-i18next";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, m } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { copyText } from "@/lib/clipboard";
 import { logError } from "@/lib/log";
@@ -229,7 +229,7 @@ export function ProxyPanel({
         {/* [3] App takeover switches — animated, visible only when proxy is running */}
         <AnimatePresence>
           {isRunning && (
-            <motion.div
+            <m.div
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: "auto" }}
               exit={{ opacity: 0, height: 0 }}
@@ -271,7 +271,7 @@ export function ProxyPanel({
                   {t("proxy.takeover.hint")}
                 </p>
               </div>
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
 

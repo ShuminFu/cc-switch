@@ -1,6 +1,6 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { SkillSyncMethod } from "@/types";
 
 export interface SkillSyncMethodSettingsProps {
@@ -13,6 +13,7 @@ export function SkillSyncMethodSettings({
   onChange,
 }: SkillSyncMethodSettingsProps) {
   const { t } = useTranslation();
+  const titleId = useId();
 
   // Handle default values: undefined or "auto" defaults to symlink display
   const displayValue = value === "copy" ? "copy" : "symlink";
@@ -20,59 +21,27 @@ export function SkillSyncMethodSettings({
   return (
     <section className="space-y-2" data-settings-anchor="skillSync">
       <header className="space-y-1">
-        <h3 className="text-sm font-medium">{t("settings.skillSync.title")}</h3>
+        <h3 id={titleId} className="text-sm font-medium">
+          {t("settings.skillSync.title")}
+        </h3>
         <p className="text-xs text-muted-foreground">
           {t("settings.skillSync.description")}
         </p>
       </header>
-      <div className="inline-flex gap-1 rounded-md border border-border-default bg-background p-1">
-        <SyncMethodButton
-          active={displayValue === "symlink"}
-          onClick={() => onChange("symlink")}
-        >
-          {t("settings.skillSync.symlink")}
-        </SyncMethodButton>
-        <SyncMethodButton
-          active={displayValue === "copy"}
-          onClick={() => onChange("copy")}
-        >
-          {t("settings.skillSync.copy")}
-        </SyncMethodButton>
-      </div>
+      <SegmentedControl
+        labelledBy={titleId}
+        value={displayValue}
+        onChange={onChange}
+        options={[
+          { value: "symlink", label: t("settings.skillSync.symlink") },
+          { value: "copy", label: t("settings.skillSync.copy") },
+        ]}
+      />
       {displayValue === "symlink" && (
         <p className="text-xs text-muted-foreground">
           {t("settings.skillSync.symlinkHint")}
         </p>
       )}
     </section>
-  );
-}
-
-interface SyncMethodButtonProps {
-  active: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}
-
-function SyncMethodButton({
-  active,
-  onClick,
-  children,
-}: SyncMethodButtonProps) {
-  return (
-    <Button
-      type="button"
-      onClick={onClick}
-      size="sm"
-      variant={active ? "default" : "ghost"}
-      className={cn(
-        "min-w-[96px]",
-        active
-          ? "shadow-sm"
-          : "text-muted-foreground hover:text-foreground hover:bg-muted",
-      )}
-    >
-      {children}
-    </Button>
   );
 }

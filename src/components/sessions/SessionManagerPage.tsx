@@ -158,7 +158,11 @@ export function SessionManagerPage({
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={() => {
-          void queryClient.invalidateQueries();
+          // The settings choose which session sources are scanned.
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.sessionManagerSettings,
+          });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
         }}
       />
       <ConfirmDialog

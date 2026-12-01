@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { routingApi } from "@/lib/api/routing";
 import { queryKeys } from "@/lib/query/keys";
+import { useFormatters } from "@/hooks/useFormatters";
 
 /**
  * The latest routing decisions of an app, each explained in one line
@@ -16,6 +17,7 @@ export function RoutingJournal({
   proxyRunning: boolean;
 }) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const { data: entries = [] } = useQuery({
     queryKey: queryKeys.routing.journal(appType),
     queryFn: () => routingApi.getJournal(appType, 20),
@@ -38,7 +40,7 @@ export function RoutingJournal({
           className="flex gap-2 px-3 py-1.5"
         >
           <span className="w-16 shrink-0 text-muted-foreground">
-            {new Date(entry.at).toLocaleTimeString()}
+            {new Date(entry.at).toLocaleTimeString(fmt.locale)}
           </span>
           <span className="flex-1 break-words">{entry.explanation}</span>
         </li>
