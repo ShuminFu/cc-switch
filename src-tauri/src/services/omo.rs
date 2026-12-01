@@ -7,11 +7,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OmoLocalFileData {
+    #[cfg_attr(test, ts(type = "unknown"))]
     pub agents: Option<Value>,
+    #[cfg_attr(test, ts(type = "unknown"))]
     pub categories: Option<Value>,
+    #[cfg_attr(test, ts(type = "unknown"))]
     pub other_fields: Option<Value>,
     pub file_path: String,
     pub last_modified: Option<String>,

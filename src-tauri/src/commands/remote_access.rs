@@ -68,20 +68,20 @@ fn lan_host(listen_address: &str) -> Result<String, AppError> {
         .trim_start_matches('[')
         .trim_end_matches(']');
     if crate::proxy::access::is_loopback_listen_address(trimmed) {
-        return Err(AppError::localized(
+        return Err(AppError::coded(
             "remote.pairing_needs_lan",
-            "代理只监听本机地址，手机无法连接；请先把监听地址改为 0.0.0.0 或局域网地址",
             "The proxy only listens on this machine, so a phone cannot reach it; set the listen address to 0.0.0.0 or a LAN address first",
+            serde_json::json!({}),
         ));
     }
     let ip: Option<std::net::IpAddr> = trimmed.parse().ok();
     match ip {
         Some(ip) if !ip.is_unspecified() => Ok(format_host(ip)),
         Some(_) | None => local_lan_ip().map(format_host).ok_or_else(|| {
-            AppError::localized(
+            AppError::coded(
                 "remote.no_lan_address",
-                "找不到本机的局域网地址",
                 "Could not find this machine's LAN address",
+                serde_json::json!({}),
             )
         }),
     }

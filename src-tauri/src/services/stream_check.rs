@@ -27,6 +27,11 @@ use crate::provider::Provider;
 use crate::proxy::providers::{get_adapter, ClaudeAdapter, ProviderAdapter};
 
 /// 健康状态枚举
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
@@ -36,14 +41,21 @@ pub enum HealthStatus {
 }
 
 /// 连通性检查配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamCheckConfig {
     /// 单次探测超时（秒）
+    #[cfg_attr(test, ts(type = "number"))]
     pub timeout_secs: u64,
     /// 超时类失败的最大重试次数
     pub max_retries: u32,
     /// 降级阈值（毫秒）：可达但 TTFB 超过该值判定为"较慢"
+    #[cfg_attr(test, ts(type = "number"))]
     pub degraded_threshold_ms: u64,
 }
 
@@ -61,20 +73,28 @@ impl Default for StreamCheckConfig {
 }
 
 /// 连通性检查结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamCheckResult {
     pub status: HealthStatus,
     pub success: bool,
     pub message: String,
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub response_time_ms: Option<u64>,
     pub http_status: Option<u16>,
     /// 保留字段以兼容 `stream_check_logs` 表结构；连通性检查恒为空串。
     pub model_used: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub tested_at: i64,
     pub retry_count: u32,
     /// 细粒度错误分类；连通性检查不再细分，恒为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub error_category: Option<String>,
 }
 

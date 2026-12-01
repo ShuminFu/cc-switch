@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// 获取到的模型信息
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchedModel {

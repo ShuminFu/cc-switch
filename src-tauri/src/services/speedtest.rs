@@ -10,9 +10,15 @@ const MAX_TIMEOUT_SECS: u64 = 30;
 const MIN_TIMEOUT_SECS: u64 = 2;
 
 /// 端点测速结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 pub struct EndpointLatency {
     pub url: String,
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub latency: Option<u128>,
     pub status: Option<u16>,
     pub error: Option<String>,

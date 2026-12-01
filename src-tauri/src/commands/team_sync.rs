@@ -30,10 +30,10 @@ where
 }
 
 fn not_configured() -> AppError {
-    AppError::localized(
+    AppError::coded(
         "sync.not_configured",
-        "未配置或未启用云同步",
         "Cloud sync is not configured or not enabled.",
+        serde_json::json!({}),
     )
 }
 
@@ -174,10 +174,10 @@ fn sub_by_id(state: &AppState, id: &str) -> Result<TeamSubscription, AppError> {
         .into_iter()
         .find(|s| s.id == id)
         .ok_or_else(|| {
-            AppError::localized(
+            AppError::coded(
                 "team.subscription_not_found",
-                "找不到该团队订阅",
                 "Team subscription not found.",
+                serde_json::json!({}),
             )
         })
 }
@@ -205,10 +205,10 @@ pub async fn apply_team_bundle(
     let sub = sub_by_id(state.inner(), &id)?;
     let bundle = team_bundle::fetch_bundle(&sub).await?;
     if bundle.bundle_version != bundle_version {
-        return Err(AppError::localized(
+        return Err(AppError::coded(
             "team.bundle_changed",
-            "团队配置包在预览后已更新，请重新检查",
             "The team bundle changed after the preview; check it again.",
+            serde_json::json!({}),
         ));
     }
     let secrets = secrets.unwrap_or_default();

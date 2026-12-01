@@ -63,6 +63,15 @@ pub enum AppError {
     /// Every eligible provider has reached its daily/monthly spend limit.
     #[error("供应商已达到消费限额: {0}")]
     ProviderLimitExceeded(String),
+    /// QA-04: a user-facing error with a stable `code` and interpolation
+    /// `params`. The UI renders `backendErrors.<code>` from its locales;
+    /// `message` is the English text for logs, the CLI and the local API.
+    #[error("{message}")]
+    Coded {
+        code: &'static str,
+        message: String,
+        params: serde_json::Value,
+    },
 }
 
 /// Stable sub-codes for MCP validation errors (REF-03), so the UI maps
@@ -110,6 +119,43 @@ impl AppError {
             zh: zh.into(),
             en: en.into(),
         }
+    }
+
+    /// QA-04: user-facing error `code` (an entry of `backendErrors` in the
+    /// locales and of docs/dev/error-codes.md) with its English `message`.
+    /// `params` must be a JSON object; its values fill the translation.
+    pub fn coded(
+        code: &'static str,
+        message: impl Into<String>,
+        params: serde_json::Value,
+    ) -> Self {
+        debug_assert!(params.is_object(), "params of {code} must be an object");
+        Self::Coded {
+            code,
+            message: message.into(),
+            params,
+        }
+    }
+
+    /// `OPERATION_FAILED`: `action` (a `backendErrors.actions` key) failed
+    /// with `detail` (the underlying error, shown as is).
+    pub fn failed(action: &'static str, detail: impl std::fmt::Display) -> Self {
+        let detail = detail.to_string();
+        Self::coded(
+            "OPERATION_FAILED",
+            format!("{action} failed: {detail}"),
+            serde_json::json!({ "action": action, "detail": detail }),
+        )
+    }
+
+    /// `NOT_FOUND`: no `kind` (a `backendErrors.kinds` key) with this `id`.
+    pub fn not_found(kind: &'static str, id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self::coded(
+            "NOT_FOUND",
+            format!("{kind} not found: {id}"),
+            serde_json::json!({ "kind": kind, "id": id }),
+        )
     }
 }
 
@@ -170,6 +216,7 @@ impl AppError {
             AppError::AllProvidersCircuitOpen => "ALL_PROVIDERS_CIRCUIT_OPEN",
             AppError::NoProvidersConfigured => "NO_PROVIDERS_CONFIGURED",
             AppError::ProviderLimitExceeded(_) => "PROVIDER_LIMIT_EXCEEDED",
+            AppError::Coded { code, .. } => code,
         }
     }
 
@@ -185,6 +232,7 @@ impl AppError {
             AppError::HttpStatus { status, .. } => json!({ "status": status }),
             AppError::Localized { zh, en, .. } => json!({ "zh": zh, "en": en }),
             AppError::ProviderLimitExceeded(providers) => json!({ "providers": providers }),
+            AppError::Coded { params, .. } => params.clone(),
             _ => json!({}),
         }
     }

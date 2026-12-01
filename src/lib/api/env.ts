@@ -13,7 +13,7 @@ import type { EnvConflict, BackupInfo } from "@/types/env";
 export async function checkEnvConflicts(
   appType: string,
 ): Promise<EnvConflict[]> {
-  return commands.checkEnvConflicts<EnvConflict[]>({ app: appType });
+  return commands.checkEnvConflicts({ app: appType });
 }
 
 /**
@@ -24,7 +24,7 @@ export async function checkEnvConflicts(
 export async function deleteEnvVars(
   conflicts: EnvConflict[],
 ): Promise<BackupInfo> {
-  return commands.deleteEnvVars<BackupInfo>({ conflicts });
+  return commands.deleteEnvVars({ conflicts });
 }
 
 /**

@@ -67,6 +67,7 @@ const discoverable: DiscoverableSkill = {
   repoOwner: "Anthropics",
   repoName: "Skills",
   repoBranch: "main",
+  readmeUrl: null,
 };
 
 describe("useSkills hooks", () => {

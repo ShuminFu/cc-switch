@@ -8,7 +8,6 @@ use tauri_plugin_opener::OpenerExt;
 use crate::app_config::AppType;
 use crate::codex_config;
 use crate::config::{self, get_claude_settings_path, ConfigStatus};
-use crate::settings;
 use crate::store::AppState;
 
 #[tauri::command]
@@ -18,38 +17,20 @@ pub async fn get_claude_config_status() -> Result<ConfigStatus, AppError> {
 
 use std::str::FromStr;
 
-fn invalid_json_format_error(error: serde_json::Error) -> String {
-    let lang = settings::get_settings()
-        .language
-        .unwrap_or_else(|| "zh".to_string());
-
-    match lang.as_str() {
-        "en" => format!("Invalid JSON format: {error}"),
-        "ja" => format!("JSON形式が無効です: {error}"),
-        "de" => format!("Ungültiges JSON-Format: {error}"),
-        "fr" => format!("Format JSON invalide : {error}"),
-        "es" => format!("Formato JSON no válido: {error}"),
-        "ko" => format!("잘못된 JSON 형식: {error}"),
-        "pt-BR" => format!("Formato JSON inválido: {error}"),
-        _ => format!("无效的 JSON 格式: {error}"),
-    }
+fn invalid_json_format_error(error: serde_json::Error) -> AppError {
+    AppError::coded(
+        "config.invalid_json",
+        format!("Invalid JSON format: {error}"),
+        serde_json::json!({ "detail": error.to_string() }),
+    )
 }
 
-fn invalid_toml_format_error(error: toml_edit::TomlError) -> String {
-    let lang = settings::get_settings()
-        .language
-        .unwrap_or_else(|| "zh".to_string());
-
-    match lang.as_str() {
-        "en" => format!("Invalid TOML format: {error}"),
-        "ja" => format!("TOML形式が無効です: {error}"),
-        "de" => format!("Ungültiges TOML-Format: {error}"),
-        "fr" => format!("Format TOML invalide : {error}"),
-        "es" => format!("Formato TOML no válido: {error}"),
-        "ko" => format!("잘못된 TOML 형식: {error}"),
-        "pt-BR" => format!("Formato TOML inválido: {error}"),
-        _ => format!("无效的 TOML 格式: {error}"),
-    }
+fn invalid_toml_format_error(error: toml_edit::TomlError) -> AppError {
+    AppError::coded(
+        "config.invalid_toml",
+        format!("Invalid TOML format: {error}"),
+        serde_json::json!({ "detail": error.to_string() }),
+    )
 }
 
 fn validate_common_config_snippet(app_type: &str, snippet: &str) -> Result<(), AppError> {
@@ -183,13 +164,13 @@ pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, 
     };
 
     if !config_dir.exists() {
-        std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+        std::fs::create_dir_all(&config_dir).map_err(|e| AppError::io(&config_dir, e))?;
     }
 
     handle
         .opener()
         .open_path(config_dir.to_string_lossy().to_string(), None::<String>)
-        .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        .map_err(|e| AppError::failed("open_folder", e))?;
 
     Ok(true)
 }
@@ -211,14 +192,14 @@ pub async fn pick_directory(
         builder.blocking_pick_folder()
     })
     .await
-    .map_err(|e| format!("弹出目录选择器失败: {e}"))?;
+    .map_err(|e| AppError::failed("pick_folder", e))?;
 
     match result {
         Some(file_path) => {
             let resolved = file_path
                 .simplified()
                 .into_path()
-                .map_err(|e| format!("解析选择的目录失败: {e}"))?;
+                .map_err(|e| AppError::failed("pick_folder", e))?;
             Ok(Some(resolved.to_string_lossy().to_string()))
         }
         None => Ok(None),
@@ -236,13 +217,13 @@ pub async fn open_app_config_folder(handle: AppHandle) -> Result<bool, AppError>
     let config_dir = config::get_app_config_dir();
 
     if !config_dir.exists() {
-        std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+        std::fs::create_dir_all(&config_dir).map_err(|e| AppError::io(&config_dir, e))?;
     }
 
     handle
         .opener()
         .open_path(config_dir.to_string_lossy().to_string(), None::<String>)
-        .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        .map_err(|e| AppError::failed("open_folder", e))?;
 
     Ok(true)
 }

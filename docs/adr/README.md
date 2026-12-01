@@ -30,3 +30,4 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0024](0024-remote-companion.md) | Headless proxy, named client keys, web dashboard and remote CLI |
 | [0025](0025-latency-day-cache.md) | Exact latency percentiles from a per-day cache of the log (QA-07) |
 | [0026](0026-owner-gated-activation.md) | Owner-gated activation: dormant-until-secret jobs, verify before publish, recorded evidence |
+| [0027](0027-typed-ipc-returns-and-coded-errors.md) | Every command returns a generated type; user-facing errors are coded and translated in the UI (CA-09, QA-04) |

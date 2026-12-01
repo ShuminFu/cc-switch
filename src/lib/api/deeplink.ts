@@ -1,4 +1,9 @@
 import { commands } from "@/types/generated/commands";
+import type { DeepLinkImportRequest } from "@/types/generated/DeepLinkImportRequest";
+import type { DeepLinkImportResult } from "@/types/generated/DeepLinkImportResult";
+import type { SignatureStatus } from "@/types/generated/SignatureStatus";
+export type { SignatureStatus as DeepLinkSignatureStatus };
+export type { DeepLinkImportRequest, DeepLinkImportResult as ImportResult };
 
 export type ResourceType =
   | "provider"
@@ -8,92 +13,8 @@ export type ResourceType =
   | "profile"
   | "team";
 
-/** SR-03: result of verifying the link's optional `sig` parameter. */
-export type DeepLinkSignatureStatus = "verified" | "unsigned" | "unknown_key";
-
-export interface DeepLinkImportRequest {
-  version: string;
-  resource: ResourceType;
-  signatureStatus?: DeepLinkSignatureStatus;
-  signerKeyId?: string;
-
-  // Common fields
-  app?: "claude" | "codex" | "gemini";
-  name?: string;
-  enabled?: boolean;
-
-  // Provider fields
-  homepage?: string;
-  endpoint?: string;
-  apiKey?: string;
-  icon?: string;
-  model?: string;
-  notes?: string;
-  haikuModel?: string;
-  sonnetModel?: string;
-  opusModel?: string;
-
-  // Prompt fields
-  content?: string;
-  description?: string;
-
-  // MCP fields
-  apps?: string; // "claude,codex,gemini"
-
-  // Skill fields
-  repo?: string;
-  directory?: string;
-  branch?: string;
-
-  // Profile fields (FEAT-09)
-  action?: "activate" | "import";
-  scope?: "claude" | "claude-desktop" | "codex";
-
-  // Team join link fields (CL-04)
-  teamUrl?: string;
-  publicKey?: string;
-
-  // Config file fields
-  config?: string;
-  configFormat?: string;
-  configUrl?: string;
-
-  // Usage script fields (v3.9+)
-  usageEnabled?: boolean;
-  usageScript?: string;
-  usageApiKey?: string;
-  usageBaseUrl?: string;
-  usageAccessToken?: string;
-  usageUserId?: string;
-  usageAutoInterval?: number;
-}
-
-export interface McpImportResult {
-  importedCount: number;
-  importedIds: string[];
-  failed: Array<{
-    id: string;
-    error: string;
-  }>;
-}
-
-export type ImportResult =
-  | { type: "provider"; id: string }
-  | { type: "prompt"; id: string }
-  | {
-      type: "mcp";
-      importedCount: number;
-      importedIds: string[];
-      failed: Array<{ id: string; error: string }>;
-    }
-  | { type: "skill"; key: string }
-  | {
-      type: "profile";
-      action: "activate" | "import";
-      id: string;
-      name?: string;
-      warnings?: string[];
-    };
+/** The `mcp` variant of {@link DeepLinkImportResult}. */
+export type McpImportResult = Extract<DeepLinkImportResult, { type: "mcp" }>;
 
 export const deeplinkApi = {
   /**
@@ -124,7 +45,7 @@ export const deeplinkApi = {
    */
   importFromDeeplink: async (
     request: DeepLinkImportRequest,
-  ): Promise<ImportResult> => {
+  ): Promise<DeepLinkImportResult> => {
     return commands.importFromDeeplinkUnified({ request });
   },
 };

@@ -45,6 +45,11 @@ pub async fn validate_mcp_command(cmd: String) -> Result<bool, AppError> {
     claude_mcp::validate_command_in_path(&cmd)
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Serialize)]
 pub struct McpConfigResponse {
     pub config_path: String,

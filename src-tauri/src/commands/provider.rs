@@ -28,7 +28,7 @@ where
     let state = state.clone();
     tauri::async_runtime::spawn_blocking(move || f(&state))
         .await
-        .map_err(|e| AppError::Message(format!("后台任务失败: {e}")))?
+        .map_err(|e| AppError::Message(format!("background task failed: {e}")))?
 }
 
 /// 获取所有供应商

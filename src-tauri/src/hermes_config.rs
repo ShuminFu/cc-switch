@@ -112,28 +112,45 @@ fn hermes_write_lock() -> &'static Mutex<()> {
 // ============================================================================
 
 /// Hermes 写入结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HermesWriteOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub backup_path: Option<String>,
 }
 
 /// Hermes model section config
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HermesModelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub default: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "number", optional))]
     pub context_length: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "number", optional))]
     pub max_tokens: Option<u64>,
     /// Preserve unknown fields for forward compatibility
     #[serde(flatten)]
+    #[cfg_attr(test, ts(skip))]
     pub extra: HashMap<String, serde_json::Value>,
 }
 
@@ -1021,6 +1038,15 @@ pub(crate) fn json_to_yaml(json: &serde_json::Value) -> Result<serde_yaml::Value
 /// Which of Hermes' two memory files to operate on. Tauri deserializes this
 /// directly from the `"memory"` / `"user"` strings the frontend sends, so an
 /// unknown value is rejected at the IPC boundary instead of deep in the stack.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(
+        export,
+        rename = "HermesMemoryKind",
+        export_to = "../../src/types/generated/"
+    )
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MemoryKind {
@@ -1063,6 +1089,11 @@ pub fn write_memory(kind: MemoryKind, content: &str) -> Result<(), AppError> {
 /// Character budget + enable flags for the two memory blobs, as configured
 /// in Hermes' `config.yaml`. Defaults mirror `~/.hermes`'s own defaults so
 /// callers get a usable budget bar even before the user edits config.yaml.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HermesMemoryLimits {

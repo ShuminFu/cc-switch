@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::OnceLock;
 
+use super::sync_results::{RemoteSnapshotInfo, SyncTransferResult};
 use chrono::Utc;
-use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::webdav::{
@@ -64,7 +64,7 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
-) -> Result<Value, AppError> {
+) -> Result<SyncTransferResult, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
     let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
@@ -112,14 +112,14 @@ pub async fn upload(
         &super::sync_transport::WebDavTransport::new(settings.clone()),
     )
     .await;
-    Ok(serde_json::json!({ "status": "uploaded" }))
+    Ok(SyncTransferResult::uploaded())
 }
 
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
-) -> Result<Value, AppError> {
+) -> Result<SyncTransferResult, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
     let snapshot = find_remote_snapshot(settings, &auth)
@@ -167,15 +167,17 @@ pub async fn download(
         &super::sync_transport::WebDavTransport::new(settings.clone()),
     )
     .await;
-    Ok(serde_json::json!({
-        "status": "downloaded",
-        "sourceLayout": snapshot.layout.as_str(),
-        "sourcePath": remote_dir_display(settings, snapshot.layout),
-    }))
+    Ok(SyncTransferResult {
+        source_layout: Some(snapshot.layout.as_str()),
+        source_path: Some(remote_dir_display(settings, snapshot.layout)),
+        ..SyncTransferResult::downloaded()
+    })
 }
 
 /// Fetch remote manifest info without downloading artifacts.
-pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<Value>, AppError> {
+pub async fn fetch_remote_info(
+    settings: &WebDavSyncSettings,
+) -> Result<Option<RemoteSnapshotInfo>, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
     let Some(snapshot) = find_remote_snapshot(settings, &auth).await? else {
@@ -184,18 +186,18 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
     let compatible = validate_manifest_compat(&snapshot.manifest, snapshot.layout).is_ok();
     let db_compat_version = effective_db_compat_version(&snapshot.manifest, snapshot.layout);
 
-    let payload = serde_json::json!({
-        "deviceName": snapshot.manifest.device_name,
-        "createdAt": snapshot.manifest.created_at,
-        "snapshotId": snapshot.manifest.snapshot_id,
-        "version": snapshot.manifest.version,
-        "protocolVersion": snapshot.manifest.version,
-        "dbCompatVersion": db_compat_version,
-        "compatible": compatible,
-        "artifacts": snapshot.manifest.artifacts.keys().collect::<Vec<_>>(),
-        "layout": snapshot.layout.as_str(),
-        "remotePath": remote_dir_display(settings, snapshot.layout),
-    });
+    let payload = RemoteSnapshotInfo {
+        device_name: snapshot.manifest.device_name.clone(),
+        created_at: snapshot.manifest.created_at.clone(),
+        snapshot_id: snapshot.manifest.snapshot_id.clone(),
+        version: snapshot.manifest.version,
+        protocol_version: snapshot.manifest.version,
+        db_compat_version,
+        compatible,
+        artifacts: snapshot.manifest.artifacts.keys().cloned().collect(),
+        layout: snapshot.layout.as_str(),
+        remote_path: remote_dir_display(settings, snapshot.layout),
+    };
 
     Ok(Some(payload))
 }

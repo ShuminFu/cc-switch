@@ -4537,5 +4537,89 @@
     "updateTitle": "Update verfügbar",
     "openUpdate": "Details",
     "updateBody": "Version {{version}} kann installiert werden."
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "{{action}} fehlgeschlagen: {{detail}}",
+    "NOT_FOUND": "{{kind}} nicht gefunden: {{id}}",
+    "actions": {
+      "open_folder": "Öffnen des Ordners",
+      "pick_folder": "Auswählen eines Ordners",
+      "export_config": "Exportieren der Konfiguration",
+      "import_config": "Importieren der Konfiguration",
+      "sync_live_config": "Synchronisieren der Live-Konfiguration",
+      "open_link": "Öffnen des Links",
+      "open_update_page": "Öffnen der Download-Seite",
+      "clipboard": "Kopieren in die Zwischenablage",
+      "install_tool": "Ausführen des Installers",
+      "launch_terminal": "Öffnen des Terminals",
+      "init_updater": "Vorbereiten des Updaters",
+      "check_update": "Suchen nach Updates",
+      "download_update": "Herunterladen des Updates",
+      "install_update": "Installieren des Updates",
+      "enable_auto_launch": "Aktivieren des Starts bei der Anmeldung",
+      "disable_auto_launch": "Deaktivieren des Starts bei der Anmeldung"
+    },
+    "kinds": {
+      "provider": "Anbieter",
+      "skill": "Installierter Skill"
+    },
+    "app": {
+      "invalid_type": "Unbekannte App: {{app}}"
+    },
+    "config": {
+      "invalid_json": "Ungültiges JSON-Format: {{detail}}",
+      "invalid_toml": "Ungültiges TOML-Format: {{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "Aktiviere die Proxy-Übernahme für diese App, bevor du das Failover einschaltest.",
+      "queue_empty_no_current": "Die Failover-Warteschlange ist leer und es ist kein aktueller Anbieter gesetzt, daher kann das Failover nicht aktiviert werden.",
+      "queue_empty": "Die Failover-Warteschlange ist leer, daher kann das Failover nicht aktiviert werden."
+    },
+    "proxy": {
+      "takeover_active": "Einige Apps werden noch vom Proxy übernommen. Schalte ihre Übernahme in den Einstellungen aus, bevor du das lokale Routing stoppst."
+    },
+    "switch": {
+      "official_blocked_by_proxy": "Solange die App vom Proxy übernommen wird, kann nicht zu einem offiziellen Anbieter gewechselt werden."
+    },
+    "remote": {
+      "pairing_needs_lan": "Der Proxy lauscht nur auf diesem Rechner, daher kann ein Telefon ihn nicht erreichen. Stelle die Lauschadresse zuerst auf 0.0.0.0 oder eine LAN-Adresse um.",
+      "no_lan_address": "Die LAN-Adresse dieses Rechners wurde nicht gefunden."
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "WebDAV-Synchronisierung ist nicht eingerichtet.",
+        "disabled": "WebDAV-Synchronisierung ist deaktiviert."
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "S3-Synchronisierung ist nicht eingerichtet.",
+        "disabled": "S3-Synchronisierung ist deaktiviert."
+      }
+    },
+    "sync": {
+      "not_configured": "Die Cloud-Synchronisierung ist nicht eingerichtet oder nicht aktiviert."
+    },
+    "team": {
+      "subscription_not_found": "Team-Abonnement nicht gefunden.",
+      "bundle_changed": "Das Team-Paket hat sich nach der Vorschau geändert; prüfe es erneut."
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "Die Einstellung für den gemeinsamen Codex-Sitzungsverlauf wurde nicht übernommen (Umschreiben der Live-Konfiguration fehlgeschlagen): {{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "Die Installation des Windows-Updates ist fehlgeschlagen: {{detail}}. Die Bereinigung vor dem Beenden wurde bereits ausgeführt, daher sind Proxy oder Live-Übernahme möglicherweise pausiert; starte die App neu oder schalte den Proxy wieder ein und versuche es erneut."
+    },
+    "usage": {
+      "modelIdRequired": "Die Modell-ID ist erforderlich.",
+      "displayNameRequired": "Der Anzeigename ist erforderlich.",
+      "invalidPrice": "Ungültiger Preis für {{label}}: {{value}} ({{detail}})",
+      "negativePrice": "Der Preis für {{label}} darf nicht negativ sein: {{value}}"
+    },
+    "launch": {
+      "dir_invalid": "Der Ordnerpfad enthält einen Zeilenumbruch.",
+      "dir_not_found": "Ordner nicht gefunden: {{path}}",
+      "not_a_directory": "Kein Ordner: {{path}}"
+    }
   }
 }

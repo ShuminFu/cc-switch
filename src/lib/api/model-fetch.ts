@@ -1,11 +1,8 @@
 import { commands } from "@/types/generated/commands";
 import type { TFunction } from "i18next";
 import { toast } from "@/lib/toast";
-
-export interface FetchedModel {
-  id: string;
-  ownedBy: string | null;
-}
+import type { FetchedModel } from "@/types/generated/FetchedModel";
+export type { FetchedModel };
 
 /**
  * 从供应商获取可用模型列表

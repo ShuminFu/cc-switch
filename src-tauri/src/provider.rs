@@ -309,36 +309,56 @@ pub struct UsageScript {
 }
 
 /// 用量数据
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "planName")]
+    #[cfg_attr(test, ts(optional))]
     pub plan_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub extra: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "isValid")]
+    #[cfg_attr(test, ts(optional))]
     pub is_valid: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "invalidMessage")]
+    #[cfg_attr(test, ts(optional))]
     pub invalid_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub total: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub used: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub remaining: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub unit: Option<String>,
 }
 
 /// 用量查询结果（支持多套餐）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageResult {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub data: Option<Vec<UsageData>>, // 支持返回多个套餐
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub error: Option<String>,
 }
 
@@ -749,6 +769,11 @@ impl ProviderManager {
 // ============================================================================
 
 /// 统一供应商的应用启用状态
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UniversalProviderApps {
     #[serde(default)]
@@ -760,57 +785,92 @@ pub struct UniversalProviderApps {
 }
 
 /// Claude 模型配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClaudeModelConfig {
     /// 主模型
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<String>,
     /// Haiku 默认模型
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "haikuModel")]
+    #[cfg_attr(test, ts(optional))]
     pub haiku_model: Option<String>,
     /// Sonnet 默认模型
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "sonnetModel")]
+    #[cfg_attr(test, ts(optional))]
     pub sonnet_model: Option<String>,
     /// Opus 默认模型
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "opusModel")]
+    #[cfg_attr(test, ts(optional))]
     pub opus_model: Option<String>,
 }
 
 /// Codex 模型配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CodexModelConfig {
     /// 模型名称
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<String>,
     /// 推理强度
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "reasoningEffort")]
+    #[cfg_attr(test, ts(optional))]
     pub reasoning_effort: Option<String>,
 }
 
 /// Gemini 模型配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GeminiModelConfig {
     /// 模型名称
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<String>,
 }
 
 /// 各应用的模型配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UniversalProviderModels {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub claude: Option<ClaudeModelConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub codex: Option<CodexModelConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub gemini: Option<GeminiModelConfig>,
 }
 
 /// 统一供应商（跨应用共享配置）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UniversalProvider {
     /// 唯一标识
@@ -834,27 +894,34 @@ pub struct UniversalProvider {
     /// 网站链接
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "websiteUrl")]
+    #[cfg_attr(test, ts(optional))]
     pub website_url: Option<String>,
     /// 备注信息
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub notes: Option<String>,
     /// 图标名称
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub icon: Option<String>,
     /// 图标颜色
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "iconColor")]
+    #[cfg_attr(test, ts(optional))]
     pub icon_color: Option<String>,
     /// 元数据
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub meta: Option<ProviderMeta>,
     /// 创建时间戳
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "createdAt")]
+    #[cfg_attr(test, ts(type = "number", optional))]
     pub created_at: Option<i64>,
     /// 排序索引
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "sortIndex")]
+    #[cfg_attr(test, ts(optional))]
     pub sort_index: Option<usize>,
 }
 

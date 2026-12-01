@@ -35,6 +35,11 @@ impl std::fmt::Display for CircuitState {
 }
 
 /// 熔断器配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CircuitBreakerConfig {
@@ -43,6 +48,7 @@ pub struct CircuitBreakerConfig {
     /// 成功阈值 - 半开状态下成功多少次后关闭熔断器
     pub success_threshold: u32,
     /// 超时时间 - 熔断器打开后多久尝试半开（秒）
+    #[cfg_attr(test, ts(type = "number"))]
     pub timeout_seconds: u64,
     /// 错误率阈值 - 错误率超过此值时打开熔断器 (0.0-1.0)
     pub error_rate_threshold: f64,

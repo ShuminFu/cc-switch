@@ -1,6 +1,44 @@
 import { commands } from "@/types/generated/commands";
 
 import type { AppId } from "@/lib/api/types";
+import type { SkillApps as GeneratedSkillApps } from "@/types/generated/SkillApps";
+import type { InstalledSkill as GeneratedInstalledSkill } from "@/types/generated/InstalledSkill";
+import type { SkillsShDiscoverableSkill } from "@/types/generated/SkillsShDiscoverableSkill";
+import type { SkillUninstallResult } from "@/types/generated/SkillUninstallResult";
+import type { SkillBackupEntry } from "@/types/generated/SkillBackupEntry";
+import type { DiscoverableSkill } from "@/types/generated/DiscoverableSkill";
+import type { UnmanagedSkill } from "@/types/generated/UnmanagedSkill";
+import type { Skill } from "@/types/generated/Skill";
+import type { SkillUpdateInfo } from "@/types/generated/SkillUpdateInfo";
+import type { MigrationResult } from "@/types/generated/MigrationResult";
+import type { SkillsShSearchResult } from "@/types/generated/SkillsShSearchResult";
+import type { SkillRepo } from "@/types/generated/SkillRepo";
+export type {
+  SkillsShDiscoverableSkill,
+  SkillUninstallResult,
+  SkillBackupEntry,
+  DiscoverableSkill,
+  UnmanagedSkill,
+  Skill,
+  SkillUpdateInfo,
+  MigrationResult,
+  SkillsShSearchResult,
+  SkillRepo,
+};
+
+/**
+ * Per-app enable flags. The backend stores the apps skills support; the UI
+ * indexes the map by any `AppId`, so the other apps read as `undefined`.
+ */
+export type SkillApps = GeneratedSkillApps & {
+  "claude-desktop"?: boolean;
+  openclaw?: boolean;
+};
+
+/** 已安装的 Skill（v3.10.0+ 统一结构） */
+export type InstalledSkill = Omit<GeneratedInstalledSkill, "apps"> & {
+  apps: SkillApps;
+};
 
 export type AppType =
   | "claude"
@@ -12,126 +50,13 @@ export type AppType =
   | "openclaw"
   | "hermes";
 
-/** Skill 应用启用状态 */
-export interface SkillApps {
-  claude: boolean;
-  "claude-desktop"?: boolean;
-  codex: boolean;
-  gemini: boolean;
-  grokbuild?: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-}
-
-/** 已安装的 Skill（v3.10.0+ 统一结构） */
-export interface InstalledSkill {
-  id: string;
-  name: string;
-  description?: string;
-  directory: string;
-  repoOwner?: string;
-  repoName?: string;
-  repoBranch?: string;
-  readmeUrl?: string;
-  apps: SkillApps;
-  installedAt: number;
-  contentHash?: string;
-  updatedAt: number;
-}
-
-export interface SkillUninstallResult {
-  backupPath?: string;
-}
-
-export interface SkillBackupEntry {
-  backupId: string;
-  backupPath: string;
-  createdAt: number;
-  skill: InstalledSkill;
-}
-
-/** 可发现的 Skill（来自仓库） */
-export interface DiscoverableSkill {
-  key: string;
-  name: string;
-  description: string;
-  directory: string;
-  readmeUrl?: string;
-  repoOwner: string;
-  repoName: string;
-  repoBranch: string;
-}
-
-/** 未管理的 Skill（用于导入） */
-export interface UnmanagedSkill {
-  directory: string;
-  name: string;
-  description?: string;
-  foundIn: string[];
-  path: string;
-}
-
 /** 导入已有 Skill 时提交的应用启用状态 */
 export interface ImportSkillSelection {
   directory: string;
   apps: SkillApps;
 }
 
-/** 技能对象（兼容旧 API） */
-export interface Skill {
-  key: string;
-  name: string;
-  description: string;
-  directory: string;
-  readmeUrl?: string;
-  installed: boolean;
-  repoOwner?: string;
-  repoName?: string;
-  repoBranch?: string;
-}
-
-/** Skill 更新信息 */
-export interface SkillUpdateInfo {
-  id: string;
-  name: string;
-  currentHash?: string;
-  remoteHash: string;
-}
-
-/** 存储位置迁移结果 */
-export interface MigrationResult {
-  migratedCount: number;
-  skippedCount: number;
-  errors: string[];
-}
-
 /** skills.sh 可发现的技能 */
-export interface SkillsShDiscoverableSkill {
-  key: string;
-  name: string;
-  directory: string;
-  repoOwner: string;
-  repoName: string;
-  repoBranch: string;
-  installs: number;
-  readmeUrl?: string;
-}
-
-/** skills.sh 搜索结果 */
-export interface SkillsShSearchResult {
-  skills: SkillsShDiscoverableSkill[];
-  totalCount: number;
-  query: string;
-}
-
-/** 仓库配置 */
-export interface SkillRepo {
-  owner: string;
-  name: string;
-  branch: string;
-  enabled: boolean;
-}
 
 // ========== API ==========
 
@@ -203,7 +128,7 @@ export const skillsApi = {
 
   /** PL-13: updates found by the last background or manual check (no network). */
   async getCachedUpdates(): Promise<SkillUpdateInfo[]> {
-    return await commands.getCachedSkillUpdates<SkillUpdateInfo[]>();
+    return await commands.getCachedSkillUpdates();
   },
 
   /** 更新单个 Skill */
@@ -295,12 +220,12 @@ export const skillsApi = {
 
   /** Create a skill from SKILL.md text, enabled for `apps`. */
   createSkill: (content: string, apps: AppId[]) =>
-    commands.createSkill<InstalledSkill>({ content, apps }),
+    commands.createSkill({ content, apps }),
 
   getSkillContent: (id: string) => commands.getSkillContent({ id }),
 
   updateSkillContent: (id: string, content: string) =>
-    commands.updateSkillContent<InstalledSkill>({ id, content }),
+    commands.updateSkillContent({ id, content }),
 
   /** Write a zip that "Install from ZIP" accepts. */
   exportSkillZip: (id: string, filePath: string) =>

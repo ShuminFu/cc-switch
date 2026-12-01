@@ -85,6 +85,11 @@ impl ProfileScope {
 }
 
 /// 按 app 分槽的载荷容器；字段名与 AppType 的 serde 形式一致
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PerApp<T> {
@@ -119,6 +124,11 @@ impl<T> PerApp<T> {
 /// 所有槽位都是 Option：None = 该侧从未拍过快照（应用时不动），
 /// 与"拍到的就是空集/无激活项"（Some(空)，应用时清空启用）严格区分——
 /// 在 Codex 页选中一个只在 Claude 页建过的项目不能误清 Codex 的启用状态。
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProfilePayload {

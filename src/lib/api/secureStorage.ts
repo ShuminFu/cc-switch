@@ -1,16 +1,8 @@
 import { commands } from "@/types/generated/commands";
-
-export interface SecureStorageStatus {
-  /** The user wants secrets in the OS keychain. */
-  enabled: boolean;
-  /** A working keychain was found on this system. */
-  available: boolean;
-  /** Why the keychain is unavailable. */
-  reason: string | null;
-}
+import type { SecretStatus } from "@/types/generated/SecretStatus";
+export type { SecretStatus as SecureStorageStatus };
 
 export const secureStorageApi = {
-  status: () => commands.getSecureStorageStatus<SecureStorageStatus>(),
-  setEnabled: (enabled: boolean) =>
-    commands.setSecureStorage<SecureStorageStatus>({ enabled }),
+  status: () => commands.getSecureStorageStatus(),
+  setEnabled: (enabled: boolean) => commands.setSecureStorage({ enabled }),
 };

@@ -1,5 +1,6 @@
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { recordCommandError } from "@/lib/errors/errorCodes";
+import { translateErrorCode } from "@/lib/errors/codedErrors";
 
 /**
  * Structured error returned by backend commands that use `AppError`
@@ -38,7 +39,9 @@ export function normalizeInvokeError(error: unknown): unknown {
       message: string;
       params?: Record<string, unknown>;
     };
-    return new CommandError(code, message, params);
+    // QA-04: coded errors are shown in the UI language.
+    const text = translateErrorCode(code, params) ?? message;
+    return new CommandError(code, text, params);
   }
   return error;
 }

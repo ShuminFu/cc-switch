@@ -1269,6 +1269,11 @@ mod generate {
         if std::fs::read_to_string(&path).ok().as_deref() != Some(rendered.as_str()) {
             std::fs::write(&path, rendered).expect("write commands.ts");
         }
+        let json_path = path.with_file_name("JsonValue.ts");
+        let json_ts = object_commands::JSON_VALUE_TS;
+        if std::fs::read_to_string(&json_path).ok().as_deref() != Some(json_ts) {
+            std::fs::write(&json_path, json_ts).expect("write JsonValue.ts");
+        }
     }
 
     /// Every registered command name, from `generate_handler!` in lib.rs

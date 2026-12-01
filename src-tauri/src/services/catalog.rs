@@ -66,13 +66,22 @@ pub struct CatalogPlugin {
     pub url: String,
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogInfo {
     /// "bundled" or "remote".
+    #[cfg_attr(test, ts(type = "\"bundled\" | \"remote\""))]
     pub source: &'static str,
+    #[cfg_attr(test, ts(type = "number"))]
     pub version: u64,
     pub generated_at: String,
+    /// app id -> preset objects (same shape as the bundled presets).
+    #[cfg_attr(test, ts(type = "Record<string, unknown[]>"))]
     pub presets: serde_json::Map<String, Value>,
 }
 

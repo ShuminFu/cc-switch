@@ -13,6 +13,11 @@ use crate::config;
 // ── 数据类型 ──────────────────────────────────────────────
 
 /// 凭据状态
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialStatus {
@@ -23,6 +28,11 @@ pub enum CredentialStatus {
 }
 
 /// 单个限速窗口（如 5小时会话、7天周期）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaTier {
@@ -34,13 +44,20 @@ pub struct QuotaTier {
     pub resets_at: Option<String>,
     /// ZenMux: 已用额度（USD）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub used_value_usd: Option<f64>,
     /// ZenMux: 窗口上限（USD）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub max_value_usd: Option<f64>,
 }
 
 /// 超额使用信息
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtraUsage {
@@ -52,6 +69,11 @@ pub struct ExtraUsage {
 }
 
 /// 订阅额度查询结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionQuota {
@@ -62,6 +84,7 @@ pub struct SubscriptionQuota {
     pub tiers: Vec<QuotaTier>,
     pub extra_usage: Option<ExtraUsage>,
     pub error: Option<String>,
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub queried_at: Option<i64>,
 }
 

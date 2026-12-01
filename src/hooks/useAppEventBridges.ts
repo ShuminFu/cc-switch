@@ -14,11 +14,6 @@ interface SyncStatusUpdatedPayload {
   error?: string;
 }
 
-interface SkillsMigrationResult {
-  count: number;
-  error?: string;
-}
-
 export interface AppEventBridgesOptions {
   activeApp: AppId;
   /** Refetches the active app's providers. */
@@ -151,8 +146,7 @@ export function useAppEventBridges({
   useEffect(() => {
     const checkSkillsMigration = async () => {
       try {
-        const result =
-          await commands.getSkillsMigrationResult<SkillsMigrationResult | null>();
+        const result = await commands.getSkillsMigrationResult();
         if (result?.error) {
           toast.error(t("migration.skillsFailed"), {
             description: t("migration.skillsFailedDescription"),

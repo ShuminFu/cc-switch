@@ -10,6 +10,11 @@ use crate::database::Profile;
 use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
 use crate::store::AppState;
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileDto {
@@ -17,8 +22,10 @@ pub struct ProfileDto {
     pub name: String,
     pub payload: ProfilePayload,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "number", optional))]
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "number", optional))]
     pub updated_at: Option<i64>,
 }
 
@@ -43,6 +50,11 @@ impl From<Profile> for ProfileDto {
 }
 
 /// 每个分组当前激活的项目 id（未使用项目时为 null）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentProfileIds {
@@ -51,6 +63,11 @@ pub struct CurrentProfileIds {
     pub codex: Option<String>,
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfilesResponse {
@@ -204,9 +221,24 @@ pub fn export_profile(
 pub fn import_profile(
     state: State<'_, AppState>,
     json: String,
-) -> Result<serde_json::Value, crate::error::AppError> {
+) -> Result<ImportedProfile, crate::error::AppError> {
     let profile = crate::services::profile_link::import_profile(&state, &json)?;
-    Ok(serde_json::json!({ "id": profile.id, "name": profile.name }))
+    Ok(ImportedProfile {
+        id: profile.id,
+        name: profile.name,
+    })
+}
+
+/// Result of [`import_profile`]: the new project's id and (deduplicated) name.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportedProfile {
+    pub id: String,
+    pub name: String,
 }
 
 /// Shell hook that activates the project named in `.cc-switch.toml`

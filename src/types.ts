@@ -2,7 +2,6 @@ import type { AppSettings as GeneratedAppSettings } from "./types/generated/AppS
 import type { Provider as GeneratedProvider } from "./types/generated/Provider";
 import type { ProviderMeta as GeneratedProviderMeta } from "./types/generated/ProviderMeta";
 import type { Language } from "./i18n/languages";
-import type { MessagePart } from "./types/generated/MessagePart";
 export type ProviderCategory =
   | "official" // 官方
   | "cn_official" // 开源官方（原"国产官方"）
@@ -49,6 +48,32 @@ export interface EndpointCandidate {
 }
 
 import type { TemplateType } from "./config/constants";
+import type { McpApps as GeneratedMcpApps } from "./types/generated/McpApps";
+import type { UniversalProvider } from "./types/generated/UniversalProvider";
+import type { OpenClawAgentsDefaults as GeneratedOpenClawAgentsDefaults } from "./types/generated/OpenClawAgentsDefaults";
+import type { OpenClawEnvConfig as GeneratedOpenClawEnvConfig } from "./types/generated/OpenClawEnvConfig";
+import type { OpenClawToolsConfig as GeneratedOpenClawToolsConfig } from "./types/generated/OpenClawToolsConfig";
+// CA-09: types the backend returns come from the generated Rust DTOs.
+export type { UsageData } from "./types/generated/UsageData";
+export type { UsageResult } from "./types/generated/UsageResult";
+export type { RemoteSnapshotInfo } from "./types/generated/RemoteSnapshotInfo";
+export type { HermesModelConfig } from "./types/generated/HermesModelConfig";
+export type { HermesMemoryKind } from "./types/generated/HermesMemoryKind";
+export type { HermesMemoryLimits } from "./types/generated/HermesMemoryLimits";
+export type { SessionMeta } from "./types/generated/SessionMeta";
+export type { SessionMessage } from "./types/generated/SessionMessage";
+export type { McpStatus } from "./types/generated/McpStatus";
+export type { McpConfigResponse } from "./types/generated/McpConfigResponse";
+export type { UniversalProviderApps } from "./types/generated/UniversalProviderApps";
+export type { ClaudeModelConfig } from "./types/generated/ClaudeModelConfig";
+export type { CodexModelConfig } from "./types/generated/CodexModelConfig";
+export type { GeminiModelConfig } from "./types/generated/GeminiModelConfig";
+export type { UniversalProviderModels } from "./types/generated/UniversalProviderModels";
+export type { OpenClawDefaultModel } from "./types/generated/OpenClawDefaultModel";
+export type { OpenClawModelCatalogEntry } from "./types/generated/OpenClawModelCatalogEntry";
+export type { OpenClawHealthWarning } from "./types/generated/OpenClawHealthWarning";
+export type { OpenClawWriteOutcome } from "./types/generated/OpenClawWriteOutcome";
+export type { UniversalProvider };
 
 // 用量查询脚本配置
 export interface UsageScript {
@@ -92,24 +117,7 @@ export function createUsageScript(
 }
 
 // 单个套餐用量数据
-export interface UsageData {
-  planName?: string; // 套餐名称（可选）
-  extra?: string; // 扩展字段，可自由补充需要展示的文本（可选）
-  isValid?: boolean; // 套餐是否有效（可选）
-  invalidMessage?: string; // 失效原因说明（可选，当 isValid 为 false 时显示）
-  total?: number; // 总额度（可选）
-  used?: number; // 已用额度（可选）
-  remaining?: number; // 剩余额度（可选）
-  unit?: string; // 单位（可选）
-}
-
 // 用量查询结果（支持多套餐）
-export interface UsageResult {
-  success: boolean;
-  data?: UsageData[]; // 改为数组，支持返回多个套餐
-  error?: string;
-}
-
 export type AuthBindingSource = "provider_config" | "managed_account";
 
 export interface AuthBinding {
@@ -291,19 +299,6 @@ export interface S3SyncSettings {
 export type RemoteSnapshotLayout = "current" | "legacy";
 
 // 远端快照信息（下载前预览）
-export interface RemoteSnapshotInfo {
-  deviceName: string;
-  createdAt: string;
-  snapshotId: string;
-  version: number;
-  protocolVersion: number;
-  dbCompatVersion?: number | null;
-  compatible: boolean;
-  artifacts: string[];
-  layout: RemoteSnapshotLayout;
-  remotePath: string;
-}
-
 // 应用设置类型（用于设置对话框与 Tauri API）
 // 存储在本地 ~/.cc-switch/settings.json，不随数据库同步
 // REF-04: the field set comes from the generated Rust `AppSettings`.
@@ -332,28 +327,6 @@ export type Settings = SettingsOverrides &
   Omit<GeneratedAppSettings, SettingsDefaulted | keyof SettingsOverrides> &
   Partial<Pick<GeneratedAppSettings, SettingsDefaulted>>;
 
-export interface SessionMeta {
-  providerId: string;
-  sessionId: string;
-  title?: string;
-  summary?: string;
-  projectDir?: string | null;
-  createdAt?: number;
-  lastActiveAt?: number;
-  sourcePath?: string;
-  resumeCommand?: string;
-  /** CA-22: malformed lines skipped in a declarative app's session file. */
-  skippedLines?: number;
-}
-
-export interface SessionMessage {
-  role: string;
-  content: string;
-  ts?: number;
-  /** AG-10: text, tool calls and tool results (Claude Code / Codex). */
-  parts?: MessagePart[];
-}
-
 // MCP 服务器连接参数（宽松：允许扩展字段）
 export interface McpServerSpec {
   // 可选：社区常见 .mcp.json 中 stdio 配置可不写 type
@@ -370,17 +343,12 @@ export interface McpServerSpec {
   [key: string]: unknown;
 }
 
-// v3.7.0: MCP 服务器应用启用状态
-export interface McpApps {
-  claude: boolean;
+// v3.7.0: MCP 服务器应用启用状态; `claude-desktop` / `grokbuild` may be left
+// out when sending (serde defaults them to false).
+export type McpApps = Omit<GeneratedMcpApps, "claude-desktop" | "grokbuild"> & {
   "claude-desktop"?: boolean;
-  codex: boolean;
-  gemini: boolean;
   grokbuild?: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-}
+};
 
 // MCP 服务器条目（v3.7.0 统一结构）
 export interface McpServer {
@@ -406,73 +374,17 @@ export interface McpServer {
 export type McpServersMap = Record<string, McpServer>;
 
 // MCP 配置状态
-export interface McpStatus {
-  userConfigPath: string;
-  userConfigExists: boolean;
-  serverCount: number;
-}
-
 // 新：来自 config.json 的 MCP 列表响应
-export interface McpConfigResponse {
-  configPath: string;
-  servers: Record<string, McpServer>;
-}
-
 // ============================================================================
 // 统一供应商（Universal Provider）- 跨应用共享配置
 // ============================================================================
 
 // 统一供应商的应用启用状态
-export interface UniversalProviderApps {
-  claude: boolean;
-  codex: boolean;
-  gemini: boolean;
-}
-
 // Claude 模型配置
-export interface ClaudeModelConfig {
-  model?: string;
-  haikuModel?: string;
-  sonnetModel?: string;
-  opusModel?: string;
-}
-
 // Codex 模型配置
-export interface CodexModelConfig {
-  model?: string;
-  reasoningEffort?: string;
-}
-
 // Gemini 模型配置
-export interface GeminiModelConfig {
-  model?: string;
-}
-
 // 各应用的模型配置
-export interface UniversalProviderModels {
-  claude?: ClaudeModelConfig;
-  codex?: CodexModelConfig;
-  gemini?: GeminiModelConfig;
-}
-
 // 统一供应商（跨应用共享配置）
-export interface UniversalProvider {
-  id: string;
-  name: string;
-  providerType: string; // "newapi" | "custom" 等
-  apps: UniversalProviderApps;
-  baseUrl: string;
-  apiKey: string;
-  models: UniversalProviderModels;
-  websiteUrl?: string;
-  notes?: string;
-  icon?: string;
-  iconColor?: string;
-  meta?: ProviderMeta;
-  createdAt?: number;
-  sortIndex?: number;
-}
-
 // 统一供应商映射（id -> UniversalProvider）
 export type UniversalProvidersMap = Record<string, UniversalProvider>;
 
@@ -547,27 +459,7 @@ export interface OpenClawModel {
 }
 
 // OpenClaw 默认模型配置（agents.defaults.model）
-export interface OpenClawDefaultModel {
-  primary: string;
-  fallbacks?: string[];
-}
-
 // OpenClaw 模型目录条目（agents.defaults.models 中的值）
-export interface OpenClawModelCatalogEntry {
-  alias?: string;
-}
-
-export interface OpenClawHealthWarning {
-  code: string;
-  message: string;
-  path?: string;
-}
-
-export interface OpenClawWriteOutcome {
-  backupPath?: string;
-  warnings: OpenClawHealthWarning[];
-}
-
 export type OpenClawToolsProfile = "minimal" | "coding" | "messaging" | "full";
 
 // OpenClaw 供应商配置（settings_config 结构）
@@ -581,46 +473,28 @@ export interface OpenClawProviderConfig {
   authHeader?: boolean; // 供应商自定义认证开关（如 Longcat）
 }
 
-// OpenClaw agents.defaults 完整配置
-export interface OpenClawAgentsDefaults {
-  model?: OpenClawDefaultModel;
-  models?: Record<string, OpenClawModelCatalogEntry>;
+// OpenClaw agents.defaults 完整配置; unknown fields are preserved (not in the
+// generated type: ts-rs cannot express the flattened `extra` map).
+export type OpenClawAgentsDefaults = GeneratedOpenClawAgentsDefaults & {
   timeoutSeconds?: number;
   timeout?: number;
-  [key: string]: unknown; // preserve unknown fields
-}
+  [key: string]: unknown;
+};
 
 // OpenClaw env 配置（openclaw.json 的 env 节点）
-export interface OpenClawEnvConfig {
+export type OpenClawEnvConfig = GeneratedOpenClawEnvConfig & {
   [key: string]: unknown;
-}
+};
 
 // OpenClaw tools 配置（openclaw.json 的 tools 节点）
-export interface OpenClawToolsConfig {
+export type OpenClawToolsConfig = Omit<
+  GeneratedOpenClawToolsConfig,
+  "profile"
+> & {
   profile?: OpenClawToolsProfile | string;
-  allow?: string[];
-  deny?: string[];
   [key: string]: unknown; // preserve unknown fields
-}
+};
 
 // ============================================================================
 // Hermes Agent 专属配置
 // ============================================================================
-
-export interface HermesModelConfig {
-  default?: string;
-  provider?: string;
-  base_url?: string;
-  context_length?: number;
-  max_tokens?: number;
-  [key: string]: unknown;
-}
-
-export type HermesMemoryKind = "memory" | "user";
-
-export interface HermesMemoryLimits {
-  memory: number;
-  user: number;
-  memoryEnabled: boolean;
-  userEnabled: boolean;
-}
