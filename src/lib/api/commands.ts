@@ -165,6 +165,7 @@ import type {
   InboundKeyView,
 } from "@/types/proxy";
 import type {
+  AppPolicy,
   BudgetStatus,
   CooldownView,
   LimitUsage,
@@ -179,6 +180,7 @@ import type { SubscriptionQuota } from "@/types/subscription";
 import type {
   DailyStats,
   DataSourceSummary,
+  InboundKeyStats,
   LogFilters,
   UsageExportFormat,
   UsageExportKind,
@@ -704,6 +706,14 @@ export interface Commands {
     args: void;
     result: ModelPricing[];
   };
+  get_inbound_key_stats: {
+    args: {
+      startDate: number | undefined;
+      endDate: number | undefined;
+      appType: string | undefined;
+    };
+    result: InboundKeyStats[];
+  };
   get_model_stats: {
     args: {
       startDate: number | undefined;
@@ -844,6 +854,10 @@ export interface Commands {
     args: { policy: RoutingPolicy };
     result: void;
   };
+  set_app_routing_policy: {
+    args: { appType: string; policy: AppPolicy };
+    result: void;
+  };
   get_budget_status: {
     args: { appType: string };
     result: BudgetStatus;
@@ -886,6 +900,14 @@ export interface Commands {
   };
   delete_inbound_key: {
     args: { id: string };
+    result: boolean;
+  };
+  rotate_inbound_key: {
+    args: { id: string; graceMinutes: number };
+    result: CreatedInboundKey;
+  };
+  rotate_claude_desktop_gateway_token: {
+    args: void;
     result: boolean;
   };
   set_request_inspector_enabled: {
@@ -1942,6 +1964,7 @@ export const COMMAND_NAMES = [
   "get_migration_result",
   "get_model_pricing",
   "get_model_stats",
+  "get_inbound_key_stats",
   "get_openclaw_agents_defaults",
   "get_openclaw_default_model",
   "get_openclaw_env",
@@ -1972,6 +1995,8 @@ export const COMMAND_NAMES = [
   "create_inbound_key",
   "update_inbound_key",
   "delete_inbound_key",
+  "rotate_inbound_key",
+  "rotate_claude_desktop_gateway_token",
   "get_rate_limit_headers",
   "get_provider_limit_usage",
   "get_shadow_report",
@@ -1979,6 +2004,7 @@ export const COMMAND_NAMES = [
   "preview_routing",
   "get_routing_policy",
   "set_routing_policy",
+  "set_app_routing_policy",
   "get_budget_status",
   "get_provider_cooldowns",
   "clear_provider_cooldown",

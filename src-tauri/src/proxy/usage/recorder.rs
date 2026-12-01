@@ -40,6 +40,12 @@ pub(crate) struct UsageRecord {
     pub session_id: Option<String>,
     /// Inbound API key the request was made with (CCS-711).
     pub inbound_key_id: Option<String>,
+    /// Model sent upstream: the metrics label of success and error alike
+    /// (CCS-1009).
+    pub metrics_model: String,
+    /// Budget reservations of the request, released once its cost was
+    /// added to the counters (CCS-1007).
+    pub reservations: Vec<std::sync::Arc<crate::proxy::routing::budget::Reservation>>,
 }
 
 impl UsageRecord {
@@ -66,6 +72,8 @@ impl UsageRecord {
             status_code,
             session_id: Some(ctx.session_id.clone()),
             inbound_key_id: ctx.inbound_key_id.clone(),
+            metrics_model: outbound_model(ctx),
+            reservations: ctx.reservations.clone(),
         }
     }
 }
@@ -114,7 +122,7 @@ fn observe(record: &UsageRecord) {
     metrics.observe_request(&crate::proxy::metrics::RequestObservation {
         app: record.app_type,
         provider: &record.provider_id,
-        model: &record.model,
+        model: &record.metrics_model,
         status_code: record.status_code,
         latency_ms: record.latency_ms,
         first_token_ms: record.first_token_ms,
@@ -122,6 +130,7 @@ fn observe(record: &UsageRecord) {
         output_tokens: record.usage.output_tokens as u64,
         cache_read_tokens: record.usage.cache_read_tokens as u64,
         cache_creation_tokens: record.usage.cache_creation_tokens as u64,
+        local_error: false,
     });
 }
 
@@ -193,6 +202,8 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         status_code,
         session_id,
         inbound_key_id,
+        metrics_model,
+        reservations,
     } = record;
 
     // CCS-512: pricing config comes from the routing snapshot, the row is
@@ -238,8 +249,9 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         status_code,
         session_id,
         is_streaming,
-        inbound_key_id: inbound_key_id.clone(),
+        inbound_key_id,
         persist,
+        data_source: super::writer::DATA_SOURCE_PROXY,
     };
     // CCS-701: the stored row feeds the spend counters (budget alerts).
     let routing_on_written = snapshot
@@ -247,8 +259,11 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         .and_then(|snapshot| state.provider_router.on_usage_written(snapshot));
     // CCS-707 / CCS-711: the priced row also feeds the cost metric and the
     // inbound key's budget counters.
+    // CCS-1007: the reservations are released after the actual cost was
+    // added (they drop with this callback).
     let on_written: Option<super::writer::OnWritten> =
         Some(Box::new(move |log: &super::logger::RequestLog| {
+            let _reservations = reservations;
             if let Some(callback) = routing_on_written {
                 callback(log);
             }
@@ -257,8 +272,13 @@ async fn write(state: &ProxyState, record: UsageRecord) {
             };
             use rust_decimal::prelude::ToPrimitive;
             let cost = cost.total_cost.to_f64().unwrap_or(0.0);
-            crate::proxy::metrics::global().add_cost(app_type, &log.provider_id, &log.model, cost);
-            if let Some(key_id) = &inbound_key_id {
+            crate::proxy::metrics::global().add_cost(
+                app_type,
+                &log.provider_id,
+                &metrics_model,
+                cost,
+            );
+            if let Some(key_id) = &log.inbound_key_id {
                 crate::proxy::inbound_keys::add_spend(key_id, cost);
             }
         }));

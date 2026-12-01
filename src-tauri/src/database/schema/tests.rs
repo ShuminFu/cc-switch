@@ -88,6 +88,49 @@ fn migrate_v17_to_v18_adds_usage_missing_flag() -> Result<(), AppError> {
 }
 
 #[test]
+fn migrate_v20_to_v21_adds_inbound_key_limits() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE inbound_api_keys (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                key_prefix TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                daily_budget_usd REAL,
+                monthly_budget_usd REAL,
+                allowed_models TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO inbound_api_keys (id, name, key_hash, key_prefix, created_at)
+            VALUES ('k', 'old', 'h', 'ccsk-', 1);",
+    )?;
+    Database::set_user_version(&conn, 20)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    for column in [
+        "rpm",
+        "tpm",
+        "max_concurrency",
+        "expires_at",
+        "allowed_apps",
+        "last_used_at",
+        "previous_key_hash",
+        "previous_valid_until",
+    ] {
+        assert!(
+            Database::has_column(&conn, "inbound_api_keys", column)?,
+            "{column}"
+        );
+    }
+    let apps: String = conn.query_row("SELECT allowed_apps FROM inbound_api_keys", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(apps, "[]", "existing keys may call every app");
+    Ok(())
+}
+
+#[test]
 fn migrate_v19_to_v20_adds_inbound_keys() -> Result<(), AppError> {
     let conn = Connection::open_in_memory()?;
     conn.execute_batch(
@@ -182,5 +225,47 @@ fn migrate_v14_to_v15_adds_grokbuild_skill_and_mcp_flags() -> Result<(), AppErro
     assert_eq!(mcp_values, (1, 0));
     assert_eq!(skill_values, (1, 0));
 
+    Ok(())
+}
+
+/// CCS-1012: v21 -> v22 keeps every rollup row and adds the inbound key to
+/// the rollup key (existing rows belong to no key).
+#[test]
+fn migrate_v21_to_v22_adds_the_key_to_rollups() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch(
+        "DROP TABLE usage_daily_rollups;
+         CREATE TABLE usage_daily_rollups (
+             date TEXT NOT NULL, app_type TEXT NOT NULL, provider_id TEXT NOT NULL,
+             model TEXT NOT NULL, request_model TEXT NOT NULL DEFAULT '',
+             pricing_model TEXT NOT NULL DEFAULT '',
+             request_count INTEGER NOT NULL DEFAULT 0, success_count INTEGER NOT NULL DEFAULT 0,
+             input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+             input_token_semantics INTEGER NOT NULL DEFAULT 0,
+             total_cost_usd TEXT NOT NULL DEFAULT '0', avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model));
+         INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, request_count,
+             total_cost_usd) VALUES ('2026-01-02', 'claude', 'p', 'm', 7, '1.5');",
+    )?;
+    Database::set_user_version(&conn, 21)?;
+
+    Database::apply_schema_migrations_on_conn(&conn)?;
+
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    let (count, cost, key): (i64, String, String) = conn.query_row(
+        "SELECT request_count, total_cost_usd, inbound_key_id FROM usage_daily_rollups",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    assert_eq!((count, cost.as_str(), key.as_str()), (7, "1.5", ""));
+    // The same day and model may now hold one row per key.
+    conn.execute(
+        "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, inbound_key_id)
+         VALUES ('2026-01-02', 'claude', 'p', 'm', 'k1')",
+        [],
+    )?;
     Ok(())
 }

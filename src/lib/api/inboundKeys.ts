@@ -30,4 +30,20 @@ export const inboundKeysApi = {
   async remove(id: string): Promise<boolean> {
     return typedInvoke("delete_inbound_key", { id });
   },
+
+  /**
+   * New secret for a key (CCS-1308); the previous one keeps working for
+   * `graceMinutes`. The returned secret is shown once.
+   */
+  async rotate(id: string, graceMinutes: number): Promise<CreatedInboundKey> {
+    return typedInvoke("rotate_inbound_key", { id, graceMinutes });
+  },
+
+  /**
+   * Replaces the Claude Desktop gateway token (CCS-910); resolves to whether
+   * the Claude Desktop profile was rewritten with it.
+   */
+  async rotateGatewayToken(): Promise<boolean> {
+    return typedInvoke("rotate_claude_desktop_gateway_token");
+  },
 };

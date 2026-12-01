@@ -69,6 +69,11 @@ pub struct AppPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub shadow: Vec<TrafficShare>,
+    /// Whether a mirror's 429 or exhausted-quota headers cool the candidate
+    /// down for live traffic too (CCS-1010); off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub shadow_cools_candidate: bool,
     /// Shares of live traffic routed to a candidate first (CCS-712).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional = nullable))]

@@ -2,6 +2,8 @@
 //! the routing policy and budget status (CCS-701), the routing preview
 //! (CCS-702).
 
+use crate::database::Database;
+use crate::error::AppError;
 use crate::proxy::kinds::ApiFormat;
 use crate::proxy::provider_router::{
     provider_budget, seed_rows, ProviderRouter, RouteRequest, SelectError,
@@ -11,7 +13,7 @@ use crate::proxy::routing::budget::{
 };
 use crate::proxy::routing::cooldown::CooldownView;
 use crate::proxy::routing::decision::{journal, JournalEntry, RoutingDecision};
-use crate::proxy::routing::policy::RoutingPolicy;
+use crate::proxy::routing::policy::{AppPolicy, RoutingPolicy, POLICY_SETTING_KEY};
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::store::AppState;
 use serde::Serialize;
@@ -111,7 +113,85 @@ pub fn set_routing_policy(
     state: tauri::State<'_, AppState>,
     policy: RoutingPolicy,
 ) -> Result<(), String> {
+    let _guard = POLICY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     policy.save(&state.db).map_err(|e| e.to_string())
+}
+
+/// Serializes routing-policy writes so a per-app save reads and writes the
+/// stored document without another save landing in between (CCS-1026).
+static POLICY_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Replaces one app's routing policy, keeping every other app's entry and
+/// the global budget as stored (CCS-1026). Panels that save different apps
+/// or the global budget no longer overwrite each other.
+#[tauri::command]
+pub fn set_app_routing_policy(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    policy: AppPolicy,
+) -> Result<(), String> {
+    store_app_policy(&state.db, &app_type, policy).map_err(|e| e.to_string())
+}
+
+pub(crate) fn store_app_policy(
+    db: &Database,
+    app_type: &str,
+    policy: AppPolicy,
+) -> Result<(), AppError> {
+    let _guard = POLICY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    // A stored document that does not parse is reported, not replaced by
+    // defaults plus this app. The key is classified for sync where it is
+    // defined (proxy/routing/policy.rs).
+    let key = POLICY_SETTING_KEY;
+    let mut stored = match db.get_setting(key)? {
+        Some(raw) => serde_json::from_str::<RoutingPolicy>(&raw)
+            .map_err(|e| AppError::Message(format!("stored routing policy: {e}")))?,
+        None => RoutingPolicy::default(),
+    };
+    stored.apps.insert(app_type.to_string(), policy);
+    stored.save(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::routing::strategy::Strategy;
+
+    #[test]
+    fn per_app_saves_keep_other_apps_and_the_global_budget() {
+        let db = Database::memory().unwrap();
+        let mut initial = RoutingPolicy {
+            global_budget: BudgetLimits::new(Some(5.0), None),
+            ..Default::default()
+        };
+        initial.apps.insert("codex".into(), AppPolicy::default());
+        initial.save(&db).unwrap();
+
+        let claude = AppPolicy {
+            strategy: Strategy::LeastLatency,
+            ..Default::default()
+        };
+        store_app_policy(&db, "claude", claude.clone()).unwrap();
+        let gemini = AppPolicy::default();
+        store_app_policy(&db, "gemini", gemini.clone()).unwrap();
+
+        let stored = RoutingPolicy::load(&db);
+        assert_eq!(stored.global_budget, initial.global_budget);
+        assert_eq!(stored.apps.get("claude"), Some(&claude));
+        assert_eq!(stored.apps.get("gemini"), Some(&gemini));
+        assert!(stored.apps.contains_key("codex"));
+    }
+
+    #[test]
+    fn an_unparseable_stored_policy_is_not_overwritten() {
+        let db = Database::memory().unwrap();
+        db.set_setting(POLICY_SETTING_KEY, "{not json").unwrap();
+        assert!(store_app_policy(&db, "claude", AppPolicy::default()).is_err());
+        assert_eq!(
+            db.get_setting(POLICY_SETTING_KEY).unwrap().as_deref(),
+            Some("{not json")
+        );
+    }
 }
 
 /// One provider's budget state.
@@ -157,11 +237,11 @@ pub async fn get_budget_status(
                 .await
                 .map_err(|e| e.to_string())?;
             let today = budget::today();
-            let rows = tokio::task::spawn_blocking(move || seed_rows(&db, today))
+            let (rows, batch) = tokio::task::spawn_blocking(move || seed_rows(&db, today))
                 .await
                 .map_err(|e| e.to_string())?;
             let spend = SpendCounters::default();
-            spend.seed(&rows, today);
+            spend.seed(&rows, today, batch);
             (snapshot, std::sync::Arc::new(spend))
         }
     };
@@ -296,6 +376,7 @@ pub(crate) async fn preview(
         context_tokens: request.context_tokens,
         now,
         dry_run: true,
+        ..Default::default()
     };
     match router.select(app_type, &route).await {
         Ok(selection) => {

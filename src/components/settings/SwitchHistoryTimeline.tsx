@@ -5,7 +5,8 @@
  * written by a newer version are listed read-only.
  */
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -111,7 +112,7 @@ export function SwitchHistoryTimeline({
       providersApi.listSwitchHistory(app === "all" ? undefined : app),
   });
 
-  const revert = useMutation({
+  const revert = useAppMutation({
     mutationFn: ({
       entry,
       target,

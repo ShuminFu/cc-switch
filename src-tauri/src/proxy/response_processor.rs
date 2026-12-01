@@ -306,6 +306,8 @@ async fn log_usage_internal(
             status_code,
             session_id,
             inbound_key_id: None,
+            metrics_model: outbound_model.to_string(),
+            reservations: Vec::new(),
         },
     )
     .await;

@@ -1,0 +1,13 @@
+{
+  "usage": {
+    "keyUsage": {
+      "title": "Verbrauch je eingehendem API-Schlüssel im gewählten Zeitraum.",
+      "key": "Schlüssel",
+      "deletedKey": "Gelöschter Schlüssel {{id}}",
+      "empty": "In diesem Zeitraum gab es keine Anfragen mit einem eingehenden Schlüssel.",
+      "showRequests": "Anfragen von {{name}} anzeigen",
+      "requestsFor": "Anfragen mit {{name}}",
+      "clear": "Alle Schlüssel anzeigen"
+    }
+  }
+}

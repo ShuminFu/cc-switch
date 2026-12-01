@@ -8,11 +8,15 @@ const api = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
+  rotate: vi.fn(),
+  rotateGatewayToken: vi.fn(),
 }));
 vi.mock("@/lib/api/inboundKeys", () => ({ inboundKeysApi: api }));
 
 import InboundKeysPanel, {
   parseBudget,
+  parseExpiry,
+  parseLimit,
   parseModels,
 } from "@/components/proxy/InboundKeysPanel";
 
@@ -26,6 +30,13 @@ const view: InboundKeyView = {
     monthlyBudgetUsd: null,
     allowedModels: ["fast-*"],
     createdAt: 1,
+    rpm: 2,
+    tpm: null,
+    maxConcurrency: null,
+    expiresAt: null,
+    allowedApps: ["codex"],
+    lastUsedAt: null,
+    previousValidUntil: null,
   },
   usage: {
     requestsToday: 3,
@@ -85,6 +96,14 @@ describe("inbound API keys panel (CCS-711)", () => {
     fireEvent.change(screen.getByLabelText("proxy.inboundKeys.dailyBudget"), {
       target: { value: "2.5" },
     });
+    fireEvent.change(screen.getByLabelText("proxy.inboundKeys.rpm"), {
+      target: { value: "0" },
+    });
+    expect(create).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("proxy.inboundKeys.rpm"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "codex" }));
     fireEvent.click(create);
     await waitFor(() =>
       expect(api.create).toHaveBeenCalledWith(
@@ -93,6 +112,11 @@ describe("inbound API keys panel (CCS-711)", () => {
           dailyBudgetUsd: 2.5,
           monthlyBudgetUsd: undefined,
           allowedModels: ["fast-*", "cheap-model"],
+          rpm: 2,
+          tpm: undefined,
+          maxConcurrency: undefined,
+          expiresAt: undefined,
+          allowedApps: ["codex"],
         },
         expect.anything(),
       ),
@@ -109,8 +133,56 @@ describe("inbound API keys panel (CCS-711)", () => {
     await waitFor(() =>
       expect(api.update).toHaveBeenCalledWith(
         "k1",
-        expect.objectContaining({ name: "Laptop", enabled: false }),
+        // CCS-1308: toggling keeps the key's limits and scope.
+        expect.objectContaining({
+          name: "Laptop",
+          enabled: false,
+          rpm: 2,
+          allowedApps: ["codex"],
+        }),
       ),
+    );
+  });
+
+  it("rotates a key with a grace period and shows the new secret", async () => {
+    api.rotate.mockResolvedValue({ key: view.key, secret: "ccsk-rotated" });
+    renderPanel();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "proxy.inboundKeys.rotate" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "proxy.inboundKeys.rotateConfirm",
+      }),
+    );
+    await waitFor(() => expect(api.rotate).toHaveBeenCalledWith("k1", 60));
+    expect(await screen.findByText("ccsk-rotated")).toBeInTheDocument();
+  });
+
+  it("rotates the Claude Desktop gateway token (CCS-910)", async () => {
+    api.rotateGatewayToken.mockResolvedValue(true);
+    renderPanel();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "proxy.inboundKeys.gatewayRotate",
+      }),
+    );
+    const buttons = await screen.findAllByRole("button", {
+      name: "proxy.inboundKeys.gatewayRotate",
+    });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() => expect(api.rotateGatewayToken).toHaveBeenCalled());
+  });
+
+  it("parses limits and expiry dates", () => {
+    expect(parseLimit("")).toBeUndefined();
+    expect(parseLimit("5")).toBe(5);
+    expect(parseLimit("1.5")).toBeNull();
+    expect(parseLimit("0")).toBeNull();
+    expect(parseExpiry("")).toBeUndefined();
+    const at = parseExpiry("2030-01-02");
+    expect(at).toBe(
+      Math.floor(new Date("2030-01-02T23:59:59").getTime() / 1000),
     );
   });
 

@@ -301,6 +301,30 @@ pub fn get_or_create_gateway_token(db: &Database) -> Result<String, AppError> {
     Ok(token)
 }
 
+/// Replaces the gateway token (CCS-910). When the current Claude Desktop
+/// provider goes through the proxy gateway, its profile is rewritten with the
+/// new token; returns whether that happened.
+pub fn rotate_gateway_token(db: &Database) -> Result<bool, AppError> {
+    let token = format!("ccs-{}", uuid::Uuid::new_v4().simple());
+    db.set_setting(GATEWAY_TOKEN_SETTING_KEY, &token)?;
+    crate::proxy::gateway_auth::invalidate();
+    if !is_supported_platform() {
+        return Ok(false);
+    }
+    let current = crate::settings::get_effective_current_provider(
+        db,
+        &crate::app_config::AppType::ClaudeDesktop,
+    )?
+    .and_then(|id| db.get_provider_by_id(&id, "claude-desktop").ok().flatten());
+    match current {
+        Some(provider) if matches!(provider_mode(&provider), ClaudeDesktopMode::Proxy) => {
+            apply_provider(db, &provider)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 pub fn direct_gateway_credentials(
     provider: &Provider,
 ) -> Result<DirectGatewayCredentials, AppError> {

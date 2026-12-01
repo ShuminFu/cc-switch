@@ -4,7 +4,8 @@
  * usage script to a provider, and the vendor key allowlist. Lazy-loaded.
  */
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { FileUp, KeyRound, Link2, Trash2 } from "lucide-react";
@@ -19,8 +20,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { packsApi, type PackSummary } from "@/lib/api/packs";
-import { providersApi, type AppId } from "@/lib/api";
+import type { AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { providersListOptions } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { PackPreviewCard } from "./PackPreviewCard";
 
@@ -40,11 +42,9 @@ function AttachScript({ pack }: { pack: PackSummary }) {
     (Object.keys(pack.presets)[0] as AppId | undefined) ?? "claude",
   );
   const [providerId, setProviderId] = useState("");
-  const { data: providers } = useQuery({
-    queryKey: queryKeys.providers.list(app),
-    queryFn: () => providersApi.getAll(app),
-  });
-  const apply = useMutation({
+  const { data: providersData } = useQuery(providersListOptions(app));
+  const providers = providersData?.providers;
+  const apply = useAppMutation({
     mutationFn: () =>
       packsApi.applyUsageScript({
         packId: pack.id,
@@ -130,7 +130,7 @@ function VendorKeys() {
   });
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.packs.all });
-  const add = useMutation({
+  const add = useAppMutation({
     mutationFn: () => packsApi.addVendorKey(name, publicKey),
     onSuccess: async () => {
       setName("");
@@ -139,7 +139,7 @@ function VendorKeys() {
     },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const remove = useMutation({
+  const remove = useAppMutation({
     mutationFn: (keyId: string) => packsApi.removeVendorKey(keyId),
     onSuccess: refresh,
     onError: (error) => toast.error(extractErrorMessage(error)),
@@ -222,7 +222,7 @@ export default function PackGallerySection() {
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.packs.all });
 
-  const previewUrl = useMutation({
+  const previewUrl = useAppMutation({
     mutationFn: () => packsApi.previewUrl(url.trim()),
     onSuccess: setStaged,
     onError: (error) =>
@@ -230,7 +230,7 @@ export default function PackGallerySection() {
         description: extractErrorMessage(error),
       }),
   });
-  const previewFile = useMutation({
+  const previewFile = useAppMutation({
     mutationFn: () => packsApi.previewFile(),
     onSuccess: (pack) => pack && setStaged(pack),
     onError: (error) =>
@@ -238,7 +238,7 @@ export default function PackGallerySection() {
         description: extractErrorMessage(error),
       }),
   });
-  const install = useMutation({
+  const install = useAppMutation({
     mutationFn: (sha256: string) => packsApi.install(sha256),
     onSuccess: async (pack) => {
       setStaged(null);
@@ -251,7 +251,7 @@ export default function PackGallerySection() {
         description: extractErrorMessage(error),
       }),
   });
-  const uninstall = useMutation({
+  const uninstall = useAppMutation({
     mutationFn: (id: string) => packsApi.uninstall(id),
     onSuccess: refresh,
     onError: (error) => toast.error(extractErrorMessage(error)),

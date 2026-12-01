@@ -56,6 +56,60 @@ fn compute_local_midnight_cutoff(
 }
 
 impl Database {
+    /// Spend per (app, provider) since `day_start` and since `month_start`
+    /// (local midnights) for the router's budget counters: proxied and
+    /// shadow rows (CCS-1010) plus the rollups of pruned days (CCS-1012).
+    /// Read under the main connection together with the last committed
+    /// writer batch (CCS-1007).
+    pub fn budget_spend_seed(
+        &self,
+        day_start: i64,
+        month_start: i64,
+    ) -> Result<(Vec<crate::proxy::routing::budget::SeedRow>, u64), AppError> {
+        let local_date = |ts: i64| {
+            Local
+                .timestamp_opt(ts, 0)
+                .earliest()
+                .map(|t| t.format("%Y-%m-%d").to_string())
+                .unwrap_or_default()
+        };
+        let conn = lock_conn!(self.conn);
+        let batch = crate::proxy::usage::writer::committed_batches();
+        let mut stmt = conn
+            .prepare(
+                "SELECT a, p,
+                    COALESCE(SUM(CASE WHEN today THEN cost ELSE 0 END), 0),
+                    COALESCE(SUM(cost), 0)
+                 FROM (
+                    SELECT app_type AS a, provider_id AS p, CAST(total_cost_usd AS REAL) AS cost,
+                        created_at >= ?1 AS today
+                    FROM proxy_request_logs
+                    WHERE created_at >= ?2
+                      AND COALESCE(data_source, 'proxy') IN ('proxy', 'shadow')
+                    UNION ALL
+                    SELECT app_type, provider_id, CAST(total_cost_usd AS REAL), date >= ?3
+                    FROM usage_daily_rollups
+                    WHERE date >= ?4 AND substr(provider_id, 1, 1) <> '_'
+                 )
+                 GROUP BY a, p",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![
+                    day_start,
+                    month_start,
+                    local_date(day_start),
+                    local_date(month_start)
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok((rows, batch))
+    }
+
     /// Aggregate proxy_request_logs older than `retain_days` into usage_daily_rollups,
     /// then delete the aggregated detail rows.
     /// Returns the number of deleted detail rows.
@@ -121,13 +175,15 @@ impl Database {
         // request_model 维度保留路由接管的「客户端别名 → 真实模型」映射，
         // pricing_model 维度保留写入时的计价基准（request 计价模式下与 model 分叉）；
         // 明细行的这两列可能为 NULL（历史/手工数据），归一为 ''。
+        // CCS-1012: the inbound key is part of the rollup key, so per-key
+        // spend survives the prune ('' = no key).
         let aggregation_sql = format!(
             "INSERT OR REPLACE INTO usage_daily_rollups
                 (date, app_type, provider_id, model, request_model, pricing_model,
                  request_count, success_count,
                  input_tokens, output_tokens,
                  cache_read_tokens, cache_creation_tokens,
-                 input_token_semantics, total_cost_usd, avg_latency_ms)
+                 input_token_semantics, total_cost_usd, avg_latency_ms, inbound_key_id)
             SELECT
                 d, a, p, m, rm, pm,
                 COALESCE(old.request_count, 0) + new_req,
@@ -142,13 +198,15 @@ impl Database {
                     THEN (COALESCE(old.avg_latency_ms, 0) * COALESCE(old.request_count, 0)
                           + new_lat * new_req)
                          / (COALESCE(old.request_count, 0) + new_req)
-                    ELSE 0 END
+                    ELSE 0 END,
+                k
             FROM (
                 SELECT
                     date(l.created_at, 'unixepoch', 'localtime') as d,
                     l.app_type as a, l.provider_id as p, l.model as m,
                     COALESCE(l.request_model, '') as rm,
                     COALESCE(l.pricing_model, '') as pm,
+                    COALESCE(l.inbound_key_id, '') as k,
                     COUNT(*) as new_req,
                     SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END) as new_succ,
                     COALESCE(SUM({fresh_detail_input}), 0) as new_in,
@@ -159,12 +217,13 @@ impl Database {
                     COALESCE(AVG(l.latency_ms), 0) as new_lat
                 FROM proxy_request_logs l
                 WHERE l.created_at < ?1 AND {effective_filter}
-                GROUP BY d, a, p, m, rm, pm
+                GROUP BY d, a, p, m, rm, pm, k
             ) agg
             LEFT JOIN usage_daily_rollups old
                 ON old.date = agg.d AND old.app_type = agg.a
                 AND old.provider_id = agg.p AND old.model = agg.m
-                AND old.request_model = agg.rm AND old.pricing_model = agg.pm"
+                AND old.request_model = agg.rm AND old.pricing_model = agg.pm
+                AND old.inbound_key_id = agg.k"
         );
 
         conn.execute(&aggregation_sql, [cutoff])

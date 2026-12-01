@@ -7,6 +7,7 @@ pub mod cache_injector;
 pub mod circuit_breaker;
 pub mod claude_desktop_mapping;
 pub mod codec;
+pub mod conn_limit;
 pub(crate) mod content_encoding;
 pub mod copilot_optimizer;
 #[cfg(test)]
@@ -15,6 +16,7 @@ pub mod error;
 pub mod error_mapper;
 pub(crate) mod failover_switch;
 mod forwarder;
+pub mod gateway_auth;
 pub mod gemini_url;
 #[cfg(test)]
 mod golden_cache_tests;

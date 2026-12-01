@@ -13,7 +13,9 @@ use crate::proxy::routing::budget::{
 use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
 use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
 use crate::proxy::routing::limits::LimitRegistry;
-use crate::proxy::routing::strategy::{self, LatencyTracker, RoundRobin, Strategy};
+use crate::proxy::routing::strategy::{
+    self, CacheHitTracker, LatencyTracker, RoundRobin, Strategy,
+};
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::proxy::usage::writer::{DbWriter, HealthWrite, OnWritten};
 use std::collections::HashMap;
@@ -56,8 +58,11 @@ pub struct ProviderRouter {
     spend_seeded: tokio::sync::OnceCell<()>,
     /// Weighted round robin state (CCS-703).
     round_robin: RoundRobin,
-    /// TTFT EWMA per provider for `least_latency` (CCS-703).
+    /// Latency EWMAs per provider for `least_latency` (CCS-703, CCS-1008).
     latency: Arc<LatencyTracker>,
+    /// Observed prompt-cache hit ratio per provider for `least_cost`
+    /// (CCS-1213).
+    cache_hits: Arc<CacheHitTracker>,
     /// Exhausted subscription / coding-plan quotas (CCS-714).
     quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
     /// Last upstream rate-limit headers per provider (CCS-714).
@@ -109,6 +114,60 @@ pub fn provider_budget(
     (limits, action)
 }
 
+/// Whether any budget applies to a request of `app` over `candidates`.
+fn has_budget(snapshot: &RoutingSnapshot, app: &str, candidates: &[Provider]) -> bool {
+    !snapshot.policy.global_budget.is_empty()
+        || !snapshot.policy.app(app).budget.is_empty()
+        || candidates
+            .iter()
+            .any(|p| !provider_budget(snapshot, app, p).0.is_empty())
+}
+
+/// Estimated USD cost of `request` on `provider` (its mapped model, or the
+/// model a rule forces), priced like usage (CCS-1213); 0 when unknown.
+fn estimate_cost(
+    snapshot: &RoutingSnapshot,
+    app: &str,
+    provider: &Provider,
+    request: &RouteRequest,
+    forced_model: Option<&str>,
+) -> f64 {
+    let model = match forced_model {
+        Some(model) => model.to_string(),
+        None => crate::proxy::model_mapper::ModelMapping::from_provider(provider)
+            .map_model(&request.model),
+    };
+    let Some(pricing) = snapshot.prices.resolve(&model) else {
+        return 0.0;
+    };
+    let (multiplier, _) = snapshot.app(app).pricing_for(&provider.id);
+    crate::proxy::usage::calculator::expected_request_cost(
+        pricing,
+        request.context_tokens,
+        request.output_tokens,
+        0.0,
+        multiplier,
+    )
+}
+
+/// The 429 of an exhausted budget (CCS-1011): `retry-after` is the time
+/// until its period resets and `x-cc-switch-budget` names it.
+fn budget_unavailable(app: &str, usage: &BudgetUsage, decision: &RoutingDecision) -> SelectError {
+    let reason = format!(
+        "{} {} exhausted",
+        usage.scope.label(),
+        describe_usage(usage)
+    );
+    log::warn!("[{app}] [Budget] {reason}: request blocked");
+    SelectError::Unavailable {
+        status: 429,
+        message: format!("Spend budget exhausted: {reason}"),
+        retry_after_secs: Some(budget::secs_until_reset(usage.period, chrono::Local::now())),
+        budget_scope: Some(usage.scope.label()),
+        decision: Box::new(decision.clone()),
+    }
+}
+
 fn describe_usage(usage: &BudgetUsage) -> String {
     let period = match usage.period {
         budget::BudgetPeriod::Daily => "daily",
@@ -132,6 +191,12 @@ pub struct RouteRequest {
     pub has_images: bool,
     pub has_tools: bool,
     pub context_tokens: u64,
+    /// Completion tokens the request may produce (its `max_tokens`, else a
+    /// default), for cost estimates (CCS-1213).
+    pub output_tokens: u64,
+    /// Whether the client asked for a streaming answer (`least_latency`
+    /// keeps separate samples, CCS-1008).
+    pub streaming: bool,
     /// Evaluation time for rule time windows (local); `None` = now.
     pub now: Option<chrono::NaiveDateTime>,
     /// Routing preview: do not advance round-robin state.
@@ -148,6 +213,11 @@ impl RouteRequest {
             has_images: f.has_images,
             has_tools: f.has_tools,
             context_tokens: f.context_tokens,
+            output_tokens: crate::proxy::routing::rules::output_token_estimate(body),
+            streaming: body
+                .get("stream")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             now: None,
             dry_run: false,
         }
@@ -166,6 +236,12 @@ pub struct Selection {
     pub model_override: Option<String>,
     /// Upstream API format a rule forces (Claude-app providers).
     pub api_format: Option<crate::proxy::kinds::ApiFormat>,
+    /// Estimated cost of the request on the first provider (USD; 0 when
+    /// its model has no price), for admission (CCS-1007).
+    pub estimated_cost_usd: f64,
+    /// The estimate reserved against the router budgets (CCS-1007); held
+    /// until the request's usage was added, released on drop.
+    pub reservation: Option<Arc<budget::Reservation>>,
 }
 
 /// Why no provider could be selected.
@@ -179,6 +255,8 @@ pub enum SelectError {
         status: u16,
         message: String,
         retry_after_secs: Option<u64>,
+        /// The exhausted budget (`x-cc-switch-budget`, CCS-1011).
+        budget_scope: Option<String>,
         decision: Box<RoutingDecision>,
     },
     Internal(AppError),
@@ -207,6 +285,7 @@ fn provider_label(provider: &Provider) -> String {
 /// needs (CCS-713); keeps them all, with a note, when none would remain.
 fn filter_by_capability(
     candidates: Vec<Provider>,
+    routing: &crate::proxy::routing::snapshot::AppRouting,
     client_model: &str,
     forced_model: Option<&str>,
     needs: &crate::proxy::routing::capability::Requirements,
@@ -217,7 +296,15 @@ fn filter_by_capability(
     }
     let verdicts: Vec<Option<String>> = candidates
         .iter()
-        .map(|p| crate::proxy::routing::capability::check(p, client_model, forced_model, needs))
+        .map(|p| {
+            crate::proxy::routing::capability::check_with(
+                p,
+                client_model,
+                forced_model,
+                needs,
+                routing.declares_capabilities(&p.id),
+            )
+        })
         .collect();
     if verdicts.iter().all(Option::is_none) {
         return candidates;
@@ -260,6 +347,7 @@ impl ProviderRouter {
             spend_seeded: tokio::sync::OnceCell::new(),
             round_robin: RoundRobin::default(),
             latency: Arc::new(LatencyTracker::default()),
+            cache_hits: Arc::new(CacheHitTracker::default()),
             quotas: crate::proxy::routing::quota::global(),
             rate_limit_headers: Default::default(),
             limits: Arc::new(LimitRegistry::default()),
@@ -296,6 +384,7 @@ impl ProviderRouter {
     pub(crate) fn on_usage_written(&self, snapshot: Arc<RoutingSnapshot>) -> Option<OnWritten> {
         let spend = self.spend.clone();
         let latency = self.latency.clone();
+        let cache_hits = self.cache_hits.clone();
         let limits = self.limits.clone();
         // The request's trace id ties the reported usage to the TPM charge
         // estimated when its attempt started (CCS-705).
@@ -315,14 +404,24 @@ impl ProviderRouter {
                     );
                 }
             }
-            // CCS-703: TTFT (or total latency of non-streaming answers) of
-            // successful requests feeds `least_latency`.
+            // CCS-703 / CCS-1008: TTFT of streaming answers and the total
+            // latency of non-streaming ones feed separate `least_latency`
+            // samples.
             if (200..300).contains(&log.status_code) {
-                latency.record(
-                    &log.app_type,
-                    &log.provider_id,
-                    log.first_token_ms.unwrap_or(log.latency_ms),
-                );
+                let ms = if log.is_streaming {
+                    log.first_token_ms.unwrap_or(log.latency_ms)
+                } else {
+                    log.latency_ms
+                };
+                latency.record(&log.app_type, &log.provider_id, log.is_streaming, ms);
+                // CCS-1213: the provider's prompt-cache hit ratio.
+                let u = &log.usage;
+                let fresh =
+                    crate::proxy::usage::calculator::InputTokenSemantics::for_app(&log.app_type)
+                        .billable_input(u);
+                let cached = u64::from(u.cache_read_tokens);
+                let prompt = u64::from(fresh) + cached + u64::from(u.cache_creation_tokens);
+                cache_hits.record(&log.app_type, &log.provider_id, cached, prompt);
             }
             let Some(cost) = log
                 .cost
@@ -374,7 +473,7 @@ impl ProviderRouter {
                 let db = self.db.clone();
                 let today = budget::today();
                 match tokio::task::spawn_blocking(move || seed_rows(&db, today)).await {
-                    Ok(rows) => self.spend.seed(&rows, today),
+                    Ok((rows, batch)) => self.spend.seed(&rows, today, batch),
                     Err(e) => log::warn!("[Budget] 读取历史花费失败: {e}"),
                 }
             })
@@ -471,7 +570,12 @@ impl ProviderRouter {
         let now = request
             .now
             .unwrap_or_else(|| chrono::Local::now().naive_local());
-        let matched = crate::proxy::routing::rules::first_match(&app_policy.rules, &features, &now);
+        let matched = crate::proxy::routing::rules::first_match_with(
+            &app_policy.rules,
+            &features,
+            &now,
+            &snapshot.rule_patterns,
+        );
         let mut model_override = None;
         let mut api_format = None;
         let mut rule_providers: Option<Vec<Provider>> = None;
@@ -581,6 +685,7 @@ impl ProviderRouter {
         };
         let candidates = filter_by_capability(
             candidates,
+            &routing,
             &effective.model,
             model_override.as_deref(),
             &needs,
@@ -609,11 +714,12 @@ impl ProviderRouter {
                 if let Some(provider) = routing.providers.get(&share.provider_id) {
                     let listed = candidates.iter().position(|p| p.id == provider.id);
                     let eligible = listed.is_some()
-                        || (crate::proxy::routing::capability::check(
+                        || (crate::proxy::routing::capability::check_with(
                             provider,
                             &effective.model,
                             model_override.as_deref(),
                             &needs,
+                            routing.declares_capabilities(&provider.id),
                         )
                         .is_none()
                             && (!use_breakers
@@ -698,10 +804,28 @@ impl ProviderRouter {
         }
         ready.extend(demoted);
 
-        // 4. Budgets (CCS-701).
-        let ready = self
+        // 4. Budgets (CCS-701), then admission: the estimated cost is
+        //    reserved against them (CCS-1007).
+        let mut ready = self
             .apply_budgets(app_type, &snapshot, ready, &mut decision)
             .await?;
+        let reservation = if request.dry_run {
+            None
+        } else {
+            self.admit(
+                app_type,
+                &snapshot,
+                &mut ready,
+                request,
+                model_override.as_deref(),
+                &mut decision,
+            )
+            .await?
+        };
+        let estimated_cost_usd = ready
+            .first()
+            .map(|p| estimate_cost(&snapshot, app_type, p, request, model_override.as_deref()))
+            .unwrap_or(0.0);
 
         if ready.is_empty() {
             let wait = shortest_wait.unwrap_or(1).max(1);
@@ -712,6 +836,7 @@ impl ProviderRouter {
                 status: 429,
                 message,
                 retry_after_secs: Some(wait),
+                budget_scope: None,
                 decision: Box::new(decision),
             });
         }
@@ -723,6 +848,8 @@ impl ProviderRouter {
             alias_model,
             model_override,
             api_format,
+            estimated_cost_usd,
+            reservation: reservation.map(Arc::new),
         })
     }
 
@@ -761,34 +888,56 @@ impl ProviderRouter {
             Strategy::LeastLatency => {
                 let values: Vec<Option<f64>> = ids
                     .iter()
-                    .map(|id| self.latency.get(app_type, id))
+                    .map(|id| self.latency.get(app_type, id, request.streaming))
                     .collect();
-                let order = strategy::ascending_order(&values, true);
-                let detail = match values[order[0]] {
-                    Some(ms) => format!("TTFT EWMA {ms:.0}ms"),
-                    None => "no latency sample yet".to_string(),
+                let mut order = strategy::ascending_order(&values, true);
+                // CCS-1008: now and then the least recently measured
+                // candidate goes first, so one slow sample is not final.
+                let explored = (!request.dry_run && self.latency.should_explore())
+                    .then(|| {
+                        (0..ids.len()).min_by_key(|i| {
+                            self.latency
+                                .sampled_at(app_type, ids[*i], request.streaming)
+                        })
+                    })
+                    .flatten();
+                let detail = match explored {
+                    Some(i) => {
+                        order = strategy::first_then_rest(ids.len(), i);
+                        "exploring the least recently measured provider".to_string()
+                    }
+                    None => {
+                        let what = if request.streaming { "TTFT" } else { "latency" };
+                        match values[order[0]] {
+                            Some(ms) => format!("{what} EWMA {ms:.0}ms"),
+                            None => "no latency sample yet".to_string(),
+                        }
+                    }
                 };
                 (order, detail)
             }
             Strategy::LeastCost => {
                 let routing = snapshot.app(app_type);
+                let input_tokens = request.context_tokens.max(1);
                 let values: Vec<Option<f64>> = candidates
                     .iter()
                     .map(|p| {
                         let model = crate::proxy::model_mapper::ModelMapping::from_provider(p)
                             .map_model(&request.model);
                         let (multiplier, _) = routing.pricing_for(&p.id);
-                        let multiplier =
-                            rust_decimal::prelude::ToPrimitive::to_f64(&multiplier).unwrap_or(1.0);
-                        snapshot
-                            .prices
-                            .blended(&model)
-                            .map(|price| price * multiplier)
+                        let pricing = snapshot.prices.resolve(&model)?;
+                        Some(crate::proxy::usage::calculator::expected_request_cost(
+                            pricing,
+                            input_tokens,
+                            request.output_tokens,
+                            self.cache_hits.get(app_type, &p.id).unwrap_or(0.0),
+                            multiplier,
+                        ))
                     })
                     .collect();
                 let order = strategy::ascending_order(&values, false);
                 let detail = match values[order[0]] {
-                    Some(price) => format!("${price:.2}/M tokens"),
+                    Some(cost) => format!("~${cost:.4} per request"),
                     None => "no price known".to_string(),
                 };
                 (order, detail)
@@ -816,7 +965,8 @@ impl ProviderRouter {
 
     /// Global, app and provider budgets: a blocking global/app budget rejects
     /// the request; an exhausted provider is skipped (*block*), tried last
-    /// (*fail over*) or only noted (*warn*).
+    /// (*fail over*) or only noted (*warn*). Reservations of requests in
+    /// flight count as spent (CCS-1007).
     async fn apply_budgets(
         &self,
         app_type: &str,
@@ -824,15 +974,10 @@ impl ProviderRouter {
         candidates: Vec<Provider>,
         decision: &mut RoutingDecision,
     ) -> Result<Vec<Provider>, SelectError> {
-        let app_policy = snapshot.policy.app(app_type);
-        let has_budget = !snapshot.policy.global_budget.is_empty()
-            || !app_policy.budget.is_empty()
-            || candidates
-                .iter()
-                .any(|p| !provider_budget(snapshot, app_type, p).0.is_empty());
-        if !has_budget {
+        if !has_budget(snapshot, app_type, &candidates) {
             return Ok(candidates);
         }
+        let app_policy = snapshot.policy.app(app_type);
         let spend = self.spend_counters().await;
         let today = budget::today();
 
@@ -851,27 +996,21 @@ impl ProviderRouter {
             ),
         ] {
             if let Some(usage) = spend
-                .usage(&scope, limits, today)
+                .committed_usage(&scope, limits, today)
                 .into_iter()
                 .find(BudgetUsage::exhausted)
             {
-                let reason = format!("{} {} exhausted", scope.label(), describe_usage(&usage));
                 if action == BudgetAction::Block {
-                    log::warn!("[{app_type}] [Budget] {reason}: request blocked");
-                    return Err(SelectError::Unavailable {
-                        status: 429,
-                        message: format!("Spend budget exhausted: {reason}"),
-                        retry_after_secs: None,
-                        decision: Box::new(decision.clone()),
-                    });
+                    return Err(budget_unavailable(app_type, &usage, decision));
                 }
+                let reason = format!("{} {} exhausted", scope.label(), describe_usage(&usage));
                 decision.note("*", &scope.label(), NoteAction::Noted, reason);
             }
         }
 
         let mut within = Vec::with_capacity(candidates.len());
         let mut over = Vec::new();
-        let mut blocked = 0usize;
+        let mut first_blocked: Option<BudgetUsage> = None;
         for provider in candidates {
             let (limits, action) = provider_budget(snapshot, app_type, &provider);
             let scope = BudgetScope::Provider {
@@ -879,7 +1018,7 @@ impl ProviderRouter {
                 provider_id: provider.id.clone(),
             };
             let Some(usage) = spend
-                .usage(&scope, &limits, today)
+                .committed_usage(&scope, &limits, today)
                 .into_iter()
                 .find(BudgetUsage::exhausted)
             else {
@@ -889,13 +1028,13 @@ impl ProviderRouter {
             let label = provider_label(&provider);
             match action {
                 BudgetAction::Block => {
-                    blocked += 1;
                     decision.note(
                         &provider.id,
                         &label,
                         NoteAction::Skipped,
                         format!("{} exhausted (block)", describe_usage(&usage)),
                     );
+                    first_blocked.get_or_insert(usage);
                 }
                 BudgetAction::Failover => {
                     decision.note(
@@ -918,17 +1057,80 @@ impl ProviderRouter {
             }
         }
         within.extend(over);
-        if within.is_empty() && blocked > 0 {
-            return Err(SelectError::Unavailable {
-                status: 429,
-                message: format!(
-                    "Spend budget exhausted for every {app_type} provider ({blocked} blocked)"
-                ),
-                retry_after_secs: None,
-                decision: Box::new(decision.clone()),
-            });
+        match first_blocked {
+            Some(usage) if within.is_empty() => Err(budget_unavailable(app_type, &usage, decision)),
+            _ => Ok(within),
         }
-        Ok(within)
+    }
+
+    /// Reserves the request's estimated cost on the first provider against
+    /// the blocking budgets, under the counters' lock (CCS-1007). A
+    /// provider whose blocking budget the reservation would cross is
+    /// skipped like an exhausted one; a crossed global or app budget
+    /// rejects the request.
+    async fn admit(
+        &self,
+        app_type: &str,
+        snapshot: &RoutingSnapshot,
+        ready: &mut Vec<Provider>,
+        request: &RouteRequest,
+        forced_model: Option<&str>,
+        decision: &mut RoutingDecision,
+    ) -> Result<Option<budget::Reservation>, SelectError> {
+        if ready.is_empty() || !has_budget(snapshot, app_type, ready) {
+            return Ok(None);
+        }
+        let app_policy = snapshot.policy.app(app_type);
+        let mut shared = Vec::new();
+        if snapshot.policy.global_budget_action == BudgetAction::Block
+            && !snapshot.policy.global_budget.is_empty()
+        {
+            shared.push((BudgetScope::Global, snapshot.policy.global_budget.clone()));
+        }
+        if app_policy.budget_action == BudgetAction::Block && !app_policy.budget.is_empty() {
+            shared.push((
+                BudgetScope::App {
+                    app: app_type.to_string(),
+                },
+                app_policy.budget.clone(),
+            ));
+        }
+        let spend = self.spend_counters().await;
+        let today = budget::today();
+        while let Some(provider) = ready.first() {
+            let cost = estimate_cost(snapshot, app_type, provider, request, forced_model);
+            let mut blocking = shared.clone();
+            let (limits, action) = provider_budget(snapshot, app_type, provider);
+            if action == BudgetAction::Block && !limits.is_empty() {
+                blocking.push((
+                    BudgetScope::Provider {
+                        app: app_type.to_string(),
+                        provider_id: provider.id.clone(),
+                    },
+                    limits,
+                ));
+            }
+            match spend.reserve(app_type, &provider.id, cost, &blocking, today) {
+                Ok(reservation) => return Ok(Some(reservation)),
+                Err(usage) if matches!(usage.scope, BudgetScope::Provider { .. }) => {
+                    let provider = ready.remove(0);
+                    decision.note(
+                        &provider.id,
+                        &provider_label(&provider),
+                        NoteAction::Skipped,
+                        format!(
+                            "{} reserved by requests in flight (block)",
+                            describe_usage(&usage)
+                        ),
+                    );
+                    if ready.is_empty() {
+                        return Err(budget_unavailable(app_type, &usage, decision));
+                    }
+                }
+                Err(usage) => return Err(budget_unavailable(app_type, &usage, decision)),
+            }
+        }
+        Ok(None)
     }
 
     /// A 429 from `provider_id`: cool it down for as long as the response
@@ -1289,6 +1491,7 @@ impl ProviderRouter {
         self.quotas.clear(app_type, provider_id);
         self.round_robin.forget(app_type, provider_id);
         self.latency.forget(app_type, provider_id);
+        self.cache_hits.forget(app_type, provider_id);
         self.limits.forget(&key);
         self.spend.forget(app_type, provider_id);
         crate::proxy::routing::shadow::store().forget(app_type, provider_id);
@@ -1324,32 +1527,19 @@ impl ProviderRouter {
     }
 }
 
-/// Spend per (app, provider) today and this month, read through the usage
-/// statistics queries (read pool) to seed the budget counters.
-pub(crate) fn seed_rows(db: &Database, today: chrono::NaiveDate) -> Vec<budget::SeedRow> {
+/// Spend per (app, provider) today and this month to seed the budget
+/// counters: proxied and shadow rows plus the daily rollups of pruned days,
+/// read under the main connection with the writer batch it includes
+/// (CCS-1007, CCS-1010, CCS-1012).
+pub(crate) fn seed_rows(db: &Database, today: chrono::NaiveDate) -> (Vec<budget::SeedRow>, u64) {
     let (day_start, month_start) = budget::period_starts(today);
-    let mut rows: std::collections::BTreeMap<(String, String), (f64, f64)> = Default::default();
-    for app in crate::proxy::routing::snapshot::ROUTED_APPS {
-        for (start, is_day) in [(day_start, true), (month_start, false)] {
-            match db.get_provider_stats(Some(start), None, Some(app), None, None) {
-                Ok(stats) => {
-                    for stat in stats {
-                        let cost = stat.total_cost.trim().parse::<f64>().unwrap_or(0.0);
-                        let entry = rows.entry((app.to_string(), stat.provider_id)).or_default();
-                        if is_day {
-                            entry.0 += cost;
-                        } else {
-                            entry.1 += cost;
-                        }
-                    }
-                }
-                Err(e) => log::warn!("[Budget] 读取 {app} 花费失败: {e}"),
-            }
+    match db.budget_spend_seed(day_start, month_start) {
+        Ok(seed) => seed,
+        Err(e) => {
+            log::warn!("[Budget] 读取历史花费失败: {e}");
+            (Vec::new(), 0)
         }
     }
-    rows.into_iter()
-        .map(|((app, provider), (day, month))| (app, provider, day, month))
-        .collect()
 }
 
 #[cfg(test)]
@@ -1930,16 +2120,178 @@ mod tests {
             provider_type: None,
             is_streaming: false,
             cost_multiplier: "1".into(),
+            inbound_key_id: None,
         });
         match router.select("claude", &RouteRequest::default()).await {
             Err(SelectError::Unavailable {
-                status, message, ..
+                status,
+                message,
+                retry_after_secs,
+                budget_scope,
+                ..
             }) => {
                 assert_eq!(status, 429);
                 assert!(message.contains("app claude"), "{message}");
+                // CCS-1011 AC: retry-after = seconds until local midnight.
+                let until_midnight =
+                    budget::secs_until_reset(budget::BudgetPeriod::Daily, chrono::Local::now());
+                assert!(retry_after_secs.unwrap().abs_diff(until_midnight) <= 2);
+                assert_eq!(budget_scope.as_deref(), Some("app claude"));
             }
             other => panic!("expected app budget block, got {other:?}"),
         }
+    }
+
+    fn price(db: &Database, model: &str, input: &str, output: &str, read: &str) {
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO model_pricing (model_id, display_name,
+                     input_cost_per_million, output_cost_per_million,
+                     cache_read_cost_per_million, cache_creation_cost_per_million)
+                 VALUES (?1, ?1, ?2, ?3, ?4, '0')",
+                rusqlite::params![model, input, output, read],
+            )
+            .unwrap();
+    }
+
+    /// CCS-1007 AC: 20 concurrent requests estimated at $0.10 against a
+    /// blocking $1 budget: at most 10 are admitted while in flight; a
+    /// released reservation frees its share.
+    #[tokio::test]
+    #[serial]
+    async fn concurrent_admissions_cannot_overshoot_a_budget() {
+        use crate::proxy::routing::policy::{AppPolicy, RoutingPolicy};
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a"]).await;
+        price(&db, "model-a", "1", "0", "0");
+        let mut policy = RoutingPolicy::default();
+        policy.apps.insert(
+            "claude".into(),
+            AppPolicy {
+                budget: BudgetLimits::new(Some(1.0), None),
+                budget_action: BudgetAction::Block,
+                ..Default::default()
+            },
+        );
+        policy.save(&db).unwrap();
+        let router = Arc::new(router);
+        // 100k prompt tokens at $1 / M = $0.10.
+        let request = RouteRequest {
+            model: "model-a".into(),
+            context_tokens: 100_000,
+            ..Default::default()
+        };
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let router = router.clone();
+                let request = request.clone();
+                tokio::spawn(async move { router.select("claude", &request).await })
+            })
+            .collect();
+        let mut admitted = Vec::new();
+        for task in tasks {
+            if let Ok(selection) = task.await.unwrap() {
+                assert!((selection.estimated_cost_usd - 0.10).abs() < 1e-9);
+                admitted.push(selection);
+            }
+        }
+        assert_eq!(admitted.len(), 10);
+        let app = BudgetScope::App {
+            app: "claude".into(),
+        };
+        let spend = router.spend_counters().await;
+        assert!((spend.reserved(&app) - 1.0).abs() < 1e-9);
+        // An aborted request drops its reservation.
+        admitted.pop();
+        assert!(router.select("claude", &request).await.is_ok());
+        drop(admitted);
+        assert_eq!(spend.reserved(&app), 0.0);
+        // Previews reserve nothing.
+        let preview = router
+            .select(
+                "claude",
+                &RouteRequest {
+                    dry_run: true,
+                    ..request.clone()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(preview.reservation.is_none());
+    }
+
+    /// CCS-1008 AC: B is slow once, then never picked first by latency;
+    /// exploration measures it again within [`strategy::EXPLORE_EVERY`]
+    /// requests.
+    #[tokio::test]
+    #[serial]
+    async fn least_latency_explores_a_provider_that_was_slow_once() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        set_strategy(&db, Strategy::LeastLatency, &[]);
+        router.latency.record("claude", "a", false, 200);
+        router.latency.record("claude", "b", false, 5_000);
+        let mut picked_b_at = None;
+        for n in 0..strategy::EXPLORE_EVERY {
+            let first = first_pick(&router, "").await;
+            let ms = if first == "b" { 50 } else { 200 };
+            router.latency.record("claude", &first, false, ms);
+            if first == "b" {
+                picked_b_at = Some(n);
+                break;
+            }
+        }
+        assert!(picked_b_at.is_some(), "B was never measured again");
+        // The new sample moved B's EWMA off its one slow sample.
+        assert!(router.latency.get("claude", "b", false).unwrap() < 5_000.0);
+        // Streaming requests have their own samples: none yet, so the
+        // unmeasured order applies there.
+        assert!(router.latency.get("claude", "b", true).is_none());
+    }
+
+    /// CCS-1213 AC: with cache-heavy usage, `least_cost` picks the provider
+    /// that is cheaper once cache reads are priced, not the one with the
+    /// lower list price.
+    #[tokio::test]
+    #[serial]
+    async fn least_cost_counts_observed_cache_hits() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        // A: cheaper input, no cache discount. B: dearer input, cheap reads.
+        price(&db, "model-x", "2", "10", "2");
+        price(&db, "model-y", "3", "10", "0.3");
+        for (i, (id, model)) in [("a", "model-x"), ("b", "model-y")].into_iter().enumerate() {
+            let mut p = Provider::with_id(
+                id.into(),
+                id.to_uppercase(),
+                json!({"env": {"ANTHROPIC_MODEL": model}}),
+                None,
+            );
+            p.sort_index = Some(i);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        set_strategy(&db, Strategy::LeastCost, &[]);
+        let router = ProviderRouter::new(db.clone());
+        let request = RouteRequest {
+            model: "model-a".into(),
+            context_tokens: 50_000,
+            output_tokens: 500,
+            ..Default::default()
+        };
+        let first = |selection: Selection| selection.providers[0].id.clone();
+        // No cache history: list prices decide.
+        assert_eq!(first(router.select("claude", &request).await.unwrap()), "a");
+        // Agent traffic: 90 % of the prompt comes from the cache.
+        for id in ["a", "b"] {
+            router.cache_hits.record("claude", id, 45_000, 50_000);
+        }
+        assert_eq!(first(router.select("claude", &request).await.unwrap()), "b");
     }
 
     fn set_strategy(db: &Database, strategy: Strategy, weights: &[(&str, u32)]) {
@@ -2010,9 +2362,9 @@ mod tests {
         let _home = TempHome::new();
         let (db, router) = failover_router(&["a", "b", "c"]).await;
         set_strategy(&db, Strategy::LeastLatency, &[]);
-        router.latency.record("claude", "a", 300);
-        router.latency.record("claude", "b", 100);
-        router.latency.record("claude", "c", 200);
+        router.latency.record("claude", "a", false, 300);
+        router.latency.record("claude", "b", false, 100);
+        router.latency.record("claude", "c", false, 200);
         let selection = router
             .select("claude", &RouteRequest::default())
             .await
@@ -2023,7 +2375,7 @@ mod tests {
             .strategy
             .as_deref()
             .unwrap()
-            .contains("TTFT EWMA 100ms"));
+            .contains("latency EWMA 100ms"));
         // Usage written for a provider moves its EWMA.
         for _ in 0..10 {
             let snapshot = router.snapshot().await.unwrap();
@@ -2037,14 +2389,15 @@ mod tests {
                 pricing_model: "model-a".into(),
                 usage: Default::default(),
                 cost: None,
-                latency_ms: 900,
-                first_token_ms: Some(10),
+                latency_ms: 10,
+                first_token_ms: None,
                 status_code: 200,
                 error_message: None,
                 session_id: None,
                 provider_type: None,
-                is_streaming: true,
+                is_streaming: false,
                 cost_multiplier: "1".into(),
+                inbound_key_id: None,
             });
         }
         assert_eq!(first_pick(&router, "").await, "a");
@@ -2103,7 +2456,7 @@ mod tests {
             .strategy
             .as_deref()
             .unwrap()
-            .contains("$3.00/M tokens"));
+            .contains("per request"));
     }
 
     /// CCS-703 AC: sticky sessions keep a session on one provider.
@@ -2454,7 +2807,7 @@ mod tests {
         router
             .round_robin
             .pick("claude:default", &["x", "y"], |_| 1);
-        router.latency.record("claude", "x", 120);
+        router.latency.record("claude", "x", true, 120);
         let limits = ProviderLimits {
             tpm: Some(10_000),
             ..Default::default()
@@ -2547,7 +2900,7 @@ mod tests {
             .iter()
             .all(|(id, _)| id != "x"));
         assert!(!router.round_robin.mentions("x"));
-        assert!(router.latency.get("claude", "x").is_none());
+        assert!(router.latency.get("claude", "x", true).is_none());
         assert!(!router.spend.mentions("x"));
         assert!(!router.written_health.lock().unwrap().contains_key(&key));
         // The app total keeps X's past spend; Y keeps its own.

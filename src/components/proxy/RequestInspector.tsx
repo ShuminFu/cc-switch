@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Download, Trash2 } from "lucide-react";
@@ -146,7 +147,7 @@ export function RequestInspector() {
     });
   };
 
-  const toggle = useMutation({
+  const toggle = useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (next: boolean) => proxyApi.setRequestInspectorEnabled(next),
     onSuccess: async (actual) => {

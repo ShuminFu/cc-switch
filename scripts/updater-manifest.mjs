@@ -18,6 +18,25 @@
 // Both channel files go to the fixed `updater` release, which the app reads
 // (`src-tauri/src/update_channel.rs`). Never moving a channel backwards keeps
 // a hotfix on an older line from hiding a newer release.
+//
+// `--expect darwin-aarch64,...` (CCS-924) fails the run when any listed
+// platform has no signed artifact, so a channel never moves with a platform
+// missing.
+//
+// Two more subcommands used by the release workflow:
+//
+//   node scripts/updater-manifest.mjs fetch-current --repo owner/name \
+//     --manifest-tag updater --dir current
+//
+// downloads the published channel manifests and fails closed (CCS-925): a
+// manifest listed on the `updater` release must download and parse; only a
+// manifest that is not listed counts as "not published yet".
+//
+//   node scripts/updater-manifest.mjs make-latest --repo owner/name --tag vX.Y.Z
+//
+// prints `make_latest=true|false` (also to $GITHUB_OUTPUT): only a stable tag
+// newer than the current /releases/latest becomes "latest" (CCS-1040).
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +87,16 @@ export function isPrerelease(version) {
   return v.pre.length > 0;
 }
 
+/** Every platform the updater serves; `--expect` in the release workflow. */
+export const UPDATER_PLATFORMS = [
+  "darwin-aarch64",
+  "darwin-x86_64",
+  "windows-x86_64",
+  "windows-aarch64",
+  "linux-x86_64",
+  "linux-aarch64",
+];
+
 // Asset name -> updater platform keys. The macOS build is universal, so one
 // archive serves both architectures.
 const PLATFORM_RULES = [
@@ -99,10 +128,17 @@ export function buildManifest({ version, notes, pubDate, baseUrl, artifacts }) {
  * @returns {{ latest: object | null, beta: object | null }}
  */
 export function channelUpdates(manifest, currentLatest, currentBeta) {
-  const newer = (current) =>
-    !current?.version ||
-    !parseVersion(current.version) ||
-    compareVersions(manifest.version, current.version) > 0;
+  // A missing manifest is a first publish; one without a valid version is
+  // an error rather than "unpublished" (CCS-925: fail closed).
+  const newer = (current) => {
+    if (current == null) return true;
+    if (!parseVersion(current.version)) {
+      throw new Error(
+        `published manifest has no valid version: ${JSON.stringify(current.version)}`,
+      );
+    }
+    return compareVersions(manifest.version, current.version) > 0;
+  };
   return {
     latest:
       !isPrerelease(manifest.version) && newer(currentLatest) ? manifest : null,
@@ -110,29 +146,183 @@ export function channelUpdates(manifest, currentLatest, currentBeta) {
   };
 }
 
-function readJsonIfPresent(file) {
-  if (!file || !fs.existsSync(file)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
+/** Platforms of `expected` that `manifest` does not serve. */
+export function missingPlatforms(manifest, expected) {
+  return expected.filter((key) => !manifest.platforms?.[key]);
 }
 
-function parseArgs(argv) {
+/**
+ * Whether the release of `tag` should be marked "latest" on GitHub
+ * (CCS-1040): pre-releases never; a stable tag only when no release is
+ * "latest" yet or it is not older than the current one (re-running the same
+ * tag keeps it latest). A hotfix on an older line stays off /releases/latest.
+ */
+export function shouldMakeLatest(tag, currentLatestTag) {
+  if (isPrerelease(tag)) return false;
+  if (!currentLatestTag || !parseVersion(currentLatestTag)) return true;
+  return compareVersions(tag, currentLatestTag) >= 0;
+}
+
+/**
+ * Runs the GitHub CLI. Returns `{ status, stdout, stderr }`; tests inject a
+ * fake with the same shape.
+ */
+function runGh(args) {
+  const r = spawnSync("gh", args, { encoding: "utf8" });
+  if (r.error) throw r.error;
+  return {
+    status: r.status ?? 1,
+    stdout: r.stdout ?? "",
+    stderr: r.stderr ?? "",
+  };
+}
+
+function ghOk(gh, args, what) {
+  const r = gh(args);
+  if (r.status !== 0) {
+    throw new Error(
+      `${what} failed (gh ${args[0]} ${args[1]}): ${r.stderr.trim()}`,
+    );
+  }
+  return r.stdout;
+}
+
+/**
+ * Downloads the channel manifests of the `manifestTag` release into `dir`
+ * (CCS-925). Fails closed: the asset list must be readable, and a manifest
+ * that is listed must download and parse as a manifest. Only a manifest that
+ * is genuinely absent is reported as not published yet (first publish).
+ *
+ * @returns {Record<string, "fetched" | "absent">}
+ */
+export function fetchCurrentManifests({
+  repo,
+  manifestTag,
+  dir,
+  files = ["latest.json", "beta.json"],
+  gh = runGh,
+}) {
+  const listed = JSON.parse(
+    ghOk(
+      gh,
+      ["release", "view", manifestTag, "--repo", repo, "--json", "assets"],
+      `listing the assets of release ${manifestTag}`,
+    ),
+  );
+  if (!Array.isArray(listed?.assets)) {
+    throw new Error(`release ${manifestTag}: no asset list in gh output`);
+  }
+  const names = new Set(listed.assets.map((a) => a.name));
+  fs.mkdirSync(dir, { recursive: true });
+  const result = {};
+  for (const file of files) {
+    const target = path.join(dir, file);
+    fs.rmSync(target, { force: true });
+    if (!names.has(file)) {
+      result[file] = "absent";
+      continue;
+    }
+    ghOk(
+      gh,
+      [
+        "release",
+        "download",
+        manifestTag,
+        "--repo",
+        repo,
+        "--pattern",
+        file,
+        "--dir",
+        dir,
+        "--clobber",
+      ],
+      `downloading ${file} from release ${manifestTag}`,
+    );
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(target, "utf8"));
+    } catch (error) {
+      throw new Error(
+        `${file} is published but could not be read: ${error.message}`,
+      );
+    }
+    if (!parseVersion(parsed?.version)) {
+      throw new Error(`${file} is published but has no valid version`);
+    }
+    result[file] = "fetched";
+  }
+  return result;
+}
+
+/** Tag of the release GitHub serves as /releases/latest, or null if none. */
+export function currentLatestTag({ repo, gh = runGh }) {
+  const r = gh(["api", `repos/${repo}/releases/latest`, "--jq", ".tag_name"]);
+  if (r.status === 0) return r.stdout.trim() || null;
+  // No release is "latest" yet: the API answers 404.
+  if (/HTTP 404/.test(r.stderr)) return null;
+  throw new Error(`reading /releases/latest failed: ${r.stderr.trim()}`);
+}
+
+function readManifest(file) {
+  // fetch-current already failed closed on unreadable manifests; a file
+  // that is missing here was never published.
+  if (!file || !fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+function parseArgs(argv, required) {
   const args = {};
   for (let i = 0; i < argv.length; i += 2) {
     if (!argv[i].startsWith("--")) throw new Error(`unexpected ${argv[i]}`);
     args[argv[i].slice(2)] = argv[i + 1];
   }
-  for (const req of ["assets", "repo", "tag", "out"]) {
+  for (const req of required) {
     if (!args[req]) throw new Error(`--${req} is required`);
   }
   return args;
 }
 
+function setOutput(name, value) {
+  console.log(`${name}=${value}`);
+  if (process.env.GITHUB_OUTPUT) {
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+  }
+}
+
+function mainFetchCurrent(argv) {
+  const args = parseArgs(argv, ["repo", "manifest-tag", "dir"]);
+  const result = fetchCurrentManifests({
+    repo: args.repo,
+    manifestTag: args["manifest-tag"],
+    dir: args.dir,
+  });
+  for (const [file, state] of Object.entries(result)) {
+    console.log(
+      state === "fetched" ? `${file}: fetched` : `${file}: not published yet`,
+    );
+  }
+}
+
+function mainMakeLatest(argv) {
+  const args = parseArgs(argv, ["repo", "tag"]);
+  const latest = currentLatestTag({ repo: args.repo });
+  const make = shouldMakeLatest(args.tag, latest);
+  console.log(
+    `current latest: ${latest ?? "(none)"}; ${args.tag} ${make ? "becomes" : "does not become"} latest`,
+  );
+  setOutput("make_latest", String(make));
+}
+
 function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === "fetch-current") return mainFetchCurrent(argv.slice(1));
+  if (argv[0] === "make-latest") return mainMakeLatest(argv.slice(1));
+  const args = parseArgs(argv[0] === "build" ? argv.slice(1) : argv, [
+    "assets",
+    "repo",
+    "tag",
+    "out",
+  ]);
   const version = args.tag.replace(/^v/, "");
   if (!parseVersion(version))
     throw new Error(`tag ${args.tag} is not a version`);
@@ -154,6 +344,21 @@ function main() {
   if (Object.keys(manifest.platforms).length === 0) {
     throw new Error(`no signed updater artifacts in ${args.assets}`);
   }
+  if (args.expect) {
+    const expected = args.expect
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const unknown = expected.filter((k) => !UPDATER_PLATFORMS.includes(k));
+    if (unknown.length)
+      throw new Error(`--expect: unknown platform ${unknown.join(", ")}`);
+    const missing = missingPlatforms(manifest, expected);
+    if (missing.length) {
+      throw new Error(
+        `missing signed updater artifacts for ${missing.join(", ")} in ${args.assets}`,
+      );
+    }
+  }
 
   fs.mkdirSync(args.out, { recursive: true });
   const write = (name, data) => {
@@ -168,8 +373,8 @@ function main() {
   write("release.json", manifest);
   const updates = channelUpdates(
     manifest,
-    readJsonIfPresent(args["current-latest"]),
-    readJsonIfPresent(args["current-beta"]),
+    readManifest(args["current-latest"]),
+    readManifest(args["current-beta"]),
   );
   if (updates.latest) write("latest.json", updates.latest);
   else console.log("stable channel unchanged");

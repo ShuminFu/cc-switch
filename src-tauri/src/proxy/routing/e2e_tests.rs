@@ -396,6 +396,175 @@ async fn shadow_traffic_does_not_affect_client_latency() {
     harness.stop().await;
 }
 
+/// A JSON upstream whose answer reports `usage`.
+async fn usage_upstream(usage: serde_json::Value) -> String {
+    let app = axum::Router::new().fallback(move || {
+        let usage = usage.clone();
+        async move {
+            axum::response::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "id": "msg_cached_shadow",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "model-a",
+                        "content": [{"type": "text", "text": "cached"}],
+                        "stop_reason": "end_turn",
+                        "usage": usage
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// CCS-1010 AC: with shadow at 100 %, the mirror is written as a `shadow`
+/// row priced by the usage calculator (cache tokens included), the global
+/// spend counter includes its cost, the comparison report shows that
+/// logged cost (CCS-1213), and the usage dashboards do not count it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn shadow_mirrors_are_billed_and_counted_in_budgets() {
+    use crate::proxy::routing::budget::{self, BudgetPeriod, BudgetScope};
+    use rust_decimal::prelude::ToPrimitive;
+    let primary = slow_upstream(Duration::from_millis(1), "primary").await;
+    let shadow_usage = json!({
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "cache_read_input_tokens": 1000,
+        "cache_creation_input_tokens": 200
+    });
+    let candidate = usage_upstream(shadow_usage.clone()).await;
+    let store = crate::proxy::routing::shadow::store();
+    store.clear("claude");
+    let harness = Harness::start(
+        vec![provider("a", &primary.url), provider("b", &candidate)],
+        false,
+        AppPolicy {
+            shadow: vec![share("b", 100.0)],
+            ..Default::default()
+        },
+    )
+    .await;
+    harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO model_pricing (model_id, display_name,
+                 input_cost_per_million, output_cost_per_million,
+                 cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES ('model-a', 'A', '3', '15', '0.3', '3.75')",
+            [],
+        )
+        .unwrap();
+    let router = harness.server.provider_router();
+    let spend = router.spend_counters().await;
+    let today = budget::today();
+    let global_before = spend.spent(&BudgetScope::Global, BudgetPeriod::Daily, today);
+
+    let completed_before = store.completed();
+    let (status, body, _) = harness.post().await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body_text(&body), "primary");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.completed() < completed_before + 1 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    router.writer().flush().await;
+
+    // The calculator's price for the mirror's usage.
+    let usage = crate::proxy::usage::parser::TokenUsage::from_claude_response(
+        &json!({ "usage": shadow_usage }),
+    )
+    .unwrap();
+    let pricing =
+        crate::proxy::usage::calculator::ModelPricing::from_strings("3", "15", "0.3", "3.75")
+            .unwrap();
+    let expected = crate::proxy::usage::calculator::CostCalculator::calculate_for_app(
+        "claude",
+        &usage,
+        &pricing,
+        rust_decimal::Decimal::ONE,
+    )
+    .total_cost;
+    // 10 x 3 + 5 x 15 + 1000 x 0.3 + 200 x 3.75 per million.
+    assert_eq!(expected, rust_decimal::Decimal::new(1155, 6));
+
+    let (logged, source, provider): (String, String, String) = harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT total_cost_usd, data_source, provider_id FROM proxy_request_logs
+             WHERE data_source = 'shadow'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((source.as_str(), provider.as_str()), ("shadow", "b"));
+    assert_eq!(logged.parse::<rust_decimal::Decimal>().unwrap(), expected);
+
+    let report = store.report("claude");
+    let b = report.iter().find(|r| r.provider_id == "b").unwrap();
+    assert!(
+        (b.shadow_cost_usd - expected.to_f64().unwrap()).abs() < 1e-12,
+        "{b:?}"
+    );
+
+    // Primary (10 in + 5 out = $0.000105) and mirror both count.
+    let global = spend.spent(&BudgetScope::Global, BudgetPeriod::Daily, today) - global_before;
+    assert!((global - (0.000105 + 0.001155)).abs() < 1e-9, "{global}");
+    assert!(
+        (spend.spent(
+            &BudgetScope::Provider {
+                app: "claude".into(),
+                provider_id: "b".into()
+            },
+            BudgetPeriod::Daily,
+            today
+        ) - 0.001155)
+            .abs()
+            < 1e-9
+    );
+
+    // The dashboards count the client request only.
+    let filter = crate::services::usage_stats::effective_usage_log_filter("l");
+    let visible: i64 = harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            &format!("SELECT COUNT(*) FROM proxy_request_logs l WHERE {filter}"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(visible, 1);
+
+    // A restart seeds the counters with the mirror's spend too.
+    let (rows, _) = crate::proxy::provider_router::seed_rows(&harness.db, today);
+    let seeded_b = rows
+        .iter()
+        .find(|(app, p, _, _)| app == "claude" && p == "b")
+        .map(|(_, _, day, _)| *day)
+        .unwrap_or(0.0);
+    assert!((seeded_b - 0.001155).abs() < 1e-9, "{rows:?}");
+    harness.stop().await;
+}
+
 /// CCS-712: a live split routes its share of traffic to the candidate
 /// first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -543,13 +712,23 @@ async fn accounting_works_with_request_logging_off() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_ne!(ratio, 1.0, "TPM charge corrected with the reported usage");
+    // The cost counter is updated by the same writer callback; under load it
+    // can land a moment after the limit correction, so poll for it too.
+    let mut cost_delta = 0.0;
+    for _ in 0..100 {
+        cost_delta = exported_cost("a") - cost_before;
+        if cost_delta > 0.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
-        exported_cost("a") - cost_before > 0.0,
+        cost_delta > 0.0,
         "ccswitch_cost_usd_total grows with logging off"
     );
 
     let (status, body, _) = harness.post_as(&key.secret).await;
-    assert_eq!(status, 403, "inbound key over budget is refused: {body}");
+    assert_eq!(status, 429, "inbound key over budget is refused: {body}");
     assert!(body.contains("budget"), "{body}");
 
     let (status, body, _) = harness.post().await;

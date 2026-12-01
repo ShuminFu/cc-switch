@@ -117,6 +117,22 @@ pub struct LogFilters {
     pub status_code: Option<u16>,
     pub start_date: Option<i64>,
     pub end_date: Option<i64>,
+    /// Only requests made with this inbound API key (CCS-1309).
+    #[serde(default)]
+    pub inbound_key_id: Option<String>,
+}
+
+/// Usage of one inbound API key over a period (CCS-1309).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct InboundKeyStats {
+    pub key_id: String,
+    /// Name of the key; `None` once the key was deleted.
+    pub key_name: Option<String>,
+    pub request_count: u64,
+    pub total_tokens: u64,
+    pub total_cost: String,
 }
 
 /// 分页请求日志响应
@@ -177,6 +193,10 @@ pub struct RequestLogDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub trace_id: Option<String>,
+    /// Inbound API key of the request (CCS-1309).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub inbound_key_id: Option<String>,
 }
 
 /// 把 26 列（可选第 27 列 trace_id）的查询结果映射为 `RequestLogDetail`。
@@ -222,6 +242,8 @@ fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         input_token_semantics: row.get::<_, i64>(25)?,
         // 第 27 列可选：未 SELECT trace_id 的查询得到 None
         trace_id: row.get::<_, Option<String>>(26).ok().flatten(),
+        // Optional column 28 (CCS-1309).
+        inbound_key_id: row.get::<_, Option<String>>(27).ok().flatten(),
     })
 }
 
@@ -316,11 +338,14 @@ fn push_provider_model_filters(
     }
 }
 
+/// Rows the usage dashboards count: no shadow mirrors (CCS-1010: they are
+/// counted in budgets, not shown as traffic) and no session-log rows that
+/// duplicate a proxied request.
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
     format!(
-        "NOT (
+        "({data_source} <> 'shadow' AND NOT (
             {data_source} IN ('session_log', 'codex_session', 'gemini_session', 'opencode_session')
             AND EXISTS (
                 SELECT 1
@@ -348,7 +373,7 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
                       OR LOWER({log_alias}.model) = 'unknown'
                   )
             )
-        )"
+        ))"
     )
 }
 
@@ -540,4 +565,5 @@ pub use export::{UsageExportFormat, UsageExportKind, UsageExportStats};
 pub use limits::ProviderLimitStatus;
 pub(crate) use pricing_resolve::{
     find_model_pricing, find_model_pricing_row, is_placeholder_pricing_model,
+    should_try_pricing_prefix_match,
 };

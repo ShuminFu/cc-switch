@@ -23,7 +23,7 @@ New to the code base? Start with [ARCHITECTURE.md](./ARCHITECTURE.md) (backend/f
 ### Prerequisites
 
 - Node.js 22 LTS (see `.nvmrc`; `nvm use` picks it up) and pnpm 10 (pinned in `package.json#packageManager`; run `corepack enable` to use it)
-- Rust 1.85+ and Cargo
+- Rust 1.95+ and Cargo
 - [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ### Quick Start
@@ -160,7 +160,7 @@ CC Switch supports three languages. When modifying user-facing text:
 ### 前提条件
 
 - Node.js 22 LTS（见 `.nvmrc`，可用 `nvm use`）和 pnpm 10（由 `package.json#packageManager` 锁定，执行 `corepack enable` 即可使用）
-- Rust 1.85+ 和 Cargo
+- Rust 1.95+ 和 Cargo
 - [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)
 
 ### 快速开始

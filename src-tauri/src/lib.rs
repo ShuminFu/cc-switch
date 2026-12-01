@@ -30,6 +30,8 @@ mod lightweight;
 mod linux_fix;
 mod managed_settings;
 mod mcp;
+#[cfg(test)]
+mod metrics_exposition_fixture;
 mod mini_switcher;
 mod model_capabilities;
 mod model_id;
@@ -640,11 +642,14 @@ pub fn run() {
             commands::create_inbound_key,
             commands::update_inbound_key,
             commands::delete_inbound_key,
+            commands::rotate_inbound_key,
+            commands::rotate_claude_desktop_gateway_token,
             commands::get_provider_cooldowns,
             commands::clear_provider_cooldown,
             commands::get_routing_journal,
             commands::get_routing_policy,
             commands::set_routing_policy,
+            commands::set_app_routing_policy,
             commands::get_budget_status,
             commands::preview_routing,
             commands::get_rate_limit_headers,
@@ -670,6 +675,7 @@ pub fn run() {
             commands::get_usage_trends,
             commands::get_provider_stats,
             commands::get_model_stats,
+            commands::get_inbound_key_stats,
             commands::get_request_logs,
             commands::get_request_detail,
             commands::export_usage,

@@ -8,16 +8,22 @@
 //! - `priority`: queue order (unchanged behaviour).
 //! - `weighted_round_robin`: smooth weighted round robin (nginx) picks the
 //!   first provider; the rest follow in priority order.
-//! - `least_latency`: ascending EWMA of time-to-first-token (CCS-505);
-//!   providers without samples go first so they get measured.
-//! - `least_cost`: ascending price of the provider's (mapped) model ×
-//!   cost multiplier, from the pricing snapshot; unknown prices go last.
+//! - `least_latency`: ascending latency EWMA (CCS-505): time to first
+//!   token for streaming requests, full latency otherwise, kept apart and
+//!   decaying with age (CCS-1008); providers without a recent sample go
+//!   first so they get measured, and every [`EXPLORE_EVERY`]th pick tries
+//!   the least recently measured one.
+//! - `least_cost`: ascending expected cost of a request on the provider's
+//!   (mapped) model × cost multiplier, with the provider's observed
+//!   prompt-cache hit ratio (CCS-1213); unknown prices go last.
 //! - `sticky_session`: rendezvous hash of the session id — a session stays on
 //!   one provider, and only the sessions of a removed provider move.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Hash)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -125,28 +131,124 @@ impl RoundRobin {
     }
 }
 
-/// EWMA of time-to-first-token per (app, provider).
+/// Half-life of a latency sample (CCS-1008): an old sample counts less
+/// against a new one, and one older than two half-lives counts as unknown.
+pub const LATENCY_HALF_LIFE: Duration = Duration::from_secs(600);
+/// One `least_latency` pick in this many explores (about 5 %): the
+/// candidate sampled least recently goes first, so a provider that was slow
+/// once is measured again.
+pub const EXPLORE_EVERY: u64 = 20;
+
+#[derive(Debug, Clone, Copy)]
+struct LatencySample {
+    ewma: f64,
+    at: Instant,
+}
+
+type LatencyKey = (String, String, bool);
+
+/// Latency EWMAs per (app, provider) for `least_latency` (CCS-703), kept
+/// apart for streaming answers (time to first token) and non-streaming
+/// ones (full latency), decaying with age (CCS-1008).
 pub struct LatencyTracker {
     alpha: f64,
-    values: Mutex<HashMap<(String, String), f64>>,
+    half_life: Duration,
+    values: Mutex<HashMap<LatencyKey, LatencySample>>,
+    picks: AtomicU64,
 }
 
 impl Default for LatencyTracker {
     fn default() -> Self {
         Self {
             alpha: 0.3,
+            half_life: LATENCY_HALF_LIFE,
             values: Mutex::new(HashMap::new()),
+            picks: AtomicU64::new(0),
         }
     }
 }
 
 impl LatencyTracker {
-    pub fn record(&self, app: &str, provider: &str, ms: u64) {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<LatencyKey, LatencySample>> {
+        self.values.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Share of the old EWMA kept by a new sample, given the old one's age.
+    fn keep(&self, age: Duration) -> f64 {
+        let halves = age.as_secs_f64() / self.half_life.as_secs_f64().max(1e-9);
+        (1.0 - self.alpha) * 0.5f64.powf(halves)
+    }
+
+    pub fn record(&self, app: &str, provider: &str, streaming: bool, ms: u64) {
+        self.record_at(app, provider, streaming, ms, Instant::now());
+    }
+
+    pub fn record_at(&self, app: &str, provider: &str, streaming: bool, ms: u64, now: Instant) {
+        let ms = ms as f64;
+        let mut values = self.map();
+        let key = (app.to_string(), provider.to_string(), streaming);
+        let ewma = match values.get(&key) {
+            Some(old) => {
+                let keep = self.keep(now.saturating_duration_since(old.at));
+                keep * old.ewma + (1.0 - keep) * ms
+            }
+            None => ms,
+        };
+        values.insert(key, LatencySample { ewma, at: now });
+    }
+
+    pub fn get(&self, app: &str, provider: &str, streaming: bool) -> Option<f64> {
+        self.get_at(app, provider, streaming, Instant::now())
+    }
+
+    /// The EWMA, or `None` when unmeasured or older than two half-lives.
+    pub fn get_at(&self, app: &str, provider: &str, streaming: bool, now: Instant) -> Option<f64> {
+        let sample = *self
+            .map()
+            .get(&(app.to_string(), provider.to_string(), streaming))?;
+        (now.saturating_duration_since(sample.at) < self.half_life * 2).then_some(sample.ewma)
+    }
+
+    /// When `provider` was last measured (`None`: never).
+    pub fn sampled_at(&self, app: &str, provider: &str, streaming: bool) -> Option<Instant> {
+        self.map()
+            .get(&(app.to_string(), provider.to_string(), streaming))
+            .map(|s| s.at)
+    }
+
+    /// Whether this pick explores (every [`EXPLORE_EVERY`]th pick).
+    pub fn should_explore(&self) -> bool {
+        self.picks.fetch_add(1, Ordering::Relaxed) % EXPLORE_EVERY == EXPLORE_EVERY - 1
+    }
+
+    /// Drops a deleted provider's samples (CCS-1003).
+    pub fn forget(&self, app: &str, provider: &str) {
+        self.map().retain(|(a, p, _), _| a != app || p != provider);
+    }
+}
+
+/// Observed prompt-cache hit ratio per (app, provider) (CCS-1213):
+/// cached prompt tokens / all prompt tokens, as an EWMA.
+#[derive(Default)]
+pub struct CacheHitTracker {
+    values: Mutex<HashMap<(String, String), f64>>,
+}
+
+impl CacheHitTracker {
+    const ALPHA: f64 = 0.2;
+
+    /// Records one request's prompt: `cached` of `total` tokens were read
+    /// from the cache.
+    pub fn record(&self, app: &str, provider: &str, cached: u64, total: u64) {
+        if total == 0 {
+            return;
+        }
+        let ratio = (cached as f64 / total as f64).clamp(0.0, 1.0);
         let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
         let entry = values
             .entry((app.to_string(), provider.to_string()))
-            .or_insert(ms as f64);
-        *entry = self.alpha * ms as f64 + (1.0 - self.alpha) * *entry;
+            .or_insert(ratio);
+        *entry = Self::ALPHA * ratio + (1.0 - Self::ALPHA) * *entry;
     }
 
     pub fn get(&self, app: &str, provider: &str) -> Option<f64> {
@@ -157,7 +259,7 @@ impl LatencyTracker {
             .copied()
     }
 
-    /// Drops a deleted provider's samples (CCS-1003).
+    /// Drops a deleted provider's ratio (CCS-1003).
     pub fn forget(&self, app: &str, provider: &str) {
         self.values
             .lock()
@@ -272,14 +374,66 @@ mod tests {
     #[test]
     fn latency_ewma_and_ordering() {
         let t = LatencyTracker::default();
-        t.record("claude", "a", 100);
-        t.record("claude", "a", 200);
-        assert!((t.get("claude", "a").unwrap() - 130.0).abs() < 1e-9);
-        t.record("claude", "b", 50);
-        let values = [t.get("claude", "a"), t.get("claude", "b"), None];
+        let now = Instant::now();
+        t.record_at("claude", "a", true, 100, now);
+        t.record_at("claude", "a", true, 200, now);
+        assert!((t.get_at("claude", "a", true, now).unwrap() - 130.0).abs() < 1e-9);
+        t.record_at("claude", "b", true, 50, now);
+        let values = [
+            t.get_at("claude", "a", true, now),
+            t.get_at("claude", "b", true, now),
+            None,
+        ];
         assert_eq!(ascending_order(&values, true), [2, 1, 0]);
         assert_eq!(ascending_order(&values, false), [1, 0, 2]);
         assert_eq!(ascending_order(&[Some(1.0), Some(1.0)], false), [0, 1]);
+    }
+
+    /// CCS-1008: streaming and non-streaming samples are kept apart, old
+    /// samples weigh less and eventually count as unknown.
+    #[test]
+    fn latency_is_split_by_streaming_and_decays() {
+        let t = LatencyTracker::default();
+        let start = Instant::now();
+        t.record_at("claude", "a", true, 200, start);
+        t.record_at("claude", "a", false, 9_000, start);
+        assert_eq!(t.get_at("claude", "a", true, start), Some(200.0));
+        assert_eq!(t.get_at("claude", "a", false, start), Some(9_000.0));
+
+        // One half-life later a new sample pulls harder than alpha alone.
+        let later = start + LATENCY_HALF_LIFE;
+        t.record_at("claude", "a", true, 100, later);
+        let keep = 0.7 * 0.5;
+        let expected = keep * 200.0 + (1.0 - keep) * 100.0;
+        assert!((t.get_at("claude", "a", true, later).unwrap() - expected).abs() < 1e-9);
+
+        // Two half-lives without a sample: unknown again.
+        let stale = start + LATENCY_HALF_LIFE * 2;
+        assert_eq!(t.get_at("claude", "a", false, stale), None);
+        t.forget("claude", "a");
+        assert_eq!(t.sampled_at("claude", "a", true), None);
+    }
+
+    #[test]
+    fn exploration_runs_once_every_explore_every_picks() {
+        let t = LatencyTracker::default();
+        let explored = (0..EXPLORE_EVERY * 3)
+            .filter(|_| t.should_explore())
+            .count();
+        assert_eq!(explored, 3);
+    }
+
+    #[test]
+    fn cache_hit_ratio_is_an_ewma() {
+        let t = CacheHitTracker::default();
+        t.record("claude", "a", 90, 100);
+        assert!((t.get("claude", "a").unwrap() - 0.9).abs() < 1e-9);
+        t.record("claude", "a", 0, 100);
+        assert!((t.get("claude", "a").unwrap() - 0.72).abs() < 1e-9);
+        t.record("claude", "b", 5, 0);
+        assert_eq!(t.get("claude", "b"), None);
+        t.forget("claude", "a");
+        assert_eq!(t.get("claude", "a"), None);
     }
 
     #[test]

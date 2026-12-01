@@ -167,12 +167,25 @@ async fn spawn_collector() -> (String, Arc<Mutex<Vec<Value>>>) {
     let sink = received.clone();
     let app = axum::Router::new().route(
         "/v1/traces",
-        axum::routing::post(move |body: axum::body::Bytes| {
+        axum::routing::post(move |headers: http::HeaderMap, body: axum::body::Bytes| {
             let sink = sink.clone();
             async move {
+                // CCS-913: the exporter gzips its bodies.
+                let gzipped = headers
+                    .get("content-encoding")
+                    .is_some_and(|v| v.as_bytes() == b"gzip");
+                let mut json = Vec::new();
+                if gzipped {
+                    let _ = std::io::Read::read_to_end(
+                        &mut flate2::read::GzDecoder::new(&body[..]),
+                        &mut json,
+                    );
+                } else {
+                    json = body.to_vec();
+                }
                 sink.lock()
                     .unwrap()
-                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    .push(serde_json::from_slice(&json).unwrap_or(Value::Null));
                 axum::Json(json!({}))
             }
         }),
@@ -873,7 +886,25 @@ async fn over_budget_key_is_refused() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 403);
+    // CCS-1011: the same answer as an exhausted router budget.
+    assert_eq!(resp.status().as_u16(), 429);
+    assert_eq!(
+        resp.headers()
+            .get(crate::proxy::routing::budget::BUDGET_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("key")
+    );
+    let retry_after: u64 = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .expect("retry-after");
+    let until_midnight = crate::proxy::routing::budget::secs_until_reset(
+        crate::proxy::routing::budget::BudgetPeriod::Daily,
+        chrono::Local::now(),
+    );
+    assert!(retry_after.abs_diff(until_midnight) <= 2, "{retry_after}");
     assert!(resp.text().await.unwrap().contains("budget"));
     assert!(upstream.requests.lock().unwrap().is_empty());
     super::super::inbound_keys::delete(&harness.db, &created.key.id).unwrap();

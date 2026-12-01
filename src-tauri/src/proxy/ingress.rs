@@ -37,11 +37,31 @@ pub fn max_request_body_bytes(settings: &crate::settings::AppSettings) -> usize 
         .unwrap_or(DEFAULT_MAX_REQUEST_BODY_BYTES)
 }
 
+/// How long a client may take to send its whole request body (CCS-912).
+pub const BODY_READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Reads a request body, failing with [`ProxyError::PayloadTooLarge`] as soon
 /// as more than `limit` bytes arrive (CCS-402). Never buffers more than
 /// `limit` bytes, whether or not the client declared a `Content-Length`.
+/// A body not complete within [`BODY_READ_DEADLINE`] is a 408 (CCS-912).
 pub async fn read_limited_body(body: axum::body::Body, limit: usize) -> Result<Bytes, ProxyError> {
-    match http_body_util::Limited::new(body, limit).collect().await {
+    read_limited_body_within(body, limit, BODY_READ_DEADLINE).await
+}
+
+/// [`read_limited_body`] with an explicit deadline.
+pub async fn read_limited_body_within(
+    body: axum::body::Body,
+    limit: usize,
+    deadline: std::time::Duration,
+) -> Result<Bytes, ProxyError> {
+    let read = http_body_util::Limited::new(body, limit).collect();
+    let Ok(collected) = tokio::time::timeout(deadline, read).await else {
+        return Err(ProxyError::Timeout(format!(
+            "Request body was not received within {} s",
+            deadline.as_secs().max(1)
+        )));
+    };
+    match collected {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(e)
             if e.downcast_ref::<http_body_util::LengthLimitError>()
@@ -70,6 +90,12 @@ pub fn client_error_response(protocol: ClientProtocol, error: ProxyError) -> Res
                 &format!("Request body exceeds the CC Switch local proxy limit of {limit} bytes"),
             )
         }
+        // Only the body-read deadline raises a timeout here (CCS-912).
+        ProxyError::Timeout(message) => protocol.error_response(
+            StatusCode::REQUEST_TIMEOUT,
+            "invalid_request_error",
+            message,
+        ),
         ProxyError::BadRequest(message) | ProxyError::InvalidRequest(message) => {
             protocol.error_response(StatusCode::BAD_REQUEST, "invalid_request_error", message)
         }
@@ -326,6 +352,26 @@ pub fn check(policy: &AccessPolicy, request: &Request) -> Result<(), Response> {
         }
     }
 
+    // CCS-911: on a network bind the Host check above is off, so a web page
+    // using DNS rebinding could read the key-exempt `/metrics` from a
+    // loopback peer. It needs a loopback Host or a valid inbound key.
+    if policy.allow_remote_hosts && path == "/metrics" {
+        let host_ok = request_host(request).is_some_and(|h| host_is_local(h, policy.port));
+        let keyed = super::inbound_keys::presented_key(headers, request.uri()).is_some_and(|k| {
+            matches!(
+                super::inbound_keys::lookup(&k),
+                super::inbound_keys::Lookup::Valid(_)
+            )
+        });
+        if !host_ok && !keyed {
+            return Err(protocol.error_response(
+                StatusCode::FORBIDDEN,
+                "permission_error",
+                "CC Switch serves metrics only to requests addressed to localhost or carrying a CC Switch key",
+            ));
+        }
+    }
+
     let declared_len = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -359,21 +405,181 @@ pub fn check(policy: &AccessPolicy, request: &Request) -> Result<(), Response> {
     Ok(())
 }
 
-/// Routes that never need an inbound key: the health check, and `/metrics`,
-/// which answers loopback peers only.
+/// Routes that never need an inbound key: the health check. (`/metrics`
+/// needs one from callers that are not local, CCS-911.)
 fn is_key_exempt_route(path: &str) -> bool {
-    matches!(path, "/health" | "/metrics")
+    path == "/health"
+}
+
+/// The `Host` of a request (header, else the URI authority).
+fn request_host(request: &Request) -> Option<&str> {
+    request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| request.uri().authority().map(|a| a.as_str()))
 }
 
 /// Whether the caller is on this machine and addresses the proxy by a
 /// loopback name (what local CLIs do, and what a LAN peer cannot fake).
 fn is_local_caller(policy: &AccessPolicy, request: &Request) -> bool {
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| request.uri().authority().map(|a| a.as_str()));
-    peer_is_loopback(request) && host.is_some_and(|h| host_is_local(h, policy.port))
+    peer_is_loopback(request)
+        && request_host(request).is_some_and(|h| host_is_local(h, policy.port))
+}
+
+/// Whether a request without an inbound key is refused under `policy`.
+fn needs_key(policy: &AccessPolicy, request: &Request, path: &str) -> bool {
+    if !policy.require_keys || is_key_exempt_route(path) {
+        return false;
+    }
+    if is_token_authenticated_route(path) {
+        // CCS-910: the Claude Desktop gateway token alone is enough only for
+        // callers on this machine.
+        return !peer_is_loopback(request);
+    }
+    !is_local_caller(policy, request)
+}
+
+/// The same answer for an unknown, disabled or expired key (CCS-912), so a
+/// caller cannot tell whether a key exists.
+pub const INVALID_KEY_MESSAGE: &str = "Invalid CC Switch key";
+
+// ---------------------------------------------------------------------------
+// Failed-authentication backoff (CCS-912)
+// ---------------------------------------------------------------------------
+
+/// Failures counted per peer within this window.
+const FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+/// Failures within the window before a peer is held off.
+const FAILURES_BEFORE_BACKOFF: u32 = 10;
+/// First hold-off; doubles while the peer keeps failing, up to the maximum.
+const BACKOFF_BASE: std::time::Duration = std::time::Duration::from_secs(15);
+const BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+/// At most one log line per peer per interval.
+const FAILURE_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// Peers tracked at once (stale entries are pruned beyond this).
+const MAX_TRACKED_PEERS: usize = 4096;
+
+#[derive(Debug)]
+struct PeerFailures {
+    window_start: std::time::Instant,
+    count: u32,
+    strikes: u32,
+    blocked_until: Option<std::time::Instant>,
+    last_log: Option<std::time::Instant>,
+    suppressed: u32,
+}
+
+/// Whether a failure gets a log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureLog {
+    /// Log it, mentioning this many earlier failures that were not logged.
+    Log {
+        suppressed: u32,
+    },
+    Quiet,
+}
+
+type PeerMap = std::collections::HashMap<std::net::IpAddr, PeerFailures>;
+
+/// Failed authentication attempts per peer address.
+#[derive(Debug, Default)]
+struct AuthFailures {
+    peers: std::sync::Mutex<PeerMap>,
+}
+
+impl AuthFailures {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PeerMap> {
+        self.peers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How long `ip` is still held off, if it is.
+    fn blocked_for(
+        &self,
+        ip: std::net::IpAddr,
+        now: std::time::Instant,
+    ) -> Option<std::time::Duration> {
+        let mut peers = self.lock();
+        let entry = peers.get_mut(&ip)?;
+        let until = entry.blocked_until.filter(|until| *until > now)?;
+        entry.suppressed += 1;
+        Some(until - now)
+    }
+
+    /// Records a failure of `ip`; says whether to log it.
+    fn record(&self, ip: std::net::IpAddr, now: std::time::Instant) -> FailureLog {
+        let mut peers = self.lock();
+        if peers.len() >= MAX_TRACKED_PEERS && !peers.contains_key(&ip) {
+            peers.retain(|_, p| {
+                now.duration_since(p.window_start) < FAILURE_WINDOW
+                    || p.blocked_until.is_some_and(|until| until > now)
+            });
+            if peers.len() >= MAX_TRACKED_PEERS {
+                return FailureLog::Quiet;
+            }
+        }
+        let entry = peers.entry(ip).or_insert(PeerFailures {
+            window_start: now,
+            count: 0,
+            strikes: 0,
+            blocked_until: None,
+            last_log: None,
+            suppressed: 0,
+        });
+        if now.duration_since(entry.window_start) >= FAILURE_WINDOW {
+            entry.window_start = now;
+            entry.count = 0;
+        }
+        entry.count += 1;
+        // Loopback callers share one address; they are never held off.
+        if entry.count >= FAILURES_BEFORE_BACKOFF && !ip.is_loopback() {
+            let backoff = BACKOFF_BASE
+                .saturating_mul(1u32 << entry.strikes.min(8))
+                .min(BACKOFF_MAX);
+            entry.strikes += 1;
+            entry.count = 0;
+            entry.blocked_until = Some(now + backoff);
+        }
+        let due = entry
+            .last_log
+            .is_none_or(|at| now.duration_since(at) >= FAILURE_LOG_INTERVAL);
+        if due {
+            entry.last_log = Some(now);
+            FailureLog::Log {
+                suppressed: std::mem::take(&mut entry.suppressed),
+            }
+        } else {
+            entry.suppressed += 1;
+            FailureLog::Quiet
+        }
+    }
+}
+
+fn auth_failures() -> &'static AuthFailures {
+    static FAILURES: std::sync::OnceLock<AuthFailures> = std::sync::OnceLock::new();
+    FAILURES.get_or_init(AuthFailures::default)
+}
+
+fn peer_ip(request: &Request) -> Option<std::net::IpAddr> {
+    request.extensions().get::<PeerAddr>().map(|p| p.0.ip())
+}
+
+/// Counts a failed attempt of the request's peer and logs it, rate-limited.
+fn note_failure(request: &Request, path: &str, reason: &str) {
+    let Some(ip) = peer_ip(request) else {
+        log::warn!("[Ingress] rejected a request on {path}: {reason}");
+        return;
+    };
+    if let FailureLog::Log { suppressed } = auth_failures().record(ip, std::time::Instant::now()) {
+        if suppressed > 0 {
+            log::warn!(
+                "[Ingress] rejected a request from {ip} on {path}: {reason} \
+                 ({suppressed} more failures from this peer not logged)"
+            );
+        } else {
+            log::warn!("[Ingress] rejected a request from {ip} on {path}: {reason}");
+        }
+    }
 }
 
 /// Inbound-key step (CCS-711): a presented `ccsk-` key must be valid and
@@ -389,6 +595,20 @@ pub async fn authenticate(policy: &AccessPolicy, request: &mut Request) -> Resul
         protocol.error_response(StatusCode::UNAUTHORIZED, "authentication_error", message)
     };
 
+    // CCS-912: a peer that keeps failing is held off without a lookup.
+    let now = std::time::Instant::now();
+    if let Some(wait) = peer_ip(request).and_then(|ip| auth_failures().blocked_for(ip, now)) {
+        let mut response = protocol.error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_error",
+            "Too many failed CC Switch key attempts; retry later",
+        );
+        if let Ok(value) = wait.as_secs().max(1).to_string().parse() {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return Err(response);
+    }
+
     match inbound_keys::presented_key(request.headers(), request.uri()) {
         Some(secret) => match inbound_keys::lookup(&secret) {
             Lookup::Valid(identity) => {
@@ -398,38 +618,34 @@ pub async fn authenticate(policy: &AccessPolicy, request: &mut Request) -> Resul
                         identity.name,
                         exceeded.period
                     );
-                    return Err(protocol.error_response(
-                        StatusCode::FORBIDDEN,
-                        "permission_error",
-                        &format!(
-                            "The {} budget of ${:.2} for this CC Switch key is used up",
-                            exceeded.period, exceeded.limit_usd
-                        ),
-                    ));
+                    return Err(key_budget_response(protocol, &exceeded));
+                }
+                // CCS-1308: a key scoped to some apps only calls their routes.
+                if let Some(app) = inbound_keys::app_of_path(&path) {
+                    if !identity.allows_app(app) {
+                        return Err(protocol.error_response(
+                            StatusCode::FORBIDDEN,
+                            "permission_error",
+                            &format!("This CC Switch key may not be used for {app}"),
+                        ));
+                    }
                 }
                 // The key was for us; it never travels upstream.
                 request.headers_mut().remove(inbound_keys::KEY_HEADER);
                 if let Some(uri) = inbound_keys::strip_key_from_query(request.uri()) {
                     *request.uri_mut() = uri;
                 }
+                inbound_keys::count_request(&identity.id);
                 request.extensions_mut().insert(identity);
                 Ok(())
             }
-            Lookup::Disabled => {
-                log::warn!("[Ingress] rejected a disabled inbound key on {path}");
-                Err(unauthorized("This CC Switch key is disabled"))
-            }
-            Lookup::Unknown => {
-                log::warn!("[Ingress] rejected an unknown inbound key on {path}");
-                Err(unauthorized("Invalid CC Switch key"))
+            Lookup::Disabled | Lookup::Expired | Lookup::Unknown => {
+                note_failure(request, &path, "invalid inbound key");
+                Err(unauthorized(INVALID_KEY_MESSAGE))
             }
         },
-        None if policy.require_keys
-            && !is_key_exempt_route(&path)
-            && !is_token_authenticated_route(&path)
-            && !is_local_caller(policy, request) =>
-        {
-            log::warn!("[Ingress] rejected a request without an inbound key to {path}");
+        None if needs_key(policy, request, &path) => {
+            note_failure(request, &path, "no inbound key");
             Err(unauthorized(
                 "CC Switch requires an API key for network callers; send it as the API key or in x-cc-switch-key",
             ))
@@ -438,17 +654,140 @@ pub async fn authenticate(policy: &AccessPolicy, request: &mut Request) -> Resul
     }
 }
 
-/// Axum middleware applying [`check`] and [`authenticate`].
+/// CCS-1011: an exhausted key budget answers like an exhausted router
+/// budget: 429 with `retry-after` (seconds until the period resets) and
+/// `x-cc-switch-budget: key`.
+pub fn key_budget_response(
+    protocol: ClientProtocol,
+    exceeded: &super::inbound_keys::BudgetExceeded,
+) -> Response {
+    let mut response = protocol.error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limit_error",
+        &format!(
+            "The {} budget of ${:.2} for this CC Switch key is used up",
+            exceeded.period, exceeded.limit_usd
+        ),
+    );
+    let headers = response.headers_mut();
+    headers.insert(
+        header::RETRY_AFTER,
+        http::HeaderValue::from(exceeded.retry_after_secs),
+    );
+    headers.insert(
+        super::routing::budget::BUDGET_HEADER,
+        http::HeaderValue::from_static("key"),
+    );
+    response
+}
+
+/// State of the ingress middleware: the access policy and the shared limit
+/// registry, which also holds the inbound keys' own limits (CCS-1308).
+pub struct Ingress {
+    pub policy: AccessPolicy,
+    pub limits: std::sync::Arc<super::routing::limits::LimitRegistry>,
+}
+
+/// Takes a slot of the request's inbound key limits, if it has any
+/// (CCS-1308). TPM is charged with the body size / 4, the estimate routing
+/// uses for context size.
+// The rejection is returned straight to the client; boxing it buys nothing.
+#[allow(clippy::result_large_err)]
+fn acquire_key_limits(
+    registry: &std::sync::Arc<super::routing::limits::LimitRegistry>,
+    request: &Request,
+) -> Result<Option<super::routing::limits::LimitPermit>, Response> {
+    let Some(identity) = request
+        .extensions()
+        .get::<super::inbound_keys::InboundIdentity>()
+    else {
+        return Ok(None);
+    };
+    let Some(limits) = identity.limits() else {
+        return Ok(None);
+    };
+    let estimate = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|bytes| (bytes / 4).max(1))
+        .unwrap_or(1);
+    match registry.try_acquire_for_key(&identity.id, &limits, estimate) {
+        Ok(permit) => Ok(Some(permit)),
+        Err(blocked) => {
+            log::info!(
+                "[Ingress] inbound key {} is over its {} limit ({})",
+                identity.name,
+                blocked.kind.as_str(),
+                blocked.detail
+            );
+            let protocol = ClientProtocol::from_path(request.uri().path());
+            let mut response = protocol.error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                &format!(
+                    "This CC Switch key is over its {} limit",
+                    blocked.kind.as_str()
+                ),
+            );
+            let retry = blocked.retry_in.map_or(1, |d| d.as_secs().max(1));
+            if let Ok(value) = retry.to_string().parse() {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            Err(response)
+        }
+    }
+}
+
+/// A response body that holds a key's limit slot until it is finished
+/// (stream included) or dropped.
+struct HoldPermit {
+    inner: axum::body::Body,
+    _permit: super::routing::limits::LimitPermit,
+}
+
+impl http_body::Body for HoldPermit {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// Axum middleware applying [`check`], [`authenticate`] and the inbound
+/// key's own limits.
 pub async fn middleware(
-    State(policy): State<std::sync::Arc<AccessPolicy>>,
+    State(ingress): State<std::sync::Arc<Ingress>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Err(response) = check(&policy, &request) {
+    if let Err(response) = check(&ingress.policy, &request) {
         return response;
     }
-    match authenticate(&policy, &mut request).await {
-        Ok(()) => next.run(request).await,
+    if let Err(response) = authenticate(&ingress.policy, &mut request).await {
+        return response;
+    }
+    match acquire_key_limits(&ingress.limits, &request) {
+        Ok(None) => next.run(request).await,
+        Ok(Some(permit)) => next.run(request).await.map(|inner| {
+            axum::body::Body::new(HoldPermit {
+                inner,
+                _permit: permit,
+            })
+        }),
         Err(response) => response,
     }
 }
@@ -730,17 +1069,34 @@ mod tests {
             auth_status(&policy, rebound).await,
             StatusCode::UNAUTHORIZED
         );
-        // Health checks and the self-authenticating gateway are exempt.
+        // Health checks are exempt.
         assert_eq!(
             auth_status(&policy, lan("/health", "192.168.1.10:15721")).await,
             StatusCode::OK
         );
-        assert_eq!(
-            auth_status(
-                &policy,
-                lan("/claude-desktop/v1/messages", "192.168.1.10:15721")
+        // CCS-910: the Claude Desktop gateway token is not enough for a LAN
+        // peer on a network bind; it needs an inbound key as well.
+        let gateway = |peer: &str| {
+            with_peer(
+                req(
+                    Method::POST,
+                    "/claude-desktop/v1/messages",
+                    &[
+                        ("host", "192.168.1.10:15721"),
+                        ("authorization", "Bearer ccs-gateway-token"),
+                        JSON,
+                    ],
+                ),
+                peer,
             )
-            .await,
+        };
+        assert_eq!(
+            auth_status(&policy, gateway("192.168.1.21:40000")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // A caller on this machine still only needs the gateway token.
+        assert_eq!(
+            auth_status(&policy, gateway("127.0.0.1:40000")).await,
             StatusCode::OK
         );
         // An unknown `ccsk-` key is refused under any policy.
@@ -765,6 +1121,138 @@ mod tests {
             &[("host", "localhost:15721"), JSON],
         );
         assert_eq!(auth_status(&loopback, plain).await, StatusCode::OK);
+    }
+
+    /// CCS-911: with the Host check off (network bind), `/metrics` from a
+    /// loopback peer still needs a loopback Host (DNS rebinding) or a key.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn metrics_are_closed_to_dns_rebinding_on_network_binds() {
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        super::super::inbound_keys::reload(&db);
+        let policy = AccessPolicy::for_bind("0.0.0.0".parse().unwrap(), 15721, 1024);
+        let metrics = |host: &str, peer: &str, key: Option<&str>| {
+            let mut headers = vec![("host", host)];
+            if let Some(key) = key {
+                headers.push(("authorization", key));
+            }
+            with_peer(req(Method::GET, "/metrics", &headers), peer)
+        };
+        let rebound = metrics("evil.example:15721", "127.0.0.1:40000", None);
+        assert_eq!(status(check(&policy, &rebound)), StatusCode::FORBIDDEN);
+        let local = metrics("127.0.0.1:15721", "127.0.0.1:40000", None);
+        assert_eq!(status(check(&policy, &local)), StatusCode::OK);
+        assert_eq!(auth_status(&policy, local).await, StatusCode::OK);
+        // A LAN peer without a key is refused too (its Host is not local),
+        // and the key step would refuse it as well.
+        let lan = metrics("192.168.1.10:15721", "192.168.1.30:40000", None);
+        assert_eq!(status(check(&policy, &lan)), StatusCode::FORBIDDEN);
+        assert_eq!(auth_status(&policy, lan).await, StatusCode::UNAUTHORIZED);
+
+        // With a valid key the Host does not matter.
+        let created = super::super::inbound_keys::create(
+            &db,
+            &super::super::inbound_keys::InboundKeyInput {
+                name: "scraper".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bearer = format!("Bearer {}", created.secret);
+        let keyed = metrics("evil.example:15721", "127.0.0.1:40000", Some(&bearer));
+        assert_eq!(status(check(&policy, &keyed)), StatusCode::OK);
+        super::super::inbound_keys::delete(&db, &created.key.id).unwrap();
+    }
+
+    /// CCS-912: a client that does not finish its body is cut off at the
+    /// deadline with a 408.
+    #[tokio::test]
+    async fn slow_body_is_cut_off_at_the_deadline() {
+        let first = futures::stream::once(async {
+            Ok::<_, std::io::Error>(Bytes::from_static(b"{\"partial\":"))
+        });
+        let stream = futures::StreamExt::chain(first, futures::stream::pending());
+        let body = axum::body::Body::from_stream(stream);
+        let started = std::time::Instant::now();
+        let err = read_limited_body_within(body, 1024, std::time::Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProxyError::Timeout(_)), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let response = client_error_response(ClientProtocol::Anthropic, err);
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(BODY_READ_DEADLINE, std::time::Duration::from_secs(60));
+    }
+
+    /// CCS-912: 100 bad keys from one peer give a handful of log lines, and
+    /// the peer is held off; a loopback peer is never held off.
+    #[test]
+    fn failed_auth_is_backed_off_and_logged_sparingly() {
+        let failures = AuthFailures::default();
+        let peer: std::net::IpAddr = "192.168.1.40".parse().unwrap();
+        let now = std::time::Instant::now();
+        let mut logged = 0;
+        for i in 0..100u64 {
+            let at = now + std::time::Duration::from_millis(i * 10);
+            if let FailureLog::Log { .. } = failures.record(peer, at) {
+                logged += 1;
+            }
+        }
+        assert!(logged <= 2, "{logged} log lines");
+        assert!(failures.blocked_for(peer, now).is_some());
+        // The next line reports what was suppressed.
+        let later = now + FAILURE_LOG_INTERVAL + std::time::Duration::from_secs(1);
+        assert!(matches!(
+            failures.record(peer, later),
+            FailureLog::Log { suppressed } if suppressed > 90
+        ));
+        let local: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        for _ in 0..100 {
+            failures.record(local, now);
+        }
+        assert!(failures.blocked_for(local, now).is_none());
+    }
+
+    /// CCS-912: unknown and disabled keys get the same answer.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn unknown_and_disabled_keys_get_the_same_answer() {
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        let created = super::super::inbound_keys::create(
+            &db,
+            &super::super::inbound_keys::InboundKeyInput {
+                name: "off".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        super::super::inbound_keys::update(
+            &db,
+            &created.key.id,
+            &super::super::inbound_keys::InboundKeyInput {
+                name: "off".into(),
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let policy = AccessPolicy::loopback(15721, 1024);
+        let mut bodies = Vec::new();
+        for key in [created.secret.as_str(), "ccsk-unknown"] {
+            let mut r = req(
+                Method::POST,
+                "/v1/messages",
+                &[("host", "localhost:15721"), ("x-api-key", key), JSON],
+            );
+            let response = authenticate(&policy, &mut r).await.unwrap_err();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            bodies.push(body);
+        }
+        assert_eq!(bodies[0], bodies[1]);
+        super::super::inbound_keys::delete(&db, &created.key.id).unwrap();
     }
 
     #[test]

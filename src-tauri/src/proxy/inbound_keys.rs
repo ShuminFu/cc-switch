@@ -16,6 +16,11 @@
 //! The ingress middleware validates keys against an in-memory snapshot
 //! ([`reload`] at start and after every change); spend counters are seeded
 //! from the database on first use, so budgets survive restarts.
+//!
+//! CCS-1308 adds per-key RPM / TPM / concurrency limits (enforced in the
+//! shared `LimitRegistry` under `key:<id>`), an expiry date, app scoping, a
+//! last-used time (written in batches) and rotation, where the previous
+//! secret keeps working for a grace period.
 
 use crate::database::Database;
 use crate::database::InboundKeyRecord;
@@ -52,14 +57,37 @@ pub fn display_prefix(secret: &str) -> String {
     secret.chars().take(DISPLAY_PREFIX_LEN).collect()
 }
 
+/// Apps whose proxy routes a key can be scoped to.
+pub const PROXY_APPS: [&str; 5] = ["claude", "claude-desktop", "codex", "gemini", "grokbuild"];
+
+/// The app a proxy route belongs to (for app scoping), if any.
+pub fn app_of_path(path: &str) -> Option<&'static str> {
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    match first {
+        "claude-desktop" => Some("claude-desktop"),
+        "claude" => Some("claude"),
+        "codex" => Some("codex"),
+        "grokbuild" => Some("grokbuild"),
+        "gemini" | "v1beta" => Some("gemini"),
+        _ if path.contains("/messages") => Some("claude"),
+        "v1" | "chat" | "responses" | "models" => Some("codex"),
+        _ => None,
+    }
+}
+
 /// The authenticated caller of a request (request extension).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct InboundIdentity {
     pub id: String,
     pub name: String,
     pub daily_budget_usd: Option<f64>,
     pub monthly_budget_usd: Option<f64>,
     pub allowed_models: Vec<String>,
+    /// Apps this key may call; empty = all (CCS-1308).
+    pub allowed_apps: Vec<String>,
+    pub rpm: Option<u32>,
+    pub tpm: Option<u64>,
+    pub max_concurrency: Option<u32>,
 }
 
 impl From<&InboundKeyRecord> for InboundIdentity {
@@ -70,6 +98,10 @@ impl From<&InboundKeyRecord> for InboundIdentity {
             daily_budget_usd: r.daily_budget_usd,
             monthly_budget_usd: r.monthly_budget_usd,
             allowed_models: r.allowed_models.clone(),
+            allowed_apps: r.allowed_apps.clone(),
+            rpm: r.rpm,
+            tpm: r.tpm,
+            max_concurrency: r.max_concurrency,
         }
     }
 }
@@ -109,12 +141,48 @@ impl InboundIdentity {
                 .iter()
                 .any(|pattern| glob_match(pattern.trim(), model))
     }
+
+    /// Whether this key may call `app`'s routes (an empty list allows all).
+    pub fn allows_app(&self, app: &str) -> bool {
+        self.allowed_apps.is_empty() || self.allowed_apps.iter().any(|a| a == app)
+    }
+
+    /// The key's own limits, if it has any (CCS-1308). They never queue:
+    /// a request over a limit is answered with 429 at once.
+    pub fn limits(&self) -> Option<crate::proxy::routing::limits::ProviderLimits> {
+        let limits = crate::proxy::routing::limits::ProviderLimits {
+            max_concurrency: self.max_concurrency,
+            rpm: self.rpm,
+            tpm: self.tpm,
+            when_exhausted: crate::proxy::routing::limits::LimitAction::Failover,
+            max_wait_ms: 0,
+        };
+        (!limits.is_empty()).then_some(limits)
+    }
+
+    /// The first of `models` this key may not use (CCS-917).
+    pub fn disallowed_model<'a>(
+        &self,
+        models: impl IntoIterator<Item = &'a str>,
+    ) -> Option<&'a str> {
+        models.into_iter().find(|m| !self.allows_model(m))
+    }
 }
 
 struct Snapshot {
     db: Arc<Database>,
     /// hash → record
     keys: HashMap<String, InboundKeyRecord>,
+    /// previous hash of a rotated key → (key id, valid until)
+    previous: HashMap<String, (String, i64)>,
+}
+
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn is_expired(record: &InboundKeyRecord, now: i64) -> bool {
+    record.expires_at.is_some_and(|at| at <= now)
 }
 
 fn snapshot() -> &'static RwLock<Option<Snapshot>> {
@@ -131,21 +199,35 @@ pub fn reload(db: &Arc<Database>) {
             Vec::new()
         }
     };
-    let keys = keys.into_iter().map(|(r, hash)| (hash, r)).collect();
+    let mut map = HashMap::new();
+    let mut previous = HashMap::new();
+    for stored in keys {
+        if let (Some(hash), Some(until)) =
+            (stored.previous_hash, stored.record.previous_valid_until)
+        {
+            previous.insert(hash, (stored.record.id.clone(), until));
+        }
+        map.insert(stored.hash, stored.record);
+    }
     if let Ok(mut snap) = snapshot().write() {
         *snap = Some(Snapshot {
             db: db.clone(),
-            keys,
+            keys: map,
+            previous,
         });
     }
 }
 
-/// Whether at least one enabled key exists.
+/// Whether at least one enabled, unexpired key exists.
 pub fn has_enabled_keys() -> bool {
+    let now = now_secs();
     snapshot()
         .read()
         .ok()
-        .and_then(|s| s.as_ref().map(|s| s.keys.values().any(|k| k.enabled)))
+        .and_then(|s| {
+            s.as_ref()
+                .map(|s| s.keys.values().any(|k| k.enabled && !is_expired(k, now)))
+        })
         .unwrap_or(false)
 }
 
@@ -154,18 +236,104 @@ pub fn has_enabled_keys() -> bool {
 pub enum Lookup {
     Valid(InboundIdentity),
     Disabled,
+    /// Past its expiry date (CCS-1308).
+    Expired,
     Unknown,
 }
 
 pub fn lookup(secret: &str) -> Lookup {
+    lookup_at(secret, now_secs())
+}
+
+fn lookup_at(secret: &str, now: i64) -> Lookup {
     let hash = hash_secret(secret);
-    let Ok(snap) = snapshot().read() else {
-        return Lookup::Unknown;
+    let outcome = {
+        let Ok(snap) = snapshot().read() else {
+            return Lookup::Unknown;
+        };
+        let Some(snap) = snap.as_ref() else {
+            return Lookup::Unknown;
+        };
+        // A rotated key's previous secret works until its grace period ends.
+        let record = snap.keys.get(&hash).or_else(|| {
+            let (id, until) = snap.previous.get(&hash)?;
+            if *until <= now {
+                return None;
+            }
+            snap.keys.values().find(|r| &r.id == id)
+        });
+        match record {
+            Some(record) if !record.enabled => Lookup::Disabled,
+            Some(record) if is_expired(record, now) => Lookup::Expired,
+            Some(record) => Lookup::Valid(record.into()),
+            None => Lookup::Unknown,
+        }
     };
-    match snap.as_ref().and_then(|s| s.keys.get(&hash)) {
-        Some(record) if record.enabled => Lookup::Valid(record.into()),
-        Some(_) => Lookup::Disabled,
-        None => Lookup::Unknown,
+    // Outside the snapshot lock: `touch` reads the snapshot itself.
+    if let Lookup::Valid(identity) = &outcome {
+        touch(&identity.id, now);
+    }
+    outcome
+}
+
+// ---------------------------------------------------------------------------
+// Last use (CCS-1308): kept in memory, written in batches
+// ---------------------------------------------------------------------------
+
+/// Shortest time between two batched writes of last-use times.
+const LAST_USED_FLUSH_SECS: i64 = 60;
+
+#[derive(Default)]
+struct LastUsed {
+    pending: HashMap<String, i64>,
+    flushed_at: i64,
+}
+
+fn last_used() -> &'static Mutex<LastUsed> {
+    static LAST_USED: OnceLock<Mutex<LastUsed>> = OnceLock::new();
+    LAST_USED.get_or_init(Default::default)
+}
+
+/// Notes that key `id` was used at `now`; writes the batch once a minute.
+fn touch(id: &str, now: i64) {
+    let batch = {
+        let Ok(mut state) = last_used().lock() else {
+            return;
+        };
+        state.pending.insert(id.to_string(), now);
+        if now - state.flushed_at < LAST_USED_FLUSH_SECS {
+            return;
+        }
+        state.flushed_at = now;
+        std::mem::take(&mut state.pending)
+    };
+    let db = snapshot()
+        .read()
+        .ok()
+        .and_then(|s| s.as_ref().map(|s| s.db.clone()));
+    let Some(db) = db else {
+        return;
+    };
+    let batch: Vec<(String, i64)> = batch.into_iter().collect();
+    let write = move || {
+        if let Err(e) = db.touch_inbound_keys(&batch) {
+            log::debug!("[InboundKeys] failed to store last-use times: {e}");
+        }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => drop(handle.spawn_blocking(write)),
+        Err(_) => write(),
+    }
+}
+
+/// Writes pending last-use times now (before the keys are listed).
+fn flush_last_used(db: &Database) {
+    let batch: Vec<(String, i64)> = match last_used().lock() {
+        Ok(mut state) => std::mem::take(&mut state.pending).into_iter().collect(),
+        Err(_) => return,
+    };
+    if let Err(e) = db.touch_inbound_keys(&batch) {
+        log::debug!("[InboundKeys] failed to store last-use times: {e}");
     }
 }
 
@@ -239,11 +407,32 @@ struct Spend {
     day_usd: f64,
     month: (i32, u32),
     month_usd: f64,
+    /// Last writer batch the seed read (CCS-1007).
+    batch: u64,
 }
 
-fn spend_map() -> &'static Mutex<HashMap<String, Spend>> {
-    static SPEND: OnceLock<Mutex<HashMap<String, Spend>>> = OnceLock::new();
-    SPEND.get_or_init(Default::default)
+/// A key's counters: being seeded from the database (spend reported
+/// meanwhile is kept with its writer batch), or seeded.
+#[derive(Debug)]
+enum KeySpend {
+    Seeding(Vec<(Option<u64>, f64)>),
+    Seeded(Spend),
+}
+
+/// Spend counters and in-flight reservations of every key, under one lock
+/// (CCS-1007: seeding, `add_spend` and admission never race).
+#[derive(Debug, Default)]
+struct Ledger {
+    spend: HashMap<String, KeySpend>,
+    reserved: HashMap<String, f64>,
+}
+
+fn ledger() -> std::sync::MutexGuard<'static, Ledger> {
+    static LEDGER: OnceLock<Mutex<Ledger>> = OnceLock::new();
+    LEDGER
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn local_starts() -> ((i32, u32, u32), i64, (i32, u32), i64) {
@@ -265,91 +454,279 @@ fn local_starts() -> ((i32, u32, u32), i64, (i32, u32), i64) {
 pub struct BudgetExceeded {
     pub period: &'static str,
     pub limit_usd: f64,
+    /// Seconds until the period resets (CCS-1011).
+    pub retry_after_secs: u64,
 }
 
-/// Today's and this month's spend of `key_id`, seeded from the database on
-/// first use (and at each new day / month).
-async fn current_spend(key_id: &str) -> (f64, f64) {
+impl BudgetExceeded {
+    fn new(period: crate::proxy::routing::budget::BudgetPeriod, limit_usd: f64) -> Self {
+        Self {
+            period: period.as_str(),
+            limit_usd,
+            retry_after_secs: crate::proxy::routing::budget::secs_until_reset(period, Local::now()),
+        }
+    }
+}
+
+/// The seeded counters of `key_id` for the current day and month.
+fn seeded(ledger: &Ledger, key_id: &str) -> Option<Spend> {
+    let (day, _, month, _) = local_starts();
+    match ledger.spend.get(key_id) {
+        Some(KeySpend::Seeded(s)) if s.day == day && s.month == month => Some(*s),
+        _ => None,
+    }
+}
+
+/// Seeds `key_id`'s counters from the database unless they are current.
+/// The database read and the writer's spend callbacks are ordered by writer
+/// batch: callbacks of batches the read already includes are skipped, later
+/// ones (also those arriving while the read runs) are added.
+async fn ensure_seeded(key_id: &str) {
     let (day, day_start, month, month_start) = local_starts();
-    let cached = spend_map().lock().ok().and_then(|m| m.get(key_id).copied());
-    if let Some(s) = cached.filter(|s| s.day == day && s.month == month) {
-        return (s.day_usd, s.month_usd);
+    {
+        let mut ledger = ledger();
+        if seeded(&ledger, key_id).is_some() {
+            return;
+        }
+        if !matches!(ledger.spend.get(key_id), Some(KeySpend::Seeding(_))) {
+            ledger
+                .spend
+                .insert(key_id.to_string(), KeySpend::Seeding(Vec::new()));
+        }
     }
     let db = snapshot()
         .read()
         .ok()
         .and_then(|s| s.as_ref().map(|s| s.db.clone()));
-    let Some(db) = db else {
-        return (0.0, 0.0);
+    let read = match db {
+        Some(db) => {
+            let id = key_id.to_string();
+            tokio::task::spawn_blocking(move || {
+                db.inbound_key_spend_seed(&id, day_start, month_start)
+                    .unwrap_or((0.0, 0.0, 0))
+            })
+            .await
+            .unwrap_or((0.0, 0.0, 0))
+        }
+        None => (0.0, 0.0, 0),
     };
-    let id = key_id.to_string();
-    let (day_usd, month_usd) = tokio::task::spawn_blocking(move || {
-        (
-            db.inbound_key_spend_since(&id, day_start).unwrap_or(0.0),
-            db.inbound_key_spend_since(&id, month_start).unwrap_or(0.0),
-        )
-    })
-    .await
-    .unwrap_or((0.0, 0.0));
-    if let Ok(mut map) = spend_map().lock() {
-        map.insert(
-            key_id.to_string(),
-            Spend {
-                day,
-                day_usd,
-                month,
-                month_usd,
-            },
-        );
+    let (mut day_usd, mut month_usd, batch) = read;
+    let mut ledger = ledger();
+    if seeded(&ledger, key_id).is_some() {
+        // A concurrent seed finished first.
+        return;
     }
-    (day_usd, month_usd)
+    if let Some(KeySpend::Seeding(pending)) = ledger.spend.remove(key_id) {
+        for (row_batch, usd) in pending {
+            if row_batch.is_none_or(|b| b > batch) {
+                day_usd += usd;
+                month_usd += usd;
+            }
+        }
+    }
+    ledger.spend.insert(
+        key_id.to_string(),
+        KeySpend::Seeded(Spend {
+            day,
+            day_usd,
+            month,
+            month_usd,
+            batch,
+        }),
+    );
 }
 
-/// Whether `identity` still has budget left.
+/// The budget of `identity` that is used up counting `reserved_extra` on
+/// top of spend and reservations, if any.
+fn exceeded(identity: &InboundIdentity, spend: Spend, reserved: f64) -> Option<BudgetExceeded> {
+    use crate::proxy::routing::budget::BudgetPeriod;
+    use crate::proxy::routing::budget::BUDGET_EPSILON_USD;
+    if let Some(limit) = identity
+        .daily_budget_usd
+        .filter(|l| spend.day_usd + reserved >= *l - BUDGET_EPSILON_USD)
+    {
+        return Some(BudgetExceeded::new(BudgetPeriod::Daily, limit));
+    }
+    identity
+        .monthly_budget_usd
+        .filter(|l| spend.month_usd + reserved >= *l - BUDGET_EPSILON_USD)
+        .map(|limit| BudgetExceeded::new(BudgetPeriod::Monthly, limit))
+}
+
+/// Whether `identity` still has budget left, counting in-flight
+/// reservations.
 pub async fn check_budget(identity: &InboundIdentity) -> Result<(), BudgetExceeded> {
     if identity.daily_budget_usd.is_none() && identity.monthly_budget_usd.is_none() {
         return Ok(());
     }
-    let (day, month) = current_spend(&identity.id).await;
-    if let Some(limit) = identity.daily_budget_usd.filter(|l| day >= *l) {
-        return Err(BudgetExceeded {
-            period: "daily",
-            limit_usd: limit,
-        });
-    }
-    if let Some(limit) = identity.monthly_budget_usd.filter(|l| month >= *l) {
-        return Err(BudgetExceeded {
-            period: "monthly",
-            limit_usd: limit,
-        });
-    }
-    Ok(())
+    ensure_seeded(&identity.id).await;
+    let ledger = ledger();
+    let Some(spend) = seeded(&ledger, &identity.id) else {
+        return Ok(());
+    };
+    let reserved = ledger.reserved.get(&identity.id).copied().unwrap_or(0.0);
+    exceeded(identity, spend, reserved).map_or(Ok(()), Err)
 }
 
-/// Adds the cost of a finished request to the key's counters.
+/// Admits a request of `identity` estimated at `estimate_usd` (CCS-1007):
+/// checks the budget and reserves the estimate under one lock. The
+/// reservation is released when dropped (usage added, error or abort).
+pub async fn reserve(
+    identity: &InboundIdentity,
+    estimate_usd: f64,
+) -> Result<Option<crate::proxy::routing::budget::Reservation>, BudgetExceeded> {
+    if identity.daily_budget_usd.is_none() && identity.monthly_budget_usd.is_none() {
+        return Ok(None);
+    }
+    ensure_seeded(&identity.id).await;
+    let estimate = if estimate_usd.is_finite() {
+        estimate_usd.max(0.0)
+    } else {
+        0.0
+    };
+    let mut book = ledger();
+    let Some(spend) = seeded(&book, &identity.id) else {
+        return Ok(None);
+    };
+    let reserved = book.reserved.entry(identity.id.clone()).or_default();
+    if let Some(exceeded) = exceeded(identity, spend, *reserved) {
+        return Err(exceeded);
+    }
+    *reserved += estimate;
+    let id = identity.id.clone();
+    Ok(Some(crate::proxy::routing::budget::Reservation::new(
+        move || {
+            let mut ledger = ledger();
+            if let Some(reserved) = ledger.reserved.get_mut(&id) {
+                *reserved -= estimate;
+                if *reserved < crate::proxy::routing::budget::BUDGET_EPSILON_USD {
+                    ledger.reserved.remove(&id);
+                }
+            }
+        },
+    )))
+}
+
+/// Adds the cost of a finished request to the key's counters (called by the
+/// usage writer after the row's batch committed).
 pub fn add_spend(key_id: &str, usd: f64) {
     if !(usd.is_finite() && usd > 0.0) {
         return;
     }
+    if let Ok(mut series) = key_series().lock() {
+        series.entry(key_id.to_string()).or_default().cost_usd += usd;
+    }
+    let batch = crate::proxy::usage::writer::current_batch();
     let (day, _, month, _) = local_starts();
-    if let Ok(mut map) = spend_map().lock() {
-        // Not seeded yet: the next budget check reads the row from the DB.
-        if let Some(s) = map.get_mut(key_id) {
-            if s.day == day && s.month == month {
-                s.day_usd += usd;
-                s.month_usd += usd;
+    let mut ledger = ledger();
+    match ledger.spend.get_mut(key_id) {
+        Some(KeySpend::Seeding(pending)) => pending.push((batch, usd)),
+        Some(KeySpend::Seeded(s)) if s.day == day && s.month == month => {
+            // A batch the seed already read is in the counters.
+            let added = if batch.is_none_or(|b| b > s.batch) {
+                usd
             } else {
-                map.remove(key_id);
-            }
+                0.0
+            };
+            s.day_usd += added;
+            s.month_usd += added;
         }
+        Some(KeySpend::Seeded(_)) => {
+            // A new day or month: the next check seeds again.
+            ledger.spend.remove(key_id);
+        }
+        // Not seeded yet: the next budget check reads the row from the DB.
+        None => {}
     }
 }
 
 /// Forgets cached spend (after a key changed or was deleted).
 pub fn reset_spend(key_id: &str) {
-    if let Ok(mut map) = spend_map().lock() {
-        map.remove(key_id);
+    ledger().spend.remove(key_id);
+}
+
+// ---------------------------------------------------------------------------
+// Per-key Prometheus series (CCS-1309)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Clone, Copy)]
+struct KeySeries {
+    requests: u64,
+    cost_usd: f64,
+}
+
+fn key_series() -> &'static Mutex<HashMap<String, KeySeries>> {
+    static SERIES: OnceLock<Mutex<HashMap<String, KeySeries>>> = OnceLock::new();
+    SERIES.get_or_init(Default::default)
+}
+
+/// Counts an authenticated request of `key_id`.
+pub fn count_request(key_id: &str) {
+    if let Ok(mut series) = key_series().lock() {
+        series.entry(key_id.to_string()).or_default().requests += 1;
     }
+}
+
+fn escape_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+/// Request and cost counters per inbound key, labelled with the key name.
+/// Only keys that still exist are exported, so the series stay bounded by
+/// the number of keys.
+pub fn render_prometheus() -> String {
+    let names: HashMap<String, String> = snapshot()
+        .read()
+        .ok()
+        .and_then(|s| {
+            s.as_ref().map(|s| {
+                s.keys
+                    .values()
+                    .map(|k| (k.id.clone(), k.name.clone()))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let series: Vec<(String, KeySeries)> = match key_series().lock() {
+        Ok(map) => {
+            let mut v: Vec<_> = map
+                .iter()
+                .filter(|(id, _)| names.contains_key(*id))
+                .map(|(id, s)| (id.clone(), *s))
+                .collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
+        }
+        Err(_) => return String::new(),
+    };
+    if series.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    out.push_str("# HELP ccswitch_inbound_key_requests_total Requests authenticated with an inbound API key.\n");
+    out.push_str("# TYPE ccswitch_inbound_key_requests_total counter\n");
+    for (id, s) in &series {
+        out.push_str(&format!(
+            "ccswitch_inbound_key_requests_total{{key=\"{}\",key_id=\"{}\"}} {}\n",
+            escape_label(&names[id]),
+            escape_label(id),
+            s.requests
+        ));
+    }
+    out.push_str("# HELP ccswitch_inbound_key_cost_usd_total Cost (USD) of requests made with an inbound API key.\n");
+    out.push_str("# TYPE ccswitch_inbound_key_cost_usd_total counter\n");
+    for (id, s) in &series {
+        out.push_str(&format!(
+            "ccswitch_inbound_key_cost_usd_total{{key=\"{}\",key_id=\"{}\"}} {}\n",
+            escape_label(&names[id]),
+            escape_label(id),
+            s.cost_usd
+        ));
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +750,22 @@ pub struct InboundKeyInput {
     /// Only used by updates; new keys start enabled.
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Requests per minute (CCS-1308).
+    #[serde(default)]
+    pub rpm: Option<u32>,
+    /// Tokens per minute, charged with the request size.
+    #[serde(default)]
+    pub tpm: Option<u64>,
+    /// Requests in flight at once.
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
+    /// Unix seconds after which the key is refused.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// Apps the key may call; empty = all.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub allowed_apps: Vec<String>,
 }
 
 /// A key with its usage, as the settings page lists it.
@@ -422,23 +815,45 @@ fn validate(input: &InboundKeyInput) -> Result<InboundKeyInput, crate::error::Ap
             "too many or too long model patterns".into(),
         ));
     }
+    if input.rpm == Some(0) || input.tpm == Some(0) || input.max_concurrency == Some(0) {
+        return Err(AppError::InvalidInput(
+            "rate limits must be positive numbers".into(),
+        ));
+    }
+    if input.expires_at.is_some_and(|at| at <= 0) {
+        return Err(AppError::InvalidInput("invalid expiry date".into()));
+    }
+    let mut apps: Vec<String> = Vec::new();
+    for app in &input.allowed_apps {
+        let app = app.trim();
+        if !PROXY_APPS.contains(&app) {
+            return Err(AppError::InvalidInput(format!("unknown app {app}")));
+        }
+        if !apps.iter().any(|a| a == app) {
+            apps.push(app.to_string());
+        }
+    }
     Ok(InboundKeyInput {
         name: name.to_string(),
         allowed_models: models,
+        allowed_apps: apps,
         ..input.clone()
     })
 }
 
 /// Every key with today's and this month's usage.
 pub fn list_views(db: &Database) -> Result<Vec<InboundKeyView>, crate::error::AppError> {
+    flush_last_used(db);
     let (_, day_start, _, month_start) = local_starts();
     let usage = db.inbound_key_usage(day_start, month_start)?;
     Ok(db
         .list_inbound_keys()?
         .into_iter()
-        .map(|key| InboundKeyView {
-            usage: usage.get(&key.id).cloned().unwrap_or_default(),
-            key,
+        .map(|key| {
+            let mut usage = usage.get(&key.id).cloned().unwrap_or_default();
+            // Requests that were not logged still count as a use.
+            usage.last_used_at = usage.last_used_at.max(key.last_used_at);
+            InboundKeyView { usage, key }
         })
         .collect())
 }
@@ -458,6 +873,13 @@ pub fn create(
         monthly_budget_usd: input.monthly_budget_usd,
         allowed_models: input.allowed_models,
         created_at: chrono::Utc::now().timestamp(),
+        rpm: input.rpm,
+        tpm: input.tpm,
+        max_concurrency: input.max_concurrency,
+        expires_at: input.expires_at,
+        allowed_apps: input.allowed_apps,
+        last_used_at: None,
+        previous_valid_until: None,
     };
     db.insert_inbound_key(&key, &hash_secret(&secret))?;
     reload(db);
@@ -477,6 +899,11 @@ pub fn update(
     key.daily_budget_usd = input.daily_budget_usd;
     key.monthly_budget_usd = input.monthly_budget_usd;
     key.allowed_models = input.allowed_models;
+    key.rpm = input.rpm;
+    key.tpm = input.tpm;
+    key.max_concurrency = input.max_concurrency;
+    key.expires_at = input.expires_at;
+    key.allowed_apps = input.allowed_apps;
     if let Some(enabled) = input.enabled {
         key.enabled = enabled;
     }
@@ -491,30 +918,43 @@ pub fn update(
     Ok(InboundKeyView { key, usage })
 }
 
+/// Longest grace period of a rotated key's previous secret.
+pub const MAX_ROTATION_GRACE_MINUTES: u32 = 7 * 24 * 60;
+
+/// Gives a key a new secret (CCS-1308). The previous secret keeps working for
+/// `grace_minutes` (0 = revoked at once). The new secret is shown once.
+pub fn rotate(
+    db: &Arc<Database>,
+    id: &str,
+    grace_minutes: u32,
+) -> Result<CreatedInboundKey, crate::error::AppError> {
+    use crate::error::AppError;
+    if grace_minutes > MAX_ROTATION_GRACE_MINUTES {
+        return Err(AppError::InvalidInput(
+            "grace period is at most 7 days".into(),
+        ));
+    }
+    let secret = generate_secret();
+    let until = (grace_minutes > 0).then(|| now_secs() + i64::from(grace_minutes) * 60);
+    if !db.rotate_inbound_key(id, &hash_secret(&secret), &display_prefix(&secret), until)? {
+        return Err(AppError::InvalidInput(format!("no inbound key {id}")));
+    }
+    reload(db);
+    let key = db
+        .get_inbound_key(id)?
+        .ok_or_else(|| AppError::InvalidInput(format!("no inbound key {id}")))?;
+    Ok(CreatedInboundKey { key, secret })
+}
+
 /// Deletes a key; its past usage rows keep the id for attribution.
 pub fn delete(db: &Arc<Database>, id: &str) -> Result<bool, crate::error::AppError> {
     let deleted = db.delete_inbound_key(id)?;
     reset_spend(id);
+    if let Ok(mut series) = key_series().lock() {
+        series.remove(id);
+    }
     reload(db);
     Ok(deleted)
-}
-
-// ---------------------------------------------------------------------------
-// Attribution on the usage write path
-// ---------------------------------------------------------------------------
-
-tokio::task_local! {
-    static KEY_ID: Option<String>;
-}
-
-/// Runs `f` (a blocking usage write) with `key_id` as the request's key.
-pub fn sync_scope<R>(key_id: Option<String>, f: impl FnOnce() -> R) -> R {
-    KEY_ID.sync_scope(key_id, f)
-}
-
-/// The inbound key of the usage row being written, if any.
-pub fn current_key_id() -> Option<String> {
-    KEY_ID.try_with(|id| id.clone()).ok().flatten()
 }
 
 #[cfg(test)]
@@ -544,9 +984,7 @@ mod tests {
         let identity = InboundIdentity {
             id: "k".into(),
             name: "k".into(),
-            daily_budget_usd: None,
-            monthly_budget_usd: None,
-            allowed_models: vec![],
+            ..Default::default()
         };
         assert!(identity.allows_model("anything"));
         let limited = InboundIdentity {
@@ -607,9 +1045,8 @@ mod tests {
             key_prefix: display_prefix(&secret),
             enabled: true,
             daily_budget_usd: Some(1.0),
-            monthly_budget_usd: None,
-            allowed_models: vec![],
             created_at: 0,
+            ..Default::default()
         };
         db.insert_inbound_key(&record, &hash_secret(&secret))
             .unwrap();
@@ -626,13 +1063,8 @@ mod tests {
         add_spend("k-budget", 0.6);
         assert_eq!(check_budget(&identity).await, Ok(()));
         add_spend("k-budget", 0.6);
-        assert_eq!(
-            check_budget(&identity).await,
-            Err(BudgetExceeded {
-                period: "daily",
-                limit_usd: 1.0
-            })
-        );
+        let exceeded = check_budget(&identity).await.unwrap_err();
+        assert_eq!((exceeded.period, exceeded.limit_usd), ("daily", 1.0));
 
         // Counters are seeded from the database (they survive a restart).
         reset_spend("k-budget");
@@ -655,11 +1087,154 @@ mod tests {
         assert_eq!(lookup(&secret), Lookup::Disabled);
         assert!(!has_enabled_keys());
 
-        assert_eq!(current_key_id(), None);
-        assert_eq!(
-            sync_scope(Some("k".into()), current_key_id),
-            Some("k".to_string())
-        );
         reset_spend("k-budget");
+    }
+
+    /// CCS-1007 AC: 20 concurrent requests against a $1 key with a $0.10
+    /// estimate each: at most 10 are admitted; an aborted request releases
+    /// its reservation. CCS-1011: the refusal carries the time to midnight.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[serial_test::serial]
+    async fn concurrent_requests_cannot_overshoot_a_key_budget() {
+        let db = Arc::new(Database::memory().unwrap());
+        let secret = generate_secret();
+        let record = InboundKeyRecord {
+            id: "k-reserve".into(),
+            name: "Reserve".into(),
+            key_prefix: display_prefix(&secret),
+            enabled: true,
+            daily_budget_usd: Some(1.0),
+            monthly_budget_usd: None,
+            allowed_models: vec![],
+            created_at: 0,
+            ..Default::default()
+        };
+        db.insert_inbound_key(&record, &hash_secret(&secret))
+            .unwrap();
+        reload(&db);
+        reset_spend("k-reserve");
+        let identity = InboundIdentity::from(&record);
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let identity = identity.clone();
+                tokio::spawn(async move { reserve(&identity, 0.10).await })
+            })
+            .collect();
+        let mut admitted = Vec::new();
+        let mut refused = Vec::new();
+        for task in tasks {
+            match task.await.unwrap() {
+                Ok(reservation) => admitted.push(reservation.expect("budgeted key")),
+                Err(exceeded) => refused.push(exceeded),
+            }
+        }
+        assert_eq!(admitted.len(), 10);
+        let until_midnight = crate::proxy::routing::budget::secs_until_reset(
+            crate::proxy::routing::budget::BudgetPeriod::Daily,
+            Local::now(),
+        );
+        assert!(refused
+            .iter()
+            .all(|e| e.period == "daily" && e.retry_after_secs.abs_diff(until_midnight) <= 2));
+        assert!(check_budget(&identity).await.is_err());
+
+        // The client went away: its reservation is released.
+        admitted.pop();
+        assert!(check_budget(&identity).await.is_ok());
+        // A finished request's actual cost replaces its estimate.
+        add_spend("k-reserve", 0.05);
+        admitted.pop();
+        assert!(reserve(&identity, 0.10).await.is_ok());
+        drop(admitted);
+        reset_spend("k-reserve");
+    }
+
+    #[test]
+    fn app_scoping_by_route() {
+        assert_eq!(app_of_path("/v1/messages"), Some("claude"));
+        assert_eq!(app_of_path("/claude/v1/messages"), Some("claude"));
+        assert_eq!(
+            app_of_path("/claude-desktop/v1/messages"),
+            Some("claude-desktop")
+        );
+        assert_eq!(app_of_path("/v1/chat/completions"), Some("codex"));
+        assert_eq!(app_of_path("/responses"), Some("codex"));
+        assert_eq!(app_of_path("/grokbuild/v1/responses"), Some("grokbuild"));
+        assert_eq!(
+            app_of_path("/v1beta/models/x:generateContent"),
+            Some("gemini")
+        );
+        assert_eq!(app_of_path("/health"), None);
+        let scoped = InboundIdentity {
+            allowed_apps: vec!["codex".into()],
+            ..Default::default()
+        };
+        assert!(scoped.allows_app("codex"));
+        assert!(!scoped.allows_app("claude"));
+        assert!(InboundIdentity::default().allows_app("claude"));
+        assert!(InboundIdentity::default().limits().is_none());
+    }
+
+    /// CCS-1308: an expired key is refused; a rotated key's old secret works
+    /// during the grace period only; use is recorded in batches.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn expiry_rotation_and_last_use() {
+        let db = Arc::new(Database::memory().unwrap());
+        let created = create(
+            &db,
+            &InboundKeyInput {
+                name: "rotating".into(),
+                expires_at: Some(now_secs() + 3600),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(lookup(&created.secret), Lookup::Valid(_)));
+        assert_eq!(
+            lookup_at(&created.secret, now_secs() + 7200),
+            Lookup::Expired
+        );
+
+        let rotated = rotate(&db, &created.key.id, 10).unwrap();
+        assert_ne!(rotated.secret, created.secret);
+        assert!(matches!(lookup(&rotated.secret), Lookup::Valid(_)));
+        assert!(matches!(lookup(&created.secret), Lookup::Valid(_)));
+        assert_eq!(
+            lookup_at(&created.secret, now_secs() + 11 * 60),
+            Lookup::Unknown,
+            "the old secret ends with the grace period"
+        );
+        let again = rotate(&db, &created.key.id, 0).unwrap();
+        assert_eq!(lookup(&rotated.secret), Lookup::Unknown);
+        assert!(matches!(lookup(&again.secret), Lookup::Valid(_)));
+        assert!(rotate(&db, &created.key.id, MAX_ROTATION_GRACE_MINUTES + 1).is_err());
+
+        // The last use reaches the list (and the database) when listed.
+        let views = list_views(&db).unwrap();
+        assert!(views[0].usage.last_used_at.is_some());
+        assert!(db
+            .get_inbound_key(&created.key.id)
+            .unwrap()
+            .unwrap()
+            .last_used_at
+            .is_some());
+
+        // Validation of the new fields.
+        for bad in [
+            InboundKeyInput {
+                name: "x".into(),
+                rpm: Some(0),
+                ..Default::default()
+            },
+            InboundKeyInput {
+                name: "x".into(),
+                allowed_apps: vec!["nope".into()],
+                ..Default::default()
+            },
+        ] {
+            assert!(create(&db, &bad).is_err());
+        }
+        delete(&db, &created.key.id).unwrap();
     }
 }

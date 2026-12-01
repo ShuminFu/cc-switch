@@ -40,16 +40,27 @@ impl RequestForwarder {
     /// this app, count the success, and — when failover picked a different
     /// provider than the one current at request start — switch to it.
     pub(super) async fn on_attempt_success(&self, provider: &Provider, app_type_str: &str) {
-        self.current_providers.write().await.insert(
-            app_type_str.to_string(),
-            (provider.id.clone(), provider.name.clone()),
-        );
+        // CCS-1108: write the shared maps only when something changed.
+        let unchanged = self
+            .current_providers
+            .read()
+            .await
+            .get(app_type_str)
+            .is_some_and(|(id, name)| *id == provider.id && *name == provider.name);
+        if !unchanged {
+            self.current_providers.write().await.insert(
+                app_type_str.to_string(),
+                (provider.id.clone(), provider.name.clone()),
+            );
+        }
 
-        let mut status = self.status.write().await;
-        status.success_requests += 1;
-        status.last_error = None;
-        if self.current_provider_id_at_start.as_str() != provider.id.as_str() {
-            status.failover_count += 1;
+        let live = self.live().await;
+        let failover = self.current_provider_id_at_start.as_str() != provider.id.as_str();
+        live.request_succeeded(failover);
+        if live.take_error() {
+            self.status.write().await.last_error = None;
+        }
+        if failover {
             crate::proxy::metrics::global().failover();
             // 异步触发供应商切换，更新 UI/托盘，并把“当前供应商”同步为实际使用的 provider
             let fm = self.failover_manager.clone();
@@ -61,7 +72,6 @@ impl RequestForwarder {
                 let _ = fm.try_switch(ah.as_ref(), &at, &pid, &pname).await;
             });
         }
-        recompute_success_rate(&mut status);
     }
 
     pub(super) async fn record_success_result(
@@ -141,6 +151,7 @@ impl RequestForwarder {
                     "Provider {} {rectifier_label}重试失败: {}",
                     provider.name, retry_err
                 ));
+                status.live.error_recorded();
             }
             *last_error = Some(retry_err);
             *last_provider = Some(provider.clone());
@@ -153,6 +164,7 @@ impl RequestForwarder {
         let mut status = self.status.write().await;
         status.failed_requests += 1;
         status.last_error = Some(retry_err.to_string());
+        status.live.error_recorded();
         recompute_success_rate(&mut status);
         Some(ForwardError {
             error: retry_err,
@@ -177,12 +189,9 @@ impl RequestForwarder {
         extensions: Extensions,
         providers: Vec<Provider>,
     ) -> Result<ForwardResult, ForwardError> {
-        let guard = ActiveConnectionGuard::acquire(self.status.clone()).await;
-        {
-            let mut s = self.status.write().await;
-            s.total_requests = s.total_requests.saturating_add(1);
-            s.last_request_at = Some(chrono::Utc::now().to_rfc3339());
-        }
+        let live = self.live().await;
+        let guard = ActiveConnectionGuard::acquire(live.clone());
+        live.request_started();
         let result = self
             .forward_with_retry_inner(
                 app_type, method, endpoint, body, headers, extensions, providers,
@@ -290,7 +299,9 @@ impl RequestForwarder {
             {
                 let estimate = if limits.tpm.is_some() {
                     *raw_estimate.get_or_insert_with(|| {
-                        crate::proxy::routing::limits::estimate_request_tokens(&body)
+                        self.token_estimate.unwrap_or_else(|| {
+                            crate::proxy::routing::limits::estimate_request_tokens(&body)
+                        })
                     })
                 } else {
                     1
@@ -559,6 +570,7 @@ impl RequestForwarder {
                                 let mut status = self.status.write().await;
                                 status.failed_requests += 1;
                                 status.last_error = Some(e.to_string());
+                                status.live.error_recorded();
                                 recompute_success_rate(&mut status);
                                 return Err(ForwardError {
                                     error: e,
@@ -671,6 +683,7 @@ impl RequestForwarder {
                                 let mut status = self.status.write().await;
                                 status.failed_requests += 1;
                                 status.last_error = Some(e.to_string());
+                                status.live.error_recorded();
                                 recompute_success_rate(&mut status);
                                 return Err(ForwardError {
                                     error: e,
@@ -693,6 +706,7 @@ impl RequestForwarder {
                                 let mut status = self.status.write().await;
                                 status.failed_requests += 1;
                                 status.last_error = Some(e.to_string());
+                                status.live.error_recorded();
                                 recompute_success_rate(&mut status);
                                 return Err(ForwardError {
                                     error: e,
@@ -781,6 +795,7 @@ impl RequestForwarder {
                         let mut status = self.status.write().await;
                         status.failed_requests += 1;
                         status.last_error = Some(e.to_string());
+                        status.live.error_recorded();
                         recompute_success_rate(&mut status);
                         return Err(ForwardError {
                             error: e,
@@ -844,6 +859,7 @@ impl RequestForwarder {
                             let mut status = self.status.write().await;
                             status.failed_requests += 1;
                             status.last_error = Some(e.to_string());
+                            status.live.error_recorded();
                             recompute_success_rate(&mut status);
                             return Err(ForwardError {
                                 error: e,
@@ -932,6 +948,7 @@ impl RequestForwarder {
                                 let mut status = self.status.write().await;
                                 status.failed_requests += 1;
                                 status.last_error = Some(e.to_string());
+                                status.live.error_recorded();
                                 recompute_success_rate(&mut status);
                             }
                             return Err(ForwardError {
@@ -951,6 +968,7 @@ impl RequestForwarder {
                     let mut status = self.status.write().await;
                     status.failed_requests += 1;
                     status.last_error = Some(message.clone());
+                    status.live.error_recorded();
                     recompute_success_rate(&mut status);
                 }
                 return Err(ForwardError {
@@ -958,6 +976,7 @@ impl RequestForwarder {
                         status: 429,
                         message: format!("Provider limits reached: {message}"),
                         retry_after_secs: Some(wait.map_or(1, |w| w.as_secs().max(1))),
+                        budget_scope: None,
                     },
                     provider: None,
                 });
@@ -967,6 +986,7 @@ impl RequestForwarder {
                 let mut status = self.status.write().await;
                 status.failed_requests += 1;
                 status.last_error = Some("所有供应商暂时不可用（熔断器限制）".to_string());
+                status.live.error_recorded();
                 recompute_success_rate(&mut status);
             }
             return Err(ForwardError {
@@ -980,6 +1000,7 @@ impl RequestForwarder {
             let mut status = self.status.write().await;
             status.failed_requests += 1;
             status.last_error = Some("所有供应商都失败".to_string());
+            status.live.error_recorded();
             recompute_success_rate(&mut status);
         }
 

@@ -4,7 +4,8 @@
  * 提供获取、设置和测试全局代理的 React Query hooks。
  */
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
@@ -38,7 +39,7 @@ export function useSetGlobalProxyUrl() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
 
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: setGlobalProxyUrl,
     onSuccess: () => {
@@ -66,7 +67,7 @@ export function useSetGlobalProxyUrl() {
 export function useTestProxy() {
   const { t } = useTranslation();
 
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: testProxyUrl,
     onSuccess: (result: ProxyTestResult) => {
@@ -102,7 +103,7 @@ export function useUpstreamProxyStatus() {
 export function useScanProxies() {
   const { t } = useTranslation();
 
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: scanLocalProxies,
     onError: (error: Error) => {

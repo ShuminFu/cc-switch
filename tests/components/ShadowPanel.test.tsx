@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import type { RoutingPolicy, ShadowCandidateReport } from "@/types/routing";
+import type {
+  AppPolicy,
+  RoutingPolicy,
+  ShadowCandidateReport,
+} from "@/types/routing";
 import { makeAppPolicy } from "../utils/routingPolicy";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { useEnLocale } from "../utils/enLocale";
@@ -30,12 +34,14 @@ const report: ShadowCandidateReport = {
   recent: [],
 };
 
-const setPolicy = vi.fn(async (_policy: RoutingPolicy) => undefined);
+const setAppPolicy = vi.fn(
+  async (_appType: string, _policy: AppPolicy) => undefined,
+);
 
 vi.mock("@/lib/api/routing", () => ({
   routingApi: {
     getPolicy: vi.fn(async () => policy),
-    setPolicy: (p: RoutingPolicy) => setPolicy(p),
+    setAppPolicy: (appType: string, p: AppPolicy) => setAppPolicy(appType, p),
     getShadowReport: vi.fn(async () => [report]),
     clearShadowReport: vi.fn(async () => undefined),
   },
@@ -89,8 +95,9 @@ describe("ShadowPanel (CCS-712)", () => {
     const selects = screen.getAllByLabelText("Candidate");
     fireEvent.change(selects[selects.length - 1], { target: { value: "b" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(setPolicy).toHaveBeenCalled());
-    const saved = setPolicy.mock.calls[0][0].apps.claude;
+    await waitFor(() => expect(setAppPolicy).toHaveBeenCalled());
+    expect(setAppPolicy.mock.calls[0][0]).toBe("claude");
+    const saved = setAppPolicy.mock.calls[0][1];
     expect(saved.shadow).toEqual([{ providerId: "b", percent: 20 }]);
     expect(saved.split).toEqual([{ providerId: "b", percent: 10 }]);
   });

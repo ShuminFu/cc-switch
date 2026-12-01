@@ -363,6 +363,7 @@ ipc_types! {
     crate::services::usage_stats::UsageExportKind,
     crate::services::usage_stats::ProviderLimitStatus,
     crate::services::usage_stats::DailyStats,
+    crate::services::usage_stats::InboundKeyStats,
     crate::services::usage_stats::LogFilters,
     crate::services::usage_stats::ModelStats,
     crate::services::usage_stats::PaginatedLogs,

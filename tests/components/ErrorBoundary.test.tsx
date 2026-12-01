@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { http, HttpResponse } from "msw";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { server } from "../msw/server";
 import {
   buildDiagnostics,
   clearIpcCalls,
@@ -88,11 +90,17 @@ describe("ErrorBoundary (CCS-526)", () => {
     clearIpcCalls();
     recordIpcCall("get_providers", true, 3);
     recordIpcCall("update_provider", false, 12);
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
+    const writeText = vi.fn();
+    server.use(
+      http.post(
+        "http://tauri.local/copy_text_to_clipboard",
+        async ({ request }) => {
+          const { text } = (await request.json()) as { text: string };
+          writeText(text);
+          return HttpResponse.json(null);
+        },
+      ),
+    );
 
     function Leaky(): JSX.Element {
       throw new Error(

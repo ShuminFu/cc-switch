@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -205,7 +206,7 @@ export default function ShadowPanel({
     refetchInterval: 5_000,
     refetchIntervalInBackground: false,
   });
-  const clear = useMutation({
+  const clear = useAppMutation({
     mutationFn: () => routingApi.clearShadowReport(appType),
     onSuccess: () =>
       queryClient.invalidateQueries({

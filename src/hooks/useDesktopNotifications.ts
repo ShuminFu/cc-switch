@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { failoverApi } from "@/lib/api/failover";
-import { useSettingsQuery } from "@/lib/query";
-import { queryKeys } from "@/lib/query/keys";
+import { providersListOptions, useSettingsQuery } from "@/lib/query";
+import type { AppId } from "@/lib/api";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import {
   NotificationService,
@@ -25,7 +25,7 @@ import {
   lastAnnouncedUpdate,
 } from "@/lib/notifications/updateAnnouncement";
 import { BudgetAlertLedger, budgetAlertKey } from "@/lib/notifications/budget";
-import type { NotificationSettings, Provider } from "@/types";
+import type { NotificationSettings } from "@/types";
 import type { BudgetAlert } from "@/types/routing";
 
 /** Apps whose providers sit behind the proxy's circuit breaker. */
@@ -44,9 +44,9 @@ const providerName = (
   appType: string,
   providerId: string,
 ): string => {
-  const data = queryClient.getQueryData<{
-    providers?: Record<string, Provider>;
-  }>(queryKeys.providers.list(appType));
+  const data = queryClient.getQueryData(
+    providersListOptions(appType as AppId).queryKey,
+  );
   return data?.providers?.[providerId]?.name ?? providerId;
 };
 

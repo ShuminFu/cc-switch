@@ -5,7 +5,9 @@
       "otelDescription": "Pro Anfrage und pro Upstream-Versuch einen Span mit GenAI-Attributen (Modell, Token-Verbrauch) und Failover-Ereignissen an einen OTLP/HTTP-Collector senden.",
       "otelEndpointDescription": "Basis-URL eines OTLP/HTTP-Collectors wie Jaeger oder OpenTelemetry Collector; /v1/traces wird angehängt.",
       "otelEndpointInvalid": "Bitte eine http://- oder https://-URL eingeben",
-      "otelCaptureContentDescription": "Fügt den exportierten Spans die Anfragenachrichten und den System-Prompt hinzu. Solange dies aus ist, werden Prompts nie exportiert."
+      "otelCaptureContentDescription": "Fügt den exportierten Spans die Anfragenachrichten und den System-Prompt hinzu. Solange dies aus ist, werden Prompts nie exportiert.",
+      "otelHeaders": "Collector-Header",
+      "otelHeadersDescription": "Authentifizierungs-Header für gehostete Collectors als kommagetrennte name=value-Paare (z. B. Authorization=Bearer …). Wird nach Möglichkeit im Schlüsselbund des Systems gespeichert."
     },
     "inboundKeys": {
       "hint": "Geben Sie jedem Tool oder Gerät einen eigenen Schlüssel und verwenden Sie ihn als dessen API-Schlüssel (oder senden Sie ihn in x-cc-switch-key). Lauscht der Server auf einer Netzwerkadresse, müssen andere Rechner einen Schlüssel senden; der Verbrauch wird pro Schlüssel zugeordnet.",
@@ -25,7 +27,32 @@
       "enabled": "Schlüssel {{name}} aktivieren",
       "delete": "Schlüssel {{name}} löschen",
       "deleteTitle": "Eingehenden Schlüssel löschen",
-      "deleteMessage": "Clients, die „{{name}}“ verwenden, werden abgewiesen. Der bisherige Verbrauch bleibt in den Protokollen."
+      "deleteMessage": "Clients, die „{{name}}“ verwenden, werden abgewiesen. Der bisherige Verbrauch bleibt in den Protokollen.",
+      "rpm": "Anfragen pro Minute (optional)",
+      "tpm": "Tokens pro Minute (optional)",
+      "concurrency": "Gleichzeitige Anfragen (optional)",
+      "expires": "Läuft ab",
+      "apps": "Erlaubte Apps (keine Auswahl = alle)",
+      "rpmValue": "{{value}} Anfragen/Min.",
+      "tpmValue": "{{value}} Tokens/Min.",
+      "concurrencyValue": "{{value}} gleichzeitig",
+      "expired": "Abgelaufen",
+      "lastUsed": "Zuletzt verwendet: {{value}}",
+      "neverUsed": "Nie verwendet",
+      "expiresValue": "Läuft ab am {{value}}",
+      "appsValue": "Erlaubte Apps: {{apps}}",
+      "graceValue": "Der vorherige Schlüssel gilt noch bis {{value}}",
+      "rotate": "Schlüssel {{name}} erneuern",
+      "rotateTitle": "Eingehenden Schlüssel erneuern",
+      "rotateMessage": "„{{name}}“ erhält einen neuen Schlüssel, der einmal angezeigt wird. Aktualisieren Sie die Clients, die ihn verwenden.",
+      "rotateConfirm": "Erneuern",
+      "rotateGrace": "Vorherigen Schlüssel noch 1 Stunde gültig lassen",
+      "gatewayTitle": "Gateway-Token für Claude Desktop",
+      "gatewayHint": "Das Token, mit dem Claude Desktop das lokale Gateway nutzt. Bei einer Netzwerkadresse brauchen andere Computer zusätzlich einen eingehenden Schlüssel.",
+      "gatewayRotate": "Token erneuern",
+      "gatewayConfirm": "Gateway-Token ersetzen? Nutzt Claude Desktop das lokale Gateway, schreibt CC Switch dessen Profil neu; starten Sie Claude Desktop danach neu.",
+      "gatewayRotated": "Gateway-Token ersetzt",
+      "gatewayRotatedApplied": "Gateway-Token ersetzt und Claude-Desktop-Profil aktualisiert; starten Sie Claude Desktop neu"
     }
   },
   "providerForm": {

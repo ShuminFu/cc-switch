@@ -3,25 +3,39 @@
 //! CCS-707 adds per-`(app, provider, model)` series — requests by status
 //! class, tokens, cost, latency and TTFT histograms — fed by the usage
 //! recorder, and the Prometheus text exposition served on the opt-in
-//! `GET /metrics` route (see [`prometheus`]). Model label cardinality is
-//! capped: the first [`MAX_MODEL_LABELS`] distinct models keep their own
-//! label and every later one is reported as `other`, so a counter never
-//! moves from one series to another while the process runs.
+//! `GET /metrics` route (see [`prometheus`]).
+//!
+//! The `model` label is the model sent upstream, for successes and errors
+//! alike (CCS-1009). Its cardinality is capped per app: the
+//! [`MAX_MODEL_LABELS`] models with the highest decaying score of
+//! successful requests keep their own label, every other one is reported
+//! as `other`. Failed requests never push a model into a full table, and a
+//! request that never reached an upstream never admits a label; a model
+//! whose score decays below a newly busy one gives up its label (its series
+//! restart). Series live in [`SHARDS`] independently locked shards
+//! (CCS-1108).
 
 pub mod prometheus;
 
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Upper bounds (ms) of the time-to-first-token histogram buckets.
 pub const TTFB_BUCKETS_MS: [u64; 8] = [250, 500, 1_000, 2_000, 5_000, 10_000, 30_000, u64::MAX];
 
-/// Distinct model labels kept before new models fold into `other`.
+/// Model labels kept per app before new models fold into `other`.
 pub const MAX_MODEL_LABELS: usize = 20;
 /// Label used for models beyond [`MAX_MODEL_LABELS`].
 pub const OTHER_MODEL_LABEL: &str = "other";
+/// Half-life of a model's label score.
+pub const MODEL_SCORE_HALF_LIFE: Duration = Duration::from_secs(3600);
+/// Models waiting for a label that are tracked per app.
+const MAX_LABEL_CANDIDATES: usize = 256;
+/// Independently locked shards of the labelled series (CCS-1108).
+pub const SHARDS: usize = 16;
 
 /// Upper bounds (seconds) of the request latency histogram (`+Inf` implied).
 pub const LATENCY_BUCKETS_S: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0];
@@ -37,7 +51,10 @@ pub struct ProxyMetrics {
     stream_failures: AtomicU64,
     upstream_errors: AtomicU64,
     ttfb: [AtomicU64; 8],
-    labelled: Mutex<LabelledMetrics>,
+    /// Model labels per app.
+    labels: Mutex<HashMap<String, ModelLabels>>,
+    /// Labelled series, sharded by key hash.
+    shards: [Mutex<HashMap<SeriesKey, SeriesStats>>; SHARDS],
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,30 +117,106 @@ pub struct SeriesStats {
     pub ttft: Histogram,
 }
 
-#[derive(Default)]
-struct LabelledMetrics {
-    models: HashSet<String>,
-    series: HashMap<SeriesKey, SeriesStats>,
+/// A decaying score: successful requests, halved every
+/// [`MODEL_SCORE_HALF_LIFE`].
+#[derive(Debug, Clone, Copy)]
+struct Score {
+    value: f64,
+    at: Instant,
 }
 
-impl LabelledMetrics {
-    fn key(&mut self, app: &str, provider: &str, model: &str) -> SeriesKey {
-        let model = if model.is_empty() {
-            "unknown"
-        } else if self.models.contains(model) {
-            model
-        } else if self.models.len() < MAX_MODEL_LABELS {
-            self.models.insert(model.to_string());
-            model
-        } else {
-            OTHER_MODEL_LABEL
-        };
-        SeriesKey {
-            app: app.to_string(),
-            provider: provider.to_string(),
-            model: model.to_string(),
-        }
+impl Score {
+    fn at(self, now: Instant) -> f64 {
+        let halves = now.saturating_duration_since(self.at).as_secs_f64()
+            / MODEL_SCORE_HALF_LIFE.as_secs_f64();
+        self.value * 0.5f64.powf(halves)
     }
+
+    fn bump(&mut self, weight: f64, now: Instant) {
+        self.value = self.at(now) + weight;
+        self.at = now;
+    }
+}
+
+/// The model labels of one app: admitted ones and models waiting for one.
+#[derive(Debug, Default)]
+struct ModelLabels {
+    admitted: HashMap<String, Score>,
+    candidates: HashMap<String, Score>,
+}
+
+/// What a model is labelled as.
+enum Label {
+    Own,
+    Other,
+    /// Admitted in place of `evicted`, whose series must go.
+    Replacing(String),
+}
+
+impl ModelLabels {
+    fn label(&mut self, model: &str, success: bool, local: bool, now: Instant) -> Label {
+        let weight = if success { 1.0 } else { 0.0 };
+        if let Some(score) = self.admitted.get_mut(model) {
+            score.bump(weight, now);
+            return Label::Own;
+        }
+        if local {
+            return Label::Other;
+        }
+        if self.admitted.len() < MAX_MODEL_LABELS {
+            let mut score = self.candidates.remove(model).unwrap_or(Score {
+                value: 0.0,
+                at: now,
+            });
+            score.bump(weight, now);
+            self.admitted.insert(model.to_string(), score);
+            return Label::Own;
+        }
+        let score = {
+            let score = self.candidates.entry(model.to_string()).or_insert(Score {
+                value: 0.0,
+                at: now,
+            });
+            score.bump(weight, now);
+            score.at(now)
+        };
+        let weakest = self
+            .admitted
+            .iter()
+            .map(|(m, s)| (m.clone(), s.at(now)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((weakest, weakest_score)) = weakest {
+            // A margin keeps two equally busy models from swapping labels.
+            if success && score > weakest_score + 1.0 {
+                let promoted = self.candidates.remove(model).unwrap_or(Score {
+                    value: score,
+                    at: now,
+                });
+                self.admitted.remove(&weakest);
+                self.admitted.insert(model.to_string(), promoted);
+                return Label::Replacing(weakest);
+            }
+        }
+        if self.candidates.len() > MAX_LABEL_CANDIDATES {
+            if let Some(coldest) = self
+                .candidates
+                .iter()
+                .map(|(m, s)| (m.clone(), s.at(now)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(m, _)| m)
+            {
+                self.candidates.remove(&coldest);
+            }
+        }
+        Label::Other
+    }
+}
+
+fn shard_of(key: &SeriesKey) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish() as usize) % SHARDS
 }
 
 /// One finished request, as the usage recorder sees it.
@@ -139,6 +232,9 @@ pub struct RequestObservation<'a> {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
+    /// Answered locally without reaching an upstream (no route, limits):
+    /// such a request never admits a model label (CCS-1009).
+    pub local_error: bool,
 }
 
 /// Status class label of an HTTP status (`2xx`, …).
@@ -185,13 +281,51 @@ impl ProxyMetrics {
         self.ttfb[idx].fetch_add(1, Ordering::Relaxed);
     }
 
+    fn shard(&self, key: &SeriesKey) -> std::sync::MutexGuard<'_, HashMap<SeriesKey, SeriesStats>> {
+        self.shards[shard_of(key)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The series key of a request to `model` (see the module docs).
+    fn key(&self, app: &str, provider: &str, model: &str, success: bool, local: bool) -> SeriesKey {
+        let label = if model.is_empty() {
+            "unknown".to_string()
+        } else {
+            let decision = self
+                .labels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(app.to_string())
+                .or_default()
+                .label(model, success, local, Instant::now());
+            match decision {
+                Label::Own => model.to_string(),
+                Label::Other => OTHER_MODEL_LABEL.to_string(),
+                Label::Replacing(evicted) => {
+                    for shard in &self.shards {
+                        shard
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .retain(|k, _| k.app != app || k.model != evicted);
+                    }
+                    model.to_string()
+                }
+            }
+        };
+        SeriesKey {
+            app: app.to_string(),
+            provider: provider.to_string(),
+            model: label,
+        }
+    }
+
     /// Records one finished request in the labelled series (CCS-707).
     pub fn observe_request(&self, obs: &RequestObservation<'_>) {
-        let Ok(mut labelled) = self.labelled.lock() else {
-            return;
-        };
-        let key = labelled.key(obs.app, obs.provider, obs.model);
-        let stats = labelled.series.entry(key).or_default();
+        let success = (200..300).contains(&obs.status_code);
+        let key = self.key(obs.app, obs.provider, obs.model, success, obs.local_error);
+        let mut shard = self.shard(&key);
+        let stats = shard.entry(key).or_default();
         *stats
             .requests
             .entry(status_class(obs.status_code))
@@ -209,40 +343,55 @@ impl ProxyMetrics {
     }
 
     /// Adds the cost of a request that [`observe_request`](Self::observe_request)
-    /// already counted (pricing is resolved after the fact).
+    /// already counted (pricing is resolved after the fact); `model` is the
+    /// same outbound model.
     pub fn add_cost(&self, app: &str, provider: &str, model: &str, cost_usd: f64) {
         if !(cost_usd.is_finite() && cost_usd > 0.0) {
             return;
         }
-        let Ok(mut labelled) = self.labelled.lock() else {
-            return;
+        let admitted = self
+            .labels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(app)
+            .is_some_and(|l| l.admitted.contains_key(model));
+        let key = SeriesKey {
+            app: app.to_string(),
+            provider: provider.to_string(),
+            model: if model.is_empty() {
+                "unknown".to_string()
+            } else if admitted {
+                model.to_string()
+            } else {
+                OTHER_MODEL_LABEL.to_string()
+            },
         };
-        let key = labelled.key(app, provider, model);
-        labelled.series.entry(key).or_default().cost_usd += cost_usd;
+        self.shard(&key).entry(key).or_default().cost_usd += cost_usd;
     }
 
-    /// Drops the series of a deleted provider (CCS-1003). Model labels only
-    /// that provider used free their slot.
+    /// Drops the series of a deleted provider (CCS-1003).
     pub fn forget_provider(&self, app: &str, provider: &str) {
-        let Ok(mut labelled) = self.labelled.lock() else {
-            return;
-        };
-        labelled
-            .series
-            .retain(|k, _| k.app != app || k.provider != provider);
-        let in_use: HashSet<String> = labelled.series.keys().map(|k| k.model.clone()).collect();
-        labelled.models.retain(|m| in_use.contains(m));
+        for shard in &self.shards {
+            shard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|k, _| k.app != app || k.provider != provider);
+        }
     }
 
     /// Copy of the labelled series, sorted by key.
     pub fn labelled_series(&self) -> Vec<(SeriesKey, SeriesStats)> {
-        let Ok(labelled) = self.labelled.lock() else {
-            return Vec::new();
-        };
-        let mut series: Vec<_> = labelled
-            .series
+        let mut series: Vec<_> = self
+            .shards
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .flat_map(|shard| {
+                shard
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Vec<_>>()
+            })
             .collect();
         series.sort_by(|a, b| a.0.cmp(&b.0));
         series
@@ -339,5 +488,87 @@ mod tests {
         assert_eq!(other.1.requests.get("2xx"), Some(&5));
         let first = series.iter().find(|(k, _)| k.model == "model-0").unwrap();
         assert_eq!(first.1.requests.get("2xx"), Some(&2));
+    }
+
+    /// CCS-1009 AC: 30 failed bogus models do not evict real ones, and a
+    /// request that never reached an upstream admits no label.
+    #[test]
+    fn failed_bogus_models_do_not_evict_real_ones() {
+        let m = ProxyMetrics::default();
+        for i in 0..MAX_MODEL_LABELS {
+            for _ in 0..3 {
+                m.observe_request(&obs(&format!("real-{i}")));
+            }
+        }
+        for i in 0..30 {
+            m.observe_request(&RequestObservation {
+                status_code: 404,
+                ..obs(&format!("bogus-{i}"))
+            });
+        }
+        // Answered locally: never a label, even with room to spare.
+        let local = ProxyMetrics::default();
+        local.observe_request(&RequestObservation {
+            status_code: 503,
+            local_error: true,
+            ..obs("typo-model")
+        });
+        assert_eq!(local.labelled_series()[0].0.model, OTHER_MODEL_LABEL);
+
+        let models: std::collections::BTreeSet<String> = m
+            .labelled_series()
+            .into_iter()
+            .map(|(k, _)| k.model)
+            .collect();
+        for i in 0..MAX_MODEL_LABELS {
+            assert!(models.contains(&format!("real-{i}")), "real-{i} evicted");
+        }
+        assert!(!models.iter().any(|m| m.starts_with("bogus-")));
+        let other = m
+            .labelled_series()
+            .into_iter()
+            .find(|(k, _)| k.model == OTHER_MODEL_LABEL)
+            .unwrap();
+        assert_eq!(other.1.requests.get("4xx"), Some(&30));
+    }
+
+    /// CCS-1009: a model that became busy takes the label of one that
+    /// went quiet (decaying top-N); counters of the evicted one restart.
+    #[test]
+    fn a_busy_model_replaces_a_quiet_one() {
+        let mut labels = ModelLabels::default();
+        let start = Instant::now();
+        for i in 0..MAX_MODEL_LABELS {
+            assert!(matches!(
+                labels.label(&format!("old-{i}"), true, false, start),
+                Label::Own
+            ));
+        }
+        let later = start + MODEL_SCORE_HALF_LIFE * 4;
+        let mut replaced = None;
+        for _ in 0..3 {
+            if let Label::Replacing(evicted) = labels.label("new", true, false, later) {
+                replaced = Some(evicted);
+            }
+        }
+        assert!(replaced.is_some_and(|m| m.starts_with("old-")));
+        assert!(labels.admitted.contains_key("new"));
+    }
+
+    /// CCS-1009 AC: a 503 and a 200 for the same request are labelled with
+    /// the same (outbound) model.
+    #[test]
+    fn errors_and_successes_share_the_outbound_model_label() {
+        let m = ProxyMetrics::default();
+        m.observe_request(&RequestObservation {
+            status_code: 503,
+            ..obs("upstream-model")
+        });
+        m.observe_request(&obs("upstream-model"));
+        let series = m.labelled_series();
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].0.model, "upstream-model");
+        assert_eq!(series[0].1.requests.get("5xx"), Some(&1));
+        assert_eq!(series[0].1.requests.get("2xx"), Some(&1));
     }
 }

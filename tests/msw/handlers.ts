@@ -426,4 +426,122 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_all_provider_health`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/reset_circuit_breaker`, () => success(true)),
   http.post(`${TAURI_ENDPOINT}/get_circuit_breaker_stats`, () => success(null)),
+
+  // CCS-1402: read-only defaults for commands that views load on mount.
+  // Before the harness failed on unmocked IPC these went to the network.
+  ...(
+    [
+      ["get_installed_skills", []],
+      ["list_remote_snapshots", []],
+      ["get_session_scan_status", []],
+      ["search_sessions", []],
+      ["get_common_config_snippet", null],
+      ["get_prompts", {}],
+      ["get_current_prompt_file_content", null],
+      ["get_mcp_servers", {}],
+      ["get_auto_failover_enabled", false],
+      ["get_hermes_live_provider_ids", []],
+      ["get_usage_trends", []],
+      ["get_usage_summary_by_app", []],
+      ["get_provider_stats", []],
+      ["get_model_stats", []],
+      ["get_global_proxy_url", null],
+      ["get_universal_providers", {}],
+      ["scan_unmanaged_skills", []],
+      ["read_workspace_file", null],
+      ["list_trusted_bundle_keys", []],
+      ["list_switch_history", []],
+      ["list_project_bindings", []],
+      ["list_packs", []],
+      ["list_pack_vendor_keys", []],
+      ["list_inbound_keys", []],
+      ["list_db_backups", []],
+      ["get_tool_versions", []],
+      ["get_skill_repos", []],
+      ["get_secret_storage_backend", "file"],
+      ["get_request_inspector_enabled", false],
+      ["get_openclaw_tools", {}],
+      ["get_openclaw_env", {}],
+      ["get_openclaw_agents_defaults", null],
+      ["get_hermes_memory", ""],
+      ["get_bundle_signing_key", null],
+      ["discover_available_skills", []],
+      ["copy_text_to_clipboard", null],
+      ["get_sync_encryption_status", { enabled: false, backend: "file" }],
+      ["get_log_config", { enabled: true, level: "info" }],
+      ["get_request_logs", { data: [], total: 0, page: 0, pageSize: 20 }],
+      ["get_budget_status", { global: [], app: [], providers: [] }],
+      [
+        "get_rectifier_config",
+        {
+          enabled: false,
+          requestThinkingSignature: false,
+          requestThinkingBudget: false,
+          requestMediaFallback: false,
+          requestMediaHeuristic: false,
+        },
+      ],
+      [
+        "get_optimizer_config",
+        { enabled: false, thinkingOptimizer: false, cacheInjection: false },
+      ],
+      [
+        "get_stream_check_config",
+        { timeoutSecs: 30, maxRetries: 1, degradedThresholdMs: 6000 },
+      ],
+      [
+        "get_routing_policy",
+        { globalBudget: {}, globalBudgetAction: "warn", apps: {} },
+      ],
+      [
+        "get_provider_key_storage",
+        { enabled: false, keychainAvailable: false, keysInKeychain: 0 },
+      ],
+      [
+        "get_hermes_memory_limits",
+        { memory: 2200, user: 1375, memoryEnabled: true, userEnabled: true },
+      ],
+      [
+        "get_global_proxy_config",
+        {
+          proxyEnabled: false,
+          listenAddress: "127.0.0.1",
+          listenPort: 15721,
+          enableLogging: true,
+        },
+      ],
+    ] as const
+  ).map(([command, payload]) =>
+    http.post(`${TAURI_ENDPOINT}/${command}`, () => success(payload)),
+  ),
+  http.post(`${TAURI_ENDPOINT}/auth_get_status`, async ({ request }) => {
+    const { authProvider } = await withJson<{ authProvider?: string }>(request);
+    return success({
+      provider: authProvider ?? "github_copilot",
+      authenticated: false,
+      default_account_id: null,
+      migration_error: null,
+      accounts: [],
+    });
+  }),
+  http.post(
+    `${TAURI_ENDPOINT}/get_proxy_config_for_app`,
+    async ({ request }) => {
+      const { appType } = await withJson<{ appType?: string }>(request);
+      return success({
+        appType: appType ?? "claude",
+        enabled: false,
+        autoFailoverEnabled: false,
+        maxRetries: 3,
+        streamingFirstByteTimeout: 60,
+        streamingIdleTimeout: 120,
+        nonStreamingTimeout: 600,
+        circuitFailureThreshold: 3,
+        circuitSuccessThreshold: 2,
+        circuitTimeoutSeconds: 60,
+        circuitErrorRateThreshold: 50,
+        circuitMinRequests: 5,
+      });
+    },
+  ),
 ];
