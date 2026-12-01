@@ -204,7 +204,8 @@ Paired with USE-17.
 ### UX-F3 · Live provider health badges
 **P2 · S · UX-16 + UX-25.** A coloured dot and latency on every card, plus "Test all" and "Sort by health".
 
-### UX-F4 · Bulk operations
+### UX-F4 · Bulk operations · 🟡 Providers done; MCP and skills lists left
+> status: a "Select" toggle on the provider filter bar shows a checkbox (labelled with the provider name) before each card and a `ProviderBulkActionBar` toolbar: select all shown / clear, add to / remove from the failover queue (failover apps), add to config (OpenCode, OpenClaw) / remove from config (OpenCode, OpenClaw, Hermes, confirmed), copy as JSON (warns that keys are included) and delete. Delete is confirmed, lists the names, skips providers the single-item flow can't delete (current provider in switch-mode apps, Hermes read-only entries) and gives one 8 s Undo that re-adds every deleted provider unchanged (same as UX-12). Partial failures are reported with the failed names. Uses only the existing single-item commands (`useBulkProviderActions`). Tests: `tests/hooks/useBulkProviderActions.test.tsx`, `tests/components/ProviderListBulk.test.tsx`. **Left:** multi-select on the MCP and skills lists (per-app enable/disable, delete) — not started here to avoid clashing with the concurrent MCP/skills work; `useBulkProviderActions`' `runEach` + single Undo toast is the pattern to reuse.
 **P3 · M · depends on UX-12.** Multi-select on the provider, MCP and skills lists for delete, add to failover queue, enable/disable per app, and export.
 
 ### UX-F5 · Persistent filter bar · ✅ Done

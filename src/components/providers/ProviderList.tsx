@@ -13,7 +13,7 @@ import {
   type CSSProperties,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Search, X } from "lucide-react";
+import { AlertTriangle, CheckSquare, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -63,6 +63,10 @@ import {
   parseProviderFilters,
   providerFiltersStorageKey,
 } from "@/components/providers/providerFilters";
+import { ProviderBulkActionBar } from "@/components/providers/ProviderBulkActionBar";
+import { useBulkProviderActions } from "@/components/providers/useBulkProviderActions";
+import { Checkbox } from "@/components/ui/checkbox";
+import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -232,6 +236,28 @@ export function ProviderList({
   });
   const filtersActive = isFilterActive(activeFilters);
 
+  // 批量操作（UX-F4）：选择模式下卡片前显示复选框，操作作用于仍存在的已选项
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const bulk = useBulkProviderActions(appId);
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+  useEffect(() => {
+    exitSelectMode();
+  }, [appId, exitSelectMode]);
+  const toggleSelected = useCallback((providerId: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(providerId);
+      else next.delete(providerId);
+      return next;
+    });
+  }, []);
+
   const [searchTerm, setSearchTerm] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -328,6 +354,23 @@ export function ProviderList({
     }
   }, [isSearchOpen]);
 
+  const isProviderCurrent = useCallback(
+    (provider: Provider): boolean => {
+      if (provider.category === "omo") return provider.id === currentOmoId;
+      if (provider.category === "omo-slim")
+        return provider.id === currentOmoSlimId;
+      if (appId === "hermes") return hermesCurrentProviderId === provider.id;
+      return provider.id === currentProviderId;
+    },
+    [
+      appId,
+      currentOmoId,
+      currentOmoSlimId,
+      hermesCurrentProviderId,
+      currentProviderId,
+    ],
+  );
+
   const filteredProviders = useMemo(() => {
     const byFilters = applyProviderFilters(sortedProviders, storedFilters, {
       categories,
@@ -354,6 +397,31 @@ export function ProviderList({
     isProviderInConfig,
     isQueuedForFailover,
   ]);
+
+  const selectedProviders = sortedProviders.filter((provider) =>
+    selectedIds.has(provider.id),
+  );
+  const isReadOnly = (provider: Provider) =>
+    appId === "hermes" && isHermesReadOnlyProvider(provider.settingsConfig);
+  // 与卡片上的删除按钮一致：非累加模式应用不能删除当前供应商
+  const deletableSelected = selectedProviders.filter(
+    (provider) =>
+      !isReadOnly(provider) &&
+      (supportsConfigFilter ||
+        provider.category === "omo" ||
+        provider.category === "omo-slim" ||
+        !isProviderCurrent(provider)),
+  );
+  const configurableSelected = selectedProviders.filter(
+    (provider) =>
+      supportsConfigFilter &&
+      !isReadOnly(provider) &&
+      provider.category !== "omo" &&
+      provider.category !== "omo-slim",
+  );
+  const allFilteredSelected =
+    filteredProviders.length > 0 &&
+    filteredProviders.every((provider) => selectedIds.has(provider.id));
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -459,6 +527,11 @@ export function ProviderList({
               <SortableProviderCard
                 key={provider.id}
                 provider={provider}
+                selectable={selectMode}
+                selected={selectedIds.has(provider.id)}
+                onSelectedChange={(checked) =>
+                  toggleSelected(provider.id, checked)
+                }
                 isCurrent={
                   isOmo
                     ? isOmoCurrent
@@ -536,6 +609,57 @@ export function ProviderList({
           showFailoverFilter={supportsFailoverFilter}
           visibleCount={filteredProviders.length}
           totalCount={sortedProviders.length}
+          trailing={
+            <Button
+              variant={selectMode ? "secondary" : "ghost"}
+              size="sm"
+              className="h-6 gap-1 px-2 text-xs"
+              aria-pressed={selectMode}
+              onClick={() =>
+                selectMode ? exitSelectMode() : setSelectMode(true)
+              }
+            >
+              <CheckSquare className="size-3.5" aria-hidden />
+              {t("providerBulk.select")}
+            </Button>
+          }
+        />
+      )}
+      {selectMode && (
+        <ProviderBulkActionBar
+          selected={selectedProviders}
+          deletable={deletableSelected}
+          addableToConfig={configurableSelected.filter(
+            (provider) => !isProviderInConfig(provider.id),
+          )}
+          removableFromConfig={configurableSelected.filter((provider) =>
+            isProviderInConfig(provider.id),
+          )}
+          allSelected={allFilteredSelected}
+          canSelectAll={filteredProviders.length > 0}
+          showFailover={
+            isProxyTakeoverApp(appId) && !isPerProviderRoutingApp(appId)
+          }
+          showAddToConfig={appId === "opencode" || appId === "openclaw"}
+          showRemoveFromConfig={supportsConfigFilter}
+          pending={bulk.pending}
+          onToggleSelectAll={() =>
+            setSelectedIds(
+              allFilteredSelected
+                ? new Set()
+                : new Set(filteredProviders.map((provider) => provider.id)),
+            )
+          }
+          onExit={exitSelectMode}
+          onDelete={async (items) => {
+            await bulk.deleteMany(items);
+            setSelectedIds(new Set());
+          }}
+          onAddToFailover={bulk.addToFailover}
+          onRemoveFromFailover={bulk.removeFromFailover}
+          onAddToConfig={bulk.addToConfig}
+          onRemoveFromConfig={bulk.removeFromConfig}
+          onExport={bulk.exportMany}
         />
       )}
       <AnimatePresence>
@@ -622,6 +746,10 @@ export function ProviderList({
 
 interface SortableProviderCardProps {
   provider: Provider;
+  /** 批量选择模式（UX-F4） */
+  selectable?: boolean;
+  selected?: boolean;
+  onSelectedChange?: (checked: boolean) => void;
   isCurrent: boolean;
   appId: AppId;
   isInConfig: boolean;
@@ -653,6 +781,9 @@ interface SortableProviderCardProps {
 
 function SortableProviderCard({
   provider,
+  selectable = false,
+  selected = false,
+  onSelectedChange,
   isCurrent,
   appId,
   isInConfig,
@@ -694,45 +825,63 @@ function SortableProviderCard({
     transition,
   };
 
+  const { t } = useTranslation();
+  const card = (
+    <ProviderCard
+      provider={provider}
+      isCurrent={isCurrent}
+      appId={appId}
+      isInConfig={isInConfig}
+      isOmo={isOmo}
+      isOmoSlim={isOmoSlim}
+      onSwitch={onSwitch}
+      onEdit={onEdit}
+      onDelete={onDelete}
+      onRemoveFromConfig={onRemoveFromConfig}
+      onDisableOmo={onDisableOmo}
+      onDisableOmoSlim={onDisableOmoSlim}
+      onDuplicate={onDuplicate}
+      onConfigureUsage={
+        onConfigureUsage ? (item) => onConfigureUsage(item) : () => undefined
+      }
+      onOpenWebsite={onOpenWebsite}
+      onOpenTerminal={onOpenTerminal}
+      onTest={onTest}
+      isTesting={isTesting}
+      isProxyRunning={isProxyRunning}
+      isProxyTakeover={isProxyTakeover}
+      dragHandleProps={{
+        attributes,
+        listeners,
+        isDragging,
+      }}
+      isAutoFailoverEnabled={isAutoFailoverEnabled}
+      failoverPriority={failoverPriority}
+      isInFailoverQueue={isInFailoverQueue}
+      onToggleFailover={onToggleFailover}
+      activeProviderId={activeProviderId}
+      // OpenClaw: default model
+      isDefaultModel={isDefaultModel}
+      onSetAsDefault={onSetAsDefault}
+    />
+  );
+
   return (
     <div ref={setNodeRef} style={style}>
-      <ProviderCard
-        provider={provider}
-        isCurrent={isCurrent}
-        appId={appId}
-        isInConfig={isInConfig}
-        isOmo={isOmo}
-        isOmoSlim={isOmoSlim}
-        onSwitch={onSwitch}
-        onEdit={onEdit}
-        onDelete={onDelete}
-        onRemoveFromConfig={onRemoveFromConfig}
-        onDisableOmo={onDisableOmo}
-        onDisableOmoSlim={onDisableOmoSlim}
-        onDuplicate={onDuplicate}
-        onConfigureUsage={
-          onConfigureUsage ? (item) => onConfigureUsage(item) : () => undefined
-        }
-        onOpenWebsite={onOpenWebsite}
-        onOpenTerminal={onOpenTerminal}
-        onTest={onTest}
-        isTesting={isTesting}
-        isProxyRunning={isProxyRunning}
-        isProxyTakeover={isProxyTakeover}
-        dragHandleProps={{
-          attributes,
-          listeners,
-          isDragging,
-        }}
-        isAutoFailoverEnabled={isAutoFailoverEnabled}
-        failoverPriority={failoverPriority}
-        isInFailoverQueue={isInFailoverQueue}
-        onToggleFailover={onToggleFailover}
-        activeProviderId={activeProviderId}
-        // OpenClaw: default model
-        isDefaultModel={isDefaultModel}
-        onSetAsDefault={onSetAsDefault}
-      />
+      {selectable ? (
+        <div className="flex items-center gap-3">
+          <Checkbox
+            checked={selected}
+            onCheckedChange={(checked) => onSelectedChange?.(checked === true)}
+            aria-label={t("providerBulk.selectProvider", {
+              name: provider.name,
+            })}
+          />
+          <div className="min-w-0 flex-1">{card}</div>
+        </div>
+      ) : (
+        card
+      )}
     </div>
   );
 }
