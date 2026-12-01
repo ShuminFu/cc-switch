@@ -249,7 +249,11 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | Partial
 /**
  * MCP 服务器应用状态（标记应用到哪些客户端）
  */
-export type McpApps = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; hermes: boolean; openclaw: boolean }
+export type McpApps = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; hermes: boolean; 
+/**
+ * OpenClaw `mcp.servers`（FEAT-10，OpenClaw 2026.11 起支持）
+ */
+openclaw: boolean }
 export type McpConfigResponse = { configPath: string; 
 /**
  * 启用于该应用的服务器规格（`McpServer.server`），不是完整的 `McpServer`（REF-02）
