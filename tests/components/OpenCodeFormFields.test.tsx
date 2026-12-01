@@ -208,4 +208,148 @@ describe("OpenCodeFormFields", () => {
       },
     });
   });
+
+  // REF-26: model, option and extra-option editing pinned before the split
+  // into a state hook and presentational parts.
+  describe("model list editing", () => {
+    it("adds, renames, relabels and removes models", () => {
+      const onModelsChange = vi.fn();
+      renderOpenCodeForm({ onModelsChange });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /opencode.addModel/ }),
+      );
+      const added = onModelsChange.mock.lastCall![0];
+      expect(Object.keys(added)).toHaveLength(2);
+      expect(Object.entries(added)[1][1]).toEqual({ name: "" });
+
+      const idInput = screen.getByDisplayValue("kimi-k2");
+      fireEvent.change(idInput, { target: { value: "kimi-k3" } });
+      fireEvent.blur(idInput);
+      expect(onModelsChange).toHaveBeenLastCalledWith({
+        "kimi-k3": {
+          name: "Kimi K2",
+          limit: { context: 1048576, output: 131072 },
+        },
+      });
+
+      fireEvent.change(screen.getByDisplayValue("Kimi K2"), {
+        target: { value: "Kimi" },
+      });
+      expect(onModelsChange.mock.lastCall![0]["kimi-k2"].name).toBe("Kimi");
+
+      fireEvent.click(
+        screen.getAllByRole("button", { name: "a11y.delete" })[0],
+      );
+      expect(onModelsChange).toHaveBeenLastCalledWith({});
+    });
+
+    it("edits SDK options with JSON-parsed values", () => {
+      const onModelsChange = vi.fn();
+      renderOpenCodeForm({
+        onModelsChange,
+        models: { m: { name: "M", options: { temperature: 0.5 } } },
+      });
+      expandFirstModel();
+
+      const value = screen.getByDisplayValue("0.5");
+      fireEvent.change(value, { target: { value: "0.7" } });
+      expect(onModelsChange).toHaveBeenLastCalledWith({
+        m: { name: "M", options: { temperature: 0.7 } },
+      });
+      fireEvent.change(value, { target: { value: "fast" } });
+      expect(onModelsChange).toHaveBeenLastCalledWith({
+        m: { name: "M", options: { temperature: "fast" } },
+      });
+
+      const key = screen.getByDisplayValue("temperature");
+      fireEvent.change(key, { target: { value: "top_p" } });
+      fireEvent.blur(key);
+      expect(onModelsChange).toHaveBeenLastCalledWith({
+        m: { name: "M", options: { top_p: 0.5 } },
+      });
+
+      const addButtons = screen.getAllByRole("button", { name: "a11y.add" });
+      fireEvent.click(addButtons[addButtons.length - 1]);
+      expect(Object.keys(onModelsChange.mock.lastCall![0].m.options)).toEqual([
+        "temperature",
+        expect.stringMatching(/^option-/),
+      ]);
+
+      const deletes = screen.getAllByRole("button", { name: "a11y.delete" });
+      fireEvent.click(deletes[deletes.length - 1]);
+      expect(onModelsChange).toHaveBeenLastCalledWith({
+        m: { name: "M", options: undefined },
+      });
+    });
+
+    it("edits model extra fields and rejects reserved names", () => {
+      const onModelsChange = vi.fn();
+      renderOpenCodeForm({
+        onModelsChange,
+        models: { m: { name: "M", cost: 1 } as never },
+      });
+      expandFirstModel();
+
+      const key = screen.getByDisplayValue("cost");
+      fireEvent.change(key, { target: { value: "name" } });
+      fireEvent.blur(key);
+      expect(onModelsChange).not.toHaveBeenCalled();
+
+      fireEvent.change(key, { target: { value: "pricing" } });
+      fireEvent.blur(key);
+      expect(onModelsChange).toHaveBeenLastCalledWith({
+        m: { name: "M", pricing: 1 },
+      });
+
+      fireEvent.change(screen.getByDisplayValue("1"), {
+        target: { value: '{"in":2}' },
+      });
+      expect(onModelsChange).toHaveBeenLastCalledWith({
+        m: { name: "M", cost: { in: 2 } },
+      });
+
+      fireEvent.click(screen.getAllByRole("button", { name: "a11y.add" })[0]);
+      expect(
+        Object.keys(onModelsChange.mock.lastCall![0].m).some((k) =>
+          k.startsWith("option-"),
+        ),
+      ).toBe(true);
+
+      const deletes = screen.getAllByRole("button", { name: "a11y.delete" });
+      fireEvent.click(deletes[1]);
+      expect(onModelsChange).toHaveBeenLastCalledWith({ m: { name: "M" } });
+    });
+  });
+
+  describe("extra provider options", () => {
+    it("adds, renames, edits and removes extra options", () => {
+      const onExtraOptionsChange = vi.fn();
+      renderOpenCodeForm({
+        extraOptions: { timeout: "30" },
+        onExtraOptionsChange,
+      });
+
+      fireEvent.change(screen.getByDisplayValue("30"), {
+        target: { value: "60" },
+      });
+      expect(onExtraOptionsChange).toHaveBeenLastCalledWith({ timeout: "60" });
+
+      const key = screen.getByDisplayValue("timeout");
+      fireEvent.change(key, { target: { value: "retries" } });
+      fireEvent.blur(key);
+      expect(onExtraOptionsChange).toHaveBeenLastCalledWith({ retries: "30" });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /opencode.addExtraOption/ }),
+      );
+      expect(Object.keys(onExtraOptionsChange.mock.lastCall![0])).toHaveLength(
+        2,
+      );
+
+      const deletes = screen.getAllByRole("button", { name: "a11y.delete" });
+      fireEvent.click(deletes[0]);
+      expect(onExtraOptionsChange).toHaveBeenLastCalledWith({});
+    });
+  });
 });
