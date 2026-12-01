@@ -50,85 +50,11 @@ impl<'a> UsageLogger<'a> {
     /// 记录成功的请求
     pub fn log_request(&self, log: &RequestLog) -> Result<(), AppError> {
         let conn = crate::database::lock_conn!(self.db.conn);
-
-        let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
-            if let Some(cost) = &log.cost {
-                (
-                    cost.input_cost.to_string(),
-                    cost.output_cost.to_string(),
-                    cost.cache_read_cost.to_string(),
-                    cost.cache_creation_cost.to_string(),
-                    cost.total_cost.to_string(),
-                )
-            } else {
-                (
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                )
-            };
-
         let created_at = chrono::Utc::now().timestamp();
-        let input_token_semantics =
-            if matches!(log.app_type.as_str(), "codex" | "gemini" | "grokbuild") {
-                INPUT_TOKEN_SEMANTICS_TOTAL
-            } else {
-                INPUT_TOKEN_SEMANTICS_FRESH
-            };
-
-        conn.execute(
-            "INSERT OR REPLACE INTO proxy_request_logs (
-                request_id, provider_id, app_type, model, request_model, pricing_model,
-                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                input_token_semantics,
-                input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-                latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at,
-                cache_creation_1h_tokens
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
-            rusqlite::params![
-                log.request_id,
-                log.provider_id,
-                log.app_type,
-                log.model,
-                log.request_model,
-                log.pricing_model,
-                log.usage.input_tokens,
-                log.usage.output_tokens,
-                log.usage.cache_read_tokens,
-                log.usage.cache_creation_tokens,
-                input_token_semantics,
-                input_cost,
-                output_cost,
-                cache_read_cost,
-                cache_creation_cost,
-                total_cost,
-                log.latency_ms as i64,
-                log.first_token_ms.map(|v| v as i64),
-                log.status_code as i64,
-                log.error_message,
-                log.session_id,
-                log.provider_type,
-                log.is_streaming as i64,
-                log.cost_multiplier,
-                created_at,
-                log.usage.cache_creation_1h_tokens,
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
-
-        // 先于本行写入的同一请求的会话日志，现在可判定为重复（USE-07）
-        if (200..300).contains(&log.status_code) {
-            if let Err(e) = crate::services::usage_stats::refresh_dedup_window(&conn, created_at) {
-                log::warn!("标记重复会话用量失败: {e}");
-            }
-        }
-
+        insert_request_log(&conn, log, created_at)?;
+        after_request_logged(&conn, log, created_at);
         // 通知前端使用统计有更新（200ms 防抖合并，不阻塞写入路径）
         crate::usage_events::notify_log_recorded();
-
         Ok(())
     }
 
@@ -336,6 +262,44 @@ impl<'a> UsageLogger<'a> {
         provider_type: Option<String>,
         is_streaming: bool,
     ) -> Result<(), AppError> {
+        let log = self.build_calculated_log(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            request_model,
+            pricing_model,
+            usage,
+            cost_multiplier,
+            latency_ms,
+            first_token_ms,
+            status_code,
+            session_id,
+            provider_type,
+            is_streaming,
+        )?;
+        self.log_request(&log)
+    }
+
+    /// 计价并构造日志行（不写库），供同步写入与批量写入（REF-04）共用
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_calculated_log(
+        &self,
+        request_id: String,
+        provider_id: String,
+        app_type: String,
+        model: String,
+        request_model: String,
+        pricing_model: String,
+        usage: TokenUsage,
+        cost_multiplier: Decimal,
+        latency_ms: u64,
+        first_token_ms: Option<u64>,
+        status_code: u16,
+        session_id: Option<String>,
+        provider_type: Option<String>,
+        is_streaming: bool,
+    ) -> Result<RequestLog, AppError> {
         let pricing = self.get_model_pricing(&pricing_model)?;
 
         let has_usage = usage.input_tokens > 0
@@ -354,7 +318,7 @@ impl<'a> UsageLogger<'a> {
             cost_multiplier,
         );
 
-        let log = RequestLog {
+        Ok(RequestLog {
             request_id,
             provider_id,
             app_type,
@@ -371,9 +335,92 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: cost_multiplier.to_string(),
+        })
+    }
+}
+
+/// 写入一行请求日志（不含后续副作用）；`created_at` 由调用方在请求结束时取得，
+/// 批量写入时也保持各行的真实时间（REF-04）。
+pub(crate) fn insert_request_log(
+    conn: &rusqlite::Connection,
+    log: &RequestLog,
+    created_at: i64,
+) -> Result<(), AppError> {
+    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
+        if let Some(cost) = &log.cost {
+            (
+                cost.input_cost.to_string(),
+                cost.output_cost.to_string(),
+                cost.cache_read_cost.to_string(),
+                cost.cache_creation_cost.to_string(),
+                cost.total_cost.to_string(),
+            )
+        } else {
+            (
+                "0".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+            )
         };
 
-        self.log_request(&log)
+    let input_token_semantics = if matches!(log.app_type.as_str(), "codex" | "gemini" | "grokbuild")
+    {
+        INPUT_TOKEN_SEMANTICS_TOTAL
+    } else {
+        INPUT_TOKEN_SEMANTICS_FRESH
+    };
+
+    conn.execute(
+            "INSERT OR REPLACE INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model, pricing_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                input_token_semantics,
+                input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                latency_ms, first_token_ms, status_code, error_message, session_id,
+                provider_type, is_streaming, cost_multiplier, created_at,
+                cache_creation_1h_tokens
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+            rusqlite::params![
+                log.request_id,
+                log.provider_id,
+                log.app_type,
+                log.model,
+                log.request_model,
+                log.pricing_model,
+                log.usage.input_tokens,
+                log.usage.output_tokens,
+                log.usage.cache_read_tokens,
+                log.usage.cache_creation_tokens,
+                input_token_semantics,
+                input_cost,
+                output_cost,
+                cache_read_cost,
+                cache_creation_cost,
+                total_cost,
+                log.latency_ms as i64,
+                log.first_token_ms.map(|v| v as i64),
+                log.status_code as i64,
+                log.error_message,
+                log.session_id,
+                log.provider_type,
+                log.is_streaming as i64,
+                log.cost_multiplier,
+                created_at,
+                log.usage.cache_creation_1h_tokens,
+            ],
+        )
+        .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
+    Ok(())
+}
+
+/// 写入后的副作用：先于本行写入的同一请求的会话日志，现在可判定为重复（USE-07）
+pub(crate) fn after_request_logged(conn: &rusqlite::Connection, log: &RequestLog, created_at: i64) {
+    if (200..300).contains(&log.status_code) {
+        if let Err(e) = crate::services::usage_stats::refresh_dedup_window(conn, created_at) {
+            log::warn!("标记重复会话用量失败: {e}");
+        }
     }
 }
 

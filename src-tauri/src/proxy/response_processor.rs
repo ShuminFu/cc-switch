@@ -724,7 +724,7 @@ async fn log_usage_internal(
         usage.cache_creation_tokens
     );
 
-    if let Err(e) = logger.log_with_calculation(
+    match logger.build_calculated_log(
         request_id,
         provider_id.to_string(),
         app_type.to_string(),
@@ -740,7 +740,9 @@ async fn log_usage_internal(
         None, // provider_type
         is_streaming,
     ) {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
+        // 批量写入（REF-04）：不在请求路径上持有数据库锁
+        Ok(log) => state.usage_writer.enqueue(log),
+        Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
     }
 }
 
@@ -1104,7 +1106,8 @@ mod tests {
             gemini_shadow: Arc::new(GeminiShadowStore::default()),
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle: None,
-            failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+            failover_manager: Arc::new(FailoverSwitchManager::new(db.clone())),
+            usage_writer: crate::proxy::usage::batch_writer::UsageWriteQueue::spawn(db),
         }
     }
 
@@ -1186,6 +1189,8 @@ mod tests {
         )
         .await;
 
+        state.usage_writer.flush();
+
         let conn = crate::database::lock_conn!(db.conn);
         let (model, request_model, total_cost, cost_multiplier): (String, String, String, String) =
             conn.query_row(
@@ -1256,6 +1261,8 @@ mod tests {
             None,
         )
         .await;
+
+        state.usage_writer.flush();
 
         let conn = crate::database::lock_conn!(db.conn);
         let (model, request_model, total_cost): (String, String, String) = conn
@@ -1337,6 +1344,8 @@ mod tests {
             None,
         )
         .await;
+
+        state.usage_writer.flush();
 
         let conn = crate::database::lock_conn!(db.conn);
         let (total_cost, cost_multiplier): (String, String) = conn

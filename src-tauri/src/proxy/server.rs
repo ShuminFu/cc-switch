@@ -57,6 +57,8 @@ pub struct ProxyState {
     pub app_handle: Option<tauri::AppHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
+    /// 用量日志批量写入（REF-04）：请求路径只投递，不直接写库
+    pub usage_writer: crate::proxy::usage::batch_writer::UsageWriteQueue,
 }
 
 /// 代理HTTP服务器
@@ -79,6 +81,7 @@ impl ProxyServer {
         // 创建故障转移切换管理器
         let failover_manager = Arc::new(FailoverSwitchManager::new(db.clone()));
 
+        let usage_writer = crate::proxy::usage::batch_writer::UsageWriteQueue::spawn(db.clone());
         let state = ProxyState {
             db,
             config: Arc::new(RwLock::new(config.clone())),
@@ -90,6 +93,7 @@ impl ProxyServer {
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle,
             failover_manager,
+            usage_writer,
         };
 
         Self {
@@ -294,6 +298,16 @@ impl ProxyServer {
         }
 
         // 2. 等待服务器任务结束（带 5 秒超时保护）
+        let result = self.wait_for_server_task().await;
+
+        // 3. 把尚在批量队列中的用量日志写入数据库（REF-04）
+        let writer = self.state.usage_writer.clone();
+        let _ = tokio::task::spawn_blocking(move || writer.flush()).await;
+
+        result
+    }
+
+    async fn wait_for_server_task(&self) -> Result<(), ProxyError> {
         if let Some(handle) = self.server_handle.write().await.take() {
             match tokio::time::timeout(std::time::Duration::from_secs(5), handle).await {
                 Ok(Ok(())) => {
