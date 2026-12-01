@@ -2260,4 +2260,83 @@ mod tests {
         );
         assert!(!is_compatible_direct_provider(&missing_bearer));
     }
+
+    /// REF-10: byte-for-byte snapshot of every file the Claude Desktop 3P writer
+    /// touches. The real paths only exist on macOS/Windows, but the writer itself
+    /// is path-injected, so the same code runs here against a temp home. Three
+    /// steps over pre-existing user files: apply a direct provider, switch to a
+    /// proxy provider, restore official. A stale snapshot is regenerated and the
+    /// test fails, as with the additive-app snapshots.
+    #[test]
+    fn claude_desktop_live_files_match_snapshot() {
+        let home = TempDir::new().expect("temp home");
+        let paths = test_paths(home.path());
+        let db = test_db();
+        set_proxy_port(&db, 15721);
+        db.set_setting(GATEWAY_TOKEN_SETTING_KEY, "ccs-snapshot-token")
+            .expect("seed gateway token");
+
+        // User content that must survive every step.
+        fs::create_dir_all(paths.normal_config_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(&paths.config_library_path).unwrap();
+        fs::write(
+            &paths.normal_config_path,
+            r#"{"mcpServers":{"fs":{"command":"npx"}},"deploymentMode":"1p"}"#,
+        )
+        .unwrap();
+        fs::write(
+            &paths.threep_config_path,
+            r#"{"enterpriseConfig":{"inferenceProvider":"gateway","orgPolicy":"keep"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            &paths.meta_path,
+            r#"{"appliedId":"user-profile","entries":[{"id":"user-profile","name":"Mine"}]}"#,
+        )
+        .unwrap();
+
+        let files = [
+            (
+                "Claude/claude_desktop_config.json",
+                &paths.normal_config_path,
+            ),
+            (
+                "Claude-3p/claude_desktop_config.json",
+                &paths.threep_config_path,
+            ),
+            (
+                "Claude-3p/configLibrary/<profile>.json",
+                &paths.profile_path,
+            ),
+            ("Claude-3p/configLibrary/_meta.json", &paths.meta_path),
+        ];
+        let mut written = String::new();
+        let mut record = |step: &str| {
+            for (label, path) in &files {
+                written.push_str(&format!("=== {step}: {label}\n"));
+                match fs::read_to_string(path) {
+                    Ok(content) => written.push_str(&content),
+                    Err(_) => written.push_str("<absent>"),
+                }
+                written.push('\n');
+            }
+        };
+
+        apply_provider_to_paths(&db, &direct_provider("direct"), &paths).expect("apply direct");
+        record("direct");
+        apply_provider_to_paths(&db, &proxy_provider("proxy"), &paths).expect("apply proxy");
+        record("proxy");
+        apply_provider_to_paths(&db, &official_provider(), &paths).expect("restore official");
+        record("official");
+
+        let snap = Path::new("tests/fixtures/live_snapshots/claude-desktop.snap");
+        if fs::read_to_string(snap).ok().as_deref() != Some(written.as_str()) {
+            fs::create_dir_all(snap.parent().unwrap()).expect("create snapshot dir");
+            fs::write(snap, &written).expect("write snapshot");
+            panic!(
+                "{} was out of date and has been regenerated; review and commit it",
+                snap.display()
+            );
+        }
+    }
 }

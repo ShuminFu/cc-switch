@@ -1,0 +1,119 @@
+=== direct: Claude/claude_desktop_config.json
+{
+  "mcpServers": {
+    "fs": {
+      "command": "npx"
+    }
+  },
+  "deploymentMode": "3p"
+}
+=== direct: Claude-3p/claude_desktop_config.json
+{
+  "enterpriseConfig": {
+    "inferenceProvider": "gateway",
+    "orgPolicy": "keep"
+  },
+  "deploymentMode": "3p"
+}
+=== direct: Claude-3p/configLibrary/<profile>.json
+{
+  "coworkEgressAllowedHosts": [
+    "*"
+  ],
+  "disableDeploymentModeChooser": true,
+  "inferenceGatewayApiKey": "test-token",
+  "inferenceGatewayAuthScheme": "bearer",
+  "inferenceGatewayBaseUrl": "https://gateway.example.com",
+  "inferenceProvider": "gateway"
+}
+=== direct: Claude-3p/configLibrary/_meta.json
+{
+  "appliedId": "00000000-0000-4000-8000-000000157210",
+  "entries": [
+    {
+      "id": "user-profile",
+      "name": "Mine"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000157210",
+      "name": "CC Switch"
+    }
+  ]
+}
+=== proxy: Claude/claude_desktop_config.json
+{
+  "mcpServers": {
+    "fs": {
+      "command": "npx"
+    }
+  },
+  "deploymentMode": "3p"
+}
+=== proxy: Claude-3p/claude_desktop_config.json
+{
+  "enterpriseConfig": {
+    "inferenceProvider": "gateway",
+    "orgPolicy": "keep"
+  },
+  "deploymentMode": "3p"
+}
+=== proxy: Claude-3p/configLibrary/<profile>.json
+{
+  "coworkEgressAllowedHosts": [
+    "*"
+  ],
+  "disableDeploymentModeChooser": true,
+  "inferenceGatewayApiKey": "ccs-snapshot-token",
+  "inferenceGatewayAuthScheme": "bearer",
+  "inferenceGatewayBaseUrl": "http://127.0.0.1:15721/claude-desktop",
+  "inferenceProvider": "gateway",
+  "inferenceModels": [
+    {
+      "name": "claude-sonnet-4-6",
+      "labelOverride": "Kimi K2",
+      "supports1m": true
+    }
+  ]
+}
+=== proxy: Claude-3p/configLibrary/_meta.json
+{
+  "appliedId": "00000000-0000-4000-8000-000000157210",
+  "entries": [
+    {
+      "id": "user-profile",
+      "name": "Mine"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000157210",
+      "name": "CC Switch"
+    }
+  ]
+}
+=== official: Claude/claude_desktop_config.json
+{
+  "mcpServers": {
+    "fs": {
+      "command": "npx"
+    }
+  },
+  "deploymentMode": "1p"
+}
+=== official: Claude-3p/claude_desktop_config.json
+{
+  "enterpriseConfig": {
+    "orgPolicy": "keep"
+  },
+  "deploymentMode": "1p"
+}
+=== official: Claude-3p/configLibrary/<profile>.json
+<absent>
+=== official: Claude-3p/configLibrary/_meta.json
+{
+  "appliedId": "user-profile",
+  "entries": [
+    {
+      "id": "user-profile",
+      "name": "Mine"
+    }
+  ]
+}
