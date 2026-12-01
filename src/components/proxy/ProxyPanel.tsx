@@ -1,4 +1,3 @@
-import { useState, useEffect } from "react";
 import {
   Activity,
   Clock,
@@ -15,44 +14,20 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { ToggleRow } from "@/components/ui/toggle-row";
-import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { toast } from "sonner";
-import { failoverQueueQueryOptions } from "@/lib/query/failover";
-import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
-import { useProviderHealth } from "@/lib/query/failover";
-import {
-  useProxyTakeoverStatus,
-  useSetProxyTakeoverForApp,
-  useGlobalProxyConfig,
-  useUpdateGlobalProxyConfig,
-} from "@/lib/query/proxy";
-import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
-import { extractErrorMessage } from "@/utils/errorUtils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProxyAccessTokens } from "@/components/proxy/ProxyAccessTokens";
-import { useQueries } from "@tanstack/react-query";
-import { appLabel, PROXY_TAKEOVER_APP_IDS } from "@/config/appLabels";
+import { appLabel } from "@/config/appLabels";
+import { StatCard, ProviderQueueGroup } from "./ProxyPanelParts";
+import { TAKEOVER_APPS, useProxyPanelState } from "./useProxyPanelState";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
   onEnableLocalProxyChange: (checked: boolean) => void;
   onToggleProxy: (checked: boolean) => Promise<void>;
   isProxyPending: boolean;
-}
-
-/** 判断监听地址是否只对本机开放 */
-/** Apps the proxy can take over (REF-01/REF-27: from the app registry). */
-const TAKEOVER_APPS = PROXY_TAKEOVER_APP_IDS;
-
-export function isLoopbackAddress(address: string): boolean {
-  const a = address
-    .trim()
-    .replace(/^\[|\]$/g, "")
-    .toLowerCase();
-  if (a === "localhost" || a === "::1") return true;
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a);
 }
 
 export function ProxyPanel({
@@ -62,170 +37,28 @@ export function ProxyPanel({
   isProxyPending,
 }: ProxyPanelProps) {
   const { t } = useTranslation();
-  const { status, isRunning } = useProxyStatus();
-
-  // 获取应用接管状态
-  const { data: takeoverStatus } = useProxyTakeoverStatus();
-  const setTakeoverForApp = useSetProxyTakeoverForApp();
-
-  // 获取全局代理配置
-  const { data: globalConfig } = useGlobalProxyConfig();
-  const updateGlobalConfig = useUpdateGlobalProxyConfig();
-
-  // 监听地址/端口的本地状态（端口用字符串以支持完全清空）
-  const [listenAddress, setListenAddress] = useState("127.0.0.1");
-  // SEC-03：保存非回环监听地址前需显式确认
-  const [pendingExposedSave, setPendingExposedSave] = useState<{
-    address: string;
-    port: number;
-  } | null>(null);
-  const [listenPort, setListenPort] = useState("15721");
-
-  // 同步全局配置到本地状态
-  useEffect(() => {
-    if (globalConfig) {
-      setListenAddress(globalConfig.listenAddress);
-      setListenPort(String(globalConfig.listenPort));
-    }
-  }, [globalConfig]);
-
-  // 获取所有三个应用类型的故障转移队列
-  // 启用自动故障转移后，将按队列优先级（P1→P2→...）选择供应商
-  const queues = useQueries({
-    queries: TAKEOVER_APPS.map((appType) => failoverQueueQueryOptions(appType)),
-  }).map((result, i) => ({
-    appType: TAKEOVER_APPS[i],
-    items: result.data ?? [],
-  }));
-  const hasAnyQueue = queues.some((queue) => queue.items.length > 0);
-
-  const handleTakeoverChange = async (appType: string, enabled: boolean) => {
-    try {
-      await setTakeoverForApp.mutateAsync({ appType, enabled });
-      toast.success(
-        enabled
-          ? t("proxy.takeover.enabled", {
-              app: appType,
-            })
-          : t("proxy.takeover.disabled", {
-              app: appType,
-            }),
-        { closeButton: true },
-      );
-    } catch (error) {
-      const detail = extractErrorMessage(error) || t("common.unknown");
-      toast.error(
-        t("proxy.takeover.failed", {
-          detail,
-        }),
-      );
-    }
-  };
-
-  const handleLoggingChange = async (enabled: boolean) => {
-    if (!globalConfig) return;
-    try {
-      await updateGlobalConfig.mutateAsync({
-        ...globalConfig,
-        enableLogging: enabled,
-      });
-      toast.success(
-        enabled ? t("proxy.logging.enabled") : t("proxy.logging.disabled"),
-        { closeButton: true },
-      );
-    } catch (error) {
-      toast.error(t("proxy.logging.failed"));
-    }
-  };
-
-  const handleSaveBasicConfig = async () => {
-    if (!globalConfig) return;
-
-    // 校验地址格式（IPv4 / IPv6 字面量 / localhost）
-    const addressTrimmed = listenAddress.trim();
-    const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
-    const isValidIpv4 = (addr: string): boolean =>
-      ipv4Regex.test(addr) &&
-      addr.split(".").every((n) => {
-        const num = parseInt(n, 10);
-        return num >= 0 && num <= 255;
-      });
-    // IPv6 字面量校验：必须含 `:` 且能在 [..] 包装后被 URL 解析器接受。
-    // 后端 (services/proxy.rs) 会把 `::` 改写成 `::1`，所以这里也接受 `::`。
-    const isValidIpv6 = (addr: string): boolean => {
-      if (!addr.includes(":")) return false;
-      try {
-        new URL(`http://[${addr}]/`);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const normalizedAddress =
-      addressTrimmed === "localhost" ? "127.0.0.1" : addressTrimmed;
-    const isValidAddress =
-      addressTrimmed === "localhost" ||
-      addressTrimmed === "0.0.0.0" ||
-      isValidIpv4(addressTrimmed) ||
-      isValidIpv6(addressTrimmed);
-    if (!isValidAddress) {
-      toast.error(t("proxy.settings.invalidAddress"));
-      return;
-    }
-
-    // 严格校验端口：必须是纯数字
-    const portTrimmed = listenPort.trim();
-    if (!/^\d+$/.test(portTrimmed)) {
-      toast.error(t("proxy.settings.invalidPort"));
-      return;
-    }
-    const port = parseInt(portTrimmed);
-    if (isNaN(port) || port < 1024 || port > 65535) {
-      toast.error(t("proxy.settings.invalidPort"));
-      return;
-    }
-    const currentlyExposed = !isLoopbackAddress(globalConfig.listenAddress);
-    if (!isLoopbackAddress(normalizedAddress) && !currentlyExposed) {
-      setPendingExposedSave({ address: normalizedAddress, port });
-      return;
-    }
-    await persistBasicConfig(normalizedAddress, port);
-  };
-
-  const persistBasicConfig = async (address: string, port: number) => {
-    if (!globalConfig) return;
-    try {
-      await updateGlobalConfig.mutateAsync({
-        ...globalConfig,
-        listenAddress: address,
-        listenPort: port,
-      });
-      toast.success(t("proxy.settings.configSaved"), { closeButton: true });
-    } catch (error) {
-      toast.error(t("proxy.settings.configSaveFailed"));
-    }
-  };
-
-  const formatUptime = (seconds: number): string => {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
-
-    if (hours > 0) {
-      return `${hours}h ${minutes}m ${secs}s`;
-    } else if (minutes > 0) {
-      return `${minutes}m ${secs}s`;
-    } else {
-      return `${secs}s`;
-    }
-  };
-
-  // 格式化地址用于 URL（IPv6 需要方括号）
-  const formatAddressForUrl = (address: string, port: number): string => {
-    const isIPv6 = address.includes(":");
-    const host = isIPv6 ? `[${address}]` : address;
-    return `http://${host}:${port}`;
-  };
+  const {
+    status,
+    isRunning,
+    takeoverStatus,
+    setTakeoverForApp,
+    globalConfig,
+    updateGlobalConfig,
+    listenAddress,
+    setListenAddress,
+    pendingExposedSave,
+    setPendingExposedSave,
+    listenPort,
+    setListenPort,
+    queues,
+    hasAnyQueue,
+    handleTakeoverChange,
+    handleLoggingChange,
+    handleSaveBasicConfig,
+    persistBasicConfig,
+    formatUptime,
+    formatAddressForUrl,
+  } = useProxyPanelState();
 
   return (
     <>
@@ -560,134 +393,5 @@ export function ProxyPanel({
         onCancel={() => setPendingExposedSave(null)}
       />
     </>
-  );
-}
-
-interface StatCardProps {
-  icon: React.ReactNode;
-  label: string;
-  value: string | number;
-  variant?: "default" | "success" | "warning";
-}
-
-function StatCard({ icon, label, value, variant = "default" }: StatCardProps) {
-  const variantStyles = {
-    default: "",
-    success: "border-green-500/40 bg-green-500/5",
-    warning: "border-yellow-500/40 bg-yellow-500/5",
-  };
-
-  return (
-    <div
-      className={`rounded-lg border border-border bg-card/60 p-4 text-sm text-muted-foreground ${variantStyles[variant]}`}
-    >
-      <div className="flex items-center gap-2 text-muted-foreground mb-2">
-        {icon}
-        <span className="text-xs">{label}</span>
-      </div>
-      <p className="text-xl font-semibold text-foreground">{value}</p>
-    </div>
-  );
-}
-
-interface ProviderQueueGroupProps {
-  appType: string;
-  appLabel: string;
-  targets: Array<{
-    id: string;
-    name: string;
-  }>;
-  status: ProxyStatus;
-}
-
-function ProviderQueueGroup({
-  appType,
-  appLabel,
-  targets,
-  status,
-}: ProviderQueueGroupProps) {
-  // 查找该应用类型的当前活跃目标
-  const activeTarget = status.active_targets?.find(
-    (t) => t.app_type === appType,
-  );
-
-  return (
-    <div className="space-y-2">
-      {/* 应用类型标题 */}
-      <div className="flex items-center gap-2 px-2">
-        <span className="text-xs font-semibold text-foreground/80">
-          {appLabel}
-        </span>
-        <div className="flex-1 h-px bg-border/50" />
-      </div>
-
-      {/* 供应商列表 */}
-      <div className="space-y-1.5">
-        {targets.map((target, index) => (
-          <ProviderQueueItem
-            key={target.id}
-            provider={target}
-            priority={index + 1}
-            appType={appType}
-            isCurrent={activeTarget?.provider_id === target.id}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-interface ProviderQueueItemProps {
-  provider: {
-    id: string;
-    name: string;
-  };
-  priority: number;
-  appType: string;
-  isCurrent: boolean;
-}
-
-function ProviderQueueItem({
-  provider,
-  priority,
-  appType,
-  isCurrent,
-}: ProviderQueueItemProps) {
-  const { t } = useTranslation();
-  const { data: health } = useProviderHealth(provider.id, appType);
-
-  return (
-    <div
-      className={`flex items-center justify-between rounded-md border px-3 py-2 text-sm transition-colors ${
-        isCurrent
-          ? "border-primary/40 bg-primary/10 text-primary font-medium"
-          : "border-border bg-background/60"
-      }`}
-    >
-      <div className="flex items-center gap-2">
-        <span
-          className={`shrink-0 flex items-center justify-center w-5 h-5 rounded-full text-xs font-bold ${
-            isCurrent
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-muted-foreground"
-          }`}
-        >
-          {priority}
-        </span>
-        <span className={isCurrent ? "" : "text-foreground"}>
-          {provider.name}
-        </span>
-        {isCurrent && (
-          <span className="text-xs px-1.5 py-0.5 rounded-sm bg-primary/20 text-primary">
-            {t("provider.inUse")}
-          </span>
-        )}
-      </div>
-      {/* 健康徽章 */}
-      <ProviderHealthBadge
-        consecutiveFailures={health?.consecutive_failures ?? 0}
-        isHealthy={health?.is_healthy}
-      />
-    </div>
   );
 }

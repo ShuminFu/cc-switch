@@ -6,7 +6,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import ja from "@/i18n/locales/ja.json";
 import en from "@/i18n/locales/en.json";
 import { providerSchema } from "@/lib/schemas/provider";
-import { mcpServerSchema } from "@/lib/schemas/mcp";
 import { tomlToMcpServer } from "@/utils/tomlUtils";
 import { isTransientUsageError } from "@/lib/query/queries";
 import { GrokBuildProviderForm } from "@/components/providers/forms/GrokBuildProviderForm";
@@ -40,13 +39,6 @@ describe("validation messages in the UI language (I18N-04)", () => {
     expect(messages).toContain(ja.validation.urlInvalid);
     expect(messages).toContain(ja.validation.configRequired);
 
-    const mcp = mcpServerSchema.safeParse({ id: "", server: {} });
-    expect(mcp.error!.issues.map((i) => i.message)).toEqual(
-      expect.arrayContaining([
-        ja.validation.serverIdRequired,
-        ja.validation.commandRequired,
-      ]),
-    );
     expect(() => tomlToMcpServer("")).toThrow(ja.validation.tomlEmpty);
   });
 

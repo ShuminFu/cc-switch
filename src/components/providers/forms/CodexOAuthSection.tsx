@@ -341,5 +341,3 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
     </div>
   );
 };
-
-export default CodexOAuthSection;

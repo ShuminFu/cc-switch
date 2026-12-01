@@ -40,6 +40,7 @@ const frontend = [
   ["pnpm", ["-s", "check:a11y"]],
   ["pnpm", ["-s", "check:i18n"]],
   ["pnpm", ["-s", "check:test-sleeps"]],
+  ["pnpm", ["-s", "check:knip"]],
   ["pnpm", ["-s", "test:unit"]],
 ];
 

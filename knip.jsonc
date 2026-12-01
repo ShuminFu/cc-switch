@@ -1,0 +1,13 @@
+// REF-24: `pnpm check:knip` (CI frontend job) fails on unused files, exports
+// and dependencies. Keep this config minimal; prefer deleting dead code over
+// adding ignores.
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Manual maintenance tool (regenerates src/icons/extracted from an icon
+  // package); run by hand, so nothing imports it.
+  "entry": ["scripts/extract-icons.cjs"],
+  // An export also used inside its own module (e.g. a helper used locally and
+  // unit-tested, or a shadcn/ui part referenced by a sibling part) is not
+  // dead code.
+  "ignoreExportsUsedInFile": true
+}

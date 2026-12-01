@@ -1,53 +1,39 @@
-import { useState, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
-import {
-  Plus,
   Trash2,
-  ChevronDown,
-  ChevronRight,
   Wand2,
   Settings,
   FolderInput,
   Loader2,
   HelpCircle,
-  Check,
-  ChevronsUpDown,
-  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { useReadOmoLocalFile, useReadOmoSlimLocalFile } from "@/lib/query/omo";
 import {
-  OMO_BUILTIN_AGENTS,
   OMO_BUILTIN_CATEGORIES,
-  OMO_SLIM_BUILTIN_AGENTS,
   type OmoAgentDef,
   type OmoCategoryDef,
 } from "@/types/omo";
+import {
+  DeferredKeyInput,
+  OmoVariantSelect,
+  renderModelSection,
+  OmoCustomAddButton,
+  renderCustomDivider,
+  ModelCombobox,
+} from "./OmoFormParts";
+import {
+  OmoFormFieldsProps,
+  CustomModelItem,
+  AdvancedScope,
+  NO_CATEGORIES,
+  NO_VARIANTS,
+  useOmoFormFieldsState,
+} from "./useOmoFormFieldsState";
 
 const ADVANCED_PLACEHOLDER = `{
   "temperature": 0.5,
@@ -57,165 +43,10 @@ const ADVANCED_PLACEHOLDER = `{
   "permission": { "edit": "allow", "bash": "ask" }
 }`;
 
-interface OmoFormFieldsProps {
-  modelOptions: Array<{ value: string; label: string }>;
-  modelVariantsMap?: Record<string, string[]>;
-  presetMetaMap?: Record<
-    string,
-    {
-      options?: Record<string, unknown>;
-      limit?: { context?: number; output?: number };
-    }
-  >;
-  agents: Record<string, Record<string, unknown>>;
-  onAgentsChange: (agents: Record<string, Record<string, unknown>>) => void;
-  categories?: Record<string, Record<string, unknown>>;
-  onCategoriesChange?: (
-    categories: Record<string, Record<string, unknown>>,
-  ) => void;
-  otherFieldsStr: string;
-  onOtherFieldsStrChange: (value: string) => void;
-  isSlim?: boolean;
-}
-
-export type CustomModelItem = {
-  key: string;
-  model: string;
-  sourceKey?: string;
-};
 type BuiltinModelDef = Pick<
   OmoAgentDef | OmoCategoryDef,
   "key" | "display" | "descKey" | "recommended" | "tooltipKey"
 >;
-type ModelOption = { value: string; label: string };
-
-function DeferredKeyInput({
-  value,
-  onCommit,
-  placeholder,
-  className,
-}: {
-  value: string;
-  onCommit: (value: string) => void;
-  placeholder?: string;
-  className?: string;
-}) {
-  const [draft, setDraft] = useState(value);
-
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
-
-  return (
-    <Input
-      aria-label={placeholder}
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => {
-        if (draft !== value) {
-          onCommit(draft);
-        }
-      }}
-      placeholder={placeholder}
-      className={className}
-    />
-  );
-}
-
-const BUILTIN_AGENT_KEYS = new Set(OMO_BUILTIN_AGENTS.map((a) => a.key));
-const BUILTIN_AGENT_KEYS_SLIM = new Set(
-  OMO_SLIM_BUILTIN_AGENTS.map((a) => a.key),
-);
-const BUILTIN_CATEGORY_KEYS = new Set(OMO_BUILTIN_CATEGORIES.map((c) => c.key));
-const EMPTY_VARIANT_VALUE = "__cc_switch_omo_variant_empty__";
-
-function ModelCombobox({
-  value,
-  options,
-  recommended,
-  onChange,
-}: {
-  value: string;
-  options: ModelOption[];
-  recommended?: string;
-  onChange: (value: string) => void;
-}) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-
-  const selectedLabel = options.find((o) => o.value === value)?.label;
-
-  const selectModelText = t("omo.selectModel");
-  const placeholderText = recommended
-    ? `${selectModelText} (${t("omo.recommendedHint", { model: recommended })})`
-    : selectModelText;
-
-  return (
-    <Popover modal open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          className="flex flex-1 h-8 items-center justify-between whitespace-nowrap rounded-md border border-border-default bg-background px-3 py-1 text-sm shadow-xs ring-offset-background focus:outline-hidden focus-visible:outline-hidden focus:border-border-default focus-visible:border-border-default focus:ring-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <span className={cn("truncate", !value && "text-muted-foreground")}>
-            {selectedLabel || placeholderText}
-          </span>
-          <span className="flex items-center shrink-0 ml-1 gap-0.5">
-            {value && (
-              <X
-                className="h-3.5 w-3.5 opacity-50 hover:opacity-100 cursor-pointer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange("");
-                }}
-              />
-            )}
-            <ChevronsUpDown className="h-3.5 w-3.5 opacity-50" />
-          </span>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        side="bottom"
-        align="start"
-        sideOffset={6}
-        avoidCollisions={true}
-        collisionPadding={8}
-        className="z-[1000] w-[var(--radix-popover-trigger-width)] p-0 border-border-default"
-      >
-        <Command>
-          <CommandInput placeholder={t("omo.searchModel")} />
-          <CommandList>
-            <CommandEmpty>{t("omo.noEnabledModels")}</CommandEmpty>
-            <CommandGroup>
-              {options.map((option) => (
-                <CommandItem
-                  key={option.value}
-                  value={option.value}
-                  keywords={[option.label]}
-                  onSelect={() => {
-                    onChange(option.value);
-                    setOpen(false);
-                  }}
-                >
-                  <Check
-                    className={cn(
-                      "mr-2 h-4 w-4",
-                      value === option.value ? "opacity-100" : "opacity-0",
-                    )}
-                  />
-                  {option.label}
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 function getAdvancedStr(config: Record<string, unknown> | undefined): string {
   if (!config) return "";
   const adv: Record<string, unknown> = {};
@@ -225,195 +56,56 @@ function getAdvancedStr(config: Record<string, unknown> | undefined): string {
   return Object.keys(adv).length > 0 ? JSON.stringify(adv, null, 2) : "";
 }
 
-function collectCustomModels(
-  store: Record<string, Record<string, unknown>>,
-  builtinKeys: Set<string>,
-): CustomModelItem[] {
-  const customs: CustomModelItem[] = [];
-  for (const [k, v] of Object.entries(store)) {
-    if (!builtinKeys.has(k) && typeof v === "object" && v !== null) {
-      customs.push({
-        key: k,
-        model: ((v as Record<string, unknown>).model as string) || "",
-        sourceKey: k,
-      });
-    }
-  }
-  return customs;
-}
-
-export function mergeCustomModelsIntoStore(
-  store: Record<string, Record<string, unknown>>,
-  builtinKeys: Set<string>,
-  customs: CustomModelItem[],
-  modelVariantsMap: Record<string, string[]>,
-): Record<string, Record<string, unknown>> {
-  const updated: Record<string, Record<string, unknown>> = {};
-
-  for (const [key, value] of Object.entries(store)) {
-    if (builtinKeys.has(key)) {
-      updated[key] = { ...value };
-    }
-  }
-
-  for (const custom of customs) {
-    const targetKey = custom.key.trim();
-    if (!targetKey) continue;
-
-    const sourceKey = (custom.sourceKey || targetKey).trim();
-    const sourceEntry = store[sourceKey] ?? store[targetKey];
-    const nextEntry = {
-      ...(updated[targetKey] || {}),
-      ...(sourceEntry || {}),
-    };
-
-    if (custom.model.trim()) {
-      nextEntry.model = custom.model;
-      const currentVariant =
-        typeof nextEntry.variant === "string" ? nextEntry.variant : "";
-      if (currentVariant) {
-        const validVariants = modelVariantsMap[custom.model] || [];
-        if (!validVariants.includes(currentVariant)) {
-          delete nextEntry.variant;
-        }
-      }
-      updated[targetKey] = nextEntry;
-      continue;
-    }
-
-    delete nextEntry.model;
-    delete nextEntry.variant;
-    if (Object.keys(nextEntry).length > 0) {
-      updated[targetKey] = nextEntry;
-    } else {
-      delete updated[targetKey];
-    }
-  }
-  return updated;
-}
-
-// Stable defaults: a fresh {} per render would re-run the effects keyed on
-// these props on every render (slim mode passes no categories), looping.
-const NO_CATEGORIES: Record<string, Record<string, unknown>> = {};
-const NO_VARIANTS: Record<string, string[]> = {};
-
-export function OmoFormFields({
-  modelOptions,
-  modelVariantsMap = NO_VARIANTS,
-  presetMetaMap: _presetMetaMap = {},
-  agents,
-  onAgentsChange,
-  categories = NO_CATEGORIES,
-  onCategoriesChange,
-  otherFieldsStr,
-  onOtherFieldsStrChange,
-  isSlim = false,
-}: OmoFormFieldsProps) {
+export function OmoFormFields(props: OmoFormFieldsProps) {
+  const {
+    modelOptions,
+    modelVariantsMap = NO_VARIANTS,
+    presetMetaMap: _presetMetaMap = {},
+    agents,
+    onAgentsChange,
+    categories = NO_CATEGORIES,
+    onCategoriesChange,
+    otherFieldsStr,
+    onOtherFieldsStrChange,
+    isSlim = false,
+  } = props;
   const { t } = useTranslation();
-
-  const builtinAgentDefs = isSlim
-    ? OMO_SLIM_BUILTIN_AGENTS
-    : OMO_BUILTIN_AGENTS;
-  const builtinAgentKeys = isSlim
-    ? BUILTIN_AGENT_KEYS_SLIM
-    : BUILTIN_AGENT_KEYS;
-
-  const [mainAgentsOpen, setMainAgentsOpen] = useState(true);
-  const [subAgentsOpen, setSubAgentsOpen] = useState(true);
-  const [categoriesOpen, setCategoriesOpen] = useState(true);
-  const [otherFieldsOpen, setOtherFieldsOpen] = useState(false);
-
-  const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>(
-    {},
-  );
-  const [expandedCategories, setExpandedCategories] = useState<
-    Record<string, boolean>
-  >({});
-  const [agentAdvancedDrafts, setAgentAdvancedDrafts] = useState<
-    Record<string, string>
-  >({});
-  const [categoryAdvancedDrafts, setCategoryAdvancedDrafts] = useState<
-    Record<string, string>
-  >({});
-
-  const [customAgents, setCustomAgents] = useState<CustomModelItem[]>(() =>
-    collectCustomModels(agents, builtinAgentKeys),
-  );
-
-  const [customCategories, setCustomCategories] = useState<CustomModelItem[]>(
-    () => collectCustomModels(categories, BUILTIN_CATEGORY_KEYS),
-  );
-
-  useEffect(() => {
-    setCustomAgents(collectCustomModels(agents, builtinAgentKeys));
-  }, [agents, builtinAgentKeys]);
-
-  useEffect(() => {
-    setCustomCategories(collectCustomModels(categories, BUILTIN_CATEGORY_KEYS));
-  }, [categories]);
-
-  const syncCustomAgents = useCallback(
-    (customs: CustomModelItem[]) => {
-      onAgentsChange(
-        mergeCustomModelsIntoStore(
-          agents,
-          builtinAgentKeys,
-          customs,
-          modelVariantsMap,
-        ),
-      );
-    },
-    [agents, onAgentsChange, modelVariantsMap, builtinAgentKeys],
-  );
-
-  const syncCustomCategories = useCallback(
-    (customs: CustomModelItem[]) => {
-      if (!onCategoriesChange) return;
-      onCategoriesChange(
-        mergeCustomModelsIntoStore(
-          categories,
-          BUILTIN_CATEGORY_KEYS,
-          customs,
-          modelVariantsMap,
-        ),
-      );
-    },
-    [categories, onCategoriesChange, modelVariantsMap],
-  );
-
-  const buildEffectiveModelOptions = useCallback(
-    (currentModel: string): ModelOption[] => {
-      if (!currentModel) return modelOptions;
-      if (modelOptions.some((item) => item.value === currentModel)) {
-        return modelOptions;
-      }
-      return [
-        {
-          value: currentModel,
-          label: t("omo.currentValueNotEnabled", {
-            value: currentModel,
-          }),
-        },
-        ...modelOptions,
-      ];
-    },
-    [modelOptions, t],
-  );
-
-  const resolveRecommendedModel = useCallback(
-    (recommended?: string): string | undefined => {
-      if (!recommended || modelOptions.length === 0) return undefined;
-
-      const exact = modelOptions.find((item) => item.value === recommended);
-      if (exact) return exact.value;
-
-      const bySuffix = modelOptions.find((item) =>
-        item.value.endsWith(`/${recommended}`),
-      );
-      return bySuffix?.value;
-    },
-    [modelOptions],
-  );
+  const {
+    mainAgentsOpen,
+    setMainAgentsOpen,
+    subAgentsOpen,
+    setSubAgentsOpen,
+    categoriesOpen,
+    setCategoriesOpen,
+    otherFieldsOpen,
+    setOtherFieldsOpen,
+    expandedAgents,
+    expandedCategories,
+    agentAdvancedDrafts,
+    categoryAdvancedDrafts,
+    customAgents,
+    setCustomAgents,
+    customCategories,
+    setCustomCategories,
+    syncCustomAgents,
+    syncCustomCategories,
+    buildEffectiveModelOptions,
+    handleModelChange,
+    handleVariantChange,
+    handleAdvancedChange,
+    setAdvancedDraft,
+    removeAdvancedDraft,
+    toggleAdvancedEditor,
+    handleFillAllRecommended,
+    configuredAgentCount,
+    configuredCategoryCount,
+    mainAgents,
+    subAgents,
+    readLocalFile,
+    localFilePath,
+    handleImportFromLocal,
+    addCustomModel,
+  } = useOmoFormFieldsState(props);
 
   const renderModelSelect = (
     currentModel: string,
@@ -431,242 +123,18 @@ export function OmoFormFields({
     );
   };
 
-  const buildEffectiveVariantOptions = useCallback(
-    (currentModel: string, currentVariant: string): string[] => {
-      const variantKeys = modelVariantsMap[currentModel] || [];
-      if (!currentVariant || variantKeys.includes(currentVariant)) {
-        return variantKeys;
-      }
-      return [currentVariant, ...variantKeys];
-    },
-    [modelVariantsMap],
-  );
-
   const renderVariantSelect = (
     currentModel: string,
     currentVariant: string,
     onChange: (value: string) => void,
-  ) => {
-    const hasModel = Boolean(currentModel);
-    const modelVariantKeys = hasModel
-      ? modelVariantsMap[currentModel] || []
-      : [];
-    const hasVariants = modelVariantKeys.length > 0;
-    const shouldShow = hasModel && (hasVariants || Boolean(currentVariant));
-
-    if (!shouldShow) {
-      return null;
-    }
-
-    const variantOptions = buildEffectiveVariantOptions(
-      currentModel,
-      currentVariant,
-    );
-    const firstIsUnavailable =
-      Boolean(currentVariant) &&
-      !(modelVariantsMap[currentModel] || []).includes(currentVariant);
-    const defaultVariantLabel = t("omo.defaultWrapped");
-    const getVariantLabel = (variant: string, index: number) =>
-      firstIsUnavailable && index === 0
-        ? t("omo.currentValueUnavailable", {
-            value: variant,
-          })
-        : variant;
-    const selectedVariantLabel = currentVariant
-      ? getVariantLabel(currentVariant, 0)
-      : defaultVariantLabel;
-
-    return (
-      <Select
-        value={currentVariant || EMPTY_VARIANT_VALUE}
-        onValueChange={(value) =>
-          onChange(value === EMPTY_VARIANT_VALUE ? "" : value)
-        }
-      >
-        <SelectTrigger
-          aria-label={t("a11y.modelVariant")}
-          className="w-28 min-w-0 h-8 overflow-hidden text-xs shrink-0"
-          title={selectedVariantLabel}
-        >
-          <span className="min-w-0 flex-1 truncate text-left">
-            {selectedVariantLabel}
-          </span>
-        </SelectTrigger>
-        <SelectContent className="max-h-72">
-          <SelectItem value={EMPTY_VARIANT_VALUE}>
-            {defaultVariantLabel}
-          </SelectItem>
-          {variantOptions.map((variant, index) => (
-            <SelectItem key={`${variant}-${index}`} value={variant}>
-              {getVariantLabel(variant, index)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    );
-  };
-
-  const handleModelChange = (
-    key: string,
-    model: string,
-    store: Record<string, Record<string, unknown>>,
-    setter: (v: Record<string, Record<string, unknown>>) => void,
-  ) => {
-    if (model.trim()) {
-      const nextEntry: Record<string, unknown> = {
-        ...(store[key] || {}),
-        model,
-      };
-      const currentVariant =
-        typeof nextEntry.variant === "string" ? nextEntry.variant : "";
-      if (currentVariant) {
-        const validVariants = modelVariantsMap[model] || [];
-        if (!validVariants.includes(currentVariant)) {
-          delete nextEntry.variant;
-        }
-      }
-      setter({ ...store, [key]: nextEntry });
-    } else {
-      const existing = store[key];
-      if (existing) {
-        const adv = { ...existing };
-        delete adv.model;
-        delete adv.variant;
-        if (Object.keys(adv).length > 0) {
-          setter({ ...store, [key]: adv });
-        } else {
-          const next = { ...store };
-          delete next[key];
-          setter(next);
-        }
-      }
-    }
-  };
-
-  const handleVariantChange = (
-    key: string,
-    variant: string,
-    store: Record<string, Record<string, unknown>>,
-    setter: (v: Record<string, Record<string, unknown>>) => void,
-  ) => {
-    const existing = store[key];
-    if (variant.trim()) {
-      setter({ ...store, [key]: { ...existing, variant } });
-      return;
-    }
-
-    if (!existing) return;
-    const nextEntry = { ...existing };
-    delete nextEntry.variant;
-    if (Object.keys(nextEntry).length > 0) {
-      setter({ ...store, [key]: nextEntry });
-      return;
-    }
-
-    const next = { ...store };
-    delete next[key];
-    setter(next);
-  };
-
-  const handleAdvancedChange = (
-    key: string,
-    rawJson: string,
-    store: Record<string, Record<string, unknown>>,
-    setter: (v: Record<string, Record<string, unknown>>) => void,
-  ): boolean => {
-    const currentModel = (store[key]?.model as string) || "";
-    const currentVariant = (store[key]?.variant as string) || "";
-    if (!rawJson.trim()) {
-      if (currentModel || currentVariant) {
-        setter({
-          ...store,
-          [key]: {
-            ...(currentModel ? { model: currentModel } : {}),
-            ...(currentVariant ? { variant: currentVariant } : {}),
-          },
-        });
-      } else {
-        const next = { ...store };
-        delete next[key];
-        setter(next);
-      }
-      return true;
-    }
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        !Array.isArray(parsed)
-      ) {
-        const parsedAdvanced = { ...(parsed as Record<string, unknown>) };
-        delete parsedAdvanced.model;
-        delete parsedAdvanced.variant;
-        setter({
-          ...store,
-          [key]: {
-            ...(currentModel ? { model: currentModel } : {}),
-            ...(currentVariant ? { variant: currentVariant } : {}),
-            ...parsedAdvanced,
-          },
-        });
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  };
-
-  type AdvancedScope = "agent" | "category";
-
-  const setAdvancedDraft = (
-    scope: AdvancedScope,
-    key: string,
-    value: string,
-  ) => {
-    if (scope === "agent") {
-      setAgentAdvancedDrafts((prev) => ({ ...prev, [key]: value }));
-      return;
-    }
-    setCategoryAdvancedDrafts((prev) => ({ ...prev, [key]: value }));
-  };
-
-  const removeAdvancedDraft = (scope: AdvancedScope, key: string) => {
-    if (scope === "agent") {
-      setAgentAdvancedDrafts((prev) => {
-        const copied = { ...prev };
-        delete copied[key];
-        return copied;
-      });
-      return;
-    }
-    setCategoryAdvancedDrafts((prev) => {
-      const copied = { ...prev };
-      delete copied[key];
-      return copied;
-    });
-  };
-
-  const toggleAdvancedEditor = (
-    scope: AdvancedScope,
-    key: string,
-    advStr: string,
-    isExpanded: boolean,
-  ) => {
-    const willOpen = !isExpanded;
-    if (scope === "agent") {
-      setExpandedAgents((prev) => ({ ...prev, [key]: willOpen }));
-      if (willOpen && agentAdvancedDrafts[key] === undefined) {
-        setAdvancedDraft(scope, key, advStr);
-      }
-      return;
-    }
-    setExpandedCategories((prev) => ({ ...prev, [key]: willOpen }));
-    if (willOpen && categoryAdvancedDrafts[key] === undefined) {
-      setAdvancedDraft(scope, key, advStr);
-    }
-  };
+  ) => (
+    <OmoVariantSelect
+      currentModel={currentModel}
+      currentVariant={currentVariant}
+      onChange={onChange}
+      modelVariantsMap={modelVariantsMap}
+    />
+  );
 
   const renderAdvancedEditor = ({
     scope,
@@ -705,155 +173,6 @@ export function OmoFormFields({
       )}
     </div>
   );
-
-  const handleFillAllRecommended = () => {
-    if (modelOptions.length === 0) {
-      toast.warning(t("omo.noEnabledModelsWarning"));
-      return;
-    }
-
-    let filledCount = 0;
-    let alreadySetCount = 0;
-    let unmatchedCount = 0;
-    const unmatchedExamples: string[] = [];
-
-    const formatExample = (display: string, recommended?: string) =>
-      recommended ? `${display}: ${recommended}` : display;
-
-    const updatedAgents = { ...agents };
-    for (const agentDef of builtinAgentDefs) {
-      const recommendedValue = resolveRecommendedModel(agentDef.recommended);
-      if (!recommendedValue) {
-        unmatchedCount++;
-        unmatchedExamples.push(
-          formatExample(agentDef.display, agentDef.recommended),
-        );
-      } else if (updatedAgents[agentDef.key]?.model) {
-        alreadySetCount++;
-      } else {
-        updatedAgents[agentDef.key] = {
-          ...updatedAgents[agentDef.key],
-          model: recommendedValue,
-        };
-        filledCount++;
-      }
-    }
-    onAgentsChange(updatedAgents);
-
-    if (!isSlim && onCategoriesChange) {
-      const updatedCategories = { ...categories };
-      for (const catDef of OMO_BUILTIN_CATEGORIES) {
-        const recommendedValue = resolveRecommendedModel(catDef.recommended);
-        if (!recommendedValue) {
-          unmatchedCount++;
-          unmatchedExamples.push(
-            formatExample(catDef.display, catDef.recommended),
-          );
-        } else if (updatedCategories[catDef.key]?.model) {
-          alreadySetCount++;
-        } else {
-          updatedCategories[catDef.key] = {
-            ...updatedCategories[catDef.key],
-            model: recommendedValue,
-          };
-          filledCount++;
-        }
-      }
-      onCategoriesChange(updatedCategories);
-    }
-
-    const exampleNames = unmatchedExamples.slice(0, 3).join(", ");
-    const examples =
-      unmatchedExamples.length > 3 ? `${exampleNames}…` : exampleNames;
-
-    if (filledCount > 0 && unmatchedCount === 0) {
-      toast.success(
-        t("omo.fillRecommendedSuccess", {
-          count: filledCount,
-        }),
-      );
-    } else if (filledCount > unmatchedCount) {
-      toast.success(
-        t("omo.fillRecommendedPartial", {
-          filled: filledCount,
-          unmatched: unmatchedCount,
-        }),
-      );
-    } else if (filledCount > 0) {
-      toast.warning(
-        t("omo.fillRecommendedMostlyUnmatched", {
-          filled: filledCount,
-          unmatched: unmatchedCount,
-          examples,
-        }),
-      );
-    } else if (alreadySetCount > 0 && unmatchedCount === 0) {
-      toast.info(t("omo.fillRecommendedAllSet"));
-    } else {
-      toast.warning(
-        t("omo.fillRecommendedNoMatch", {
-          examples,
-        }),
-      );
-    }
-  };
-
-  const configuredAgentCount = Object.keys(agents).length;
-  const configuredCategoryCount = isSlim ? 0 : Object.keys(categories).length;
-  const mainAgents = builtinAgentDefs.filter((a) => a.group === "main");
-  const subAgents = builtinAgentDefs.filter((a) => a.group === "sub");
-
-  const readLocalFile = useReadOmoLocalFile();
-  const readSlimLocalFile = useReadOmoSlimLocalFile();
-  const [localFilePath, setLocalFilePath] = useState<string | null>(null);
-
-  const handleImportFromLocal = useCallback(async () => {
-    try {
-      const data = isSlim
-        ? await readSlimLocalFile.mutateAsync()
-        : await readLocalFile.mutateAsync();
-      const importedAgents =
-        (data.agents as Record<string, Record<string, unknown>> | undefined) ||
-        {};
-      const importedCategories =
-        (data.categories as
-          | Record<string, Record<string, unknown>>
-          | undefined) || {};
-
-      onAgentsChange(importedAgents);
-      if (!isSlim && onCategoriesChange) {
-        onCategoriesChange(importedCategories);
-      }
-      onOtherFieldsStrChange(
-        data.otherFields ? JSON.stringify(data.otherFields, null, 2) : "",
-      );
-      setAgentAdvancedDrafts({});
-      setCategoryAdvancedDrafts({});
-      setCustomAgents(collectCustomModels(importedAgents, builtinAgentKeys));
-      if (!isSlim) {
-        setCustomCategories(
-          collectCustomModels(importedCategories, BUILTIN_CATEGORY_KEYS),
-        );
-      }
-      setLocalFilePath(data.filePath);
-      toast.success(t("omo.importLocalReplaceSuccess"));
-    } catch (err) {
-      toast.error(
-        t("omo.importLocalFailed", {
-          error: String(err),
-        }),
-      );
-    }
-  }, [
-    isSlim,
-    readLocalFile,
-    readSlimLocalFile,
-    builtinAgentKeys,
-    onAgentsChange,
-    onCategoriesChange,
-    onOtherFieldsStrChange,
-    t,
-  ]);
 
   const renderBuiltinModelRow = (
     scope: AdvancedScope,
@@ -1023,118 +342,6 @@ export function OmoFormFields({
     );
   };
 
-  const SectionHeader = ({
-    title,
-    isOpen,
-    onToggle,
-    badge,
-    action,
-  }: {
-    title: string;
-    isOpen: boolean;
-    onToggle: () => void;
-    badge?: React.ReactNode | string;
-    action?: React.ReactNode;
-  }) => (
-    // The action is a sibling of the toggle button, not nested inside it
-    <div className="flex items-center justify-between w-full">
-      <button
-        type="button"
-        aria-expanded={isOpen}
-        className="flex flex-1 items-center gap-2 py-2 px-3 text-left"
-        onClick={onToggle}
-      >
-        {isOpen ? (
-          <ChevronDown className="h-4 w-4 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="h-4 w-4 text-muted-foreground" />
-        )}
-        <span className="text-sm font-semibold cursor-pointer">{title}</span>
-        {typeof badge === "string" ? (
-          <Badge variant="outline" className="text-[11px] h-5">
-            {badge}
-          </Badge>
-        ) : (
-          badge
-        )}
-      </button>
-      {action && <div className="pr-3">{action}</div>}
-    </div>
-  );
-
-  const renderModelSection = ({
-    title,
-    isOpen,
-    onToggle,
-    badge,
-    action,
-    maxHeightClass = "max-h-[5000px]",
-    children,
-  }: {
-    title: string;
-    isOpen: boolean;
-    onToggle: () => void;
-    badge?: React.ReactNode | string;
-    action?: React.ReactNode;
-    maxHeightClass?: string;
-    children: React.ReactNode;
-  }) => (
-    <div className="rounded-lg border border-border/60">
-      <SectionHeader
-        title={title}
-        isOpen={isOpen}
-        onToggle={onToggle}
-        badge={badge}
-        action={action}
-      />
-      <div
-        className={cn(
-          "overflow-hidden transition-all duration-200",
-          isOpen ? `${maxHeightClass} opacity-100` : "max-h-0 opacity-0",
-        )}
-      >
-        <div className="px-3 pb-3">{children}</div>
-      </div>
-    </div>
-  );
-
-  const renderCustomAddButton = (onClick: () => void) => (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="h-6 text-xs"
-      onClick={onClick}
-    >
-      <Plus className="h-3.5 w-3.5 mr-1" />
-      {t("omo.custom")}
-    </Button>
-  );
-
-  const renderCustomDivider = (label: string) => (
-    <div className="flex items-center gap-2 py-2">
-      <div className="flex-1 border-t border-border/40" />
-      <span className="text-[11px] text-muted-foreground">{label}</span>
-      <div className="flex-1 border-t border-border/40" />
-    </div>
-  );
-
-  const addCustomModel = (scope: AdvancedScope) => {
-    if (scope === "agent") {
-      setCustomAgents((prev) => [
-        ...prev,
-        { key: "", model: "", sourceKey: "" },
-      ]);
-      setSubAgentsOpen(true);
-      return;
-    }
-    setCustomCategories((prev) => [
-      ...prev,
-      { key: "", model: "", sourceKey: "" },
-    ]);
-    setCategoriesOpen(true);
-  };
-
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
@@ -1204,7 +411,7 @@ export function OmoFormFields({
         isOpen: subAgentsOpen,
         onToggle: () => setSubAgentsOpen(!subAgentsOpen),
         badge: `${subAgents.length + customAgents.length}`,
-        action: renderCustomAddButton(() => addCustomModel("agent")),
+        action: <OmoCustomAddButton onClick={() => addCustomModel("agent")} />,
         children: (
           <>
             {subAgents.map(renderAgentRow)}
@@ -1226,7 +433,9 @@ export function OmoFormFields({
           isOpen: categoriesOpen,
           onToggle: () => setCategoriesOpen(!categoriesOpen),
           badge: `${OMO_BUILTIN_CATEGORIES.length + customCategories.length}`,
-          action: renderCustomAddButton(() => addCustomModel("category")),
+          action: (
+            <OmoCustomAddButton onClick={() => addCustomModel("category")} />
+          ),
           children: (
             <>
               {OMO_BUILTIN_CATEGORIES.map(renderCategoryRow)}

@@ -33,48 +33,6 @@ export function useProxyTakeoverStatus() {
 // ========== 代理服务器控制 Hooks ==========
 
 /**
- * 启动代理服务器
- */
-export function useStartProxyServer() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: () => proxyApi.startProxyServer(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.running });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.proxy.liveTakeoverActive,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.proxy.takeoverStatus,
-      });
-    },
-  });
-}
-
-/**
- * 停止代理服务器
- */
-export function useStopProxyServer() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: () => proxyApi.stopProxyWithRestore(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.running });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.proxy.liveTakeoverActive,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.proxy.takeoverStatus,
-      });
-    },
-  });
-}
-
-/**
  * 设置应用接管状态
  */
 export function useSetProxyTakeoverForApp() {
@@ -92,69 +50,6 @@ export function useSetProxyTakeoverForApp() {
       });
     },
   });
-}
-
-/**
- * 代理模式下切换供应商
- */
-export function useSwitchProxyProvider() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  return useMutation({
-    mutationFn: ({
-      appType,
-      providerId,
-    }: {
-      appType: string;
-      providerId: string;
-    }) => proxyApi.switchProxyProvider(appType, providerId),
-    onSuccess: (_, variables) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.providers.byApp(variables.appType),
-      });
-    },
-    onError: (error: Error) => {
-      toast.error(t("proxy.switchFailed", { error: error.message }));
-    },
-  });
-}
-
-// ========== Legacy 代理配置 Hooks (兼容) ==========
-
-/**
- * 获取代理配置（旧版）
- */
-export function useProxyConfig() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  const { data: config, isLoading } = useQuery({
-    queryKey: queryKeys.proxy.config,
-    queryFn: () => proxyApi.getProxyConfig(),
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: proxyApi.updateProxyConfig,
-    onSuccess: () => {
-      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
-    },
-    onError: (error: Error) => {
-      toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
-      );
-    },
-  });
-
-  return {
-    config,
-    isLoading,
-    updateConfig: updateMutation.mutateAsync,
-    isUpdating: updateMutation.isPending,
-  };
 }
 
 // ========== v3+ 全局/应用级配置 Hooks ==========

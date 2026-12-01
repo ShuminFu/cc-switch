@@ -20,6 +20,7 @@
     "test:coverage": "vitest run --coverage",
     "check:a11y": "node scripts/check-icon-buttons.mjs && node scripts/check-dialog-descriptions.mjs && node scripts/check-form-control-labels.mjs",
     "check:test-sleeps": "node scripts/check-test-sleeps.mjs",
+    "check:knip": "knip --no-progress",
     "check:all": "node scripts/check-all.mjs",
     "test:e2e:smoke": "node tests/e2e/smoke.mjs",
     "test:e2e:clients": "node tests/e2e/real-clients.mjs"
@@ -51,6 +52,7 @@
     "eslint-plugin-react-hooks": "5.2.0",
     "globals": "16.4.0",
     "jsdom": "^26.1.0",
+    "knip": "6.45.1",
     "msw": "^2.11.6",
     "postcss": "^8.4.49",
     "rollup-plugin-visualizer": "5.14.0",

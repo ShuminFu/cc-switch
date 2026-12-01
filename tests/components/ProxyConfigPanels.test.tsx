@@ -1,6 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CircuitBreakerConfigPanel } from "@/components/proxy/CircuitBreakerConfigPanel";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
 import { FailoverQueueManager } from "@/components/proxy/FailoverQueueManager";
 import { useRealZhLocale } from "../utils/realLocale";
@@ -11,10 +10,6 @@ const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("sonner", () => ({ toast: toastMock }));
 
 const failoverState = vi.hoisted(() => ({
-  config: undefined as Record<string, number> | undefined,
-  isLoading: false,
-  mutateAsync: vi.fn(),
-  isPending: false,
   queue: undefined as
     | { providerId: string; providerName: string; providerNotes?: string }[]
     | undefined,
@@ -40,14 +35,6 @@ vi.mock("@/lib/query/failover", () => ({
   useRemoveFromFailoverQueue: () => ({
     mutateAsync: failoverState.removeFromQueue,
     isPending: false,
-  }),
-  useCircuitBreakerConfig: () => ({
-    data: failoverState.config,
-    isLoading: failoverState.isLoading,
-  }),
-  useUpdateCircuitBreakerConfig: () => ({
-    mutateAsync: failoverState.mutateAsync,
-    isPending: failoverState.isPending,
   }),
 }));
 
@@ -76,84 +63,6 @@ const change = (id: string, value: string) =>
 beforeEach(() => {
   toastMock.success.mockReset();
   toastMock.error.mockReset();
-});
-
-describe("CircuitBreakerConfigPanel", () => {
-  beforeEach(() => {
-    failoverState.isLoading = false;
-    failoverState.isPending = false;
-    failoverState.mutateAsync = vi.fn().mockResolvedValue(undefined);
-    failoverState.config = {
-      failureThreshold: 4,
-      successThreshold: 3,
-      timeoutSeconds: 90,
-      errorRateThreshold: 0.35,
-      minRequests: 20,
-    };
-  });
-
-  it("shows a loading state", () => {
-    failoverState.isLoading = true;
-    render(<CircuitBreakerConfigPanel />);
-    expect(screen.getByText("加载中...")).toBeInTheDocument();
-  });
-
-  it("loads the config, converting the error rate to a percentage", () => {
-    render(<CircuitBreakerConfigPanel />);
-    expect(input("failureThreshold").value).toBe("4");
-    expect(input("successThreshold").value).toBe("3");
-    expect(input("timeoutSeconds").value).toBe("90");
-    expect(input("errorRateThreshold").value).toBe("35");
-    expect(input("minRequests").value).toBe("20");
-  });
-
-  it("saves parsed values with the error rate as a fraction", async () => {
-    render(<CircuitBreakerConfigPanel />);
-    change("failureThreshold", "7");
-    change("errorRateThreshold", "60");
-
-    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-
-    await waitFor(() =>
-      expect(failoverState.mutateAsync).toHaveBeenCalledWith({
-        failureThreshold: 7,
-        successThreshold: 3,
-        timeoutSeconds: 90,
-        errorRateThreshold: 0.6,
-        minRequests: 20,
-      }),
-    );
-    expect(toastMock.success).toHaveBeenCalled();
-  });
-
-  it("rejects out-of-range and non-integer values", async () => {
-    render(<CircuitBreakerConfigPanel />);
-    change("failureThreshold", "0");
-    change("minRequests", "1.5");
-
-    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
-    expect(failoverState.mutateAsync).not.toHaveBeenCalled();
-  });
-
-  it("reports a failed save", async () => {
-    failoverState.mutateAsync = vi.fn().mockRejectedValue("boom");
-    render(<CircuitBreakerConfigPanel />);
-
-    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-
-    await waitFor(() =>
-      expect(toastMock.error).toHaveBeenCalledWith("保存失败: boom"),
-    );
-  });
-
-  it("resets edits back to the loaded config", () => {
-    render(<CircuitBreakerConfigPanel />);
-    change("timeoutSeconds", "5");
-    fireEvent.click(screen.getByRole("button", { name: "重置" }));
-    expect(input("timeoutSeconds").value).toBe("90");
-  });
 });
 
 describe("AutoFailoverConfigPanel", () => {

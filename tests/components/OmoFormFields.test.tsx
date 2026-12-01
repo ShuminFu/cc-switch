@@ -131,6 +131,142 @@ describe("OmoFormFields component (QA-07)", () => {
     expect(readLocal.mutateAsync).not.toHaveBeenCalled();
   });
 
+  // REF-26: per-row editing behaviour pinned before the split into a state
+  // hook and presentational parts.
+  it("merges advanced JSON into an agent, keeping its model", () => {
+    const { onAgentsChange } = setup({
+      agents: { sisyphus: { model: "openai/gpt-5.5" } },
+    });
+    fireEvent.click(screen.getAllByTitle("omo.advancedLabel")[0]);
+    const editor = screen.getByLabelText("a11y.advancedJson");
+    fireEvent.change(editor, {
+      target: { value: '{"temperature":0.2,"model":"ignored"}' },
+    });
+    fireEvent.blur(editor);
+    expect(onAgentsChange).toHaveBeenLastCalledWith({
+      sisyphus: { model: "openai/gpt-5.5", temperature: 0.2 },
+    });
+  });
+
+  it("rejects invalid advanced JSON and clears it back to the model", () => {
+    const { onAgentsChange } = setup({
+      agents: { sisyphus: { model: "openai/gpt-5.5", temperature: 1 } },
+    });
+    fireEvent.click(screen.getAllByTitle("omo.advancedLabel")[0]);
+    const editor = screen.getByLabelText("a11y.advancedJson");
+    expect((editor as HTMLTextAreaElement).value).toContain("temperature");
+
+    fireEvent.change(editor, { target: { value: "[1, 2" } });
+    fireEvent.blur(editor);
+    expect(toastMock.error).toHaveBeenCalledWith("omo.advancedJsonInvalid");
+    expect(onAgentsChange).not.toHaveBeenCalled();
+
+    fireEvent.change(editor, { target: { value: "" } });
+    fireEvent.blur(editor);
+    expect(onAgentsChange).toHaveBeenLastCalledWith({
+      sisyphus: { model: "openai/gpt-5.5" },
+    });
+  });
+
+  it("clears an agent's model from the model picker", () => {
+    const { onAgentsChange } = setup({
+      agents: { sisyphus: { model: "openai/gpt-5.5" } },
+    });
+    const trigger = screen.getByRole("button", { name: /GPT-5.5/ });
+    fireEvent.click(trigger.querySelector("svg")!);
+    expect(onAgentsChange).toHaveBeenLastCalledWith({});
+  });
+
+  it("marks a configured model that is not enabled", () => {
+    setup({ agents: { sisyphus: { model: "legacy/model" } } });
+    expect(
+      screen.getByRole("button", { name: /omo.currentValueNotEnabled/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the variant picker for models with variants", () => {
+    setup({
+      modelVariantsMap: { "openai/gpt-5.5": ["high", "low"] },
+      agents: {
+        sisyphus: { model: "openai/gpt-5.5", variant: "high" },
+        oracle: { model: "openai/gpt-5.5", variant: "gone" },
+      },
+    });
+    const pickers = screen.getAllByLabelText("a11y.modelVariant");
+    expect(pickers).toHaveLength(2);
+    expect(pickers.map((p) => p.getAttribute("title"))).toEqual(
+      expect.arrayContaining(["high", "omo.currentValueUnavailable"]),
+    );
+  });
+
+  it("adds, names and removes a custom agent", () => {
+    const { onAgentsChange } = setup();
+    fireEvent.click(screen.getAllByText("omo.custom")[0]);
+    const keyInput = screen.getByLabelText("omo.agentKeyPlaceholder");
+    fireEvent.change(keyInput, { target: { value: "reviewer" } });
+    fireEvent.blur(keyInput);
+    // a custom agent without a model is not written yet
+    expect(onAgentsChange).toHaveBeenLastCalledWith({});
+
+    fireEvent.click(screen.getByRole("button", { name: "a11y.delete" }));
+    expect(
+      screen.queryByLabelText("omo.agentKeyPlaceholder"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("lists existing custom agents and categories and removes one", () => {
+    const { onAgentsChange, onCategoriesChange } = setup({
+      agents: {
+        sisyphus: { model: "openai/gpt-5.5" },
+        reviewer: { model: "openai/gpt-5.5", temperature: 0.1 },
+      },
+      categories: { "my-cat": { model: "anthropic/claude-opus-4-8" } },
+    });
+    expect(screen.getByText("omo.customAgents")).toBeInTheDocument();
+    expect(screen.getByText("omo.customCategories")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("reviewer")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("my-cat")).toBeInTheDocument();
+
+    // rename the custom agent: the entry moves to the new key
+    const agentKey = screen.getByDisplayValue("reviewer");
+    fireEvent.change(agentKey, { target: { value: "critic" } });
+    fireEvent.blur(agentKey);
+    expect(onAgentsChange).toHaveBeenLastCalledWith({
+      sisyphus: { model: "openai/gpt-5.5" },
+      critic: { model: "openai/gpt-5.5", temperature: 0.1 },
+    });
+
+    const deletes = screen.getAllByRole("button", { name: "a11y.delete" });
+    fireEvent.click(deletes[deletes.length - 1]);
+    expect(onCategoriesChange).toHaveBeenLastCalledWith({});
+  });
+
+  it("adds a custom category row", () => {
+    setup();
+    fireEvent.click(screen.getAllByText("omo.custom")[1]);
+    expect(
+      screen.getByLabelText("omo.categoryKeyPlaceholder"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the other-fields preview badge and edits the JSON", () => {
+    const { onOtherFieldsStrChange } = setup({
+      otherFieldsStr: '{ "theme": "dark" }',
+    });
+    expect(
+      screen
+        .getAllByText('{ "theme": "dark" }')
+        .some((el) => el.tagName !== "TEXTAREA"),
+    ).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: /omo.otherFieldsJson/ }),
+    );
+    fireEvent.change(screen.getByLabelText("omo.otherFields"), {
+      target: { value: "{}" },
+    });
+    expect(onOtherFieldsStrChange).toHaveBeenCalledWith("{}");
+  });
+
   it("section headers toggle and expose their state", () => {
     setup();
     const header = screen.getByRole("button", { name: /omo.mainAgents/ });
