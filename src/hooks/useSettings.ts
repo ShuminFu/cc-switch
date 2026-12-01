@@ -225,7 +225,7 @@ export function useSettings(): UseSettingsResult {
     [t],
   );
 
-  // 即时保存设置（General 等标签页的实时更新）
+  // Immediate save for the General and other tabs.
   // CCS-1028: only the changed keys are sent (settingsApi.patch), so values
   // changed meanwhile by the tray, the onboarding wizard, acknowledge flags
   // or the backend are not reverted by a stale form snapshot. Side effects
@@ -236,8 +236,8 @@ export function useSettings(): UseSettingsResult {
 
       try {
         const patch = toSettingsPatch(updates);
-        // 在 mutate 之前从实时缓存捕获上一次持久化的值，
-        // 避免 closure 里的 data 因 React 尚未 re-render 而滞后
+        // Read the last persisted values from the live cache before the
+        // write; `data` in this closure can lag behind a re-render.
         const previous =
           queryClient.getQueryData<Settings>(queryKeys.settings) ?? data;
 
@@ -444,8 +444,9 @@ export function useSettings(): UseSettingsResult {
           console.warn("[useSettings] Failed to refresh tray menu", error);
         }
 
-        // 任一应用目录覆盖发生变化（含 Hermes，CCS-1027），立即将"当前使用的供应商"写回对应应用的 live 配置
-        // 如果插件同步已经执行过 syncCurrentProvidersLiveSafe，则跳过避免重复
+        // When any app directory override changed (Hermes included,
+        // CCS-1027), write the current providers back to the live configs,
+        // unless the plugin sync already did.
         if (!pluginSynced && directoriesChanged(data, payload)) {
           const syncResult = await syncCurrentProvidersLiveSafe();
           if (!syncResult.ok) {
