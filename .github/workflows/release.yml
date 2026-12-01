@@ -932,6 +932,50 @@ jobs:
           fi
           gh release upload updater-beta beta.json --clobber --repo "$GITHUB_REPOSITORY"
 
+  # CA-05: VS Code extension. The .vsix goes on every release; stable tags
+  # also publish to the Marketplace (VSCE_PAT) and Open VSX (OVSX_PAT) when
+  # those secrets exist, skipping a registry that already has the version.
+  vscode-extension:
+    name: VS Code extension (.vsix)
+    runs-on: ubuntu-22.04
+    needs: publish-release
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: integrations/vscode
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      - name: Install, check and test
+        run: |
+          npm ci --no-audit --no-fund
+          node ../../scripts/vscode-release.mjs check
+          npm test
+
+      - name: Package and attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VSIX=$(node ../../scripts/vscode-release.mjs vsix-name)
+          npm run package -- -o "$VSIX"
+          gh release upload "$GITHUB_REF_NAME" "$VSIX" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "VSIX=$VSIX" >> "$GITHUB_ENV"
+
+      - name: Publish to the Marketplace and Open VSX
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: node ../../scripts/vscode-release.mjs publish --vsix "$VSIX"
+
   # MO-02: container image of the headless proxy (`cc-switch-cli proxy serve`).
   proxy-image:
     name: Proxy container image
