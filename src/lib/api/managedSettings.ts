@@ -4,20 +4,8 @@
  * writes. Only key names are reported, never values.
  */
 import { typedInvoke } from "./commands";
-
-export interface ManagedSource {
-  app: string;
-  path: string;
-  format: "json" | "toml";
-  keys: string[];
-  error?: string;
-}
-
-export interface ManagedOverview {
-  sources: ManagedSource[];
-  /** Provider id -> managed keys overriding that provider's keys. */
-  providerOverrides: Record<string, string[]>;
-}
+import type { ManagedOverview } from "@/types/generated/ipc";
+export type { ManagedOverview, ManagedSource } from "@/types/generated/ipc";
 
 /** Prefix of the switch warning emitted by the backend. */
 export const MANAGED_OVERRIDE_WARNING_PREFIX = "managed_settings_override:";

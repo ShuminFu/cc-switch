@@ -24,7 +24,7 @@ const ENDPOINT_TIMEOUT_SECS: Record<AppId, number> = {
 interface TestResult {
   url: string;
   latency: number | null;
-  status?: number;
+  status?: number | null;
   error?: string | null;
 }
 
@@ -46,7 +46,7 @@ interface EndpointSpeedTestProps {
 interface EndpointEntry extends EndpointCandidate {
   id: string;
   latency: number | null;
-  status?: number;
+  status?: number | null;
   error?: string | null;
 }
 

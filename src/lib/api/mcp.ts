@@ -7,16 +7,8 @@ import type {
   McpStatus,
 } from "@/types";
 import type { AppId } from "./types";
-
-/** Result of an MCP server health check (CCS-720). */
-export interface McpHealth {
-  serverId: string;
-  status: "healthy" | "unhealthy" | "timeout" | "unapproved" | "unsupported";
-  toolCount?: number | null;
-  latencyMs: number;
-  error?: string | null;
-  checkedAt: number;
-}
+import type { McpHealth } from "@/types/generated/ipc";
+export type { McpHealth } from "@/types/generated/ipc";
 
 export const mcpApi = {
   async getHealth(): Promise<Record<string, McpHealth>> {

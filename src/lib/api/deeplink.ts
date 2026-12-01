@@ -1,71 +1,11 @@
 import { typedInvoke } from "./commands";
+import type { DeepLinkImportRequest } from "@/types/generated/ipc";
+export type {
+  DeepLinkImportRequest,
+  McpImportResult,
+} from "@/types/generated/ipc";
 
 export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "pack";
-
-export interface DeepLinkImportRequest {
-  version: string;
-  resource: ResourceType;
-
-  // Common fields
-  app?: "claude" | "codex" | "gemini";
-  name?: string;
-  enabled?: boolean;
-
-  // Provider fields
-  homepage?: string;
-  endpoint?: string;
-  apiKey?: string;
-  icon?: string;
-  model?: string;
-  notes?: string;
-  haikuModel?: string;
-  sonnetModel?: string;
-  opusModel?: string;
-
-  // Prompt fields
-  content?: string;
-  description?: string;
-
-  // MCP fields
-  apps?: string; // "claude,codex,gemini"
-
-  // Skill fields
-  repo?: string;
-  directory?: string;
-  branch?: string;
-
-  // Config file fields
-  config?: string;
-  configFormat?: string;
-  configUrl?: string;
-  /** Host the remote config was fetched from (set by the backend). */
-  configUrlHost?: string;
-
-  // Usage script fields (v3.9+)
-  usageEnabled?: boolean;
-  usageScript?: string;
-  usageApiKey?: string;
-  usageBaseUrl?: string;
-  usageAccessToken?: string;
-  usageUserId?: string;
-  usageAutoInterval?: number;
-
-  /** Env variables that need explicit consent (set by the backend merge, CCS-407). */
-  unusualEnvKeys?: string[];
-  /** The user consented to `unusualEnvKeys` in the confirmation dialog. */
-  allowUnusualEnv?: boolean;
-  /** Signed pack URL (`resource=pack`, CCS-735). */
-  packUrl?: string;
-}
-
-export interface McpImportResult {
-  importedCount: number;
-  importedIds: string[];
-  failed: Array<{
-    id: string;
-    error: string;
-  }>;
-}
 
 export type ImportResult =
   | { type: "provider"; id: string }

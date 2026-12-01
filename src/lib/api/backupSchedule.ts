@@ -3,16 +3,8 @@
  * schedule, "back up now", and importing a downloaded encrypted remote copy.
  */
 import { typedInvoke } from "./commands";
-
-export interface BackupScheduleStatus {
-  lastBackupAt?: string;
-  lastBackupFile?: string;
-  lastError?: string;
-  lastRemoteAt?: string;
-  lastRemoteTarget?: "webdav" | "s3" | string;
-  lastRemoteError?: string;
-  nextDueAt?: string;
-}
+import type { BackupScheduleStatus } from "@/types/generated/ipc";
+export type { BackupScheduleStatus } from "@/types/generated/ipc";
 
 export const backupScheduleApi = {
   async status(): Promise<BackupScheduleStatus> {

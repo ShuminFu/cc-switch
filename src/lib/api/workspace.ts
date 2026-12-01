@@ -1,21 +1,12 @@
 import { typedInvoke } from "./commands";
-
-export interface DailyMemoryFileInfo {
-  filename: string;
-  date: string;
-  sizeBytes: number;
-  modifiedAt: number;
-  preview: string;
-}
-
-export interface DailyMemorySearchResult {
-  filename: string;
-  date: string;
-  sizeBytes: number;
-  modifiedAt: number;
-  snippet: string;
-  matchCount: number;
-}
+import type {
+  DailyMemoryFileInfo,
+  DailyMemorySearchResult,
+} from "@/types/generated/ipc";
+export type {
+  DailyMemoryFileInfo,
+  DailyMemorySearchResult,
+} from "@/types/generated/ipc";
 
 export const workspaceApi = {
   async readFile(filename: string): Promise<string | null> {

@@ -77,6 +77,7 @@ fn pack_error(msg: impl Into<String>) -> AppError {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "PackScriptDecl"))]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptDecl {
     pub id: String,

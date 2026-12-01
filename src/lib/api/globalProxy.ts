@@ -5,32 +5,16 @@
  */
 
 import { typedInvoke } from "./commands";
-
-/**
- * 代理测试结果
- */
-export interface ProxyTestResult {
-  success: boolean;
-  latencyMs: number;
-  error: string | null;
-}
-
-/**
- * 出站代理状态
- */
-export interface UpstreamProxyStatus {
-  enabled: boolean;
-  proxyUrl: string | null;
-}
-
-/**
- * 检测到的代理
- */
-export interface DetectedProxy {
-  url: string;
-  proxyType: string;
-  port: number;
-}
+import type {
+  DetectedProxy,
+  ProxyTestResult,
+  UpstreamProxyStatus,
+} from "@/types/generated/ipc";
+export type {
+  DetectedProxy,
+  ProxyTestResult,
+  UpstreamProxyStatus,
+} from "@/types/generated/ipc";
 
 /**
  * 获取全局代理 URL

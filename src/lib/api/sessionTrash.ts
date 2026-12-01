@@ -3,21 +3,8 @@
  * app trash for 30 days; exports are redacted on the backend.
  */
 import { typedInvoke } from "./commands";
-
-export interface SessionTrashEntry {
-  id: string;
-  providerId: string;
-  sessionId: string;
-  sourcePath: string;
-  title?: string;
-  projectDir?: string;
-  /** Unix ms. */
-  deletedAt: number;
-  /** Unix ms; purged afterwards. */
-  expiresAt: number;
-  /** False for sessions stored in a CLI database (transcript kept only). */
-  restorable: boolean;
-}
+import type { SessionTrashEntry } from "@/types/generated/ipc";
+export type { SessionTrashEntry } from "@/types/generated/ipc";
 
 export type SessionExportFormat = "markdown" | "html" | "json";
 

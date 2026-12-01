@@ -11,6 +11,29 @@ import type {
   RemoteSnapshotInfo,
 } from "@/types";
 import type { AppId } from "./types";
+import type {
+  BackupEntry,
+  CodexUnifyHistoryRestoreResult,
+  GeminiSettingsDiagnosis,
+  LogConfig,
+  OptimizerConfig,
+  RectifierConfig,
+  RemoteSnapshotHistoryEntry,
+  SyncEncryptionStatus,
+  ToolInstallationReport,
+} from "@/types/generated/ipc";
+export type {
+  BackupEntry,
+  CodexUnifyHistoryRestoreResult,
+  GeminiSettingsDiagnosis,
+  LogConfig,
+  OptimizerConfig,
+  RectifierConfig,
+  RemoteSnapshotHistoryEntry,
+  SyncEncryptionStatus,
+  ToolInstallation,
+  ToolInstallationReport,
+} from "@/types/generated/ipc";
 
 export interface ConfigTransferResult {
   success: boolean;
@@ -19,27 +42,9 @@ export interface ConfigTransferResult {
   backupId?: string;
 }
 
-/** `~/.gemini/settings.json` state (backend: gemini_config.rs, CCS-411). */
-export interface GeminiSettingsDiagnosis {
-  path: string;
-  exists: boolean;
-  valid: boolean;
-  message: string | null;
-  /** One-based position of the parse error, when known. */
-  line: number | null;
-  column: number | null;
-}
-
 export interface WebDavTestResult {
   success: boolean;
   message?: string;
-}
-
-export interface CodexUnifyHistoryRestoreResult {
-  restoredJsonlFiles: number;
-  restoredStateRows: number;
-  /** 还原被跳过的原因（如当前目录没有账本）；存在时不应报成功 */
-  skippedReason?: string;
 }
 
 export interface WebDavSyncResult {
@@ -406,75 +411,7 @@ export const settingsApi = {
   },
 };
 
-/** 单处工具安装的诊断信息（多处安装冲突检测）。字段对应后端 ToolInstallation。 */
-export interface ToolInstallation {
-  path: string;
-  version: string | null;
-  runnable: boolean;
-  error: string | null;
-  source: string;
-  is_path_default: boolean;
-}
-
-/** 一次"探测工具安装分布"的结果。字段对应后端 ToolInstallationReport。 */
-export interface ToolInstallationReport {
-  tool: string;
-  installs: ToolInstallation[];
-  is_conflict: boolean;
-  needs_confirmation: boolean;
-  command: string;
-  anchored: boolean;
-}
-
-export interface RectifierConfig {
-  enabled: boolean;
-  requestThinkingSignature: boolean;
-  requestThinkingBudget: boolean;
-  requestMediaFallback: boolean;
-  requestMediaHeuristic: boolean;
-}
-
-export interface OptimizerConfig {
-  enabled: boolean;
-  thinkingOptimizer: boolean;
-  cacheInjection: boolean;
-}
-
-/**
- * Sync encryption status (CCS-301). Sync commands report encrypted-remote
- * problems with the error keys `sync.wrong_passphrase`,
- * `sync.passphrase_required`, `sync.decrypt_failed` and
- * `sync.passphrase_too_short` (see `sync_crypto.rs`).
- */
-export interface SyncEncryptionStatus {
-  /** A passphrase is configured: uploads are end-to-end encrypted. */
-  enabled: boolean;
-  /** Where the passphrase is stored. */
-  backend: "keychain" | "file";
-}
-
 export type SyncTarget = "webdav" | "s3";
-
-/** One entry of the remote `history.json` (CCS-302). */
-export interface RemoteSnapshotHistoryEntry {
-  snapshotId: string;
-  createdAt: string;
-  deviceName: string;
-  encrypted: boolean;
-}
-
-export interface LogConfig {
-  enabled: boolean;
-  level: "error" | "warn" | "info" | "debug" | "trace";
-}
-
-export interface BackupEntry {
-  filename: string;
-  sizeBytes: number;
-  createdAt: string;
-  /** Renamed ("keep this") backups are excluded from automatic cleanup. */
-  pinned?: boolean;
-}
 
 export const backupsApi = {
   async createDbBackup(): Promise<string> {

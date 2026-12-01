@@ -42,6 +42,7 @@ const summary: PackSummary = {
   name: "Acme Relay Pack",
   version: "1.0.0",
   vendor: "Acme",
+  description: null,
   homepage: "https://acme.example",
   signerName: "Acme",
   signerKeyId: "0123456789ABCDEF",

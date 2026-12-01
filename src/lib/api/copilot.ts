@@ -6,51 +6,22 @@
  */
 
 import { typedInvoke } from "./commands";
-
-/**
- * GitHub 设备码响应
- */
-export interface CopilotDeviceCodeResponse {
-  device_code: string;
-  user_code: string;
-  verification_uri: string;
-  expires_in: number;
-  interval: number;
-}
-
-/**
- * GitHub 账号信息（公开信息）
- */
-export interface GitHubAccount {
-  /** GitHub 用户 ID（唯一标识） */
-  id: string;
-  /** GitHub 用户名 */
-  login: string;
-  /** 头像 URL */
-  avatar_url: string | null;
-  /** 认证时间戳（Unix 秒） */
-  authenticated_at: number;
-  /** GitHub 域名（github.com 或 GHES 域名） */
-  github_domain: string;
-}
-
-/**
- * Copilot 认证状态（多账号版本）
- */
-export interface CopilotAuthStatus {
-  /** 是否已认证（有任意账号）- 向后兼容 */
-  authenticated: boolean;
-  /** 默认账号 ID */
-  default_account_id: string | null;
-  /** 旧认证数据迁移失败时的状态消息 */
-  migration_error?: string | null;
-  /** 第一个账号的用户名 - 向后兼容 */
-  username: string | null;
-  /** Copilot Token 过期时间 - 向后兼容 */
-  expires_at: number | null;
-  /** 所有已认证账号列表 */
-  accounts: GitHubAccount[];
-}
+import type {
+  CopilotAuthStatus,
+  CopilotDeviceCodeResponse,
+  CopilotModel,
+  CopilotUsageResponse,
+  GitHubAccount,
+} from "@/types/generated/ipc";
+export type {
+  CopilotAuthStatus,
+  CopilotDeviceCodeResponse,
+  CopilotModel,
+  CopilotUsageResponse,
+  GitHubAccount,
+  QuotaDetail,
+  QuotaSnapshots,
+} from "@/types/generated/ipc";
 
 /**
  * 启动 GitHub OAuth 设备码流程
@@ -101,50 +72,12 @@ export async function copilotIsAuthenticated(): Promise<boolean> {
 }
 
 /**
- * Copilot 可用模型
- */
-export interface CopilotModel {
-  id: string;
-  name: string;
-  vendor: string;
-  model_picker_enabled: boolean;
-}
-
-/**
  * 获取 Copilot 可用模型列表
  *
  * @returns 可用模型列表
  */
 export async function copilotGetModels(): Promise<CopilotModel[]> {
   return typedInvoke("copilot_get_models");
-}
-
-/**
- * 配额详情
- */
-export interface QuotaDetail {
-  entitlement: number;
-  remaining: number;
-  percent_remaining: number;
-  unlimited: boolean;
-}
-
-/**
- * 配额快照
- */
-export interface QuotaSnapshots {
-  chat: QuotaDetail;
-  completions: QuotaDetail;
-  premium_interactions: QuotaDetail;
-}
-
-/**
- * Copilot 使用量响应
- */
-export interface CopilotUsageResponse {
-  copilot_plan: string;
-  quota_reset_date: string;
-  quota_snapshots: QuotaSnapshots;
 }
 
 /**

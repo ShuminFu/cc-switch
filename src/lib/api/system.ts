@@ -1,10 +1,6 @@
 import { typedInvoke } from "./commands";
-
-/** Error the backend recorded while loading config at startup. */
-export interface InitErrorPayload {
-  kind?: string;
-  [key: string]: unknown;
-}
+import type { InitErrorPayload } from "@/types/generated/ipc";
+export type { InitErrorPayload } from "@/types/generated/ipc";
 
 /** App-shell commands used before / outside the main app (CCS-214). */
 export const systemApi = {

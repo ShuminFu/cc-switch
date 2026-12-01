@@ -2,45 +2,21 @@
  * Installable signed preset / usage-script packs (CCS-735).
  */
 import { typedInvoke } from "./commands";
+import type * as G from "@/types/generated/ipc";
+import type { PackSummary, PackVendorKey } from "@/types/generated/ipc";
+import type { Refine } from "@/types/refine";
 
-export interface PackScriptDecl {
-  id: string;
-  name: string;
-  file: string;
-  hosts: string[];
-}
+export type {
+  PackScriptDecl,
+  PackSummary,
+  PackVendorKey,
+} from "@/types/generated/ipc";
 
-export interface PackSummary {
-  id: string;
-  name: string;
-  version: string;
-  vendor: string;
-  description?: string | null;
-  homepage?: string | null;
-  signerName: string;
-  signerKeyId: string;
-  sha256: string;
-  /** App id -> preset names. */
-  presets: Record<string, string[]>;
-  usageScripts: PackScriptDecl[];
-  /** Version already installed (preview only). */
-  installedVersion?: string;
-}
-
-export interface PackPreset {
-  packId: string;
-  packName: string;
-  app: string;
-  index: number;
-  preset: Record<string, unknown>;
-}
-
-export interface PackVendorKey {
-  name: string;
-  keyId: string;
-  builtin: boolean;
-  publicKey: string;
-}
+/** A provider preset shipped by a pack. */
+export type PackPreset = Refine<
+  G.PackPreset,
+  { preset: Record<string, unknown> }
+>;
 
 export const packsApi = {
   async list(): Promise<PackSummary[]> {

@@ -753,6 +753,12 @@ export type PackPreset = {
   index: number,
   preset: unknown,
 };
+export type PackScriptDecl = {
+  id: string,
+  name: string,
+  file: string,
+  hosts: Array<string>,
+};
 export type PackSummary = {
   id: string,
   name: string,
@@ -764,7 +770,7 @@ export type PackSummary = {
   signerKeyId: string,
   sha256: string,
   presets: { [key in string]: Array<string> },
-  usageScripts: Array<ScriptDecl>,
+  usageScripts: Array<PackScriptDecl>,
   installedVersion?: string,
 };
 export type PackVendorKey = {
@@ -1175,12 +1181,6 @@ export type S3SyncSettings = {
   remoteRoot?: string,
   profile?: string,
   status?: WebDavSyncStatus,
-};
-export type ScriptDecl = {
-  id: string,
-  name: string,
-  file: string,
-  hosts: Array<string>,
 };
 export type SessionManagerConfig = {
   settings: SessionManagerSettings,

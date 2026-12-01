@@ -1,14 +1,12 @@
 import { typedInvoke } from "./commands";
-
-export interface SkillsMigrationResult {
-  count: number;
-  error?: string;
-}
-
-export interface SettingsRecoveryNotice {
-  error: string;
-  preservedPath?: string;
-}
+import type {
+  SettingsRecoveryNotice,
+  SkillsMigrationResult,
+} from "@/types/generated/ipc";
+export type {
+  SettingsRecoveryNotice,
+  SkillsMigrationResult,
+} from "@/types/generated/ipc";
 
 export const migrationApi = {
   /** Whether the legacy config was migrated on this launch. */

@@ -1,147 +1,50 @@
 import { typedInvoke } from "./commands";
 
 import type { AppId } from "@/lib/api/types";
+import type * as G from "@/types/generated/ipc";
+import type { Refine } from "@/types/refine";
+import type {
+  DiscoverableSkill,
+  MigrationResult,
+  Skill,
+  SkillFileDiff,
+  SkillRepo,
+  SkillUninstallResult,
+  SkillUpdateInfo,
+  SkillsShSearchResult,
+  UnmanagedSkill,
+} from "@/types/generated/ipc";
+export type {
+  AppType,
+  DiscoverableSkill,
+  MigrationResult,
+  Skill,
+  SkillFileDiff,
+  SkillRepo,
+  SkillUninstallResult,
+  SkillUpdateInfo,
+  SkillsShDiscoverableSkill,
+  SkillsShSearchResult,
+  UnmanagedSkill,
+} from "@/types/generated/ipc";
 
-export type AppType =
-  | "claude"
-  | "claude-desktop"
-  | "codex"
-  | "gemini"
-  | "grokbuild"
-  | "opencode"
-  | "openclaw"
-  | "hermes";
+/**
+ * Apps a skill is enabled for. The backend stores the apps it manages; other
+ * app ids (`claude-desktop`, `openclaw`) are absent and read as `undefined`.
+ */
+export type SkillApps = G.SkillApps & Partial<Record<AppId, boolean>>;
 
-/** Skill 应用启用状态 */
-export interface SkillApps {
-  claude: boolean;
-  "claude-desktop"?: boolean;
-  codex: boolean;
-  gemini: boolean;
-  grokbuild?: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-}
+export type InstalledSkill = Refine<G.InstalledSkill, { apps: SkillApps }>;
 
-/** 已安装的 Skill（v3.10.0+ 统一结构） */
-export interface InstalledSkill {
-  id: string;
-  name: string;
-  description?: string;
-  directory: string;
-  repoOwner?: string;
-  repoName?: string;
-  repoBranch?: string;
-  readmeUrl?: string;
-  apps: SkillApps;
-  installedAt: number;
-  contentHash?: string;
-  updatedAt: number;
-}
+export type ImportSkillSelection = Refine<
+  G.ImportSkillSelection,
+  { apps: SkillApps }
+>;
 
-export interface SkillUninstallResult {
-  backupPath?: string;
-}
-
-export interface SkillBackupEntry {
-  backupId: string;
-  backupPath: string;
-  createdAt: number;
-  skill: InstalledSkill;
-}
-
-/** 可发现的 Skill（来自仓库） */
-export interface DiscoverableSkill {
-  key: string;
-  name: string;
-  description: string;
-  directory: string;
-  readmeUrl?: string;
-  repoOwner: string;
-  repoName: string;
-  repoBranch: string;
-}
-
-/** 未管理的 Skill（用于导入） */
-export interface UnmanagedSkill {
-  directory: string;
-  name: string;
-  description?: string;
-  foundIn: string[];
-  path: string;
-}
-
-/** 导入已有 Skill 时提交的应用启用状态 */
-export interface ImportSkillSelection {
-  directory: string;
-  apps: SkillApps;
-}
-
-/** 技能对象（兼容旧 API） */
-export interface Skill {
-  key: string;
-  name: string;
-  description: string;
-  directory: string;
-  readmeUrl?: string;
-  installed: boolean;
-  repoOwner?: string;
-  repoName?: string;
-  repoBranch?: string;
-}
-
-/** Skill 更新信息 */
-export interface SkillUpdateInfo {
-  id: string;
-  name: string;
-  currentHash?: string;
-  remoteHash: string;
-}
-
-/** One file's difference between an installed skill and its update (CCS-412). */
-export interface SkillFileDiff {
-  /** Path relative to the skill directory. */
-  path: string;
-  change: "localOnly" | "remoteOnly" | "modified";
-  /** Unified diff; null for binary or oversized files. */
-  diff: string | null;
-  binary: boolean;
-}
-
-/** 存储位置迁移结果 */
-export interface MigrationResult {
-  migratedCount: number;
-  skippedCount: number;
-  errors: string[];
-}
-
-/** skills.sh 可发现的技能 */
-export interface SkillsShDiscoverableSkill {
-  key: string;
-  name: string;
-  directory: string;
-  repoOwner: string;
-  repoName: string;
-  repoBranch: string;
-  installs: number;
-  readmeUrl?: string;
-}
-
-/** skills.sh 搜索结果 */
-export interface SkillsShSearchResult {
-  skills: SkillsShDiscoverableSkill[];
-  totalCount: number;
-  query: string;
-}
-
-/** 仓库配置 */
-export interface SkillRepo {
-  owner: string;
-  name: string;
-  branch: string;
-  enabled: boolean;
-}
+export type SkillBackupEntry = Refine<
+  G.SkillBackupEntry,
+  { skill: InstalledSkill }
+>;
 
 // ========== API ==========
 

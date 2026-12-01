@@ -1,13 +1,8 @@
 import { typedInvoke } from "./commands";
 import type { CustomEndpoint } from "@/types";
 import type { AppId } from "./types";
-
-export interface EndpointLatencyResult {
-  url: string;
-  latency: number | null;
-  status?: number;
-  error?: string;
-}
+import type { EndpointLatencyResult } from "@/types/generated/ipc";
+export type { EndpointLatencyResult } from "@/types/generated/ipc";
 
 export const vscodeApi = {
   async getLiveProviderSettings(appId: AppId) {

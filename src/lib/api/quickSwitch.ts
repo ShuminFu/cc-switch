@@ -6,25 +6,17 @@
  */
 import { typedInvoke } from "./commands";
 import type { AppId } from "./types";
+import type * as G from "@/types/generated/ipc";
+import type { Refine } from "@/types/refine";
 
-export type QuickSection = "pinned" | "recent" | "other";
-export type HealthDot = "healthy" | "degraded" | "down";
+export type { HealthDot, QuickSection } from "@/types/generated/ipc";
 
-export interface QuickSwitchEntry {
-  appType: AppId;
-  providerId: string;
-  name: string;
-  isCurrent: boolean;
-  section: QuickSection;
-  pinned: boolean;
-  /** Null while the proxy is off. */
-  health: HealthDot | null;
-}
+export type QuickSwitchEntry = Refine<G.QuickSwitchEntry, { appType: AppId }>;
 
-export interface QuickSwitchApp {
-  appType: AppId;
-  entries: QuickSwitchEntry[];
-}
+export type QuickSwitchApp = Refine<
+  G.QuickSwitchApp,
+  { appType: AppId; entries: QuickSwitchEntry[] }
+>;
 
 export const quickSwitchApi = {
   getEntries(): Promise<QuickSwitchApp[]> {

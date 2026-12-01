@@ -1,33 +1,16 @@
 import { typedInvoke } from "./commands";
+import type {
+  ManagedAuthAccount,
+  ManagedAuthDeviceCodeResponse,
+  ManagedAuthStatus,
+} from "@/types/generated/ipc";
+export type {
+  ManagedAuthAccount,
+  ManagedAuthDeviceCodeResponse,
+  ManagedAuthStatus,
+} from "@/types/generated/ipc";
 
 export type ManagedAuthProvider = "github_copilot" | "codex_oauth";
-
-export interface ManagedAuthAccount {
-  id: string;
-  provider: ManagedAuthProvider;
-  login: string;
-  avatar_url: string | null;
-  authenticated_at: number;
-  is_default: boolean;
-  github_domain: string;
-}
-
-export interface ManagedAuthStatus {
-  provider: ManagedAuthProvider;
-  authenticated: boolean;
-  default_account_id: string | null;
-  migration_error?: string | null;
-  accounts: ManagedAuthAccount[];
-}
-
-export interface ManagedAuthDeviceCodeResponse {
-  provider: ManagedAuthProvider;
-  device_code: string;
-  user_code: string;
-  verification_uri: string;
-  expires_in: number;
-  interval: number;
-}
 
 export async function authStartLogin(
   authProvider: ManagedAuthProvider,

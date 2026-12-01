@@ -6,99 +6,39 @@ import type {
   UniversalProvidersMap,
 } from "@/types";
 import type { AppId } from "./types";
-
-export interface ProviderSortUpdate {
-  id: string;
-  sortIndex: number;
-}
+import type {
+  ClaudeDesktopDefaultRoute,
+  ClaudeDesktopStatus,
+  ProjectBinding,
+  ProjectBindingMode,
+  ProviderSortUpdate,
+  SwitchHistoryEntry,
+  SwitchHistoryFileDiff,
+  SwitchPreview,
+  SwitchResult,
+} from "@/types/generated/ipc";
+export type {
+  ClaudeDesktopDefaultRoute,
+  ClaudeDesktopStatus,
+  ProjectBinding,
+  ProjectBindingMode,
+  ProviderSortUpdate,
+  SwitchHistoryEntry,
+  SwitchHistoryFileDiff,
+  SwitchPreview,
+  SwitchPreviewFile,
+  SwitchResult,
+} from "@/types/generated/ipc";
 
 export interface ProviderSwitchEvent {
   appType: AppId;
   providerId: string;
 }
 
-/** One file a provider switch writes (CCS-716). */
-export interface SwitchPreviewFile {
-  path: string;
-  existed: boolean;
-  deleted: boolean;
-  changed: boolean;
-  diff: string;
-  before?: string | null;
-  after?: string | null;
-}
-
-/** What a provider switch would write, computed without writing. */
-export interface SwitchPreview {
-  app: string;
-  providerId: string;
-  mode: "write" | "proxyHotSwitch";
-  files: SwitchPreviewFile[];
-  preservedUserKeys: string[];
-  warnings: string[];
-}
-
-/** Switch history timeline (CCS-715). */
-export interface SwitchHistoryEntry {
-  id: string;
-  app: string;
-  /** Milliseconds since the Unix epoch. */
-  at: number;
-  kind: "switch" | "revert";
-  fromId?: string | null;
-  fromName?: string | null;
-  toId?: string | null;
-  toName?: string | null;
-  files: { path: string; beforeId?: string | null; afterId?: string | null }[];
-}
-
-export interface SwitchHistoryFileDiff {
-  path: string;
-  before?: string | null;
-  after?: string | null;
-  diff: string;
-}
-
 export type SwitchRevertTarget = "before" | "after";
-
-/** A directory bound to a provider (CCS-717). */
-export interface ProjectBinding {
-  path: string;
-  app: string;
-  providerId: string;
-  mode: ProjectBindingMode;
-  managedKeys?: string[];
-}
-
-export type ProjectBindingMode = "projectLocal" | "autoSwitch";
-
-export interface SwitchResult {
-  warnings: string[];
-}
 
 export interface OpenTerminalOptions {
   cwd?: string;
-}
-
-export interface ClaudeDesktopStatus {
-  supported: boolean;
-  configured: boolean;
-  appliedId?: string | null;
-  profilePath?: string | null;
-  configLibraryPath?: string | null;
-  mode?: "direct" | "proxy" | null;
-  expectedBaseUrl?: string | null;
-  actualBaseUrl?: string | null;
-  proxyRunning: boolean;
-  staleRawModels: boolean;
-  missingRouteMappings: boolean;
-  gatewayTokenConfigured: boolean;
-}
-
-export interface ClaudeDesktopDefaultRoute {
-  routeId: string;
-  envKey: string;
-  supports1m: boolean;
 }
 
 export const providersApi = {

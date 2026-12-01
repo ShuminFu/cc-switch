@@ -489,7 +489,10 @@ export function ProviderHealthDashboard() {
                       ) : probe.latency !== null ? (
                         formatMs(probe.latency)
                       ) : (
-                        <span className="text-destructive" title={probe.error}>
+                        <span
+                          className="text-destructive"
+                          title={probe.error ?? undefined}
+                        >
                           {t("healthDashboard.unreachable")}
                         </span>
                       )}

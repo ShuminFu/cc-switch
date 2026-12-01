@@ -1,15 +1,7 @@
 import { typedInvoke } from "./commands";
 import type { AppId } from "./types";
-
-export interface Prompt {
-  id: string;
-  name: string;
-  content: string;
-  description?: string;
-  enabled: boolean;
-  createdAt?: number;
-  updatedAt?: number;
-}
+import type { Prompt } from "@/types/generated/ipc";
+export type { Prompt } from "@/types/generated/ipc";
 
 export const promptsApi = {
   async getPrompts(app: AppId): Promise<Record<string, Prompt>> {

@@ -1,18 +1,8 @@
 import { typedInvoke } from "./commands";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
-
-export interface FetchedModel {
-  id: string;
-  ownedBy: string | null;
-}
-
-/**
- * Protocol of the provider's model-list endpoint: decides the auth headers
- * (Bearer / x-api-key + anthropic-version / x-goog-api-key) and the response
- * shape. Defaults to `openai` on the backend.
- */
-export type ModelListFormat = "openai" | "anthropic" | "gemini";
+import type { FetchedModel, ModelListFormat } from "@/types/generated/ipc";
+export type { FetchedModel, ModelListFormat } from "@/types/generated/ipc";
 
 /**
  * 从供应商获取可用模型列表

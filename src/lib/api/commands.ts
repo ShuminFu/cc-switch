@@ -6,10 +6,17 @@
  * backend. tests/lib/commands.test.ts checks the names against the
  * `generate_handler!` list in src-tauri/src/lib.rs.
  *
+ * Argument and result types come from src/types/generated/ipc.ts, generated
+ * from the Rust serde types (CCS-616), through the feature type modules.
+ *
  * Commands without arguments use `args: void`.
  */
 import { invoke } from "@tauri-apps/api/core";
 import { recordIpcCall } from "@/lib/diagnostics";
+import type {
+  ProviderKeyMigration,
+  ProviderKeyStorageStatus,
+} from "@/types/generated/ipc";
 import type { AppType as ConfigAppType } from "./config";
 import type {
   ManagedAuthAccount,
@@ -189,19 +196,11 @@ import type {
 /** Where OAuth tokens and sync passwords are stored (CCS-304). */
 export type SecretStorageBackend = "keychain" | "file";
 
-/** Provider API key storage state (CCS-304). */
-export interface ProviderKeyStorageStatus {
-  enabled: boolean;
-  keychainAvailable: boolean;
-  keysInKeychain: number;
-}
-
-/** Result of moving provider keys into / out of the keychain. */
-export interface ProviderKeyMigration {
-  providers: number;
-  keys: number;
-  unresolved: number;
-}
+/** Provider API key storage state and keychain migration result (CCS-304). */
+export type {
+  ProviderKeyMigration,
+  ProviderKeyStorageStatus,
+} from "@/types/generated/ipc";
 
 export interface Commands {
   add_custom_endpoint: {

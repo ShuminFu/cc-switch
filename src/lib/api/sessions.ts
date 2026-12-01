@@ -8,16 +8,13 @@ import type {
   SessionProviderScanStatus,
   SessionSearchHit,
 } from "@/types";
+import type { DeleteSessionResult } from "@/types/generated/ipc";
+export type { DeleteSessionResult } from "@/types/generated/ipc";
 
 export interface DeleteSessionOptions {
   providerId: string;
   sessionId: string;
   sourcePath: string;
-}
-
-export interface DeleteSessionResult extends DeleteSessionOptions {
-  success: boolean;
-  error?: string;
 }
 
 export const sessionsApi = {

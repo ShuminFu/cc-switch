@@ -1,54 +1,15 @@
 /** Signed team bundles (CCS-723). */
 import { typedInvoke } from "./commands";
-import type { McpServer, Provider } from "@/types";
-import type { Prompt } from "./prompts";
-
-export interface SigningKeyInfo {
-  publicKey: string;
-  keyId: string;
-}
-
-export interface TrustedBundleKey {
-  keyId: string;
-  publicKey: string;
-}
-
-export interface EntityRef {
-  app: string;
-  id: string;
-}
-
-export interface BundleSelection {
-  providers: EntityRef[];
-  mcpServers: string[];
-  prompts: EntityRef[];
-}
-
-export interface TeamBundle {
-  format: string;
-  version: number;
-  name: string;
-  createdAt: string;
-  secretsIncluded: boolean;
-  providers: { app: string; provider: Provider }[];
-  mcpServers: McpServer[];
-  prompts: { app: string; prompt: Prompt }[];
-}
-
-export interface TeamBundlePreview {
-  keyId: string;
-  publicKey: string;
-  ownKey: boolean;
-  trusted: boolean;
-  bundle: TeamBundle;
-  unusualEnvKeys: string[];
-}
-
-export interface TeamBundleImportResult {
-  providers: number;
-  mcpServers: number;
-  prompts: number;
-}
+import type { BundleSelection } from "@/types/generated/ipc";
+export type {
+  BundleSelection,
+  EntityRef,
+  SigningKeyInfo,
+  TeamBundle,
+  TeamBundleImportResult,
+  TeamBundlePreview,
+  TrustedBundleKey,
+} from "@/types/generated/ipc";
 
 export const teamBundlesApi = {
   getSigningKey: () => typedInvoke("get_bundle_signing_key"),
