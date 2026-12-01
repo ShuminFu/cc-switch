@@ -633,20 +633,26 @@ pub mod yaml {
                     return Ok(());
                 }
                 let child = here.get(*first).cloned().unwrap_or(Value::Null);
-                if lines[i].inline.is_empty() && child_indent(&lines, i + 1, stop).is_some() {
-                    return edit(raw, i + 1, stop, Some(indent), rest, value, &child);
-                }
-                // Flow style / scalar / empty parent: rewrite the whole key.
-                let mut current = child;
+                let mut current = child.clone();
                 if value.is_none() && !current.is_object() {
                     return Ok(());
                 }
                 set_value_at(&mut current, rest, value);
+                // A removal that empties the block leaves `key: {}`, not a
+                // bare `key:` (which would read back as null).
+                let emptied = value.is_none() && current.as_object().is_some_and(|m| m.is_empty());
+                if !emptied
+                    && lines[i].inline.is_empty()
+                    && child_indent(&lines, i + 1, stop).is_some()
+                {
+                    return edit(raw, i + 1, stop, Some(indent), rest, value, &child);
+                }
+                // Flow style / scalar / emptied parent: rewrite the whole key.
                 let replacement = render_entry(
                     lines[i].key.as_deref().unwrap_or(first),
                     &current,
                     indent,
-                    None,
+                    lines[i].comment.as_deref(),
                 )?;
                 raw.splice(i..stop, replacement);
                 Ok(())

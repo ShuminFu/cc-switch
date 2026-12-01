@@ -1501,7 +1501,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Each spec passes the validation, switch and MCP round-trip tests; the manual lists the CLI version the format was checked against.
+- [x] Each spec passes the validation, switch and MCP round-trip tests; the manual lists the CLI version the format was checked against.
 
 **Depends on:** EX-07; owner (which CLIs)
 

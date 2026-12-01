@@ -1,0 +1,28 @@
+##########################################################
+# Sample .aider.conf.yml (excerpt of the sample in the aider docs)
+# Place in your home dir, or at the root of your git repo.
+##########################################################
+
+#############
+# Main model:
+
+## Specify the model to use for the main chat
+#model: xxx
+
+########################
+# API Keys and settings:
+
+## Specify the OpenAI API key
+#openai-api-key: xxx
+
+## Specify the api base url
+#openai-api-base: xxx
+
+###############
+# Git settings:
+
+## Enable/disable auto commit of LLM changes (default: True)
+auto-commits: false
+
+## Use colors suitable for a dark terminal background (default: False)
+dark-mode: true

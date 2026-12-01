@@ -79,7 +79,7 @@
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | 用量查询、剩余额度、多套餐显示 |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop 第三方供应商、直连与模型映射 |
 | [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build 供应商、MCP、代理与会话 |
-| [2.9-more-apps.md](./2-providers/2.9-more-apps.md) | Qwen Code、Crush 与声明式插件 |
+| [2.9-more-apps.md](./2-providers/2.9-more-apps.md) | Qwen Code、Crush、Goose、Aider 与声明式插件 |
 
 ### 3. 扩展功能
 

@@ -263,6 +263,9 @@ fn every_declarative_mcp_target_round_trips() {
     let sse = json!({"type": "sse", "url": "https://mcp.example.com/sse"});
     let mut specs = crate::app_adapter::declarative_app_specs();
     specs.push(sample_plugin_app());
+    // EX-08: Aider has no MCP support.
+    specs.retain(|s| s.mcp.is_some());
+    assert!(specs.iter().any(|s| s.id == "goose"));
     with_home(|_| {
         for spec in &specs {
             let mut changes = BTreeMap::new();
@@ -681,6 +684,7 @@ fn toml_and_yaml_specs_switch_and_round_trip_mcp_keeping_comments() {
 }
 
 #[test]
+#[serial]
 fn toml_and_yaml_specs_validate_and_env_rules_stay() {
     assert!(parse(json!({
         "id": "t", "name": "T",
@@ -725,4 +729,200 @@ fn existing_example_plugins_validate_unchanged() {
         n += 1;
     }
     assert!(n >= 1);
+}
+
+// ---------------------------------------------------------------------------
+// EX-08: Goose and Aider (fixtures follow the CLIs' documentation)
+// ---------------------------------------------------------------------------
+
+const GOOSE_FIXTURE: &str = include_str!("fixtures/goose-config.yaml");
+const AIDER_FIXTURE: &str = include_str!("fixtures/aider.conf.yml");
+
+fn goose_dir(home: &Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        home.join("AppData/Roaming/Block/goose/config")
+    } else {
+        home.join(".config/goose")
+    }
+}
+
+#[test]
+#[serial]
+fn goose_switch_writes_config_and_secrets_and_keeps_the_rest() {
+    with_home(|home| {
+        let spec = builtin("goose");
+        let dir = goose_dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.yaml"), GOOSE_FIXTURE).unwrap();
+        engine::apply_provider(
+            &spec,
+            &values(&[
+                ("apiKey", "sk-goose"),
+                ("baseUrl", "https://api.deepseek.com"),
+                ("model", "deepseek-chat"),
+            ]),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(text.starts_with("# ~/.config/goose/config.yaml"), "{text}");
+        assert!(text.contains("GOOSE_MODE: smart_approve"));
+        let cfg = formats::yaml::parse(&text).unwrap();
+        assert_eq!(cfg["GOOSE_PROVIDER"], "openai");
+        assert_eq!(cfg["GOOSE_MODEL"], "deepseek-chat");
+        assert_eq!(cfg["OPENAI_HOST"], "https://api.deepseek.com");
+        assert_eq!(cfg["OPENAI_BASE_PATH"], "v1/chat/completions");
+        assert_eq!(cfg["extensions"]["developer"]["type"], "builtin");
+        assert!(!text.contains("sk-goose"), "the key goes to secrets.yaml");
+        let secrets =
+            formats::yaml::parse(&std::fs::read_to_string(dir.join("secrets.yaml")).unwrap())
+                .unwrap();
+        assert_eq!(secrets["OPENAI_API_KEY"], "sk-goose");
+    });
+}
+
+#[test]
+#[serial]
+fn goose_mcp_round_trip_keeps_builtin_extensions() {
+    with_home(|home| {
+        let spec = builtin("goose");
+        let dir = goose_dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.yaml"), GOOSE_FIXTURE).unwrap();
+        // The documented stdio extension imports; built-ins are Goose's own.
+        let found = engine::read_mcp_servers(&spec).unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), vec!["github"]);
+        assert_eq!(found["github"]["command"], "npx");
+        assert_eq!(
+            found["github"]["args"][1],
+            "@modelcontextprotocol/server-github"
+        );
+
+        let mut changes = BTreeMap::new();
+        changes.insert(
+            "fetch".to_string(),
+            Some(
+                json!({"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch"],
+                        "env": {"FETCH_UA": "cc"}}),
+            ),
+        );
+        changes.insert(
+            "remote".to_string(),
+            Some(json!({"type": "http", "url": "https://mcp.example/mcp"})),
+        );
+        engine::update_mcp_servers(&spec, &changes).unwrap();
+        let cfg = formats::yaml::parse(&std::fs::read_to_string(dir.join("config.yaml")).unwrap())
+            .unwrap();
+        let fetch = &cfg["extensions"]["fetch"];
+        assert_eq!(fetch["name"], "fetch");
+        assert_eq!(fetch["type"], "stdio");
+        assert_eq!(fetch["cmd"], "uvx");
+        assert_eq!(fetch["envs"]["FETCH_UA"], "cc");
+        assert_eq!(fetch["enabled"], true);
+        assert_eq!(cfg["extensions"]["remote"]["type"], "streamable_http");
+        assert_eq!(
+            cfg["extensions"]["remote"]["uri"],
+            "https://mcp.example/mcp"
+        );
+
+        let removals = changes.keys().map(|k| (k.clone(), None)).collect();
+        engine::update_mcp_servers(&spec, &removals).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+            GOOSE_FIXTURE,
+            "removing our servers restores the documented file byte for byte"
+        );
+    });
+}
+
+#[test]
+#[serial]
+fn aider_switch_writes_the_conf_file_and_keeps_comments() {
+    with_home(|home| {
+        let spec = builtin("aider");
+        assert!(spec.mcp.is_none(), "aider has no MCP support");
+        let path = home.join(".aider.conf.yml");
+        std::fs::write(&path, AIDER_FIXTURE).unwrap();
+        engine::apply_provider(
+            &spec,
+            &values(&[
+                ("apiKey", "sk-aider"),
+                ("baseUrl", "https://api.deepseek.com/v1"),
+                ("model", "deepseek-chat"),
+            ]),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(AIDER_FIXTURE), "{text}");
+        let cfg = formats::yaml::parse(&text).unwrap();
+        assert_eq!(cfg["model"], "openai/deepseek-chat");
+        assert_eq!(cfg["openai-api-base"], "https://api.deepseek.com/v1");
+        assert_eq!(cfg["openai-api-key"], "sk-aider");
+        assert_eq!(cfg["dark-mode"], true);
+
+        // Switching to another provider replaces the values in place.
+        engine::apply_provider(
+            &spec,
+            &values(&[
+                ("apiKey", "sk-or"),
+                ("baseUrl", "https://openrouter.ai/api/v1"),
+                ("model", "qwen/qwen3-coder"),
+            ]),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text.matches("openai-api-key:").count(),
+            2,
+            "one + the comment"
+        );
+        let cfg = formats::yaml::parse(&text).unwrap();
+        assert_eq!(cfg["model"], "openai/qwen/qwen3-coder");
+        assert_eq!(cfg["openai-api-key"], "sk-or");
+    });
+}
+
+#[test]
+#[serial]
+fn goose_and_aider_work_through_the_service() {
+    with_home(|_| {
+        crate::secrets::install_memory_for_tests();
+        let db = Database::memory().unwrap();
+        let apps: Vec<String> = list(&db).into_iter().map(|a| a.spec.id).collect();
+        assert!(apps.contains(&"goose".to_string()) && apps.contains(&"aider".to_string()));
+        for app in ["goose", "aider"] {
+            save_provider(
+                &db,
+                app,
+                DeclarativeProvider {
+                    id: "p".into(),
+                    name: "P".into(),
+                    values: values(&[
+                        ("apiKey", "sk-svc"),
+                        ("baseUrl", "https://api.example"),
+                        ("model", "m"),
+                    ]),
+                },
+            )
+            .unwrap();
+            let state = switch_provider(&db, app, "p").unwrap();
+            assert_eq!(state.current.as_deref(), Some("p"));
+        }
+        db.save_mcp_server(&McpServer {
+            id: "time".into(),
+            name: "Time".into(),
+            server: json!({"type": "stdio", "command": "uvx", "args": ["mcp-time"]}),
+            apps: McpApps::default(),
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .unwrap();
+        let state = set_mcp_servers(&db, "goose", vec!["time".into()]).unwrap();
+        assert_eq!(state.mcp_servers, vec!["time".to_string()]);
+        assert!(engine::read_mcp_servers(&builtin("goose"))
+            .unwrap()
+            .contains_key("time"));
+        assert!(set_mcp_servers(&db, "aider", vec!["time".into()]).is_err());
+    });
 }

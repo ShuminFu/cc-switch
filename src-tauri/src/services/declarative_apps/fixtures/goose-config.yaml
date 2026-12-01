@@ -1,0 +1,27 @@
+# ~/.config/goose/config.yaml as written by `goose configure` (Goose 1.x),
+# following the layout in the Goose documentation ("Configuration Files").
+GOOSE_PROVIDER: anthropic
+GOOSE_MODEL: claude-sonnet-4-20250514
+GOOSE_MODE: smart_approve
+extensions:
+  developer:
+    bundled: true
+    display_name: Developer
+    enabled: true
+    name: developer
+    timeout: 300
+    type: builtin
+  github:
+    args:
+    - -y
+    - '@modelcontextprotocol/server-github'
+    bundled: null
+    cmd: npx
+    description: GitHub repository management
+    enabled: true
+    env_keys:
+    - GITHUB_PERSONAL_ACCESS_TOKEN
+    envs: {}
+    name: github
+    timeout: 300
+    type: stdio
