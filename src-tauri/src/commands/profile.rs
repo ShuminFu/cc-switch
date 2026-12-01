@@ -61,10 +61,12 @@ pub struct ProfilesResponse {
     pub current_ids: CurrentProfileIds,
 }
 
-/// Profile 应用完成后的统一收尾：发 profile-applied + 重建托盘菜单
+/// After a profile was applied: emits profile-applied and rebuilds the tray
+/// menu.
 ///
-/// 每个被切换的应用已由切换管线的 post-switch hook 发过 provider-switched
-///（CCS-1201，payload 形状统一）。UI 与托盘两个入口共用此函数。
+/// Every switched app already got provider-switched from the switch
+/// pipeline's post-switch hook (CCS-1201, one payload shape). The UI and
+/// the tray share this function.
 pub fn emit_profile_apply_events(
     app: &tauri::AppHandle,
     _state: &AppState,

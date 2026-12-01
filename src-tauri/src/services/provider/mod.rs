@@ -1115,9 +1115,10 @@ impl ProviderService {
         let Some(mut current_provider) = providers.get(current_id).cloned() else {
             return;
         };
-        // 切走前先把 live 里的可共享改动（含用户直接在应用内
-        // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
-        // 详见 sync_common_config_snippet_from_live 的文档。
+        // Before switching away, shareable live changes (plugins, hooks or
+        // preferences the user added in the app) go into the common-config
+        // snippet, then the rest is stripped and backfilled; see
+        // sync_common_config_snippet_from_live.
         Self::sync_common_config_snippet_from_live(
             state,
             app_type,

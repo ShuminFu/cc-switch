@@ -30,7 +30,7 @@ const entries: SwitchHistoryEntry[] = [
   entry("3", { kind: "unknown", source: "unknown" }),
 ];
 
-const revertGroup = vi.fn(async () => ({
+const revertGroup = vi.fn(async (_groupId: string, _target: string) => ({
   entries: [],
   byteIdentical: true,
   warnings: [],

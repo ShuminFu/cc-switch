@@ -632,7 +632,8 @@ fn handle_provider_click<R: tauri::Runtime>(
                 outcome.proxy_enabled
             }
             Err(err) => {
-                // 托盘没有窗口可显示错误：发事件给前端弹 toast（CCS-524）
+                // The tray has no window to show the error in: the frontend
+                // shows a toast for this event (CCS-524).
                 let payload = serde_json::json!({
                     "appType": app_type_str,
                     "providerId": provider_id,
