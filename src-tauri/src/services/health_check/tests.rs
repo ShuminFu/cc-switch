@@ -333,15 +333,16 @@ fn probe_cli_survives_huge_version_output() {
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let started = std::time::Instant::now();
+    // A deadlocked probe would be killed at the timeout and not report a
+    // successful exit with the trailing output, so no wall-clock check is
+    // needed (QA-12).
     match probe_cli(script.to_str().unwrap(), std::time::Duration::from_secs(10)) {
         CliProbe::Output { success, stdout } => {
-            assert!(success);
+            assert!(success, "the tool ran to completion");
             assert_eq!(stdout.len() as u64, MAX_PROBE_OUTPUT_BYTES);
         }
         other => panic!("expected output, got {other:?}"),
     }
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 /// Run `f` with `CC_SWITCH_TEST_HOME` pointing at a fresh directory.

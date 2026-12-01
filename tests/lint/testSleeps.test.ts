@@ -42,6 +42,26 @@ describe("QA-12: test sleeps", () => {
     expect(tsSleeps(src).map((s: Sleep) => s.ms)).toEqual([50, 2000]);
   });
 
+  it("reports TS waits whose duration is not a literal", () => {
+    const st = "setTimeout";
+    const src = [
+      "const SHORT = 20;",
+      `await new Promise((r) => ${st}(r, SHORT));`,
+      `await new Promise((r) => ${st}(r, SYNC_DELAY_MS + 50));`,
+      `await new Promise((resolve) =>`,
+      `  ${st}(resolve, wait),`,
+      ");",
+      `const pause = (ms: number) => new Promise((r) => ${st}(r, ms));`,
+      `await new Promise((r) => ${st}(r));`,
+    ].join("\n");
+    expect(tsSleeps(src).map((s: Sleep) => s.ms)).toEqual([
+      20,
+      undefined,
+      undefined,
+      0,
+    ]);
+  });
+
   it(`the tree has no test sleeping over ${LIMIT_MS} ms`, () => {
     expect(scan()).toEqual([]);
   });

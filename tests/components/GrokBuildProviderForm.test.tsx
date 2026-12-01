@@ -192,6 +192,8 @@ describe("GrokBuildProviderForm", () => {
         onCancel={() => {}}
       />,
     );
+    // QA-12: the debounce runs on fake timers, not 300 ms of wall clock.
+    vi.useFakeTimers();
     fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "typed-in-field" },
     });
@@ -209,11 +211,13 @@ context_window = 500000
     fireEvent.change(screen.getByLabelText("raw-config"), {
       target: { value: edited },
     });
-    await act(async () => {
-      await new Promise((resolve) =>
-        setTimeout(resolve, GROK_BUILD_TOML_SYNC_DELAY_MS + 50),
-      );
-    });
+    try {
+      act(() => {
+        vi.advanceTimersByTime(GROK_BUILD_TOML_SYNC_DELAY_MS + 50);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(
       (screen.getByLabelText("raw-config") as HTMLTextAreaElement).value,
     ).toBe(edited);

@@ -10,8 +10,9 @@
 //     source files;
 //   - TypeScript: `*.test.ts(x)` under `tests/` and `src/`.
 //
-// A sleep whose duration cannot be read (a variable) is reported too, unless
-// it is a `const` in the same file. Exit code 1 lists every offender.
+// A sleep whose duration cannot be read (a variable or an expression) is
+// reported too, in Rust and TypeScript alike, unless it is a `const` set to a
+// literal in the same file. Exit code 1 lists every offender.
 import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
@@ -101,21 +102,75 @@ export function rustSleeps(source, { wholeFileIsTest = false } = {}) {
   return found;
 }
 
-/** Real-time waits in TS tests: `setTimeout(r, N)` / `sleep(N)` / `delay(N)`. */
-export function tsSleeps(source) {
-  const found = [];
-  source.split("\n").forEach((l, i) => {
-    if (/vi\.(advanceTimers|useFakeTimers)/.test(l)) return;
-    for (const m of l.matchAll(
-      /\b(?:setTimeout\([^,]+,|sleep\(|delay\()\s*(\d[\d_]*)\s*\)/g,
-    )) {
-      found.push({
-        line: i + 1,
-        ms: Number(m[1].replace(/_/g, "")),
-        text: l.trim(),
-      });
+/** The top-level comma-separated arguments of the call opened at `open`. */
+function callArgs(source, open) {
+  const args = [];
+  let depth = 0;
+  let cur = "";
+  for (let j = open; j < source.length; j++) {
+    const c = source[j];
+    if ("([{".includes(c)) depth++;
+    if (")]}".includes(c)) {
+      if (depth === 0) break;
+      depth--;
     }
-  });
+    if (c === "," && depth === 0) {
+      args.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) args.push(cur.trim());
+  return args;
+}
+
+/**
+ * Real-time waits in TS tests: `setTimeout(r, N)` / `sleep(N)` / `delay(N)`.
+ * A duration that is not a number literal (or a same-file `const` set to
+ * one) is reported with `ms: undefined`, except the parameter of a helper
+ * defined on the same line (`(ms) => new Promise((r) => setTimeout(r, ms))`).
+ */
+export function tsSleeps(source) {
+  const consts = new Map();
+  for (const m of source.matchAll(
+    /\bconst\s+([A-Za-z_$][\w$]*)\s*(?::\s*number\s*)?=\s*(\d[\d_]*)\s*;/g,
+  )) {
+    consts.set(m[1], Number(m[2].replace(/_/g, "")));
+  }
+  const lineStarts = [0];
+  for (let i = 0; i < source.length; i++)
+    if (source[i] === "\n") lineStarts.push(i + 1);
+  const lineOf = (idx) => {
+    let lo = 0;
+    while (lo + 1 < lineStarts.length && lineStarts[lo + 1] <= idx) lo++;
+    return lo;
+  };
+  const lines = source.split("\n");
+  const found = [];
+  for (const m of source.matchAll(/\b(setTimeout|sleep|delay)\(/g)) {
+    const line = lineOf(m.index);
+    const text = lines[line];
+    if (/vi\.(advanceTimers|useFakeTimers)/.test(text)) continue;
+    const before = source.slice(lineStarts[line], m.index);
+    // a helper's definition, or a Rust path (`thread::sleep(`) quoted in a test
+    if (/function\s+$/.test(before) || before.endsWith("::")) continue;
+    const args = callArgs(source, m.index + m[0].length);
+    const raw = m[1] === "setTimeout" ? args[1] : args[0];
+    if (raw === undefined || raw === "") {
+      found.push({ line: line + 1, ms: 0, text: text.trim() });
+      continue;
+    }
+    let ms;
+    if (/^\d[\d_]*$/.test(raw)) ms = Number(raw.replace(/_/g, ""));
+    else if (consts.has(raw)) ms = consts.get(raw);
+    else if (
+      /^[A-Za-z_$][\w$]*$/.test(raw) &&
+      new RegExp(`\\([^)]*\\b${raw}\\b[^)]*\\)\\s*(=>|\\{|:)`).test(text)
+    )
+      continue;
+    found.push({ line: line + 1, ms, text: text.trim() });
+  }
   return found;
 }
 
@@ -148,7 +203,8 @@ export function scan(base = root) {
   for (const file of ts) {
     const rel = path.relative(base, file).split(path.sep).join("/");
     for (const s of tsSleeps(fs.readFileSync(file, "utf8"))) {
-      if (s.ms > LIMIT_MS) offenders.push({ file: rel, ...s });
+      if (s.ms === undefined || s.ms > LIMIT_MS)
+        offenders.push({ file: rel, ...s });
     }
   }
   return offenders;

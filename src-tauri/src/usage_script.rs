@@ -261,7 +261,12 @@ impl Deadline {
     }
 
     fn restart(&self) {
-        let at = self.base.elapsed() + eval_timeout();
+        let limit = eval_timeout();
+        #[cfg(test)]
+        if limit < SCRIPT_EVAL_TIMEOUT {
+            tests::SHORT_DEADLINES_ARMED.with(|c| c.set(c.get() + 1));
+        }
+        let at = self.base.elapsed() + limit;
         self.at_ms.store(at.as_millis() as u64, Ordering::Relaxed);
     }
 
@@ -934,6 +939,10 @@ mod tests {
         /// QA-12: a short per-phase limit for the timeout tests on this thread.
         pub(super) static EVAL_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
             const { std::cell::Cell::new(None) };
+        /// How many times this thread's deadline was armed with the shortened
+        /// limit (a deterministic stand-in for wall-clock asserts, QA-12).
+        pub(super) static SHORT_DEADLINES_ARMED: std::cell::Cell<u32> =
+            const { std::cell::Cell::new(0) };
     }
 
     /// Run `f` with a 50 ms script limit instead of the real 2 s.
@@ -974,7 +983,7 @@ mod tests {
 
     #[test]
     fn infinite_loop_is_interrupted_with_timeout_error() {
-        let start = Instant::now();
+        SHORT_DEADLINES_ARMED.with(|c| c.set(0));
         let (req, result) = with_short_timeout(|| {
             run_session(
                 "while(true){}; ({request:{url:'x',method:'GET'}})",
@@ -984,14 +993,14 @@ mod tests {
         });
         let err = result.expect_err("infinite loop must be interrupted");
         assert!(req.is_none());
-        // interrupted at the (shortened) limit, far below the real 2 s
-        assert!(start.elapsed() < SCRIPT_EVAL_TIMEOUT);
+        // interrupted at the shortened limit, not the real 2 s one
+        assert!(SHORT_DEADLINES_ARMED.with(std::cell::Cell::get) > 0);
         assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
     }
 
     #[test]
     fn infinite_loop_in_extractor_is_interrupted() {
-        let start = Instant::now();
+        SHORT_DEADLINES_ARMED.with(|c| c.set(0));
         let (req, result) = with_short_timeout(|| {
             run_session(
                 "({request:{url:'https://h',method:'GET'}, extractor: function(r){ while(true){} }})",
@@ -1001,7 +1010,7 @@ mod tests {
         });
         assert!(req.is_some());
         let err = result.expect_err("extractor loop must be interrupted");
-        assert!(start.elapsed() < SCRIPT_EVAL_TIMEOUT);
+        assert!(SHORT_DEADLINES_ARMED.with(std::cell::Cell::get) > 0);
         assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
     }
 
