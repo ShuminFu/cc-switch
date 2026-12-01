@@ -2,12 +2,12 @@
 //!
 //! The in-crate validator in `proxy::metrics::prometheus` follows promtool's
 //! rules; this test writes a realistic exposition (more models than the
-//! label cap, escaped label values, breakers, provider names) to
+//! label cap, escaped label values, breakers, cooldowns, provider names) to
 //! `target/metrics.prom`, plus `target/metrics-malformed.prom` with one
 //! invalid label name, so the CI step can show that promtool accepts the
 //! first and rejects the second.
 
-use crate::proxy::metrics::prometheus::{render, BreakerSample, ProviderInfo};
+use crate::proxy::metrics::prometheus::{render, BreakerSample, CooldownSample, ProviderInfo};
 use crate::proxy::metrics::{
     ProxyMetrics, RequestObservation, MAX_MODEL_LABELS, OTHER_MODEL_LABEL,
 };
@@ -48,13 +48,25 @@ fn sample_exposition() -> String {
                 app: "claude".into(),
                 provider: "p1".into(),
                 state: "open",
-                cooling_down: true,
             },
             BreakerSample {
                 app: "codex".into(),
                 provider: "p\"2\\x\ny".into(),
                 state: "half_open",
-                cooling_down: false,
+            },
+        ],
+        &[
+            CooldownSample {
+                app: "claude".into(),
+                provider: "p1".into(),
+                kind: "rate_limited",
+                remaining_secs: 30,
+            },
+            CooldownSample {
+                app: "codex".into(),
+                provider: "p\"2\\x\ny".into(),
+                kind: "quota_exhausted",
+                remaining_secs: 600,
             },
         ],
         &[ProviderInfo {
