@@ -12,6 +12,7 @@ pub mod live_diff;
 pub mod mcp;
 pub mod mcp_health;
 pub mod mcp_registry;
+pub mod mcp_shared_secrets;
 pub(crate) mod mcp_target;
 pub mod model_fetch;
 pub mod omo;

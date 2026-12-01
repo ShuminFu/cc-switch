@@ -2014,3 +2014,66 @@ fn mcp_projection_writes_real_values_with_keychain() {
         );
     });
 }
+
+/// MCP-F2：`${secret:NAME}` 共享密钥在多个服务器间复用，库里保存引用，live 写真实值；
+/// 未设置的密钥会让保存失败并回滚
+#[test]
+#[serial]
+fn mcp_shared_secret_is_resolved_only_in_live_configs() {
+    with_test_home(|state, home| {
+        fs::create_dir_all(home.join(".claude")).expect("create claude dir");
+        let mk = |id: &str, spec: serde_json::Value| crate::app_config::McpServer {
+            id: id.to_string(),
+            name: id.to_string(),
+            server: spec,
+            apps: crate::app_config::McpApps {
+                claude: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: vec![],
+        };
+        let a = mk(
+            "a",
+            json!({"type": "stdio", "command": "x", "env": {"GITHUB_TOKEN": "${secret:GH}"}}),
+        );
+        // Not set yet: the save is rolled back.
+        assert!(McpService::upsert_server(state, a.clone()).is_err());
+        assert!(state.db.get_all_mcp_servers().unwrap().get("a").is_none());
+
+        crate::services::mcp_shared_secrets::set(&state.db, "GH", "ghp_shared_1").unwrap();
+        McpService::upsert_server(state, a).expect("upsert a");
+        McpService::upsert_server(
+            state,
+            mk(
+                "b",
+                json!({"type": "http", "url": "https://example.com/mcp",
+                       "headers": {"Authorization": "Bearer ${secret:GH}"}}),
+            ),
+        )
+        .expect("upsert b");
+
+        let dump = state.db.export_sql_string().expect("dump");
+        assert!(!dump.contains("ghp_shared_1"));
+        assert!(dump.contains("${secret:GH}"));
+
+        let live = crate::claude_mcp::read_mcp_servers_map().expect("read claude mcp");
+        assert_eq!(live["a"]["env"]["GITHUB_TOKEN"], "ghp_shared_1");
+        assert_eq!(live["b"]["headers"]["Authorization"], "Bearer ghp_shared_1");
+
+        // Rotating the shared value updates every server on the next projection.
+        crate::services::mcp_shared_secrets::set(&state.db, "GH", "ghp_shared_2").unwrap();
+        McpService::sync_all_enabled(state).expect("sync all");
+        let live = crate::claude_mcp::read_mcp_servers_map().expect("read claude mcp");
+        assert_eq!(live["a"]["env"]["GITHUB_TOKEN"], "ghp_shared_2");
+        assert_eq!(live["b"]["headers"]["Authorization"], "Bearer ghp_shared_2");
+
+        // Importing the live (resolved) spec back is not a conflict.
+        McpService::import_from_claude(state).expect("import");
+        assert!(crate::services::mcp::last_import_conflicts()
+            .iter()
+            .all(|c| c.id != "a" && c.id != "b"));
+    });
+}

@@ -2087,6 +2087,22 @@
         "description": "Context7 文档搜索工具，提供最新的库文档和代码示例，配置 key 会有更高限额"
       }
     },
+    "sharedSecrets": {
+      "button": "共享密钥",
+      "title": "共享密钥",
+      "description": "在系统钥匙串中保存一次密钥，即可在任意 MCP 服务器中以 ${secret:NAME} 引用（环境变量、请求头、参数）。CC Switch 的数据库、导出和同步中只保留引用，只有写入各应用的配置文件时才替换为真实值。",
+      "empty": "还没有共享密钥。",
+      "stored": "已保存在钥匙串",
+      "notSet": "本机未设置",
+      "usedBy": "被 {{servers}} 使用",
+      "inUse": "仍被 MCP 服务器使用",
+      "setValue": "设置值",
+      "name": "名称（如 GITHUB_TOKEN）",
+      "value": "值",
+      "invalidName": "只能使用字母、数字、_ . -（最长 64 个字符）。",
+      "hint": "示例：\"Authorization\": \"Bearer ${secret:GITHUB_TOKEN}\"。保存值后会更新所有使用它的服务器。",
+      "saved": "已保存密钥 {{name}}"
+    },
     "importConflicts": {
       "title": "部分 MCP 服务器定义不一致",
       "description": "以下服务器在应用配置中与 CC Switch 中的定义不同。默认保留 CC Switch 中的定义，你也可以逐项改用应用中的定义。",

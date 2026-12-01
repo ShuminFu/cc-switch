@@ -73,7 +73,9 @@ pub(crate) fn redact_value(value: &mut Value) -> usize {
             let mut n = 0;
             for (k, v) in map.iter_mut() {
                 match v {
-                    Value::String(s) if is_secret_key(k) && !s.is_empty() => {
+                    // `${secret:NAME}` references carry no secret and must
+                    // reach other devices unchanged (MCP-F2).
+                    Value::String(s) if is_secret_key(k) && !s.is_empty() && !is_shared_ref(s) => {
                         *s = MARKER.to_string();
                         n += 1;
                     }
@@ -87,6 +89,10 @@ pub(crate) fn redact_value(value: &mut Value) -> usize {
         Value::String(text) => redact_embedded(text),
         _ => 0,
     }
+}
+
+fn is_shared_ref(s: &str) -> bool {
+    crate::services::mcp_shared_secrets::contains_reference(s)
 }
 
 /// Command-line flags whose value is a secret (`--api-key sk-…`, `--token=…`).
@@ -104,6 +110,10 @@ fn redact_args(items: &mut [Value]) -> usize {
             next_is_secret = false;
             continue;
         };
+        if is_shared_ref(arg) {
+            next_is_secret = false;
+            continue;
+        }
         if next_is_secret && !arg.is_empty() && !arg.starts_with('-') {
             *arg = MARKER.to_string();
             n += 1;

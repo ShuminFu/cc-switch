@@ -99,6 +99,9 @@ pub(crate) fn invoke_handler(
         crate::commands::toggle_mcp_app,
         crate::commands::import_mcp_from_apps,
         crate::commands::get_mcp_import_conflicts,
+        crate::commands::list_mcp_shared_secrets,
+        crate::commands::set_mcp_shared_secret,
+        crate::commands::delete_mcp_shared_secret,
         crate::commands::check_mcp_server_health,
         crate::commands::search_mcp_registry,
         // Prompt management

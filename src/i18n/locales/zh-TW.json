@@ -2087,6 +2087,22 @@
         "description": "Context7 文件搜尋工具，提供最新的函式庫文件和程式碼範例，設定 key 會有更高限額"
       }
     },
+    "sharedSecrets": {
+      "button": "共用密鑰",
+      "title": "共用密鑰",
+      "description": "在系統鑰匙圈中儲存一次密鑰，即可在任何 MCP 伺服器中以 ${secret:NAME} 引用（環境變數、請求標頭、參數）。CC Switch 的資料庫、匯出與同步只保留引用，只有寫入各應用的設定檔時才替換為真實值。",
+      "empty": "尚無共用密鑰。",
+      "stored": "已儲存在鑰匙圈",
+      "notSet": "本機未設定",
+      "usedBy": "被 {{servers}} 使用",
+      "inUse": "仍被 MCP 伺服器使用",
+      "setValue": "設定值",
+      "name": "名稱（如 GITHUB_TOKEN）",
+      "value": "值",
+      "invalidName": "只能使用字母、數字、_ . -（最長 64 個字元）。",
+      "hint": "範例：\"Authorization\": \"Bearer ${secret:GITHUB_TOKEN}\"。儲存值後會更新所有使用它的伺服器。",
+      "saved": "已儲存密鑰 {{name}}"
+    },
     "importConflicts": {
       "title": "部分 MCP 伺服器定義不一致",
       "description": "以下伺服器在應用設定中與 CC Switch 中的定義不同。預設保留 CC Switch 中的定義，你也可以逐項改用應用中的定義。",

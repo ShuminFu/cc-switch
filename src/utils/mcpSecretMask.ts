@@ -52,6 +52,8 @@ export function maskSpecSecrets<T extends Spec>(
         typeof value === "string" &&
         value !== "" &&
         value !== SECRET_MASK &&
+        // `${secret:NAME}` shared-secret references hold no secret (MCP-F2)
+        !/\$\{secret:[A-Za-z0-9_][A-Za-z0-9_.-]*\}/.test(value) &&
         isSecretKeyName(key)
       ) {
         originals[`${field}.${key}`] = value;

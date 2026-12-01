@@ -23,6 +23,7 @@ import { ConfirmDialog } from "../ConfirmDialog";
 import { McpImportConflictsDialog } from "./McpImportConflictsDialog";
 import { McpHealthCheck } from "./McpHealthCheck";
 import { McpRegistryDialog } from "./McpRegistryDialog";
+import { McpSharedSecretsDialog } from "./McpSharedSecretsDialog";
 import type {
   McpRegistryEntry,
   McpRegistryInstallOption,
@@ -45,6 +46,7 @@ export interface UnifiedMcpPanelHandle {
   openAdd: () => void;
   openImport: () => void;
   openRegistry: () => void;
+  openSharedSecrets: () => void;
 }
 
 const UnifiedMcpPanel = React.forwardRef<
@@ -55,6 +57,7 @@ const UnifiedMcpPanel = React.forwardRef<
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [registryOpen, setRegistryOpen] = useState(false);
+  const [sharedSecretsOpen, setSharedSecretsOpen] = useState(false);
   // 从 Registry 选中的安装项，预填到新增表单（MCP-F3）
   const [prefill, setPrefill] = useState<McpServer | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -186,6 +189,7 @@ const UnifiedMcpPanel = React.forwardRef<
     openAdd: handleAdd,
     openImport: handleImport,
     openRegistry: () => setRegistryOpen(true),
+    openSharedSecrets: () => setSharedSecretsOpen(true),
   }));
 
   const handleDelete = (id: string) => {
@@ -332,6 +336,10 @@ const UnifiedMcpPanel = React.forwardRef<
           onInstall={handleRegistryInstall}
           onClose={() => setRegistryOpen(false)}
         />
+      )}
+
+      {sharedSecretsOpen && (
+        <McpSharedSecretsDialog onClose={() => setSharedSecretsOpen(false)} />
       )}
 
       {importConflicts && (

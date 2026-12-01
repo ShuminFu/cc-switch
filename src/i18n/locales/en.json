@@ -2087,6 +2087,22 @@
         "description": "Context7 documentation search tool providing latest library docs and code examples, with higher limits when configured with a key"
       }
     },
+    "sharedSecrets": {
+      "button": "Shared secrets",
+      "title": "Shared secrets",
+      "description": "Store a key once in the system keychain and reference it from any MCP server as ${secret:NAME} (env values, headers, arguments). CC Switch keeps the reference in its database, exports and sync, and writes the real value only into the apps' config files.",
+      "empty": "No shared secrets yet.",
+      "stored": "Stored in keychain",
+      "notSet": "Not set on this device",
+      "usedBy": "Used by {{servers}}",
+      "inUse": "Still used by an MCP server",
+      "setValue": "Set value",
+      "name": "Name (e.g. GITHUB_TOKEN)",
+      "value": "Value",
+      "invalidName": "Use letters, digits, _ . - (up to 64 characters).",
+      "hint": "Example: \"Authorization\": \"Bearer ${secret:GITHUB_TOKEN}\". Saving a value updates every server that uses it.",
+      "saved": "Secret {{name}} saved"
+    },
     "importConflicts": {
       "title": "Some MCP servers differ",
       "description": "These servers are defined differently in the app's config than in CC Switch. The CC Switch definition is kept; you can switch each one to the app's definition.",

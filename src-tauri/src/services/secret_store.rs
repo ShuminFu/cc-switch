@@ -404,7 +404,11 @@ fn walk_references(value: &mut Value, f: &mut dyn FnMut(&str) -> Option<String>)
 
 /// Whether a plaintext value should move to the keychain.
 fn should_externalize(s: &str) -> bool {
-    !s.is_empty() && !is_reference(s) && s != MARKER && s.len() <= MAX_SECRET_LEN
+    !s.is_empty()
+        && !is_reference(s)
+        && s != MARKER
+        && s.len() <= MAX_SECRET_LEN
+        && !crate::services::mcp_shared_secrets::contains_reference(s)
 }
 
 /// Parse a config-file text kept as a string (Codex / Grok `config.toml`, the
@@ -727,6 +731,27 @@ impl SecretVault {
             return Ok(None);
         }
         Ok(Some((out, refs)))
+    }
+
+    /// Store a raw keychain entry (no reference rewriting), verified by read-back.
+    /// Used for user-named shared secrets (MCP-F2).
+    pub(crate) fn put_raw(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.store_verified(account, secret)?;
+        self.cache_put(account, secret);
+        Ok(())
+    }
+
+    /// Read a raw keychain entry (cached).
+    pub(crate) fn get_raw(&self, account: &str) -> Result<Option<String>, String> {
+        self.lookup(account)
+    }
+
+    /// Delete a raw keychain entry.
+    pub(crate) fn delete_raw(&self, account: &str) -> Result<(), String> {
+        if let Ok(mut c) = self.cache.lock() {
+            c.remove(account);
+        }
+        self.store.delete(account)
     }
 
     /// Drop the cache, as after a restart.

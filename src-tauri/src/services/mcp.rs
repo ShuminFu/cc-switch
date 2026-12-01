@@ -176,11 +176,14 @@ impl McpService {
 
     /// 将 MCP 服务器同步到指定应用
     fn sync_server_to_app(
-        _state: &AppState,
+        state: &AppState,
         server: &McpServer,
         app: &AppType,
     ) -> Result<(), AppError> {
-        Self::sync_server_to_app_no_config(server, app)
+        // `${secret:NAME}` 共享密钥只在写入 live 配置时替换（MCP-F2）
+        let mut resolved = server.clone();
+        super::mcp_shared_secrets::resolve(&state.db, &mut resolved.server)?;
+        Self::sync_server_to_app_no_config(&resolved, app)
     }
 
     fn sync_server_to_app_no_config(server: &McpServer, app: &AppType) -> Result<(), AppError> {
@@ -252,7 +255,7 @@ impl McpService {
     }
 
     fn project_servers_to_app(
-        _state: &AppState,
+        state: &AppState,
         servers: &IndexMap<String, McpServer>,
         app: &AppType,
     ) -> Result<(), AppError> {
@@ -260,17 +263,31 @@ impl McpService {
             return Ok(());
         };
 
-        let mut upserts = Vec::new();
+        // 先替换 `${secret:NAME}`（MCP-F2）；缺少密钥的服务器本次不写入也不删除，
+        // 其余服务器照常投影，最后再报告错误
+        let mut resolved: Vec<(&str, serde_json::Value)> = Vec::new();
+        let mut unresolved: Vec<String> = Vec::new();
         let mut removes = Vec::new();
         for server in servers.values() {
             if server.apps.is_enabled_for(app) {
-                upserts.push((server.id.as_str(), &server.server));
+                let mut spec = server.server.clone();
+                match super::mcp_shared_secrets::resolve(&state.db, &mut spec) {
+                    Ok(()) => resolved.push((server.id.as_str(), spec)),
+                    Err(err) => unresolved.push(format!("{}: {err}", server.id)),
+                }
             } else {
                 removes.push(server.id.as_str());
             }
         }
+        let upserts: Vec<(&str, &serde_json::Value)> =
+            resolved.iter().map(|(id, spec)| (*id, spec)).collect();
         // JSON/TOML 单文件型配置在 `project` 内一次读写完成（MCP-09）
-        target.project(&upserts, &removes)
+        target.project(&upserts, &removes)?;
+        if unresolved.is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::Message(unresolved.join("; ")))
+        }
     }
 
     // ========================================================================
@@ -338,9 +355,12 @@ impl McpService {
                 let mut existing = state.db.get_all_mcp_servers()?;
                 for server in servers.values() {
                     let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                        if normalized_spec(&existing_server.server)
-                            != normalized_spec(&server.server)
-                        {
+                        // live 里是替换后的真实值，与库中 `${secret:NAME}` 比较前先替换（MCP-F2）
+                        let mut stored = existing_server.server.clone();
+                        if super::mcp_shared_secrets::resolve(&state.db, &mut stored).is_err() {
+                            stored = existing_server.server.clone();
+                        }
+                        if normalized_spec(&stored) != normalized_spec(&server.server) {
                             record_import_conflict(McpImportConflict {
                                 id: server.id.clone(),
                                 app: app.as_str().to_string(),

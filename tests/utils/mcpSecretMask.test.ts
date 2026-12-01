@@ -61,6 +61,14 @@ describe("mcpSecretMask (MCP-F2)", () => {
     expect(missing).toEqual(["RENAMED_KEY"]);
   });
 
+  it("does not mask ${secret:NAME} shared-secret references", () => {
+    const spec = {
+      env: { API_KEY: "${secret:SHARED}" },
+      headers: { Authorization: "Bearer ${secret:GH}" },
+    };
+    expect(maskSpecSecrets(spec)).toEqual({ spec, originals: {} });
+  });
+
   it("leaves specs without env or headers unchanged", () => {
     const spec = { type: "http", url: "https://x" };
     expect(maskSpecSecrets(spec)).toEqual({ spec, originals: {} });

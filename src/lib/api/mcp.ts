@@ -2,6 +2,7 @@ import {
   commands as mcpCommands,
   type McpHealthReport,
   type McpRegistryPage,
+  type McpSharedSecretInfo,
 } from "./bindings/mcp";
 import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
 import type {
@@ -163,6 +164,21 @@ export const mcpApi = {
     return await unwrap(
       mcpCommands.searchMcpRegistry(query, cursor ?? null, limit ?? null),
     );
+  },
+
+  /** 共享密钥列表（MCP-F2）：名称、本机是否已设置值、引用它的服务器 */
+  async listSharedSecrets(): Promise<McpSharedSecretInfo[]> {
+    return await unwrap(mcpCommands.listMcpSharedSecrets());
+  },
+
+  /** 设置共享密钥的值（系统钥匙串） */
+  async setSharedSecret(name: string, value: string): Promise<void> {
+    await unwrap(mcpCommands.setMcpSharedSecret(name, value));
+  },
+
+  /** 删除共享密钥（仍被引用时后端拒绝） */
+  async deleteSharedSecret(name: string): Promise<void> {
+    await unwrap(mcpCommands.deleteMcpSharedSecret(name));
   },
 
   /** 最近一次导入发现的规格冲突（MCP-11） */

@@ -5,6 +5,7 @@ import {
   FolderArchive,
   Globe,
   History,
+  KeyRound,
   Plus,
   Search,
 } from "lucide-react";
@@ -98,6 +99,11 @@ export function ViewToolbarActions({
             onClick={() => mcpPanelRef.current?.openRegistry()}
             icon={<Globe className="w-4 h-4 mr-2" />}
             label={t("mcp.registry.browse")}
+          />
+          <ToolbarButton
+            onClick={() => mcpPanelRef.current?.openSharedSecrets()}
+            icon={<KeyRound className="w-4 h-4 mr-2" />}
+            label={t("mcp.sharedSecrets.button")}
           />
           <ToolbarButton
             onClick={() => mcpPanelRef.current?.openAdd()}

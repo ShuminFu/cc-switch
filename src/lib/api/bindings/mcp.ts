@@ -170,6 +170,39 @@ async getMcpImportConflicts() : Promise<Result<McpImportConflict[], CommandError
 }
 },
 /**
+ * 列出共享密钥（MCP-F2）：已定义的名称与 MCP 服务器引用到的名称，不含值
+ */
+async listMcpSharedSecrets() : Promise<Result<McpSharedSecretInfo[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_mcp_shared_secrets") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 设置共享密钥的值（保存在系统钥匙串），随后重新投影 MCP 到各应用
+ */
+async setMcpSharedSecret(name: string, value: string) : Promise<Result<null, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_mcp_shared_secret", { name, value }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 删除共享密钥；仍被 MCP 服务器引用时拒绝
+ */
+async deleteMcpSharedSecret(name: string) : Promise<Result<null, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_mcp_shared_secret", { name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * MCP 健康检查（MCP-F1）：对已保存的服务器执行 initialize + tools/list。
  * stdio 服务器在超时内运行后会被终止（含子进程），远程服务器只发有界请求。
  */
@@ -280,6 +313,15 @@ server: McpServerSpec; apps: McpApps; description?: string | null; homepage?: st
  * Rust 端仍以 `serde_json::Value` 存储，未知字段原样保留。
  */
 export type McpServerSpec = { type?: McpTransportShape | null; command?: string | null; args?: string[] | null; env?: Partial<{ [key in string]: string }> | null; cwd?: string | null; url?: string | null; headers?: Partial<{ [key in string]: string }> | null }
+export type McpSharedSecretInfo = { name: string; 
+/**
+ * A value is stored in this device's keychain.
+ */
+hasValue: boolean; 
+/**
+ * Ids of MCP servers whose spec references this name.
+ */
+usedBy: string[] }
 export type McpStatus = { userConfigPath: string; userConfigExists: boolean; serverCount: number }
 export type McpToolInfo = { name: string; description?: string | null }
 export type McpTransportShape = "stdio" | "http" | "sse"
