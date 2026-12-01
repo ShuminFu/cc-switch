@@ -12,6 +12,8 @@ pub mod copilot_optimizer;
 pub mod error;
 pub mod error_mapper;
 pub(crate) mod failover_switch;
+#[cfg(test)]
+mod file_size_guard;
 mod forwarder;
 pub mod gemini_url;
 pub mod handler_config;
