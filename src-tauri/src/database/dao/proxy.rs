@@ -10,6 +10,13 @@ use rust_decimal::Decimal;
 
 use super::super::{lock_conn, Database};
 
+fn live_backup_ref_base(app_type: &str) -> String {
+    crate::services::secret_store::ref_base(
+        crate::services::secret_store::KIND_LIVE_BACKUP,
+        &[app_type],
+    )
+}
+
 pub(crate) const PRICING_SOURCE_RESPONSE: &str = "response";
 pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
 
@@ -768,19 +775,48 @@ impl Database {
     // ==================== Live Backup ====================
 
     /// 保存 Live 配置备份
+    ///
+    /// FEAT-12：开启系统钥匙串存储时，备份（接管前用户原始 Live 配置，含真实密钥）中的
+    /// 密钥字段以 `secret://live-backup/<app>/...` 引用保存；[`Self::get_live_backup`]
+    /// 读取时解析回真实值，恢复 Live 时写回的仍是原始内容。钥匙串失败时按原文保存。
     pub fn save_live_backup(&self, app_type: &str, config_json: &str) -> Result<(), AppError> {
+        let base = live_backup_ref_base(app_type);
+        let stored = match serde_json::from_str::<serde_json::Value>(config_json) {
+            Ok(value) if self.secrets_in_keychain_enabled() => {
+                // 没有可移出的密钥（或钥匙串失败）时保留原文，不重新序列化
+                let encoded = self.encode_secret_json(&base, &value)?;
+                if encoded.contains(crate::services::secret_store::REF_PREFIX) {
+                    encoded
+                } else {
+                    config_json.to_string()
+                }
+            }
+            _ => config_json.to_string(),
+        };
         let conn = lock_conn!(self.conn);
         let now = chrono::Utc::now().to_rfc3339();
+        let old = Self::live_backup_raw(&conn, app_type);
 
         conn.execute(
             "INSERT OR REPLACE INTO proxy_live_backup (app_type, original_config, backed_up_at)
              VALUES (?1, ?2, ?3)",
-            rusqlite::params![app_type, config_json, now],
+            rusqlite::params![app_type, stored, now],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        self.forget_dropped_secrets(&base, old.as_deref(), Some(&stored));
 
         log::info!("已备份 {app_type} Live 配置");
         Ok(())
+    }
+
+    fn live_backup_raw(conn: &rusqlite::Connection, app_type: &str) -> Option<String> {
+        conn.query_row(
+            "SELECT original_config FROM proxy_live_backup WHERE app_type = ?1",
+            rusqlite::params![app_type],
+            |row| row.get(0),
+        )
+        .ok()
     }
 
     /// 检查是否存在任意 Live 配置备份
@@ -823,8 +859,13 @@ impl Database {
             },
         );
 
+        drop(conn);
         match result {
-            Ok(backup) => Ok(Some(backup)),
+            Ok(mut backup) => {
+                // 释放数据库锁后解析钥匙串引用（FEAT-12）；无引用时原文不变
+                backup.original_config = self.resolve_secret_json(backup.original_config);
+                Ok(Some(backup))
+            }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
@@ -833,12 +874,15 @@ impl Database {
     /// 删除 Live 配置备份
     pub fn delete_live_backup(&self, app_type: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        let old = Self::live_backup_raw(&conn, app_type);
 
         conn.execute(
             "DELETE FROM proxy_live_backup WHERE app_type = ?1",
             rusqlite::params![app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        self.forget_dropped_secrets(&live_backup_ref_base(app_type), old.as_deref(), None);
 
         log::info!("已删除 {app_type} Live 配置备份");
         Ok(())
@@ -847,9 +891,20 @@ impl Database {
     /// 删除所有 Live 配置备份
     pub fn delete_all_live_backups(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        let old: Vec<(String, String)> = conn
+            .prepare("SELECT app_type, original_config FROM proxy_live_backup")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
 
         conn.execute("DELETE FROM proxy_live_backup", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        for (app_type, raw) in old {
+            self.forget_dropped_secrets(&live_backup_ref_base(&app_type), Some(&raw), None);
+        }
 
         log::info!("已删除所有 Live 配置备份");
         Ok(())

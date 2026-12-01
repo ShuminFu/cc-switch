@@ -92,7 +92,7 @@ async compactDatabase() : Promise<Result<StorageStats, CommandErrorPayload>> {
 }
 },
 /**
- * Where provider API keys are stored on this device
+ * Where API keys and tokens are stored on this device
  */
 async getSecretStorageStatus() : Promise<Result<SecretStorageStatus, CommandErrorPayload>> {
     try {
@@ -103,7 +103,7 @@ async getSecretStorageStatus() : Promise<Result<SecretStorageStatus, CommandErro
 }
 },
 /**
- * Opt in: move provider API keys into the OS keychain (refuses if unavailable)
+ * Opt in: move API keys and tokens (providers, MCP servers, universal providers, takeover backups) into the OS keychain (refuses if unavailable)
  */
 async migrateSecretsToKeychain() : Promise<Result<SecretMigrationReport, CommandErrorPayload>> {
     try {
@@ -114,7 +114,7 @@ async migrateSecretsToKeychain() : Promise<Result<SecretMigrationReport, Command
 }
 },
 /**
- * Opt out: move provider API keys from the OS keychain back into the database
+ * Opt out: move API keys and tokens from the OS keychain back into the database
  */
 async restoreSecretsFromKeychain() : Promise<Result<SecretMigrationReport, CommandErrorPayload>> {
     try {
@@ -204,7 +204,39 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
  */
 export type ConfigTransferResult = { success: boolean; message: string; filePath?: string | null; backupId?: string | null; warning?: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
-export type SecretMigrationFailure = { appType: string; providerId: string; providerName: string; error: string }
+/**
+ * Which kind of row a secret belongs to.
+ */
+export type SecretKind = 
+/**
+ * `providers.settings_config`
+ */
+"provider" | 
+/**
+ * `mcp_servers.server_config` (env values, headers)
+ */
+"mcpServer" | 
+/**
+ * The `universal_providers` row of `settings`
+ */
+"universalProviders" | 
+/**
+ * `proxy_live_backup.original_config` (original live config during takeover)
+ */
+"liveBackup"
+export type SecretMigrationFailure = { kind: SecretKind; 
+/**
+ * App of a provider or live backup; empty otherwise.
+ */
+appType: string; 
+/**
+ * Provider / MCP server id (`universal_providers` for that row).
+ */
+providerId: string; 
+/**
+ * Display name of the row.
+ */
+providerName: string; error: string }
 /**
  * Outcome of moving keys into or out of the keychain.
  */
@@ -214,11 +246,23 @@ export type SecretMigrationReport = {
  */
 providers: number; 
 /**
- * Secret fields moved.
+ * MCP servers whose row was rewritten.
+ */
+mcpServers: number; 
+/**
+ * 1 when the universal providers row was rewritten.
+ */
+universalProviders: number; 
+/**
+ * Live-config backups (proxy takeover) that were rewritten.
+ */
+liveBackups: number; 
+/**
+ * Secret fields moved, across all kinds.
  */
 secrets: number; 
 /**
- * Providers left untouched because of an error.
+ * Rows left untouched because of an error.
  */
 failures: SecretMigrationFailure[] }
 /**
@@ -226,15 +270,16 @@ failures: SecretMigrationFailure[] }
  */
 export type SecretStorageStatus = { 
 /**
- * New and edited provider keys go to the keychain.
+ * New and edited keys go to the keychain.
  */
 enabled: boolean; 
 /**
- * Provider secrets stored as keychain references.
+ * Secrets (providers, MCP servers, universal providers, live backups)
+ * stored as keychain references.
  */
 keychainSecrets: number; 
 /**
- * Provider secrets still stored in plaintext in the database.
+ * Secrets still stored in plaintext in the database.
  */
 databaseSecrets: number }
 /**

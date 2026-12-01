@@ -145,7 +145,7 @@ impl Database {
 impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     ///
-    /// FEAT-12：开启系统钥匙串后，供应商密钥在导出中保持 `secret://` 引用，不会被
+    /// FEAT-12：开启系统钥匙串后，密钥在导出中保持 `secret://` 引用，不会被
     /// 解析为明文。这是有意的：本地 SQL 备份 / 导出文件与数据库一样不应含明文密钥，
     /// 在同一台机器（同一钥匙串）上导入时引用照常解析。迁移到另一台机器请使用带
     /// 口令的同步（导出前会解析为真实值），或先在设置中把密钥移回数据库再导出；
@@ -161,13 +161,13 @@ impl Database {
     /// 事务里导出同步表，而不是先把整个库（含日志）备份进内存再导出——
     /// 持锁时间与内存都只与同步表大小相关。
     ///
-    /// FEAT-12：仅在设置了同步口令时使用（上传前整体加密）。若有供应商密钥存放在
-    /// 本机钥匙串中，则在内存副本里把 `secret://` 引用解析为真实值后再导出，否则
-    /// 其他设备只会拿到无法解析的引用。
+    /// FEAT-12：仅在设置了同步口令时使用（上传前整体加密）。若有密钥（供应商、MCP、
+    /// 统一供应商）存放在本机钥匙串中，则在内存副本里把 `secret://` 引用解析为真实值
+    /// 后再导出，否则其他设备只会拿到无法解析的引用。
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
-        if self.has_provider_secret_refs()? {
+        if self.has_secret_refs()? {
             let copy = self.snapshot_to_memory()?;
-            let unresolved = self.resolve_provider_secrets_on_conn(&copy)?;
+            let unresolved = self.resolve_secrets_on_conn(&copy)?;
             if unresolved > 0 {
                 log::warn!("同步导出：{unresolved} 个钥匙串引用无法解析，已原样导出");
             }
@@ -184,6 +184,12 @@ impl Database {
     /// 同步导出，但先在内存副本中把密钥替换为占位符（FEAT-12：未设置同步口令时使用）
     pub(crate) fn export_sql_string_for_sync_stripped(&self) -> Result<String, AppError> {
         let copy = self.snapshot_to_memory()?;
+        // 钥匙串引用先解析：整字段引用随后被替换为占位符；嵌在配置文本（如 Grok
+        // config.toml）里的密钥与未开启钥匙串时一样按原文导出，而不是变成其他设备
+        // 无法解析的引用。
+        if self.has_secret_refs()? {
+            self.resolve_secrets_on_conn(&copy)?;
+        }
         let stripped = crate::services::sync_secrets::strip_secrets(&copy)
             .map_err(|e| AppError::Database(format!("剥离同步密钥失败: {e}")))?;
         log::info!("同步上传未加密：已剥离 {stripped} 个密钥字段");

@@ -4002,6 +4002,28 @@ async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
 #[tokio::test]
 #[serial]
 async fn takeover_round_trip_restores_live_for_every_adapter() {
+    run_takeover_round_trip(false).await;
+}
+
+/// FEAT-12：开启系统钥匙串后，接管期间整个数据库（含 proxy_live_backup）不含真实
+/// 密钥，释放接管仍逐字节写回原始 live 配置；关闭后一切回到明文。
+#[tokio::test]
+#[serial]
+async fn takeover_round_trip_with_keychain_keeps_keys_out_of_the_database() {
+    run_takeover_round_trip(true).await;
+}
+
+const ROUND_TRIP_KEYS: &[&str] = &[
+    "claude-key",
+    "codex-key",
+    "gemini-key",
+    "grok-key",
+    "oc-key",
+    "openclaw-key",
+    "hermes-key",
+];
+
+async fn run_takeover_round_trip(keychain: bool) {
     // (应用, 数据库中的供应商配置, live 种子)；多供应商应用的 live 是配置文件原文
     let mut cases: Vec<(AppType, Value, Value)> = vec![
         (
@@ -4089,6 +4111,19 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
             .set_takeover_for_app(name, true)
             .await
             .unwrap_or_else(|e| panic!("{name}: enable takeover: {e}"));
+        if keychain {
+            // 接管后再开启：已有的供应商与 live 备份都由迁移移入钥匙串
+            let report = db.migrate_secrets_to_keychain().expect("migrate");
+            assert!(report.failures.is_empty(), "{name}: {:?}", report.failures);
+            assert_eq!(report.live_backups, 1, "{name}: live backup not migrated");
+            let dump = db.export_sql_string().expect("dump");
+            for key in ROUND_TRIP_KEYS {
+                assert!(
+                    !dump.contains(key),
+                    "{name}: database dump during takeover leaked {key}"
+                );
+            }
+        }
         let during = adapter.read_live(&service).expect("read taken-over live");
         assert!(
             adapter.detect_takeover(&during),
@@ -4137,6 +4172,19 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
             "{name}: live config not restored byte-for-byte"
         );
         assert!(!service.detect_takeover_in_live_configs());
+
+        if keychain {
+            let report = db.restore_secrets_from_keychain().expect("restore");
+            assert!(report.failures.is_empty(), "{name}: {:?}", report.failures);
+            let dump = db.export_sql_string().expect("dump");
+            assert!(!dump.contains("secret://"), "{name}: {dump}");
+            for key in ROUND_TRIP_KEYS
+                .iter()
+                .filter(|key| settings.to_string().contains(*key))
+            {
+                assert!(dump.contains(key), "{name}: restore lost {key}");
+            }
+        }
 
         service.stop().await.ok();
     }

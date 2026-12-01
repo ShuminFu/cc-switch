@@ -1,10 +1,14 @@
 //! 统一供应商 (Universal Provider) DAO
 //!
 //! 提供统一供应商的 CRUD 操作。
+//!
+//! FEAT-12：开启系统钥匙串存储后，`apiKey` 以 `secret://universal/<id>/apiKey`
+//! 引用保存，读取时在这里解析。
 
-use crate::database::{lock_conn, to_json_string, Database};
+use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::provider::UniversalProvider;
+use crate::services::secret_store::{ref_base, KIND_UNIVERSAL};
 use std::collections::HashMap;
 
 /// 统一供应商的 Settings Key
@@ -25,9 +29,18 @@ impl Database {
             .query_row([UNIVERSAL_PROVIDERS_KEY], |row| row.get(0))
             .ok();
 
+        drop(stmt);
+        drop(conn);
+
         match result {
-            Some(json) => serde_json::from_str(&json)
-                .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}"))),
+            Some(json) => {
+                let mut value: serde_json::Value = serde_json::from_str(&json)
+                    .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}")))?;
+                // 释放数据库锁后再解析钥匙串引用（FEAT-12）
+                self.secrets.resolve_value(&mut value);
+                serde_json::from_value(value)
+                    .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}")))
+            }
             None => Ok(HashMap::new()),
         }
     }
@@ -60,14 +73,29 @@ impl Database {
         &self,
         providers: &HashMap<String, UniversalProvider>,
     ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        let json = to_json_string(providers)?;
+        let value = serde_json::to_value(providers)
+            .map_err(|e| AppError::Config(format!("JSON serialization failed: {e}")))?;
+        // 开启钥匙串存储时先把密钥写入钥匙串（在拿数据库锁之前，FEAT-12）
+        let base = ref_base(KIND_UNIVERSAL, &[]);
+        let json = self.encode_secret_json(&base, &value)?;
 
+        let conn = lock_conn!(self.conn);
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [UNIVERSAL_PROVIDERS_KEY],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
             [UNIVERSAL_PROVIDERS_KEY, &json],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        // 被删除的统一供应商不再引用的钥匙串条目一并清理
+        self.forget_dropped_secrets(&base, old.as_deref(), Some(&json));
 
         Ok(())
     }

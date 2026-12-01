@@ -1,34 +1,151 @@
-//! Moving provider API keys between SQLite and the OS keychain (FEAT-12).
+//! Moving API keys and tokens between SQLite and the OS keychain (FEAT-12).
 //!
-//! Every `providers.settings_config` read in the DAO resolves `secret://`
-//! references through [`Database::secrets`]; every write goes through
-//! [`Database::encode_settings_config`], which externalises secrets while the
-//! device-local `secrets_in_keychain` flag is on and falls back to plaintext in
-//! the DB when the keychain fails, so a key is never dropped.
+//! Four kinds of rows hold secrets ([`SecretKind`]): provider settings, MCP
+//! server configs, the universal providers settings row and the live-config
+//! backups kept while proxy takeover is active. Every DAO read of those
+//! columns resolves `secret://` references through [`Database::secrets`]; every
+//! write goes through [`Database::encode_secret_json`], which externalises
+//! secrets while the device-local `secrets_in_keychain` flag is on and falls
+//! back to plaintext in the DB when the keychain fails, so a key is never
+//! dropped. Rewriting or deleting a row deletes the keychain entries it no
+//! longer references ([`Database::forget_dropped_secrets`]).
 
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::services::secret_store::{count_secrets, REF_PREFIX, SECRETS_IN_KEYCHAIN_KEY};
-use rusqlite::{params, Connection};
+use crate::services::secret_store::{
+    count_secrets, dropped_references, provider_ref_base, ref_base, KIND_LIVE_BACKUP, KIND_MCP,
+    KIND_UNIVERSAL, REF_PREFIX, SECRETS_IN_KEYCHAIN_KEY,
+};
+use rusqlite::{params_from_iter, Connection};
 use serde_json::Value;
 
 /// Current keychain state for the settings page.
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretStorageStatus {
-    /// New and edited provider keys go to the keychain.
+    /// New and edited keys go to the keychain.
     pub enabled: bool,
-    /// Provider secrets stored as keychain references.
+    /// Secrets (providers, MCP servers, universal providers, live backups)
+    /// stored as keychain references.
     pub keychain_secrets: usize,
-    /// Provider secrets still stored in plaintext in the database.
+    /// Secrets still stored in plaintext in the database.
     pub database_secrets: usize,
+}
+
+/// Which kind of row a secret belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretKind {
+    /// `providers.settings_config`
+    Provider,
+    /// `mcp_servers.server_config` (env values, headers)
+    McpServer,
+    /// The `universal_providers` row of `settings`
+    UniversalProviders,
+    /// `proxy_live_backup.original_config` (original live config during takeover)
+    LiveBackup,
+}
+
+/// Where one kind of row lives.
+struct KindTable {
+    table: &'static str,
+    key_cols: &'static [&'static str],
+    /// SQL expression for the display name.
+    name_expr: &'static str,
+    json_col: &'static str,
+    filter: &'static str,
+}
+
+impl SecretKind {
+    const ALL: [SecretKind; 4] = [
+        SecretKind::Provider,
+        SecretKind::McpServer,
+        SecretKind::UniversalProviders,
+        SecretKind::LiveBackup,
+    ];
+
+    fn table(self) -> KindTable {
+        match self {
+            SecretKind::Provider => KindTable {
+                table: "providers",
+                key_cols: &["id", "app_type"],
+                name_expr: "name",
+                json_col: "settings_config",
+                filter: "1",
+            },
+            SecretKind::McpServer => KindTable {
+                table: "mcp_servers",
+                key_cols: &["id"],
+                name_expr: "name",
+                json_col: "server_config",
+                filter: "1",
+            },
+            SecretKind::UniversalProviders => KindTable {
+                table: "settings",
+                key_cols: &["key"],
+                name_expr: "'Universal providers'",
+                json_col: "value",
+                filter: "key = 'universal_providers'",
+            },
+            SecretKind::LiveBackup => KindTable {
+                table: "proxy_live_backup",
+                key_cols: &["app_type"],
+                name_expr: "app_type || ' live config backup'",
+                json_col: "original_config",
+                filter: "1",
+            },
+        }
+    }
+}
+
+/// One row that may hold secrets.
+#[derive(Debug, Clone)]
+struct SecretRow {
+    kind: SecretKind,
+    /// Values of the kind's key columns, in order.
+    keys: Vec<String>,
+    name: String,
+    raw: String,
+}
+
+impl SecretRow {
+    /// Prefix of the references this row owns.
+    fn base(&self) -> String {
+        match self.kind {
+            SecretKind::Provider => provider_ref_base(&self.keys[1], &self.keys[0]),
+            SecretKind::McpServer => ref_base(KIND_MCP, &[&self.keys[0]]),
+            SecretKind::UniversalProviders => ref_base(KIND_UNIVERSAL, &[]),
+            SecretKind::LiveBackup => ref_base(KIND_LIVE_BACKUP, &[&self.keys[0]]),
+        }
+    }
+
+    fn failure(&self, error: String) -> SecretMigrationFailure {
+        let (app_type, id) = match self.kind {
+            SecretKind::Provider => (self.keys[1].clone(), self.keys[0].clone()),
+            SecretKind::LiveBackup => (self.keys[0].clone(), String::new()),
+            SecretKind::McpServer | SecretKind::UniversalProviders => {
+                (String::new(), self.keys[0].clone())
+            }
+        };
+        SecretMigrationFailure {
+            kind: self.kind,
+            app_type,
+            provider_id: id,
+            provider_name: self.name.clone(),
+            error,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretMigrationFailure {
+    pub kind: SecretKind,
+    /// App of a provider or live backup; empty otherwise.
     pub app_type: String,
+    /// Provider / MCP server id (`universal_providers` for that row).
     pub provider_id: String,
+    /// Display name of the row.
     pub provider_name: String,
     pub error: String,
 }
@@ -39,31 +156,104 @@ pub struct SecretMigrationFailure {
 pub struct SecretMigrationReport {
     /// Providers whose row was rewritten.
     pub providers: usize,
-    /// Secret fields moved.
+    /// MCP servers whose row was rewritten.
+    pub mcp_servers: usize,
+    /// 1 when the universal providers row was rewritten.
+    pub universal_providers: usize,
+    /// Live-config backups (proxy takeover) that were rewritten.
+    pub live_backups: usize,
+    /// Secret fields moved, across all kinds.
     pub secrets: usize,
-    /// Providers left untouched because of an error.
+    /// Rows left untouched because of an error.
     pub failures: Vec<SecretMigrationFailure>,
 }
 
-type ProviderRow = (String, String, String, String);
+impl SecretMigrationReport {
+    fn count(&mut self, kind: SecretKind, secrets: usize) {
+        self.secrets += secrets;
+        match kind {
+            SecretKind::Provider => self.providers += 1,
+            SecretKind::McpServer => self.mcp_servers += 1,
+            SecretKind::UniversalProviders => self.universal_providers += 1,
+            SecretKind::LiveBackup => self.live_backups += 1,
+        }
+    }
 
-fn provider_rows(conn: &Connection, only_refs: bool) -> rusqlite::Result<Vec<ProviderRow>> {
-    let sql = if only_refs {
-        "SELECT id, app_type, name, settings_config FROM providers WHERE instr(settings_config, ?1) > 0"
+    fn rows(&self) -> usize {
+        self.providers + self.mcp_servers + self.universal_providers + self.live_backups
+    }
+}
+
+fn kind_rows(
+    conn: &Connection,
+    kind: SecretKind,
+    only_refs: bool,
+) -> rusqlite::Result<Vec<SecretRow>> {
+    let t = kind.table();
+    let json = t.json_col;
+    let refs = if only_refs {
+        format!(" AND instr({json}, '{REF_PREFIX}') > 0")
     } else {
-        "SELECT id, app_type, name, settings_config FROM providers WHERE ?1 IS NOT NULL"
+        String::new()
     };
-    let mut stmt = conn.prepare(sql)?;
+    let sql = format!(
+        "SELECT {}, {}, {json} FROM {} WHERE {json} IS NOT NULL AND {}{refs}",
+        t.key_cols.join(", "),
+        t.name_expr,
+        t.table,
+        t.filter,
+    );
+    let n = t.key_cols.len();
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map(params![REF_PREFIX], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        .query_map([], |r| {
+            let mut keys = Vec::with_capacity(n);
+            for i in 0..n {
+                keys.push(r.get::<_, String>(i)?);
+            }
+            Ok(SecretRow {
+                kind,
+                keys,
+                name: r.get::<_, Option<String>>(n)?.unwrap_or_default(),
+                raw: r.get(n + 1)?,
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
+fn all_rows(conn: &Connection, only_refs: bool) -> Result<Vec<SecretRow>, AppError> {
+    let mut out = Vec::new();
+    for kind in SecretKind::ALL {
+        out.extend(
+            kind_rows(conn, kind, only_refs).map_err(|e| AppError::Database(e.to_string()))?,
+        );
+    }
+    Ok(out)
+}
+
+/// `UPDATE <table> SET <json> = ?1 WHERE <keys> [AND <json> = <old>]`
+fn update_sql(kind: SecretKind, compare: bool) -> String {
+    let t = kind.table();
+    let mut conds: Vec<String> = t
+        .key_cols
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{c} = ?{}", i + 2))
+        .collect();
+    if compare {
+        conds.push(format!("{} = ?{}", t.json_col, t.key_cols.len() + 2));
+    }
+    format!(
+        "UPDATE {} SET {} = ?1 WHERE {}",
+        t.table,
+        t.json_col,
+        conds.join(" AND ")
+    )
+}
+
 impl Database {
-    /// Whether provider secrets go to the OS keychain on this device.
+    /// Whether secrets go to the OS keychain on this device.
     pub(crate) fn secrets_in_keychain_enabled(&self) -> bool {
         self.get_bool_flag(SECRETS_IN_KEYCHAIN_KEY).unwrap_or(false)
     }
@@ -72,45 +262,95 @@ impl Database {
         self.set_setting(SECRETS_IN_KEYCHAIN_KEY, if on { "true" } else { "false" })
     }
 
-    /// Serialise `settings_config` for storage, moving secrets to the keychain
-    /// when enabled. A keychain error keeps the plaintext value (DB fallback).
+    /// Serialise a JSON value for storage, moving its secrets to the keychain
+    /// under `base` ([`ref_base`]) when enabled. A keychain error keeps the
+    /// plaintext value (DB fallback).
+    pub(crate) fn encode_secret_json(&self, base: &str, value: &Value) -> Result<String, AppError> {
+        let to_string = |v: &Value| {
+            serde_json::to_string(v)
+                .map_err(|e| AppError::Database(format!("Failed to serialize JSON: {e}")))
+        };
+        if !self.secrets_in_keychain_enabled() {
+            return to_string(value);
+        }
+        match self.secrets.externalize(base, value) {
+            Ok(Some((stored, _))) => to_string(&stored),
+            Ok(None) => to_string(value),
+            Err(e) => {
+                log::warn!("写入系统钥匙串失败，{base} 的密钥暂存数据库: {e}");
+                to_string(value)
+            }
+        }
+    }
+
+    /// [`Self::encode_secret_json`] for a provider's `settings_config`.
     pub(crate) fn encode_settings_config(
         &self,
         app_type: &str,
         provider_id: &str,
         settings_config: &Value,
     ) -> Result<String, AppError> {
-        let to_string = |v: &Value| {
-            serde_json::to_string(v).map_err(|e| {
-                AppError::Database(format!("Failed to serialize settings_config: {e}"))
-            })
+        self.encode_secret_json(&provider_ref_base(app_type, provider_id), settings_config)
+    }
+
+    /// Resolve references in stored JSON text. Text without references (or that
+    /// is not JSON) is returned unchanged, byte for byte.
+    pub(crate) fn resolve_secret_json(&self, raw: String) -> String {
+        if !raw.contains(REF_PREFIX) {
+            return raw;
+        }
+        let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+            return raw;
         };
-        if !self.secrets_in_keychain_enabled() {
-            return to_string(settings_config);
+        self.secrets.resolve_value(&mut value);
+        serde_json::to_string(&value).unwrap_or(raw)
+    }
+
+    /// After a row owned by `base` was rewritten (`new = Some`) or deleted
+    /// (`None`): delete the keychain entries `old` referenced and `new` does
+    /// not. Only references under `base` that no other row still contains
+    /// (e.g. a copy made while the keychain was locked) are touched; best effort.
+    pub(crate) fn forget_dropped_secrets(&self, base: &str, old: Option<&str>, new: Option<&str>) {
+        let Some(old) = old else {
+            return;
+        };
+        if !old.contains(REF_PREFIX) {
+            return;
         }
-        match self
-            .secrets
-            .externalize(app_type, provider_id, settings_config)
-        {
-            Ok(Some((stored, _))) => to_string(&stored),
-            Ok(None) => to_string(settings_config),
-            Err(e) => {
-                log::warn!(
-                    "写入系统钥匙串失败，供应商 {app_type}/{provider_id} 的密钥暂存数据库: {e}"
-                );
-                to_string(settings_config)
-            }
+        let prefix = format!("{base}/");
+        let refs: Vec<String> = dropped_references(old, new)
+            .into_iter()
+            .filter(|r| r.starts_with(&prefix) && !self.secret_still_referenced(r))
+            .collect();
+        if !refs.is_empty() {
+            self.secrets.forget(&refs);
         }
+    }
+
+    /// Whether any row still contains `reference` (errors count as "yes").
+    fn secret_still_referenced(&self, reference: &str) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return true;
+        };
+        SecretKind::ALL.iter().any(|kind| {
+            let t = kind.table();
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE {} AND instr({}, ?1) > 0)",
+                t.table, t.filter, t.json_col
+            );
+            conn.query_row(&sql, [reference], |r| r.get::<_, bool>(0))
+                .unwrap_or(true)
+        })
     }
 
     pub fn secret_storage_status(&self) -> Result<SecretStorageStatus, AppError> {
         let rows = {
             let conn = lock_conn!(self.conn);
-            provider_rows(&conn, false).map_err(|e| AppError::Database(e.to_string()))?
+            all_rows(&conn, false)?
         };
         let (mut keychain_secrets, mut database_secrets) = (0, 0);
-        for (_, _, _, raw) in rows {
-            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+        for row in rows {
+            if let Ok(v) = serde_json::from_str::<Value>(&row.raw) {
                 let (r, p) = count_secrets(&v);
                 keychain_secrets += r;
                 database_secrets += p;
@@ -123,26 +363,26 @@ impl Database {
         })
     }
 
-    /// Compare-and-swap one provider row, scrubbing the replaced bytes from the
+    /// Compare-and-swap one row, scrubbing the replaced bytes from the
     /// database file (`secure_delete`). Returns whether the row was updated.
-    fn swap_settings_config(
-        &self,
-        id: &str,
-        app_type: &str,
-        old: &str,
-        new: &str,
-    ) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
-        let prev: i64 = conn
-            .query_row("PRAGMA secure_delete", [], |r| r.get(0))
-            .unwrap_or(0);
-        let _ = conn.pragma_update(None, "secure_delete", 1);
-        let result = conn.execute(
-            "UPDATE providers SET settings_config = ?1
-             WHERE id = ?2 AND app_type = ?3 AND settings_config = ?4",
-            params![new, id, app_type, old],
-        );
-        let _ = conn.pragma_update(None, "secure_delete", prev);
+    fn swap_secret_row(&self, row: &SecretRow, new: &str) -> Result<bool, AppError> {
+        let sql = update_sql(row.kind, true);
+        let mut values: Vec<&str> = vec![new];
+        values.extend(row.keys.iter().map(String::as_str));
+        values.push(&row.raw);
+        let result = {
+            let conn = lock_conn!(self.conn);
+            let prev: i64 = conn
+                .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+                .unwrap_or(0);
+            let _ = conn.pragma_update(None, "secure_delete", 1);
+            let result = conn.execute(&sql, params_from_iter(values));
+            let _ = conn.pragma_update(None, "secure_delete", prev);
+            result
+        };
+        if row.kind == SecretKind::UniversalProviders {
+            self.invalidate_settings_cache();
+        }
         Ok(result.map_err(|e| AppError::Database(e.to_string()))? == 1)
     }
 
@@ -156,52 +396,45 @@ impl Database {
         }
     }
 
-    /// Externalise every provider's plaintext secrets (flag must already be on).
-    fn externalize_all_providers(&self) -> Result<SecretMigrationReport, AppError> {
+    /// Externalise every row's plaintext secrets (flag must already be on).
+    fn externalize_all_secrets(&self) -> Result<SecretMigrationReport, AppError> {
         let rows = {
             let conn = lock_conn!(self.conn);
-            provider_rows(&conn, false).map_err(|e| AppError::Database(e.to_string()))?
+            all_rows(&conn, false)?
         };
         let mut report = SecretMigrationReport::default();
-        for (id, app_type, name, raw) in rows {
-            let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        for row in rows {
+            let Ok(value) = serde_json::from_str::<Value>(&row.raw) else {
                 continue;
             };
-            let fail = |error: String| SecretMigrationFailure {
-                app_type: app_type.clone(),
-                provider_id: id.clone(),
-                provider_name: name.clone(),
-                error,
-            };
-            match self.secrets.externalize(&app_type, &id, &value) {
+            match self.secrets.externalize(&row.base(), &value) {
                 Ok(None) => {}
                 Ok(Some((stored, n))) => {
                     let new = serde_json::to_string(&stored)
                         .map_err(|e| AppError::Database(e.to_string()))?;
-                    if self.swap_settings_config(&id, &app_type, &raw, &new)? {
-                        report.providers += 1;
-                        report.secrets += n;
+                    if self.swap_secret_row(&row, &new)? {
+                        report.count(row.kind, n);
                     } else {
-                        report.failures.push(fail(
-                            "provider changed during migration; try again".to_string(),
-                        ));
+                        report.failures.push(
+                            row.failure("row changed during migration; try again".to_string()),
+                        );
                     }
                 }
-                Err(e) => report.failures.push(fail(e)),
+                Err(e) => report.failures.push(row.failure(e)),
             }
         }
-        if report.providers > 0 {
+        if report.rows() > 0 {
             self.checkpoint_after_secret_move();
         }
         Ok(report)
     }
 
-    /// Opt in: move every provider API key into the OS keychain.
+    /// Opt in: move every API key and token into the OS keychain.
     ///
-    /// Refuses (changing nothing) when the keychain is unavailable. Per provider:
+    /// Refuses (changing nothing) when the keychain is unavailable. Per row:
     /// write each secret, verify it reads back, and only then replace the row
-    /// with references. Providers that fail keep their plaintext and are listed
-    /// in the report; the flag is still turned on so new keys go to the keychain.
+    /// with references. Rows that fail keep their plaintext and are listed in
+    /// the report; the flag is still turned on so new keys go to the keychain.
     pub fn migrate_secrets_to_keychain(&self) -> Result<SecretMigrationReport, AppError> {
         self.secrets.probe().map_err(|e| {
             AppError::localized(
@@ -211,10 +444,13 @@ impl Database {
             )
         })?;
         self.set_secrets_in_keychain(true)?;
-        let report = self.externalize_all_providers()?;
+        let report = self.externalize_all_secrets()?;
         log::info!(
-            "供应商密钥已迁移到系统钥匙串：{} 个供应商 / {} 个字段，失败 {}",
+            "密钥已迁移到系统钥匙串：供应商 {} / MCP {} / 统一供应商 {} / Live 备份 {}，共 {} 个字段，失败 {}",
             report.providers,
+            report.mcp_servers,
+            report.universal_providers,
+            report.live_backups,
             report.secrets,
             report.failures.len()
         );
@@ -223,47 +459,43 @@ impl Database {
 
     /// Opt out: move every keychain-held key back into the database.
     ///
-    /// The flag is turned off first. Per provider: resolve every reference, and
-    /// only when all resolve write the plaintext row, then delete the keychain
-    /// entries. Providers whose references cannot be read keep them.
+    /// The flag is turned off first. Per row: resolve every reference, and only
+    /// when all resolve write the plaintext row, then delete the keychain
+    /// entries. Rows whose references cannot be read keep them.
     pub fn restore_secrets_from_keychain(&self) -> Result<SecretMigrationReport, AppError> {
         self.set_secrets_in_keychain(false)?;
         let rows = {
             let conn = lock_conn!(self.conn);
-            provider_rows(&conn, true).map_err(|e| AppError::Database(e.to_string()))?
+            all_rows(&conn, true)?
         };
         let mut report = SecretMigrationReport::default();
-        for (id, app_type, name, raw) in rows {
-            let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        for row in rows {
+            let Ok(value) = serde_json::from_str::<Value>(&row.raw) else {
                 continue;
-            };
-            let fail = |error: String| SecretMigrationFailure {
-                app_type: app_type.clone(),
-                provider_id: id.clone(),
-                provider_name: name.clone(),
-                error,
             };
             match self.secrets.internalize(&value) {
                 Ok(None) => {}
                 Ok(Some((plain, refs))) => {
                     let new = serde_json::to_string(&plain)
                         .map_err(|e| AppError::Database(e.to_string()))?;
-                    if self.swap_settings_config(&id, &app_type, &raw, &new)? {
-                        report.providers += 1;
-                        report.secrets += refs.len();
+                    if self.swap_secret_row(&row, &new)? {
+                        report.count(row.kind, refs.len());
                         self.secrets.forget(&refs);
                     } else {
-                        report.failures.push(fail(
-                            "provider changed during restore; try again".to_string(),
-                        ));
+                        report
+                            .failures
+                            .push(row.failure("row changed during restore; try again".to_string()));
                     }
                 }
-                Err(e) => report.failures.push(fail(e)),
+                Err(e) => report.failures.push(row.failure(e)),
             }
         }
         log::info!(
-            "供应商密钥已移回数据库：{} 个供应商 / {} 个字段，失败 {}",
+            "密钥已移回数据库：供应商 {} / MCP {} / 统一供应商 {} / Live 备份 {}，共 {} 个字段，失败 {}",
             report.providers,
+            report.mcp_servers,
+            report.universal_providers,
+            report.live_backups,
             report.secrets,
             report.failures.len()
         );
@@ -273,35 +505,40 @@ impl Database {
     /// Replace references with real values in a throwaway copy of the database
     /// (encrypted sync export: other devices cannot read this keychain).
     /// Unresolvable references are kept and counted.
-    pub(crate) fn resolve_provider_secrets_on_conn(
-        &self,
-        conn: &Connection,
-    ) -> Result<usize, AppError> {
-        let rows = provider_rows(conn, true).map_err(|e| AppError::Database(e.to_string()))?;
+    pub(crate) fn resolve_secrets_on_conn(&self, conn: &Connection) -> Result<usize, AppError> {
+        let rows = all_rows(conn, true)?;
         let mut unresolved = 0;
-        for (id, app_type, _, raw) in rows {
-            let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+        for row in rows {
+            let Ok(mut value) = serde_json::from_str::<Value>(&row.raw) else {
                 continue;
             };
             unresolved += self.secrets.resolve_value(&mut value);
-            conn.execute(
-                "UPDATE providers SET settings_config = ?1 WHERE id = ?2 AND app_type = ?3",
-                params![value.to_string(), id, app_type],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
+            let text = value.to_string();
+            let mut values: Vec<&str> = vec![&text];
+            values.extend(row.keys.iter().map(String::as_str));
+            conn.execute(&update_sql(row.kind, false), params_from_iter(values))
+                .map_err(|e| AppError::Database(e.to_string()))?;
         }
         Ok(unresolved)
     }
 
-    /// Whether any provider row holds a keychain reference.
-    pub(crate) fn has_provider_secret_refs(&self) -> Result<bool, AppError> {
+    /// Whether any row holds a keychain reference.
+    pub(crate) fn has_secret_refs(&self) -> Result<bool, AppError> {
         let conn = lock_conn!(self.conn);
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM providers WHERE instr(settings_config, ?1) > 0)",
-            params![REF_PREFIX],
-            |r| r.get(0),
-        )
-        .map_err(|e| AppError::Database(e.to_string()))
+        for kind in SecretKind::ALL {
+            let t = kind.table();
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE {} AND instr({}, '{REF_PREFIX}') > 0)",
+                t.table, t.filter, t.json_col
+            );
+            let found: bool = conn
+                .query_row(&sql, [], |r| r.get(0))
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// After the whole database was replaced (SQL import, sync download, backup
@@ -319,9 +556,9 @@ impl Database {
             log::warn!("导入后系统钥匙串不可用，导入的密钥暂存数据库: {e}");
             return;
         }
-        match self.externalize_all_providers() {
+        match self.externalize_all_secrets() {
             Ok(r) if !r.failures.is_empty() => {
-                log::warn!("导入后有 {} 个供应商的密钥未能移入钥匙串", r.failures.len())
+                log::warn!("导入后有 {} 行的密钥未能移入钥匙串", r.failures.len())
             }
             Ok(_) => {}
             Err(e) => log::warn!("导入后迁移密钥到钥匙串失败: {e}"),
@@ -521,5 +758,270 @@ mod tests {
         let (_s, off) = setup();
         off.import_sql_string(&plain).unwrap();
         assert!(raw_settings(&off).contains("sk-ant-111"));
+    }
+
+    // ---- MCP servers, universal providers, live backups, deletion (FEAT-12 follow-ups) ----
+
+    use crate::app_config::{McpApps, McpServer};
+    use crate::provider::UniversalProvider;
+
+    const CLAUDE_BACKUP: &str =
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-live-claude","ANTHROPIC_BASE_URL":"https://a"}}"#;
+    const HERMES_RAW: &str = "# Hermes comment\nmodel:\n  default: m1\ncustom_providers:\n- name: p1\n  base_url: https://h.example.com/v1\n  api_key: sk-live-hermes\n";
+
+    fn mcp_server(id: &str, token: &str) -> McpServer {
+        McpServer {
+            id: id.to_string(),
+            name: format!("Server {id}"),
+            server: json!({
+                "type": "stdio",
+                "command": "npx",
+                "args": ["-y", "server"],
+                "env": {"GITHUB_TOKEN": token, "LOG_LEVEL": "debug"},
+                "headers": {"Authorization": format!("Bearer {token}-hdr")}
+            }),
+            apps: McpApps {
+                claude: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: vec![],
+        }
+    }
+
+    fn grok_config(key: &str) -> serde_json::Value {
+        json!({"config": format!(
+            "[model.\"grok-4\"]\nbase_url = \"https://g\"\napi_key = \"{key}\"\nname = \"Grok\"\n"
+        )})
+    }
+
+    /// Every kind of row, all holding plaintext keys.
+    fn setup_all_kinds() -> (Arc<MemoryStore>, Database) {
+        let (store, db) = setup();
+        db.save_provider(
+            "grokbuild",
+            &Provider::with_id("g1".into(), "Grok".into(), grok_config("sk-grok-444"), None),
+        )
+        .unwrap();
+        db.save_mcp_server(&mcp_server("gh", "sk-mcp-555")).unwrap();
+        db.save_universal_provider(&UniversalProvider::new(
+            "u1".into(),
+            "Uni".into(),
+            "newapi".into(),
+            "https://u".into(),
+            "sk-uni-666".into(),
+        ))
+        .unwrap();
+        db.save_live_backup("claude", CLAUDE_BACKUP).unwrap();
+        let hermes = serde_json::to_string(&json!({ "raw": HERMES_RAW })).unwrap();
+        db.save_live_backup("hermes", &hermes).unwrap();
+        (store, db)
+    }
+
+    #[test]
+    fn every_kind_migrates_resolves_and_restores() {
+        let (store, db) = setup_all_kinds();
+        let before = db.export_sql_string().unwrap();
+        for key in [
+            "sk-mcp-555",
+            "sk-uni-666",
+            "sk-live-claude",
+            "sk-live-hermes",
+            "sk-grok-444",
+        ] {
+            assert!(before.contains(key), "fixture missing {key}");
+        }
+        let status = db.secret_storage_status().unwrap();
+        // 2 providers + grok TOML + 2 MCP + universal + 2 live backups
+        assert_eq!((status.keychain_secrets, status.database_secrets), (0, 8));
+
+        let report = db.migrate_secrets_to_keychain().unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(
+            (
+                report.providers,
+                report.mcp_servers,
+                report.universal_providers,
+                report.live_backups,
+                report.secrets
+            ),
+            (3, 1, 1, 2, 8)
+        );
+        assert_eq!(store.len(), 8);
+
+        // A dump of the whole database, live backups included, holds no key.
+        let dump = db.export_sql_string().unwrap();
+        assert!(!dump.contains("sk-"), "dump leaked a key:\n{dump}");
+        assert!(dump.contains("secret://mcp/gh/env/GITHUB_TOKEN"));
+        assert!(dump.contains("secret://universal/u1/apiKey"));
+        assert!(dump.contains("secret://live-backup/claude/env/ANTHROPIC_AUTH_TOKEN"));
+        assert!(dump.contains("secret://live-backup/hermes/raw/@0000"));
+        assert!(dump.contains("secret://provider/grokbuild/g1/config/@0000"));
+        let status = db.secret_storage_status().unwrap();
+        assert_eq!((status.keychain_secrets, status.database_secrets), (8, 0));
+
+        // DAO reads return the real values; live backups come back byte for byte.
+        db.secrets.clear_cache();
+        let servers = db.get_all_mcp_servers().unwrap();
+        assert_eq!(servers["gh"].server["env"]["GITHUB_TOKEN"], "sk-mcp-555");
+        assert_eq!(
+            servers["gh"].server["headers"]["Authorization"],
+            "Bearer sk-mcp-555-hdr"
+        );
+        assert_eq!(servers["gh"].server["env"]["LOG_LEVEL"], "debug");
+        assert_eq!(
+            db.get_universal_provider("u1").unwrap().unwrap().api_key,
+            "sk-uni-666"
+        );
+        let claude = db.get_live_backup("claude").unwrap().unwrap();
+        assert_eq!(claude.original_config, CLAUDE_BACKUP);
+        let hermes = db.get_live_backup("hermes").unwrap().unwrap();
+        let hermes: serde_json::Value = serde_json::from_str(&hermes.original_config).unwrap();
+        assert_eq!(hermes["raw"], HERMES_RAW);
+        let grok = db.get_provider_by_id("g1", "grokbuild").unwrap().unwrap();
+        assert_eq!(grok.settings_config, grok_config("sk-grok-444"));
+
+        // Writes while enabled go straight to the keychain.
+        db.save_mcp_server(&mcp_server("gl", "sk-mcp-777")).unwrap();
+        db.save_live_backup(
+            "codex",
+            r#"{"auth":{"OPENAI_API_KEY":"sk-live-codex"},"config":""}"#,
+        )
+        .unwrap();
+        let dump = db.export_sql_string().unwrap();
+        assert!(!dump.contains("sk-"), "dump leaked a key:\n{dump}");
+        assert_eq!(
+            db.get_all_mcp_servers().unwrap()["gl"].server["env"]["GITHUB_TOKEN"],
+            "sk-mcp-777"
+        );
+
+        // Restore puts every value back in the database and empties the keychain.
+        let report = db.restore_secrets_from_keychain().unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(
+            (
+                report.mcp_servers,
+                report.universal_providers,
+                report.live_backups
+            ),
+            (2, 1, 3)
+        );
+        let after = db.export_sql_string().unwrap();
+        assert!(!after.contains("secret://"), "{after}");
+        for key in [
+            "sk-ant-111",
+            "sk-mcp-555",
+            "sk-mcp-777",
+            "sk-uni-666",
+            "sk-live-claude",
+            "sk-live-hermes",
+            "sk-live-codex",
+            "sk-grok-444",
+        ] {
+            assert!(after.contains(key), "restore lost {key}");
+        }
+        assert_eq!(store.len(), 0);
+        assert_eq!(
+            db.get_live_backup("claude")
+                .unwrap()
+                .unwrap()
+                .original_config,
+            CLAUDE_BACKUP
+        );
+    }
+
+    #[test]
+    fn deleting_rows_removes_their_keychain_entries() {
+        let (store, db) = setup_all_kinds();
+        db.migrate_secrets_to_keychain().unwrap();
+        assert_eq!(store.len(), 8);
+
+        db.delete_provider("claude", "c1").unwrap();
+        assert_eq!(store.len(), 7);
+        db.delete_provider("grokbuild", "g1").unwrap();
+        assert_eq!(store.len(), 6);
+        db.delete_mcp_server("gh").unwrap();
+        assert_eq!(store.len(), 4);
+        assert!(db.delete_universal_provider("u1").unwrap());
+        assert_eq!(store.len(), 3);
+        db.delete_live_backup("claude").unwrap();
+        assert_eq!(store.len(), 2);
+        db.delete_all_live_backups().unwrap();
+        assert_eq!(store.len(), 1);
+
+        // Dropping a secret field on save removes its entry too.
+        let mut codex = db.get_provider_by_id("x1", "codex").unwrap().unwrap();
+        codex.settings_config["auth"] = json!({});
+        db.save_provider("codex", &codex).unwrap();
+        assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn delete_keeps_entries_another_row_still_references() {
+        let (store, db) = setup();
+        db.migrate_secrets_to_keychain().unwrap();
+        // A copy saved while the keychain was locked carries the original's
+        // reference verbatim (unresolved read → save under a new id).
+        let reference = "secret://provider/claude/c1/env/ANTHROPIC_AUTH_TOKEN";
+        let copy = Provider::with_id(
+            "c2".into(),
+            "Copy".into(),
+            json!({"env": {"ANTHROPIC_AUTH_TOKEN": reference}}),
+            None,
+        );
+        db.save_provider("claude", &copy).unwrap();
+        db.delete_provider("claude", "c1").unwrap();
+        assert_eq!(store.len(), 2, "entry still referenced by c2 was deleted");
+        let c2 = db.get_provider_by_id("c2", "claude").unwrap().unwrap();
+        assert_eq!(
+            c2.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "sk-ant-111"
+        );
+    }
+
+    #[test]
+    fn live_backup_falls_back_to_plaintext_when_keychain_fails() {
+        let (store, db) = setup();
+        db.migrate_secrets_to_keychain().unwrap();
+        store.fail.store(true, Ordering::SeqCst);
+        db.save_live_backup("claude", CLAUDE_BACKUP).unwrap();
+        store.fail.store(false, Ordering::SeqCst);
+        assert_eq!(
+            db.get_live_backup("claude")
+                .unwrap()
+                .unwrap()
+                .original_config,
+            CLAUDE_BACKUP
+        );
+        // Not JSON: stored verbatim.
+        db.save_live_backup("gemini", "not json sk-x").unwrap();
+        assert_eq!(
+            db.get_live_backup("gemini")
+                .unwrap()
+                .unwrap()
+                .original_config,
+            "not json sk-x"
+        );
+    }
+
+    #[test]
+    fn sync_exports_cover_mcp_and_universal_secrets() {
+        let (_store, db) = setup_all_kinds();
+        db.migrate_secrets_to_keychain().unwrap();
+        let sql = db.export_sql_string_for_sync().unwrap();
+        for key in ["sk-mcp-555", "sk-uni-666", "sk-grok-444", "sk-ant-111"] {
+            assert!(sql.contains(key), "encrypted export misses {key}");
+        }
+        assert!(!sql.contains("secret://"), "{sql}");
+        // Live backups are device-local and never exported for sync.
+        assert!(!sql.contains("sk-live-"));
+
+        let stripped = db.export_sql_string_for_sync_stripped().unwrap();
+        for key in ["sk-mcp-555", "sk-uni-666", "sk-ant-111", "sk-live-"] {
+            assert!(!stripped.contains(key), "stripped export leaked {key}");
+        }
+        assert!(!stripped.contains("secret://"), "{stripped}");
     }
 }

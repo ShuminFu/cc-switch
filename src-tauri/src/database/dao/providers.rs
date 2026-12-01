@@ -1,6 +1,7 @@
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::provider::{Provider, ProviderMeta};
+use crate::services::secret_store::provider_ref_base;
 use indexmap::IndexMap;
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
@@ -200,17 +201,19 @@ impl Database {
         let mut meta_clone = provider.meta.clone().unwrap_or_default();
         let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
 
-        let existing: Option<(bool, bool)> = tx
+        let existing: Option<(bool, bool, String)> = tx
             .query_row(
-                "SELECT is_current, in_failover_queue FROM providers WHERE id = ?1 AND app_type = ?2",
+                "SELECT is_current, in_failover_queue, settings_config FROM providers WHERE id = ?1 AND app_type = ?2",
                 params![provider.id, app_type],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .ok();
 
         let is_update = existing.is_some();
-        let (is_current, in_failover_queue) =
-            existing.unwrap_or((false, provider.in_failover_queue));
+        let (is_current, in_failover_queue, old_settings) = match existing {
+            Some((current, queued, old)) => (current, queued, Some(old)),
+            None => (false, provider.in_failover_queue, None),
+        };
 
         if is_update {
             tx.execute(
@@ -285,16 +288,33 @@ impl Database {
         }
 
         tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        // 删除不再被引用的钥匙串条目（例如字段被移除，FEAT-12）
+        self.forget_dropped_secrets(
+            &provider_ref_base(app_type, &provider.id),
+            old_settings.as_deref(),
+            Some(&settings_json),
+        );
         Ok(())
     }
 
     pub fn delete_provider(&self, app_type: &str, id: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT settings_config FROM providers WHERE id = ?1 AND app_type = ?2",
+                params![id, app_type],
+                |row| row.get(0),
+            )
+            .ok();
         conn.execute(
             "DELETE FROM providers WHERE id = ?1 AND app_type = ?2",
             params![id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        // 供应商删除后清理它在系统钥匙串中的条目（FEAT-12）
+        self.forget_dropped_secrets(&provider_ref_base(app_type, id), old.as_deref(), None);
         Ok(())
     }
 
@@ -328,11 +348,24 @@ impl Database {
     ) -> Result<(), AppError> {
         let settings_json = self.encode_settings_config(app_type, provider_id, settings_config)?;
         let conn = lock_conn!(self.conn);
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT settings_config FROM providers WHERE id = ?1 AND app_type = ?2",
+                params![provider_id, app_type],
+                |row| row.get(0),
+            )
+            .ok();
         conn.execute(
             "UPDATE providers SET settings_config = ?1 WHERE id = ?2 AND app_type = ?3",
             params![settings_json, provider_id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        self.forget_dropped_secrets(
+            &provider_ref_base(app_type, provider_id),
+            old.as_deref(),
+            Some(&settings_json),
+        );
         Ok(())
     }
 

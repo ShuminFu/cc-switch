@@ -1,12 +1,21 @@
 //! MCP 服务器数据访问对象
 //!
 //! 提供 MCP 服务器的 CRUD 操作。
+//!
+//! FEAT-12：开启系统钥匙串存储后，`server_config` 中的 env / headers 密钥以
+//! `secret://mcp/<id>/...` 引用保存；读取时在这里解析，MCP 投影到各应用 live
+//! 配置时拿到的仍是真实值。
 
 use crate::app_config::{McpApps, McpServer};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
+use crate::services::secret_store::{ref_base, KIND_MCP};
 use indexmap::IndexMap;
 use rusqlite::params;
+
+fn mcp_ref_base(id: &str) -> String {
+    ref_base(KIND_MCP, &[id])
+}
 
 impl Database {
     /// 获取所有 MCP 服务器
@@ -65,12 +74,28 @@ impl Database {
             let (id, server) = server_res.map_err(|e| AppError::Database(e.to_string()))?;
             servers.insert(id, server);
         }
+        // 释放数据库锁后再解析钥匙串引用（FEAT-12）
+        drop(stmt);
+        drop(conn);
+        for server in servers.values_mut() {
+            self.secrets.resolve_value(&mut server.server);
+        }
         Ok(servers)
     }
 
     /// 保存 MCP 服务器
     pub fn save_mcp_server(&self, server: &McpServer) -> Result<(), AppError> {
+        // 开启钥匙串存储时先把密钥写入钥匙串（在拿数据库锁之前，FEAT-12）
+        let base = mcp_ref_base(&server.id);
+        let server_config = self.encode_secret_json(&base, &server.server)?;
         let conn = lock_conn!(self.conn);
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT server_config FROM mcp_servers WHERE id = ?1",
+                params![server.id],
+                |row| row.get(0),
+            )
+            .ok();
         conn.execute(
             "INSERT OR REPLACE INTO mcp_servers (
                 id, name, server_config, description, homepage, docs, tags,
@@ -79,9 +104,7 @@ impl Database {
             params![
                 server.id,
                 server.name,
-                serde_json::to_string(&server.server).map_err(|e| AppError::Database(format!(
-                    "Failed to serialize server config: {e}"
-                )))?,
+                server_config,
                 server.description,
                 server.homepage,
                 server.docs,
@@ -96,14 +119,26 @@ impl Database {
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        self.forget_dropped_secrets(&base, old.as_deref(), Some(&server_config));
         Ok(())
     }
 
     /// 删除 MCP 服务器
     pub fn delete_mcp_server(&self, id: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT server_config FROM mcp_servers WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .ok();
         conn.execute("DELETE FROM mcp_servers WHERE id = ?1", params![id])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(conn);
+        // 删除后清理该服务器在系统钥匙串中的条目（FEAT-12）
+        self.forget_dropped_secrets(&mcp_ref_base(id), old.as_deref(), None);
         Ok(())
     }
 }

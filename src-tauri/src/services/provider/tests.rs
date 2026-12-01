@@ -1949,3 +1949,68 @@ fn additive_profile_restores_live_provider_set() {
         });
     }
 }
+
+/// FEAT-12：MCP 密钥存入钥匙串后，投影到 live 配置的仍是真实值；删除后条目被清理
+#[test]
+#[serial]
+fn mcp_projection_writes_real_values_with_keychain() {
+    with_test_home(|state, home| {
+        // Claude 已"安装"：否则 MCP 投影会跳过 ~/.claude.json
+        fs::create_dir_all(home.join(".claude")).expect("create claude dir");
+        let token = "sk-mcp-projection-1";
+        let server = crate::app_config::McpServer {
+            id: "gh".to_string(),
+            name: "GitHub".to_string(),
+            server: json!({
+                "type": "stdio",
+                "command": "npx",
+                "args": ["-y", "@modelcontextprotocol/server-github"],
+                "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": token }
+            }),
+            apps: crate::app_config::McpApps {
+                claude: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: vec![],
+        };
+        state
+            .db
+            .migrate_secrets_to_keychain()
+            .expect("enable keychain");
+        McpService::upsert_server(state, server).expect("upsert server");
+
+        let dump = state.db.export_sql_string().expect("dump");
+        assert!(!dump.contains(token), "MCP token stored in the database");
+        assert!(dump.contains("secret://mcp/gh/env/GITHUB_PERSONAL_ACCESS_TOKEN"));
+
+        let live = crate::claude_mcp::read_mcp_servers_map().expect("read claude mcp");
+        assert_eq!(live["gh"]["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], token);
+
+        // 全量重新投影从数据库读取（经钥匙串解析），同样写真实值
+        crate::claude_mcp::set_mcp_servers_map(&Default::default()).expect("clear live");
+        state.db.secrets.clear_cache();
+        McpService::sync_all_enabled(state).expect("sync all");
+        let live = crate::claude_mcp::read_mcp_servers_map().expect("read claude mcp");
+        assert_eq!(live["gh"]["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], token);
+
+        assert_eq!(
+            state.db.secret_storage_status().unwrap().keychain_secrets,
+            1
+        );
+        McpService::delete_server(state, "gh").expect("delete server");
+        state.db.secrets.clear_cache();
+        assert!(
+            state
+                .db
+                .secrets
+                .internalize(&json!({
+                    "k": "secret://mcp/gh/env/GITHUB_PERSONAL_ACCESS_TOKEN"
+                }))
+                .is_err(),
+            "keychain entry of the deleted server is still there"
+        );
+    });
+}

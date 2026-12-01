@@ -931,12 +931,12 @@
       "secretsStrippedHint": "未設定口令：上傳時不包含 API Key 等密鑰。其他裝置上已有的供應商會保留各自的密鑰；設定口令後才會同步密鑰。"
     },
     "keychainSecrets": {
-      "label": "將供應商 API Key 存入系統鑰匙圈",
-      "hint": "把 API Key 從本機資料庫移到 macOS 鑰匙圈、Windows 認證管理員或 Secret Service（Linux），資料庫中只保留 secret:// 參照；關閉後會把金鑰移回資料庫。本機 SQL 匯出與備份保留參照，只能在本機還原；如需把金鑰帶到其他裝置，請使用設定了密語的同步。",
+      "label": "將 API Key 與權杖存入系統鑰匙圈",
+      "hint": "把 API Key 與權杖（供應商、統一供應商、MCP 伺服器的環境變數與請求標頭，以及代理接管期間保存的原始 live 設定）從本機資料庫移到 macOS 鑰匙圈、Windows 認證管理員或 Secret Service（Linux），資料庫中只保留 secret:// 參照；關閉後會把金鑰移回資料庫。本機 SQL 匯出與備份保留參照，只能在本機還原；如需把金鑰帶到其他裝置，請使用設定了密語的同步。",
       "status": "鑰匙圈中 {{keychain}} 個金鑰，資料庫中 {{database}} 個",
       "migrated": "已將 {{count}} 個金鑰移入系統鑰匙圈",
       "restored": "已將 {{count}} 個金鑰移回資料庫",
-      "partial": "{{count}} 個供應商未變更：{{names}}",
+      "partial": "{{count}} 項未變更：{{names}}",
       "migrateFailed": "無法將金鑰移入系統鑰匙圈",
       "restoreFailed": "無法將金鑰移回資料庫"
     }

@@ -199,9 +199,9 @@ pub async fn compact_database(
     .map_err(AppError::from)
 }
 
-// ─── Provider keys in the OS keychain (FEAT-12) ──────────────
+// ─── API keys and tokens in the OS keychain (FEAT-12) ──────────────
 
-/// Where provider API keys are stored on this device
+/// Where API keys and tokens are stored on this device
 #[tauri::command]
 #[specta::specta]
 pub async fn get_secret_storage_status(
@@ -213,7 +213,7 @@ pub async fn get_secret_storage_status(
         .map_err(|e| AppError::Message(format!("Secret storage status failed: {e}")))?
 }
 
-/// Opt in: move provider API keys into the OS keychain (refuses if unavailable)
+/// Opt in: move API keys and tokens (providers, MCP servers, universal providers, takeover backups) into the OS keychain (refuses if unavailable)
 #[tauri::command]
 #[specta::specta]
 pub async fn migrate_secrets_to_keychain(
@@ -225,7 +225,7 @@ pub async fn migrate_secrets_to_keychain(
         .map_err(|e| AppError::Message(format!("Keychain migration failed: {e}")))?
 }
 
-/// Opt out: move provider API keys from the OS keychain back into the database
+/// Opt out: move API keys and tokens from the OS keychain back into the database
 #[tauri::command]
 #[specta::specta]
 pub async fn restore_secrets_from_keychain(

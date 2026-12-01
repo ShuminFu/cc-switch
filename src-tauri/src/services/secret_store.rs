@@ -1,18 +1,22 @@
-//! Provider API keys in the OS keychain (FEAT-12).
+//! API keys and tokens in the OS keychain (FEAT-12).
 //!
 //! When the device-local `secrets_in_keychain` flag is on, secret-looking
-//! string fields of `providers.settings_config` (the same field names that
+//! string fields (the same field names that
 //! [`crate::services::sync_secrets::is_secret_key`] strips from unencrypted
 //! sync uploads) are written to a [`SecretStore`] and replaced in SQLite by a
-//! reference:
+//! reference. Four kinds of rows are covered:
 //!
 //! ```text
-//! secret://provider/<app_type>/<provider id>/<json path>
+//! secret://provider/<app_type>/<provider id>/<json path>   providers.settings_config
+//! secret://mcp/<server id>/<json path>                     mcp_servers.server_config
+//! secret://universal/<json path>                           settings['universal_providers']
+//! secret://live-backup/<app_type>/<json path>              proxy_live_backup.original_config
 //! ```
 //!
 //! Each segment is percent-encoded and the JSON path is the list of object
-//! keys / array indexes leading to the field (`env/ANTHROPIC_AUTH_TOKEN`). The
-//! whole reference is the keychain account name, under service `cc-switch`.
+//! keys / array indexes leading to the field (`env/ANTHROPIC_AUTH_TOKEN`; for
+//! universal providers it starts with the provider id). The whole reference is
+//! the keychain account name, under service `cc-switch`.
 //!
 //! References are resolved at the DAO boundary ([`SecretVault::resolve_value`])
 //! with an in-memory cache, so services, the proxy, live-config writers and the
@@ -24,8 +28,15 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// Prefix of every reference stored in place of a provider secret.
-pub(crate) const REF_PREFIX: &str = "secret://provider/";
+/// Prefix of every reference stored in place of a secret.
+pub(crate) const REF_PREFIX: &str = "secret://";
+
+/// Reference kinds (first segment after [`REF_PREFIX`]).
+pub(crate) const KIND_PROVIDER: &str = "provider";
+pub(crate) const KIND_MCP: &str = "mcp";
+pub(crate) const KIND_UNIVERSAL: &str = "universal";
+pub(crate) const KIND_LIVE_BACKUP: &str = "live-backup";
+const REF_KINDS: &[&str] = &[KIND_PROVIDER, KIND_MCP, KIND_UNIVERSAL, KIND_LIVE_BACKUP];
 
 /// Device-local DB setting that turns externalisation on (never synced).
 pub(crate) const SECRETS_IN_KEYCHAIN_KEY: &str = "secrets_in_keychain";
@@ -176,19 +187,64 @@ fn encode_segment(s: &str) -> String {
     out
 }
 
-/// Build the reference for the secret at `path` of provider `app_type`/`id`.
-pub(crate) fn make_reference(app_type: &str, id: &str, path: &[String]) -> String {
-    let path: Vec<String> = path.iter().map(|p| encode_segment(p)).collect();
-    format!(
-        "{REF_PREFIX}{}/{}/{}",
-        encode_segment(app_type),
-        encode_segment(id),
-        path.join("/")
-    )
+/// The reference prefix of one owner (row), e.g. `secret://provider/claude/p1`.
+pub(crate) fn ref_base(kind: &str, scope: &[&str]) -> String {
+    let mut out = format!("{REF_PREFIX}{kind}");
+    for s in scope {
+        out.push('/');
+        out.push_str(&encode_segment(s));
+    }
+    out
 }
 
+/// Reference base of a provider row.
+pub(crate) fn provider_ref_base(app_type: &str, id: &str) -> String {
+    ref_base(KIND_PROVIDER, &[app_type, id])
+}
+
+/// Build the reference for the secret at `path` below `base`.
+pub(crate) fn make_reference(base: &str, path: &[String]) -> String {
+    let mut out = base.to_string();
+    for p in path {
+        out.push('/');
+        out.push_str(&encode_segment(p));
+    }
+    out
+}
+
+/// A string written by [`make_reference`] (known kind after the prefix).
 pub(crate) fn is_reference(s: &str) -> bool {
-    s.starts_with(REF_PREFIX)
+    s.strip_prefix(REF_PREFIX)
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(kind, _)| REF_KINDS.contains(&kind))
+}
+
+/// Every reference anywhere in `value`.
+pub(crate) fn collect_references(value: &Value) -> Vec<String> {
+    let mut v = value.clone();
+    let mut out = Vec::new();
+    walk_references(&mut v, &mut |s| {
+        out.push(s.to_string());
+        None
+    });
+    out
+}
+
+/// References in the stored JSON text `old` that `new` no longer contains
+/// (keychain entries to delete after the row was rewritten or removed).
+pub(crate) fn dropped_references(old: &str, new: Option<&str>) -> Vec<String> {
+    let parse = |s: &str| serde_json::from_str::<Value>(s).ok();
+    let Some(old) = parse(old) else {
+        return Vec::new();
+    };
+    let keep: HashSet<String> = new
+        .and_then(parse)
+        .map(|v| collect_references(&v).into_iter().collect())
+        .unwrap_or_default();
+    collect_references(&old)
+        .into_iter()
+        .filter(|r| !keep.contains(r))
+        .collect()
 }
 
 /// Visit every string that sits directly under a secret-looking key, with its path.
@@ -219,10 +275,118 @@ fn walk_secret_fields(
     }
 }
 
-/// Visit every reference string anywhere in `value`.
-fn walk_references(value: &mut Value, f: &mut dyn FnMut(&mut String)) {
+/// Visit every string that does not sit under a secret-looking key, with its
+/// path (candidates for config-file text with embedded secrets).
+fn walk_text_fields(
+    value: &mut Value,
+    path: &mut Vec<String>,
+    f: &mut dyn FnMut(&[String], &mut String),
+) {
     match value {
-        Value::String(s) if is_reference(s) => f(s),
+        Value::String(s) => f(path, s),
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if matches!(v, Value::String(_)) && is_secret_key(k) {
+                    continue;
+                }
+                path.push(k.clone());
+                walk_text_fields(v, path, f);
+                path.pop();
+            }
+        }
+        Value::Array(items) => {
+            for (i, v) in items.iter_mut().enumerate() {
+                path.push(i.to_string());
+                walk_text_fields(v, path, f);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Separates an embedded-token index from the field reference. Never produced
+/// by [`encode_segment`], so a token's end is unambiguous inside any text.
+const TOKEN_MARK: char = '@';
+const TOKEN_DIGITS: usize = 4;
+const MAX_TOKENS_PER_TEXT: usize = 10_000;
+
+fn is_ref_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '%' | '/' | ':')
+}
+
+/// A whole-string reference to a structured field (as made by [`make_reference`]).
+fn is_whole_reference(s: &str) -> bool {
+    is_reference(s) && s.chars().all(is_ref_char)
+}
+
+/// Byte ranges of the embedded tokens (`<field reference>/@NNNN`) in `s`.
+fn embedded_tokens(s: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(off) = s[from..].find(REF_PREFIX) {
+        let start = from + off;
+        let rest = &s[start..];
+        let mut end = None;
+        for (i, c) in rest.char_indices().skip(REF_PREFIX.len()) {
+            if c == TOKEN_MARK {
+                let digits = rest.get(i + 1..i + 1 + TOKEN_DIGITS);
+                if digits.is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit())) {
+                    end = Some(start + i + 1 + TOKEN_DIGITS);
+                }
+                break;
+            }
+            if !is_ref_char(c) {
+                break;
+            }
+        }
+        match end {
+            Some(e) if is_reference(&s[start..e]) => {
+                out.push((start, e));
+                from = e;
+            }
+            // REF_PREFIX starts with an ASCII byte, so `start + 1` is a char boundary.
+            _ => from = start + 1,
+        }
+    }
+    out
+}
+
+/// Replace each reference in `s` (the whole string, or tokens embedded in a
+/// config-file text) by `f`'s result; `None` keeps the reference.
+fn map_references(s: &mut String, f: &mut dyn FnMut(&str) -> Option<String>) {
+    if !s.contains(REF_PREFIX) {
+        return;
+    }
+    if is_whole_reference(s) {
+        if let Some(v) = f(s) {
+            *s = v;
+        }
+        return;
+    }
+    let tokens = embedded_tokens(s);
+    if tokens.is_empty() {
+        return;
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for (a, b) in tokens {
+        out.push_str(&s[last..a]);
+        let token = &s[a..b];
+        match f(token) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(token),
+        }
+        last = b;
+    }
+    out.push_str(&s[last..]);
+    *s = out;
+}
+
+/// Visit every reference anywhere in `value` (see [`map_references`]).
+fn walk_references(value: &mut Value, f: &mut dyn FnMut(&str) -> Option<String>) {
+    match value {
+        Value::String(s) => map_references(s, f),
         Value::Object(map) => map.values_mut().for_each(|v| walk_references(v, f)),
         Value::Array(items) => items.iter_mut().for_each(|v| walk_references(v, f)),
         _ => {}
@@ -234,16 +398,84 @@ fn should_externalize(s: &str) -> bool {
     !s.is_empty() && !is_reference(s) && s != MARKER && s.len() <= MAX_SECRET_LEN
 }
 
+/// Parse a config-file text kept as a string (Codex / Grok `config.toml`, the
+/// raw OpenCode / OpenClaw / Hermes files in live backups): JSON / JSON5, TOML
+/// or YAML. Only multi-line texts that parse to an object or array count.
+fn parse_config_text(text: &str) -> Option<Value> {
+    if !text.contains('\n') {
+        return None;
+    }
+    let value = json5::from_str::<Value>(text)
+        .ok()
+        .or_else(|| {
+            toml::from_str::<toml::Value>(text)
+                .ok()
+                .and_then(|t| serde_json::to_value(t).ok())
+        })
+        .or_else(|| serde_yaml::from_str::<Value>(text).ok())?;
+    matches!(value, Value::Object(_) | Value::Array(_)).then_some(value)
+}
+
+/// Secret values (under secret-looking keys) of a config-file text that occur
+/// in it verbatim and can move to the keychain. Texts that already contain a
+/// reference are left alone, so substitution stays reversible.
+fn embedded_secret_values(text: &str) -> Vec<String> {
+    if text.contains(REF_PREFIX) {
+        return Vec::new();
+    }
+    let Some(mut parsed) = parse_config_text(text) else {
+        return Vec::new();
+    };
+    let mut found: Vec<String> = Vec::new();
+    walk_secret_fields(&mut parsed, &mut Vec::new(), &mut |_, s| {
+        if should_externalize(s) && text.contains(s.as_str()) && !found.contains(s) {
+            found.push(s.clone());
+        }
+    });
+    if found.len() > MAX_TOKENS_PER_TEXT {
+        return Vec::new();
+    }
+    found
+}
+
+/// Replace every occurrence of each secret by its token in one left-to-right
+/// pass (longest secret first at each position), so tokens are never rescanned.
+fn substitute_secrets(text: &str, pairs: &[(String, String)]) -> String {
+    let mut sorted: Vec<&(String, String)> = pairs.iter().collect();
+    sorted.sort_by_key(|(secret, _)| std::cmp::Reverse(secret.len()));
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    'outer: while i < text.len() {
+        for (secret, token) in &sorted {
+            if text[i..].starts_with(secret.as_str()) {
+                out.push_str(token);
+                i += secret.len();
+                continue 'outer;
+            }
+        }
+        let c = text[i..].chars().next().unwrap_or_default();
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
 /// Count of (references, plaintext secrets that would be externalised).
 pub(crate) fn count_secrets(value: &Value) -> (usize, usize) {
     let mut v = value.clone();
     let mut refs = 0;
-    walk_references(&mut v, &mut |_| refs += 1);
+    walk_references(&mut v, &mut |_| {
+        refs += 1;
+        None
+    });
     let mut plain = 0;
     walk_secret_fields(&mut v, &mut Vec::new(), &mut |_, s| {
         if should_externalize(s) {
             plain += 1;
         }
+    });
+    walk_text_fields(&mut v, &mut Vec::new(), &mut |_, s| {
+        plain += embedded_secret_values(s).len();
     });
     (refs, plain)
 }
@@ -302,36 +534,49 @@ impl SecretVault {
     pub fn resolve_value(&self, value: &mut Value) -> usize {
         let mut unresolved = 0;
         walk_references(value, &mut |s| match self.lookup(s) {
-            Ok(Some(secret)) => *s = secret,
+            Ok(Some(secret)) => Some(secret),
             other => {
                 unresolved += 1;
                 let first = self
                     .warned
                     .lock()
-                    .map(|mut w| w.insert(s.clone()))
+                    .map(|mut w| w.insert(s.to_string()))
                     .unwrap_or(false);
                 if first {
                     let why = match other {
                         Err(e) => e,
                         _ => "no keychain entry".to_string(),
                     };
-                    log::warn!("无法从系统钥匙串解析供应商密钥引用 {s}: {why}");
+                    log::warn!("无法从系统钥匙串解析密钥引用 {s}: {why}");
                 }
+                None
             }
         });
         unresolved
     }
 
-    /// Write every plaintext secret of one provider to the store and verify each
-    /// by reading it back. Returns the settings with references in their place,
-    /// `Ok(None)` when there was nothing to move, or the first error (the caller
-    /// then keeps the plaintext settings).
-    pub fn externalize(
-        &self,
-        app_type: &str,
-        provider_id: &str,
-        value: &Value,
-    ) -> Result<Option<(Value, usize)>, String> {
+    /// Write one secret and verify it reads back.
+    fn store_verified(&self, reference: &str, secret: &str) -> Result<(), String> {
+        self.store.set(reference, secret)?;
+        match self.store.get(reference)? {
+            Some(back) if back == secret => Ok(()),
+            _ => Err("keychain read-back did not match".to_string()),
+        }
+    }
+
+    /// Write every plaintext secret of one row to the store, under references
+    /// that start with `base` ([`ref_base`]), and verify each by reading it back.
+    ///
+    /// Secret-looking fields are replaced by a reference as a whole. Secrets
+    /// inside config-file text fields (TOML / JSON5 / YAML, e.g. a Grok
+    /// `api_key` in `config.toml` or a raw OpenCode file in a live backup) are
+    /// replaced in place by `<field reference>/@NNNN` tokens, which
+    /// [`Self::resolve_value`] substitutes back byte for byte.
+    ///
+    /// Returns the value with references in their place, `Ok(None)` when there
+    /// was nothing to move, or the first error (the caller then keeps the
+    /// plaintext value).
+    pub fn externalize(&self, base: &str, value: &Value) -> Result<Option<(Value, usize)>, String> {
         let mut out = value.clone();
         let mut written: Vec<(String, String)> = Vec::new();
         let mut error: Option<String> = None;
@@ -339,20 +584,34 @@ impl SecretVault {
             if error.is_some() || !should_externalize(s) {
                 return;
             }
-            let reference = make_reference(app_type, provider_id, path);
-            let result =
-                self.store
-                    .set(&reference, s)
-                    .and_then(|()| match self.store.get(&reference)? {
-                        Some(back) if back == *s => Ok(()),
-                        _ => Err("keychain read-back did not match".to_string()),
-                    });
-            match result {
+            let reference = make_reference(base, path);
+            match self.store_verified(&reference, s) {
                 Ok(()) => {
                     written.push((reference.clone(), std::mem::replace(s, reference)));
                 }
                 Err(e) => error = Some(format!("{}: {e}", path.join("."))),
             }
+        });
+        walk_text_fields(&mut out, &mut Vec::new(), &mut |path, s| {
+            if error.is_some() {
+                return;
+            }
+            let secrets = embedded_secret_values(s);
+            if secrets.is_empty() {
+                return;
+            }
+            let field = make_reference(base, path);
+            let mut pairs = Vec::with_capacity(secrets.len());
+            for (i, secret) in secrets.into_iter().enumerate() {
+                let token = format!("{field}/{TOKEN_MARK}{i:0width$}", width = TOKEN_DIGITS);
+                if let Err(e) = self.store_verified(&token, &secret) {
+                    error = Some(format!("{}: {e}", path.join(".")));
+                    return;
+                }
+                pairs.push((secret, token));
+            }
+            *s = substitute_secrets(s, &pairs);
+            written.extend(pairs.into_iter().map(|(secret, token)| (token, secret)));
         });
         if let Some(e) = error {
             return Err(e);
@@ -368,19 +627,28 @@ impl SecretVault {
 
     /// Replace every reference with its secret for moving back into the DB.
     /// Fails (changing nothing) if any reference cannot be resolved. Returns the
-    /// plaintext settings and the references to [`Self::forget`] afterwards.
+    /// plaintext value and the references to [`Self::forget`] afterwards.
     pub fn internalize(&self, value: &Value) -> Result<Option<(Value, Vec<String>)>, String> {
         let mut out = value.clone();
         let mut refs = Vec::new();
         let mut error: Option<String> = None;
         walk_references(&mut out, &mut |s| {
             if error.is_some() {
-                return;
+                return None;
             }
             match self.lookup(s) {
-                Ok(Some(secret)) => refs.push(std::mem::replace(s, secret)),
-                Ok(None) => error = Some(format!("{s}: no keychain entry")),
-                Err(e) => error = Some(format!("{s}: {e}")),
+                Ok(Some(secret)) => {
+                    refs.push(s.to_string());
+                    Some(secret)
+                }
+                Ok(None) => {
+                    error = Some(format!("{s}: no keychain entry"));
+                    None
+                }
+                Err(e) => {
+                    error = Some(format!("{s}: {e}"));
+                    None
+                }
             }
         });
         if let Some(e) = error {
@@ -427,14 +695,22 @@ mod tests {
     #[test]
     fn reference_encodes_segments() {
         let r = make_reference(
-            "claude",
-            "a/b c",
+            &provider_ref_base("claude", "a/b c"),
             &["env".to_string(), "ANTHROPIC_AUTH_TOKEN".to_string()],
         );
         assert_eq!(
             r,
             "secret://provider/claude/a%2Fb%20c/env/ANTHROPIC_AUTH_TOKEN"
         );
+        assert!(is_reference(&r));
+        let m = make_reference(&ref_base(KIND_MCP, &["gh"]), &["env".to_string()]);
+        assert_eq!(m, "secret://mcp/gh/env");
+        assert!(is_reference(&m));
+        assert!(is_reference("secret://live-backup/claude/env/X"));
+        assert!(is_reference("secret://universal/u1/apiKey"));
+        // Strings that merely look similar are user data, not references.
+        assert!(!is_reference("secret://other/x"));
+        assert!(!is_reference("secret://provider"));
     }
 
     #[test]
@@ -447,7 +723,7 @@ mod tests {
             "apiKey": ""
         });
         let (stored, n) = vault
-            .externalize("claude", "p1", &original)
+            .externalize(&provider_ref_base("claude", "p1"), &original)
             .unwrap()
             .unwrap();
         assert_eq!(n, 2);
@@ -464,7 +740,7 @@ mod tests {
 
         // Already-externalised settings have nothing left to move.
         assert!(vault
-            .externalize("claude", "p1", &stored)
+            .externalize(&provider_ref_base("claude", "p1"), &stored)
             .unwrap()
             .is_none());
 
@@ -479,10 +755,14 @@ mod tests {
         let (store, vault) = vault();
         let original = json!({"env": {"OPENAI_API_KEY": "sk-x"}});
         store.fail.store(true, Ordering::SeqCst);
-        assert!(vault.externalize("codex", "p", &original).is_err());
+        assert!(vault
+            .externalize(&provider_ref_base("codex", "p"), &original)
+            .is_err());
         store.fail.store(false, Ordering::SeqCst);
         store.corrupt_reads.store(true, Ordering::SeqCst);
-        assert!(vault.externalize("codex", "p", &original).is_err());
+        assert!(vault
+            .externalize(&provider_ref_base("codex", "p"), &original)
+            .is_err());
     }
 
     #[test]
@@ -492,5 +772,55 @@ mod tests {
         assert_eq!(vault.resolve_value(&mut v), 1);
         assert_eq!(v["apiKey"], "secret://provider/claude/x/apiKey");
         assert!(vault.internalize(&v).is_err());
+    }
+
+    #[test]
+    fn embedded_secrets_round_trip_byte_for_byte() {
+        let (store, vault) = vault();
+        // Secret at the very start, one secret inside another, the secret
+        // repeated in a non-secret context, non-ASCII text around it.
+        let toml_text = "api_key = \"sk-ab\"\n# copy: sk-ab/x é\n[x]\nauth_token = \"sk-abc\"\nname = \"ünï\"\n";
+        let yaml_text = "custom_providers:\n- api_key: sk-y\n  base_url: secretless\n";
+        let original = json!({
+            "config": toml_text,
+            "raw": yaml_text,
+            "plain": "no secrets here\nkey = 1\n",
+        });
+        let (stored, n) = vault
+            .externalize(&ref_base(KIND_LIVE_BACKUP, &["codex"]), &original)
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(store.len(), 3);
+        let text = stored.to_string();
+        assert!(!text.contains("sk-"), "{text}");
+        assert!(text.contains("secret://live-backup/codex/config/@0000"));
+        assert_eq!(stored["plain"], original["plain"]);
+        assert_eq!(count_secrets(&stored), (4, 0));
+        assert_eq!(count_secrets(&original), (0, 3));
+
+        let mut resolved = stored.clone();
+        vault.clear_cache();
+        assert_eq!(vault.resolve_value(&mut resolved), 0);
+        assert_eq!(resolved, original);
+        let (back, refs) = vault.internalize(&stored).unwrap().unwrap();
+        assert_eq!(back, original);
+        vault.forget(&refs);
+        assert_eq!(store.len(), 0);
+
+        // Text that already mentions secret:// is left alone (stays reversible).
+        let odd = json!({"config": "api_key = \"sk-q\"\nnote = \"secret://mcp/x/@0001\"\n"});
+        assert!(vault
+            .externalize(&ref_base(KIND_LIVE_BACKUP, &["codex"]), &odd)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn dropped_references_lists_only_missing_ones() {
+        let old = r#"{"a":"secret://mcp/s/a","b":"secret://mcp/s/b"}"#;
+        let new = r#"{"a":"secret://mcp/s/a"}"#;
+        assert_eq!(dropped_references(old, Some(new)), vec!["secret://mcp/s/b"]);
+        assert_eq!(dropped_references(old, None).len(), 2);
     }
 }
