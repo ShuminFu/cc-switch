@@ -5,11 +5,15 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { LazyMotion, MotionConfig, domAnimation } from "framer-motion";
+import { LazyMotion, MotionConfig } from "framer-motion";
 import { systemApi } from "@/lib/api/system";
 import { accentTokens } from "@/lib/theme/accent";
 
 type Theme = "light" | "dark" | "system";
+
+/** CCS-1102: the animation features load in their own chunk. */
+const loadMotionFeatures = () =>
+  import("@/lib/theme/motionFeatures").then((mod) => mod.default);
 
 /** List / header density (CCS-731). */
 export type Density = "comfortable" | "compact";
@@ -265,9 +269,9 @@ export function ThemeProvider({
   return (
     <ThemeProviderContext.Provider value={value}>
       {/* CCS-1102: only the fade/slide feature set (no layout projection or
-          drag) is in the startup bundle; components use `m.*`, and `strict`
-          throws on a stray full `motion.*` component. */}
-      <LazyMotion features={domAnimation} strict>
+          drag), loaded after the first render; components use `m.*`, and
+          `strict` throws on a stray full `motion.*` component. */}
+      <LazyMotion features={loadMotionFeatures} strict>
         <MotionConfig
           reducedMotion={
             appearance.reducedMotion === "system"
