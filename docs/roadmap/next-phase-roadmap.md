@@ -135,7 +135,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FEAT-13 ✅ | `cc-switch` CLI / headless proxy daemon | feature | P3 | L | 3 |
 | FEAT-14 ✅ | Update channels (stable / beta) | feature | P3 | S | 3 |
 | FEAT-15 🟡 | Pluggable quota adapters | feature | P3 | L | 3 |
-| FEAT-16 🟡 | Package-manager distribution (Homebrew, winget, Flatpak in CI) | feature/infra | P3 | M | 3 |
+| FEAT-16 🟡 | Package-manager distribution (Homebrew, winget, Flatpak in CI; manifests rendered, arm64 Flatpak added, first run pending) | feature/infra | P3 | M | 3 |
 
 ---
 
@@ -956,8 +956,8 @@ The services layer is already UI-agnostic (integration-tested in `src-tauri/test
 **Type** feature · **Priority** P3 · **Size** L
 `services/coding_plan.rs` (2.2k lines) and `balance.rs` hand-code each vendor (Zhipu, MiniMax, GLM, Kimi…), and these generate steady fix churn. Define a declarative quota adapter (endpoint, auth header template, JSONPath mappings for used/limit/reset) shipped in the FEAT-05 feed, with the sandboxed usage-script engine (SEC-03) as the escape hatch. Port 3 existing vendors as proof.
 
-### FEAT-16 · Package-manager distribution · 🟡 Workflow added
-> `.github/workflows/packaging.yml` runs on each published release: builds the Flatpak bundle from the x86_64 `.deb` (`flatpak-github-actions`) and uploads it, runs `brew bump-cask-pr cc-switch` when `HOMEBREW_GITHUB_API_TOKEN` is set, and opens a winget PR when `vars.WINGET_PACKAGE_ID` + `WINGET_TOKEN` are configured. Needs the maintainers to add those secrets and to verify the first run; arm64 Flatpak is not built yet.
+### FEAT-16 · Package-manager distribution · 🟡 Manifests + arm64 Flatpak in CI; first run and publishing secrets pending
+> `.github/workflows/packaging.yml` runs on each published release: builds the Flatpak bundle from the x86_64 `.deb` (`flatpak-github-actions`) and uploads it, runs `brew bump-cask-pr cc-switch` when `HOMEBREW_GITHUB_API_TOKEN` is set, and opens a winget PR when `vars.WINGET_PACKAGE_ID` + `WINGET_TOKEN` are configured. Templates and rendering (2026-12-01): `packaging/homebrew/cc-switch.rb.in` (cask: DMG URL, `livecheck`, `auto_updates`, `zap` paths) and `packaging/winget/{version,installer,locale.en-US}.yaml.in` (schema 1.6.0, x64 + arm64 MSI, `Scope: user` to match the per-user WiX template) are filled by `scripts/render-package-manifests.mjs` with the SHA-256 of the released installers; a missing asset or unknown placeholder fails the run, so no manifest with a placeholder hash is produced. A new `manifests` job runs it on every release and attaches `CC-Switch-<tag>-package-manifests.zip` (also a workflow artifact), so maintainers can submit the cask / winget manifests by hand even before the publishing secrets exist. The Flatpak job is now a matrix (x86_64 on `ubuntu-24.04`, aarch64 on `ubuntu-24.04-arm` from the arm64 `.deb`). Tests: `tests/scripts/renderPackageManifests.test.mjs`. Still pending, not doable from here: none of these jobs has run yet (they trigger on a published release), the winget package id default `farion1231.CCSwitch` and the Homebrew/winget secrets need maintainer confirmation, and the aarch64 Flatpak build depends on the flathub container image being available for arm64 runners.
 **Type** feature/infra · **Priority** P3 · **Size** M
 Build Flatpak in CI (today `flatpak/` is a manual deb-to-flatpak recipe), add a Homebrew cask bump action, and publish a winget manifest PR on each release.
 

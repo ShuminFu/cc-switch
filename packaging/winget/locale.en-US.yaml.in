@@ -1,0 +1,24 @@
+# FEAT-16: winget default-locale manifest template (schema 1.6.0).
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: {{PACKAGE_ID}}
+PackageVersion: {{VERSION}}
+PackageLocale: en-US
+Publisher: farion1231
+PublisherUrl: https://github.com/farion1231
+PublisherSupportUrl: https://github.com/farion1231/cc-switch/issues
+PackageName: CC Switch
+PackageUrl: https://github.com/farion1231/cc-switch
+License: MIT
+LicenseUrl: https://github.com/farion1231/cc-switch/blob/main/LICENSE
+ShortDescription: All-in-one assistant for Claude Code, Codex and Gemini CLI
+Description: Switch providers, manage MCP servers, skills and prompts, and run a local proxy for Claude Code, Codex, Gemini CLI and other AI coding tools.
+Moniker: cc-switch
+Tags:
+  - claude-code
+  - codex
+  - gemini-cli
+  - mcp
+  - proxy
+ReleaseNotesUrl: https://github.com/farion1231/cc-switch/releases/tag/{{TAG}}
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

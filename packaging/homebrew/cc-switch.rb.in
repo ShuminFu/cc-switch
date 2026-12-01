@@ -1,0 +1,33 @@
+# FEAT-16: Homebrew cask template, rendered by scripts/render-package-manifests.mjs.
+# Placeholders: {{VERSION}} (without the leading "v"), {{TAG}}, {{SHA256_DMG}}.
+# Used for a self-hosted tap or the initial homebrew-cask submission; once the
+# cask exists upstream, the packaging workflow bumps it with `brew bump-cask-pr`.
+cask "cc-switch" do
+  version "{{VERSION}}"
+  sha256 "{{SHA256_DMG}}"
+
+  url "https://github.com/farion1231/cc-switch/releases/download/v#{version}/CC-Switch-v#{version}-macOS.dmg",
+      verified: "github.com/farion1231/cc-switch/"
+  name "CC Switch"
+  desc "All-in-one assistant for Claude Code, Codex and Gemini CLI"
+  homepage "https://github.com/farion1231/cc-switch"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  auto_updates true
+  depends_on macos: ">= :big_sur"
+
+  app "CC Switch.app"
+
+  zap trash: [
+    "~/.cc-switch",
+    "~/Library/Application Support/com.ccswitch.desktop",
+    "~/Library/Caches/com.ccswitch.desktop",
+    "~/Library/Preferences/com.ccswitch.desktop.plist",
+    "~/Library/Saved Application State/com.ccswitch.desktop.savedState",
+    "~/Library/WebKit/com.ccswitch.desktop",
+  ]
+end

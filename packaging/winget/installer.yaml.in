@@ -1,0 +1,23 @@
+# FEAT-16: winget installer manifest template (schema 1.6.0), rendered by
+# scripts/render-package-manifests.mjs.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: {{PACKAGE_ID}}
+PackageVersion: {{VERSION}}
+MinimumOSVersion: 10.0.17763.0
+InstallerType: wix
+# src-tauri/wix/per-user-main.wxs installs per user
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+UpgradeBehavior: install
+ReleaseDate: {{RELEASE_DATE}}
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/farion1231/cc-switch/releases/download/{{TAG}}/CC-Switch-{{TAG}}-Windows.msi
+    InstallerSha256: {{SHA256_MSI_X64}}
+  - Architecture: arm64
+    InstallerUrl: https://github.com/farion1231/cc-switch/releases/download/{{TAG}}/CC-Switch-{{TAG}}-Windows-arm64.msi
+    InstallerSha256: {{SHA256_MSI_ARM64}}
+ManifestType: installer
+ManifestVersion: 1.6.0

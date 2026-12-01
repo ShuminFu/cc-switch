@@ -63,3 +63,11 @@ If you prefer minimal permissions (e.g., for Flathub submission or security conc
 Note: Flatpak's `:create` modifier only works with directories, not files. Therefore, `~/.claude.json` cannot use `:create`. If this file doesn't exist on the user's machine, the app may not be able to create it with restricted permissions. Users should either run Claude Code once to generate it, or manually create an empty JSON file (content: `{}`).
 
 If you plan to publish on Flathub or want stricter permission control, adjust the `finish-args` in `flatpak/com.ccswitch.desktop.yml` accordingly.
+
+## CI packaging (FEAT-16)
+
+`.github/workflows/packaging.yml` runs when a release is published (or by hand with a tag):
+
+- **Flatpak**: builds `CC-Switch-<tag>-Linux-x86_64.flatpak` and `CC-Switch-<tag>-Linux-arm64.flatpak` from the released `.deb` files with this manifest and attaches them to the release.
+- **Manifests**: `scripts/render-package-manifests.mjs` fills the templates in `packaging/homebrew/` and `packaging/winget/` with the SHA-256 of the released `.dmg` / `.msi` files and attaches `CC-Switch-<tag>-package-manifests.zip` (Homebrew cask plus the three winget manifests) to the release. To run it locally: `node scripts/render-package-manifests.mjs --tag v3.18.0 --assets <folder with the installers> --out out/`.
+- **Publishing**: the Homebrew cask bump and the winget PR are opt-in, through the `HOMEBREW_GITHUB_API_TOKEN` secret and the `WINGET_PACKAGE_ID` variable plus `WINGET_TOKEN` secret.

@@ -1,7 +1,9 @@
 name: Package managers
 
-# FEAT-16: build the Flatpak bundle from the released .deb and publish
-# Homebrew / winget updates after a release is published.
+# FEAT-16: build the Flatpak bundles (x86_64 + aarch64) from the released
+# .deb files, render the Homebrew cask and winget manifests from the templates
+# in packaging/ (attached to the release as CC-Switch-<tag>-package-manifests.zip),
+# and publish Homebrew / winget updates after a release is published.
 #
 # The Homebrew and winget jobs only run once the maintainers configure them:
 #   - Homebrew: secret HOMEBREW_GITHUB_API_TOKEN (classic PAT with public_repo)
@@ -28,9 +30,65 @@ env:
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
-  flatpak:
-    name: Flatpak bundle
+  manifests:
+    name: Render Homebrew / winget manifests
     runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+
+      - name: Download the macOS / Windows installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl \
+            --pattern "*-macOS.dmg" --pattern "*-Windows.msi" --pattern "*-Windows-arm64.msi"
+
+      - name: Render manifests
+        env:
+          WINGET_ID: ${{ vars.WINGET_PACKAGE_ID }}
+        run: |
+          set -euo pipefail
+          args=(--tag "$TAG" --assets dl --out package-manifests)
+          if [ -n "${WINGET_ID:-}" ]; then args+=(--winget-id "$WINGET_ID"); fi
+          node scripts/render-package-manifests.mjs "${args[@]}"
+
+      - name: Upload manifests (workflow artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-manifests-${{ env.TAG }}
+          path: package-manifests/
+
+      - name: Attach manifests to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          (cd package-manifests && zip -r "../CC-Switch-${TAG}-package-manifests.zip" .)
+          gh release upload "$TAG" "CC-Switch-${TAG}-package-manifests.zip" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+  flatpak:
+    name: Flatpak bundle (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            deb: x86_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            deb: arm64
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-46
       options: --privileged
@@ -49,14 +107,15 @@ jobs:
             dnf install -y gh || (apt-get update && apt-get install -y gh)
           fi
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "*-Linux-x86_64.deb" --dir dl
-          cp dl/*-Linux-x86_64.deb flatpak/cc-switch.deb
+            --pattern "*-Linux-${{ matrix.deb }}.deb" --dir dl
+          cp dl/*-Linux-${{ matrix.deb }}.deb flatpak/cc-switch.deb
 
       - name: Build Flatpak
         uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
-          bundle: CC-Switch-Linux-x86_64.flatpak
+          bundle: CC-Switch-Linux-${{ matrix.deb }}.flatpak
           manifest-path: flatpak/com.ccswitch.desktop.yml
+          arch: ${{ matrix.arch }}
           cache: false
           upload-artifact: false
 
@@ -66,8 +125,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${TAG}"
-          cp CC-Switch-Linux-x86_64.flatpak "CC-Switch-${VERSION}-Linux-x86_64.flatpak"
-          gh release upload "$TAG" "CC-Switch-${VERSION}-Linux-x86_64.flatpak" \
+          cp "CC-Switch-Linux-${{ matrix.deb }}.flatpak" "CC-Switch-${VERSION}-Linux-${{ matrix.deb }}.flatpak"
+          gh release upload "$TAG" "CC-Switch-${VERSION}-Linux-${{ matrix.deb }}.flatpak" \
             --clobber --repo "$GITHUB_REPOSITORY"
 
   homebrew:
