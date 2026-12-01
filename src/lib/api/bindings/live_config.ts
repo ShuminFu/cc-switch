@@ -147,7 +147,11 @@ afterHash: string }
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
-export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null; 
+/**
+ * 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
+ */
+detail: string | null }
 /**
  * A live file changed outside CC Switch since CC Switch last wrote it
  */

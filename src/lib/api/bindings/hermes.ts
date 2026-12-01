@@ -137,7 +137,11 @@ async launchHermesDashboard() : Promise<Result<null, CommandErrorPayload>> {
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
-export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null; 
+/**
+ * 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
+ */
+detail: string | null }
 /**
  * Character budget + enable flags for the two memory blobs, as configured
  * in Hermes' `config.yaml`. Defaults mirror `~/.hermes`'s own defaults so

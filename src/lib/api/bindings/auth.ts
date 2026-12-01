@@ -77,7 +77,11 @@ async authLogout(authProvider: string) : Promise<Result<null, CommandErrorPayloa
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
-export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null; 
+/**
+ * 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
+ */
+detail: string | null }
 export type ManagedAuthAccount = { id: string; provider: string; login: string; avatar_url: string | null; authenticated_at: number; is_default: boolean; github_domain: string }
 export type ManagedAuthDeviceCodeResponse = { provider: string; device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number }
 export type ManagedAuthStatus = { provider: string; authenticated: boolean; default_account_id: string | null; migration_error: string | null; accounts: ManagedAuthAccount[] }

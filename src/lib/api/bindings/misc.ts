@@ -214,7 +214,11 @@ export type AppCapabilityEntry = { app: string; capabilities: AppCapabilities }
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
-export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null; 
+/**
+ * 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
+ */
+detail: string | null }
 export type InitErrorPayload = { path: string; error: string; 
 /**
  * 错误类别。`Some("db_version_too_new")` 表示数据库版本过新（应用过旧），

@@ -16,6 +16,8 @@ export class CommandError extends Error {
   readonly en?: string;
   /** `HttpStatus` 错误的状态码 */
   readonly status?: number;
+  /** 子类别，如 `DATABASE` 错误的 SQLite 类别（`DATABASE_BUSY`、`CONSTRAINT`…） */
+  readonly detail?: string;
 
   constructor(payload: {
     code: string;
@@ -23,6 +25,7 @@ export class CommandError extends Error {
     key?: string;
     en?: string;
     status?: number;
+    detail?: string;
   }) {
     super(payload.message);
     this.name = "CommandError";
@@ -30,6 +33,7 @@ export class CommandError extends Error {
     this.key = payload.key;
     this.en = payload.en;
     this.status = payload.status;
+    this.detail = payload.detail;
   }
 
   /** 与旧的字符串错误保持一致：`String(err)` 只得到消息本身 */

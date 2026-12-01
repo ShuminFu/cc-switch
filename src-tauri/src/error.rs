@@ -66,6 +66,14 @@ pub enum AppError {
     },
     #[error("数据库错误: {0}")]
     Database(String),
+    /// `rusqlite::Error` 经 `?` / `From` 转换而来：文本与 `Database` 相同，
+    /// 但保留 SQLite 错误类别（`detail`，如 `DATABASE_BUSY`、`CONSTRAINT`），
+    /// 前端可据此区分"数据库忙"与真正的失败（REF-01）
+    #[error("数据库错误: {message}")]
+    Sqlite {
+        detail: &'static str,
+        message: String,
+    },
     #[error("OMO 配置文件不存在")]
     OmoConfigNotFound,
     #[error("所有供应商已熔断，无可用渠道")]
@@ -116,7 +124,35 @@ impl<T> From<PoisonError<T>> for AppError {
 
 impl From<rusqlite::Error> for AppError {
     fn from(err: rusqlite::Error) -> Self {
-        Self::Database(err.to_string())
+        Self::Sqlite {
+            detail: sqlite_error_detail(&err),
+            message: err.to_string(),
+        }
+    }
+}
+
+/// rusqlite 错误的稳定类别（序列化为 `detail`）。
+pub fn sqlite_error_detail(err: &rusqlite::Error) -> &'static str {
+    use rusqlite::ErrorCode;
+    match err {
+        rusqlite::Error::SqliteFailure(e, _) => match e.code {
+            ErrorCode::DatabaseBusy => "DATABASE_BUSY",
+            ErrorCode::DatabaseLocked => "DATABASE_LOCKED",
+            ErrorCode::ConstraintViolation => "CONSTRAINT",
+            ErrorCode::ReadOnly => "READ_ONLY",
+            ErrorCode::DiskFull => "DISK_FULL",
+            ErrorCode::DatabaseCorrupt => "CORRUPT",
+            ErrorCode::NotADatabase => "NOT_A_DATABASE",
+            ErrorCode::CannotOpen => "CANNOT_OPEN",
+            ErrorCode::PermissionDenied => "PERMISSION_DENIED",
+            ErrorCode::SystemIoFailure => "IO",
+            _ => "SQLITE",
+        },
+        rusqlite::Error::QueryReturnedNoRows => "NO_ROWS",
+        rusqlite::Error::InvalidColumnType(..)
+        | rusqlite::Error::FromSqlConversionFailure(..)
+        | rusqlite::Error::IntegralValueOutOfRange(..) => "TYPE_MISMATCH",
+        _ => "OTHER",
     }
 }
 
@@ -158,7 +194,7 @@ impl AppError {
             Self::ConfigParse(_) => "CONFIG_PARSE",
             Self::HttpStatus { .. } => "HTTP_STATUS",
             Self::Localized { .. } => "LOCALIZED",
-            Self::Database(_) => "DATABASE",
+            Self::Database(_) | Self::Sqlite { .. } => "DATABASE",
             Self::OmoConfigNotFound => "OMO_CONFIG_NOT_FOUND",
             Self::AllProvidersCircuitOpen => "ALL_PROVIDERS_CIRCUIT_OPEN",
             Self::NoProvidersConfigured => "NO_PROVIDERS_CONFIGURED",
@@ -177,6 +213,8 @@ struct CommandErrorShape {
     key: Option<String>,
     en: Option<String>,
     status: Option<u16>,
+    /// 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
+    detail: Option<String>,
 }
 
 impl specta::Type for AppError {
@@ -214,6 +252,9 @@ impl serde::Serialize for AppError {
             }
             Self::HttpStatus { status, .. } => {
                 map.serialize_entry("status", status)?;
+            }
+            Self::Sqlite { detail, .. } => {
+                map.serialize_entry("detail", detail)?;
             }
             _ => {}
         }
@@ -290,6 +331,36 @@ pub fn format_skill_error(
 #[cfg(test)]
 mod serialize_tests {
     use super::{format_skill_error, AppError};
+
+    /// REF-01：`?` 转换的 rusqlite 错误保留 SQLite 类别，文本与旧的
+    /// `Database(e.to_string())` 完全相同
+    #[test]
+    fn sqlite_errors_keep_their_kind() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        conn.execute("INSERT INTO t VALUES (1)", []).unwrap();
+        let raw = conn.execute("INSERT INTO t VALUES (1)", []).unwrap_err();
+        let legacy = AppError::Database(raw.to_string()).to_string();
+        let err = AppError::from(raw);
+        assert_eq!(err.to_string(), legacy);
+        assert_eq!(err.code(), "DATABASE");
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value["code"], "DATABASE");
+        assert_eq!(value["detail"], "CONSTRAINT");
+
+        let none = conn
+            .query_row("SELECT id FROM t WHERE id = 2", [], |r| r.get::<_, i64>(0))
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(AppError::from(none)).unwrap()["detail"],
+            "NO_ROWS"
+        );
+        assert!(serde_json::to_value(AppError::Database("x".into()))
+            .unwrap()
+            .get("detail")
+            .is_none());
+    }
 
     /// REF-01：SkillError 的文本与旧版 JSON 字符串逐字节一致（前端据此解析）；
     /// serde_json 启用了 preserve_order，context 保持传入顺序

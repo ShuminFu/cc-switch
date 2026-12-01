@@ -92,7 +92,11 @@ async exportPromptToProject(app: string, id: string, dir: string, overwrite: boo
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
-export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null; 
+/**
+ * 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
+ */
+detail: string | null }
 export type Prompt = { id: string; name: string; content: string; description?: string | null; enabled?: boolean; createdAt?: number | null; updatedAt?: number | null }
 /**
  * Result of writing a prompt to a project folder (PROMPT-F1).

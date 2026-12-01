@@ -33,6 +33,18 @@ describe("invoke wrapper (REF-01)", () => {
     expect(isAppError(err, "IO")).toBe(false);
   });
 
+  it("keeps the SQLite category of database errors as detail", async () => {
+    tauriInvoke.mockRejectedValueOnce({
+      code: "DATABASE",
+      message: "数据库错误: database is locked",
+      detail: "DATABASE_BUSY",
+    });
+    const err = (await invoke("x").catch((e: unknown) => e)) as CommandError;
+    expect(isAppError(err, "DATABASE")).toBe(true);
+    expect(err?.detail).toBe("DATABASE_BUSY");
+    expect(String(err)).toBe("数据库错误: database is locked");
+  });
+
   it("passes string errors and results through unchanged", async () => {
     tauriInvoke.mockRejectedValueOnce("plain failure");
     await expect(invoke("x")).rejects.toBe("plain failure");

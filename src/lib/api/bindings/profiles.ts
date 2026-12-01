@@ -185,7 +185,11 @@ export type BundleSkill = { id: string; name: string; directory: string; repoOwn
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
-export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null; 
+/**
+ * 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
+ */
+detail: string | null }
 /**
  * 每个分组当前激活的项目 id（未使用项目时为 null）
  */
