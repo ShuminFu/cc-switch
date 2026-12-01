@@ -14,9 +14,6 @@ import type { ProviderFormData } from "@/lib/schemas/provider";
 import type {
   ClaudeApiFormat,
   ClaudeApiKeyField,
-  CodexApiFormat,
-  CodexChatReasoning,
-  PromptCacheRoutingMode,
   ProviderCategory,
   ProviderMeta,
 } from "@/types";
@@ -205,15 +202,5 @@ export interface PresetApplyContext {
     setApiFormat: (format: ClaudeApiFormat) => void;
     setApiKeyField: (field: ClaudeApiKeyField) => void;
     setIsFullUrl: (value: boolean) => void;
-  };
-  codex: {
-    resetConfig: (
-      auth: Record<string, unknown>,
-      config: string,
-      catalog?: NonNullable<CodexProviderPreset["modelCatalog"]>,
-    ) => void;
-    setChatReasoning: (value: CodexChatReasoning) => void;
-    setPromptCacheRouting: (value: PromptCacheRoutingMode) => void;
-    setApiFormat: (format: CodexApiFormat) => void;
   };
 }

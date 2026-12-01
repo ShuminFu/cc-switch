@@ -23,9 +23,6 @@ import type {
   ProviderCategory,
   ProviderMeta,
   ClaudeApiFormat,
-  CodexApiFormat,
-  CodexChatReasoning,
-  PromptCacheRoutingMode,
   ClaudeApiKeyField,
 } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
@@ -44,20 +41,12 @@ import {
   type SubmitMessage,
 } from "./helpers/validateProviderSubmit";
 import { selectSettingsConfig } from "./adapters/submitPayload";
-import {
-  codexApiFormatFromWireApi,
-  extractCodexWireApi,
-  setCodexWireApi,
-} from "@/utils/providerConfigUtils";
-import { getCodexCustomTemplate } from "@/config/codexTemplates";
-import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
-import { CodexFormFields } from "./CodexFormFields";
 import {
   ProviderAdvancedConfig,
   type PricingModelSourceOption,
@@ -68,13 +57,10 @@ import {
   useApiKeyState,
   useBaseUrlState,
   useModelState,
-  useCodexConfigState,
   useApiKeyLink,
   useTemplateValues,
   useCommonConfigSnippet,
-  useCodexCommonConfig,
   useSpeedTestEndpoints,
-  useCodexTomlValidation,
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
@@ -171,8 +157,6 @@ function ProviderFormFull({
   );
   const [activePreset, setActivePreset] = useState<ActivePreset | null>(null);
   const [isEndpointModalOpen, setIsEndpointModalOpen] = useState(false);
-  const [isCodexEndpointModalOpen, setIsCodexEndpointModalOpen] =
-    useState(false);
 
   const [draftCustomEndpoints, setDraftCustomEndpoints] = useState<string[]>(
     () => {
@@ -244,8 +228,6 @@ function ProviderFormFull({
       limitMonthlyUsd: initialData?.meta?.limitMonthlyUsd,
       limitPolicy: initialData?.meta?.limitPolicy ?? "warn",
     });
-    setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
-    setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
     setModelRoutingRules(initialData?.meta?.modelRoutingRules ?? []);
     setLocalProxyHeadersOverride(
@@ -404,14 +386,6 @@ function ProviderFormFull({
   const [codexFastMode, setCodexFastMode] = useState<boolean>(
     () => initialData?.meta?.codexFastMode ?? false,
   );
-  const [codexChatReasoning, setCodexChatReasoning] =
-    useState<CodexChatReasoning>(
-      () => initialData?.meta?.codexChatReasoning ?? {},
-    );
-  const [promptCacheRouting, setPromptCacheRouting] =
-    useState<PromptCacheRoutingMode>(
-      () => initialData?.meta?.promptCacheRouting ?? "auto",
-    );
   const [customUserAgent, setCustomUserAgent] = useState<string>(
     () => initialData?.meta?.customUserAgent ?? "",
   );
@@ -431,97 +405,6 @@ function ProviderFormFull({
         initialData?.meta?.localProxyRequestOverrides?.body,
       ),
   );
-
-  const {
-    codexAuth,
-    codexConfig,
-    codexApiKey,
-    codexBaseUrl,
-    codexModel,
-    codexCatalogModels,
-    codexAuthError,
-    setCodexAuth,
-    setCodexConfig,
-    setCodexCatalogModels,
-    handleCodexApiKeyChange,
-    handleCodexBaseUrlChange,
-    handleCodexModelChange,
-    handleCodexConfigChange: originalHandleCodexConfigChange,
-    resetCodexConfig,
-  } = useCodexConfigState({ initialData });
-
-  const initialCodexApiFormat: CodexApiFormat =
-    initialData?.meta?.apiFormat === "openai_chat"
-      ? "openai_chat"
-      : initialData?.meta?.apiFormat === "anthropic"
-        ? "anthropic"
-        : initialData?.meta?.apiFormat === "openai_responses"
-          ? "openai_responses"
-          : (codexApiFormatFromWireApi(
-              extractCodexWireApi(
-                typeof initialData?.settingsConfig?.config === "string"
-                  ? initialData.settingsConfig.config
-                  : "",
-              ),
-            ) ?? "openai_responses");
-
-  const [localCodexApiFormat, setLocalCodexApiFormat] =
-    useState<CodexApiFormat>(initialCodexApiFormat);
-
-  // Auth-field choice for the Anthropic Messages upstream (defaults to the Bearer form)
-  const initialCodexAnthropicAuthField: ClaudeApiKeyField =
-    initialData?.meta?.apiKeyField === "ANTHROPIC_API_KEY"
-      ? "ANTHROPIC_API_KEY"
-      : "ANTHROPIC_AUTH_TOKEN";
-  const [localCodexAnthropicAuthField, setLocalCodexAnthropicAuthField] =
-    useState<ClaudeApiKeyField>(initialCodexAnthropicAuthField);
-
-  // Emulate the Claude Code client: off by default, enabled only when the user explicitly turns it on (true)
-  const [localCodexImpersonateClaudeCode, setLocalCodexImpersonateClaudeCode] =
-    useState<boolean>(initialData?.meta?.impersonateClaudeCode === true);
-
-  // Codex → Anthropic output ceiling override (empty string = use the 8192 default).
-  // Kept as a string so the numeric input can be cleared; parsed on save.
-  const [localCodexMaxOutputTokens, setLocalCodexMaxOutputTokens] =
-    useState<string>(
-      typeof initialData?.meta?.maxOutputTokens === "number" &&
-        initialData.meta.maxOutputTokens > 0
-        ? String(initialData.meta.maxOutputTokens)
-        : "",
-    );
-
-  const { configError: codexConfigError, debouncedValidate } =
-    useCodexTomlValidation();
-
-  const handleCodexConfigChange = useCallback(
-    (value: string) => {
-      originalHandleCodexConfigChange(value);
-      debouncedValidate(value);
-    },
-    [originalHandleCodexConfigChange, debouncedValidate],
-  );
-
-  const handleCodexApiFormatChange = useCallback(
-    (format: CodexApiFormat) => {
-      setLocalCodexApiFormat(format);
-      // wire_api is always "responses" for Codex; format controls proxy-layer conversion
-      setCodexConfig((prev) => {
-        const updated = setCodexWireApi(prev, "responses");
-        debouncedValidate(updated);
-        return updated;
-      });
-    },
-    [setCodexConfig, debouncedValidate],
-  );
-
-  useEffect(() => {
-    if (appId === "codex" && !initialData && selectedPresetId === "custom") {
-      const template = getCodexCustomTemplate();
-      resetCodexConfig(template.auth, template.config);
-      setCodexChatReasoning({});
-      setPromptCacheRouting("auto");
-    }
-  }, [appId, initialData, selectedPresetId, resetCodexConfig]);
 
   useEffect(() => {
     form.reset(defaultValues);
@@ -577,24 +460,6 @@ function ProviderFormFull({
       appId === "claude" ? initialData?.meta?.commonConfigEnabled : undefined,
     selectedPresetId: selectedPresetId ?? undefined,
     enabled: appId === "claude",
-  });
-
-  const {
-    useCommonConfig: useCodexCommonConfigFlag,
-    commonConfigSnippet: codexCommonConfigSnippet,
-    commonConfigError: codexCommonConfigError,
-    handleCommonConfigToggle: handleCodexCommonConfigToggle,
-    handleCommonConfigSnippetChange: handleCodexCommonConfigSnippetChange,
-    isExtracting: isCodexExtracting,
-    handleExtract: handleCodexExtract,
-    clearCommonConfigError: clearCodexCommonConfigError,
-  } = useCodexCommonConfig({
-    codexConfig,
-    onConfigChange: handleCodexConfigChange,
-    initialData: appId === "codex" ? initialData : undefined,
-    initialEnabled:
-      appId === "codex" ? initialData?.meta?.commonConfigEnabled : undefined,
-    selectedPresetId: selectedPresetId ?? undefined,
   });
 
   const apiKeyLink = useApiKeyLink({
@@ -685,7 +550,7 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     baseUrl,
-    codexBaseUrl,
+    codexBaseUrl: "",
     initialData,
   });
 
@@ -696,12 +561,6 @@ function ProviderFormFull({
       setApiFormat: setLocalApiFormat,
       setApiKeyField: setLocalApiKeyField,
       setIsFullUrl: setLocalIsFullUrl,
-    },
-    codex: {
-      resetConfig: resetCodexConfig,
-      setChatReasoning: setCodexChatReasoning,
-      setPromptCacheRouting,
-      setApiFormat: setLocalCodexApiFormat,
     },
   });
 
@@ -789,81 +648,10 @@ function ProviderFormFull({
         onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
       />
     ),
-    codex: () => (
-      <CodexFormFields
-        providerId={providerId}
-        codexApiKey={codexApiKey}
-        onApiKeyChange={handleCodexApiKeyChange}
-        category={category}
-        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
-        websiteUrl={apiKeyLink.websiteUrl}
-        isPartner={apiKeyLink.isPartner}
-        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
-        shouldShowSpeedTest={shouldShowSpeedTest}
-        codexBaseUrl={codexBaseUrl}
-        onBaseUrlChange={handleCodexBaseUrlChange}
-        isFullUrl={localIsFullUrl}
-        onFullUrlChange={setLocalIsFullUrl}
-        isEndpointModalOpen={isCodexEndpointModalOpen}
-        onEndpointModalToggle={setIsCodexEndpointModalOpen}
-        onCustomEndpointsChange={
-          isEditMode ? undefined : setDraftCustomEndpoints
-        }
-        autoSelect={endpointAutoSelect}
-        onAutoSelectChange={setEndpointAutoSelect}
-        codexModel={codexModel}
-        onModelChange={handleCodexModelChange}
-        apiFormat={localCodexApiFormat}
-        onApiFormatChange={handleCodexApiFormatChange}
-        anthropicAuthField={localCodexAnthropicAuthField}
-        onAnthropicAuthFieldChange={setLocalCodexAnthropicAuthField}
-        impersonateClaudeCode={localCodexImpersonateClaudeCode}
-        onImpersonateClaudeCodeChange={setLocalCodexImpersonateClaudeCode}
-        maxOutputTokens={localCodexMaxOutputTokens}
-        onMaxOutputTokensChange={setLocalCodexMaxOutputTokens}
-        codexChatReasoning={codexChatReasoning}
-        onCodexChatReasoningChange={setCodexChatReasoning}
-        promptCacheRouting={promptCacheRouting}
-        onPromptCacheRoutingChange={setPromptCacheRouting}
-        catalogModels={codexCatalogModels}
-        onCatalogModelsChange={setCodexCatalogModels}
-        speedTestEndpoints={speedTestEndpoints}
-        customUserAgent={customUserAgent}
-        onCustomUserAgentChange={setCustomUserAgent}
-        localProxyHeadersOverride={localProxyHeadersOverride}
-        onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
-        localProxyBodyOverride={localProxyBodyOverride}
-        onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
-      />
-    ),
   };
 
   // 配置编辑器：各应用使用不同的编辑器（REF-19：按应用查表）
   const configEditors: Partial<Record<FullFormAppId, () => ReactNode>> = {
-    codex: () => (
-      <>
-        <CodexConfigEditor
-          authValue={codexAuth}
-          configValue={codexConfig}
-          providerName={form.watch("name")}
-          showRemoteCompaction={category !== "official"}
-          isProxyTakeover={isProxyTakeover}
-          onAuthChange={setCodexAuth}
-          onConfigChange={handleCodexConfigChange}
-          useCommonConfig={useCodexCommonConfigFlag}
-          onCommonConfigToggle={handleCodexCommonConfigToggle}
-          commonConfigSnippet={codexCommonConfigSnippet}
-          onCommonConfigSnippetChange={handleCodexCommonConfigSnippetChange}
-          onCommonConfigErrorClear={clearCodexCommonConfigError}
-          commonConfigError={codexCommonConfigError}
-          authError={codexAuthError}
-          configError={codexConfigError}
-          onExtract={handleCodexExtract}
-          isExtracting={isCodexExtracting}
-        />
-        {settingsConfigErrorField}
-      </>
-    ),
     claude: () => (
       <>
         <CommonConfigEditor
@@ -913,36 +701,6 @@ function ProviderFormFull({
         },
       };
     },
-    codex: () => ({
-      checks: {
-        credentials: {
-          endpoint: codexBaseUrl,
-          apiKey: codexApiKey,
-          managedAuthExempt: false,
-        },
-      },
-      managedAuth: {
-        presetProviderType: templatePreset?.providerType,
-        baseUrl,
-      },
-      settingsConfig: {
-        kind: "codex",
-        auth: codexAuth,
-        config: codexConfig,
-        catalogModels: codexCatalogModels,
-      },
-      meta: {
-        kind: "codex",
-        commonConfigEnabled: useCodexCommonConfigFlag,
-        apiFormat: localCodexApiFormat,
-        chatReasoning: codexChatReasoning,
-        promptCacheRouting,
-        anthropicAuthField: localCodexAnthropicAuthField,
-        impersonateClaudeCode: localCodexImpersonateClaudeCode,
-        maxOutputTokens: localCodexMaxOutputTokens,
-        customUserAgent,
-      },
-    }),
   };
 
   const legacyAppState = (): AppFormState => ({
