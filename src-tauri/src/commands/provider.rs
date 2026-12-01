@@ -603,7 +603,7 @@ async fn query_provider_usage_inner(
         let team_organization_id = usage_script.and_then(|s| s.team_organization_id.clone());
         let team_project_id = usage_script.and_then(|s| s.team_project_id.clone());
 
-        let quota = crate::services::coding_plan::get_coding_plan_quota(
+        let quota = crate::services::quota_adapters::get_coding_plan_quota(
             &base_url,
             &api_key,
             access_key_id.as_deref(),

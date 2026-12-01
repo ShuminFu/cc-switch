@@ -9,8 +9,12 @@
  *
  *   payload --out <payload.json>
  *       Start a payload from the bundled data: the vendor registry
- *       (src/config/vendors/registry.json) and the balance adapters
- *       (src-tauri/src/services/balance_adapters.json). Add `presets`
+ *       (src/config/vendors/registry.json), the balance adapters
+ *       (src-tauri/src/services/balance_adapters.json) and the coding-plan
+ *       quota adapters (src-tauri/src/services/quota_adapters/coding_plan.json).
+ *       Builds released before FEAT-15 reject a feed with `codingPlanAdapters`
+ *       (unknown field), so sign it with a --min-app-version of the first
+ *       release that has it, or drop the section. Add `presets`
  *       ({ "<app>": [ { "name": ..., ... } ] }) and `pricing`
  *       ({ "models": [...], "repairs": [...] }) by hand as needed.
  *
@@ -107,6 +111,7 @@ switch (command) {
       vendors: read("src/config/vendors/registry.json"),
       presets: {},
       balanceAdapters: read("src-tauri/src/services/balance_adapters.json"),
+      codingPlanAdapters: read("src-tauri/src/services/quota_adapters/coding_plan.json"),
     };
     fs.writeFileSync(need(opts, "out"), JSON.stringify(payload, null, 2) + "\n");
     break;

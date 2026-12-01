@@ -1,7 +1,6 @@
 pub mod activity_log;
 pub mod balance;
 pub mod codex_oauth_models;
-pub mod coding_plan;
 #[cfg(test)]
 mod coding_plan_golden;
 pub mod config;
@@ -25,6 +24,7 @@ pub mod prompt;
 pub mod prompt_template;
 pub mod provider;
 pub mod proxy;
+pub mod quota_adapters;
 pub mod reachability;
 pub mod s3;
 pub mod s3_auto_sync;

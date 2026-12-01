@@ -14,7 +14,7 @@ pub async fn get_coding_plan_quota(
     team_organization_id: Option<String>,
     team_project_id: Option<String>,
 ) -> Result<SubscriptionQuota, AppError> {
-    (crate::services::coding_plan::get_coding_plan_quota(
+    (crate::services::quota_adapters::get_coding_plan_quota(
         &base_url,
         &api_key,
         access_key_id.as_deref(),

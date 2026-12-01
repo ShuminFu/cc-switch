@@ -9,9 +9,11 @@
 //! the resulting [`SubscriptionQuota`] (minus the wall-clock `queriedAt`) with
 //! the recorded expectation.
 //!
-//! The expectations were produced by the hand-written vendor code that the
-//! declarative adapters replaced, so this test is what proves the port returns
-//! identical results. Set `CC_SWITCH_UPDATE_GOLDEN=1` to rewrite the
+//! The expectations were produced by the hand-written vendor code
+//! (`services/coding_plan.rs`, removed by FEAT-15) before the declarative
+//! adapters replaced it, so this test is what proves the port returns
+//! identical results. The signer's exact vector lives in
+//! `quota_adapters::sign`. Set `CC_SWITCH_UPDATE_GOLDEN=1` to rewrite the
 //! expectations from the current implementation (only do that on purpose).
 
 use serde_json::{json, Value};
@@ -180,7 +182,7 @@ async fn run_case(case: &Value) -> Value {
     let result = ORIGIN
         .scope(
             (origin.clone(), log.clone()),
-            crate::services::coding_plan::get_coding_plan_quota(
+            crate::services::quota_adapters::get_coding_plan_quota(
                 opt(input, "baseUrl").unwrap_or(""),
                 opt(input, "apiKey").unwrap_or(""),
                 opt(input, "accessKeyId"),
@@ -251,31 +253,4 @@ async fn coding_plan_golden_cases() {
         return;
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// Exact Volcengine V4 signature vector recorded from the hand-written signer
-/// (the golden cases mask the signature because it depends on the clock).
-#[test]
-fn volcengine_signature_vector() {
-    let now = chrono::DateTime::parse_from_rfc3339("2024-06-21T08:09:10Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
-    let query = "Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01";
-    let (auth, x_date, x_content) = crate::services::coding_plan::volcengine_sign(
-        "AKLTtest",
-        "c2VjcmV0",
-        "cn-beijing",
-        query,
-        b"",
-        now,
-    );
-    assert_eq!(x_date, "20240621T080910Z");
-    assert_eq!(
-        x_content,
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    );
-    assert_eq!(
-        auth,
-        "HMAC-SHA256 Credential=AKLTtest/20240621/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=602b958f5ff7bee6bc1771e72a5a3f093c108d61d1d06270cae59f8f60d9135f"
-    );
 }

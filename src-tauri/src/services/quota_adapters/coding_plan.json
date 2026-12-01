@@ -1,0 +1,436 @@
+[
+  {
+    "id": "zhipu-team",
+    "provider": "zhipu_team",
+    "requires": ["apiKey", "teamOrganizationId", "teamProjectId"],
+    "missingCredentialsMessage": "Zhipu team plan needs the API key + organization ID + project ID",
+    "requests": [
+      {
+        "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+        "query": { "type": "2" },
+        "headers": {
+          "Authorization": "{apiKey}",
+          "bigmodel-organization": "{teamOrganizationId}",
+          "bigmodel-project": "{teamProjectId}",
+          "Content-Type": "application/json",
+          "Accept-Language": "en-US,en"
+        },
+        "errorWhen": [
+          {
+            "when": [{ "path": "success", "equals": false }],
+            "message": { "template": "API error: {msg}", "vars": { "msg": { "path": "msg", "default": "Unknown error" } } }
+          }
+        ],
+        "root": { "path": "data", "required": true },
+        "tiers": [
+          {
+            "each": "limits",
+            "where": [{ "path": "type", "equalsIgnoreCase": "TOKENS_LIMIT" }],
+            "slots": {
+              "assign": [
+                { "tier": "five_hour", "when": [{ "path": "unit", "equals": 3 }] },
+                { "tier": "weekly_limit", "when": [{ "path": "unit", "equals": 6 }] }
+              ],
+              "fallbackOrder": "nextResetTime"
+            },
+            "emit": [
+              {
+                "utilization": { "percent": { "path": "percentage", "strict": true, "default": 0 } },
+                "resetsAt": { "path": "nextResetTime", "format": "epochMillis" }
+              }
+            ]
+          }
+        ],
+        "plan": { "template": "{level}", "vars": { "level": { "path": "level" } } }
+      }
+    ]
+  },
+  {
+    "id": "kimi",
+    "hosts": ["api.kimi.com/coding"],
+    "requires": ["apiKey"],
+    "requests": [
+      {
+        "url": "https://api.kimi.com/coding/v1/usages",
+        "headers": { "Authorization": "Bearer {apiKey}", "Accept": "application/json" },
+        "tiers": [
+          {
+            "each": "limits",
+            "at": "detail",
+            "emit": [
+              {
+                "tier": "five_hour",
+                "windowSeconds": 18000,
+                "utilization": {
+                  "remaining": { "path": "remaining", "default": 0 },
+                  "limit": { "path": "limit", "default": 1 }
+                },
+                "resetsAt": { "path": "resetTime" }
+              }
+            ]
+          },
+          {
+            "at": "usage",
+            "emit": [
+              {
+                "tier": "weekly_limit",
+                "windowSeconds": 604800,
+                "utilization": {
+                  "remaining": { "path": "remaining", "default": 0 },
+                  "limit": { "path": "limit", "default": 1 }
+                },
+                "resetsAt": { "path": "resetTime" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "zhipu",
+    "hosts": ["bigmodel.cn"],
+    "requires": ["apiKey"],
+    "requests": [
+      {
+        "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+        "headers": {
+          "Authorization": "{apiKey}",
+          "Content-Type": "application/json",
+          "Accept-Language": "en-US,en"
+        },
+        "errorWhen": [
+          {
+            "when": [{ "path": "success", "equals": false }],
+            "message": { "template": "API error: {msg}", "vars": { "msg": { "path": "msg", "default": "Unknown error" } } }
+          }
+        ],
+        "root": { "path": "data", "required": true },
+        "tiers": [
+          {
+            "each": "limits",
+            "where": [{ "path": "type", "equalsIgnoreCase": "TOKENS_LIMIT" }],
+            "slots": {
+              "assign": [
+                { "tier": "five_hour", "when": [{ "path": "unit", "equals": 3 }] },
+                { "tier": "weekly_limit", "when": [{ "path": "unit", "equals": 6 }] }
+              ],
+              "fallbackOrder": "nextResetTime"
+            },
+            "emit": [
+              {
+                "utilization": { "percent": { "path": "percentage", "strict": true, "default": 0 } },
+                "resetsAt": { "path": "nextResetTime", "format": "epochMillis" }
+              }
+            ]
+          }
+        ],
+        "plan": { "template": "{level}", "vars": { "level": { "path": "level" } } }
+      }
+    ]
+  },
+  {
+    "id": "zhipu-en",
+    "hosts": ["api.z.ai"],
+    "requires": ["apiKey"],
+    "requests": [
+      {
+        "url": "https://api.z.ai/api/monitor/usage/quota/limit",
+        "headers": {
+          "Authorization": "{apiKey}",
+          "Content-Type": "application/json",
+          "Accept-Language": "en-US,en"
+        },
+        "errorWhen": [
+          {
+            "when": [{ "path": "success", "equals": false }],
+            "message": { "template": "API error: {msg}", "vars": { "msg": { "path": "msg", "default": "Unknown error" } } }
+          }
+        ],
+        "root": { "path": "data", "required": true },
+        "tiers": [
+          {
+            "each": "limits",
+            "where": [{ "path": "type", "equalsIgnoreCase": "TOKENS_LIMIT" }],
+            "slots": {
+              "assign": [
+                { "tier": "five_hour", "when": [{ "path": "unit", "equals": 3 }] },
+                { "tier": "weekly_limit", "when": [{ "path": "unit", "equals": 6 }] }
+              ],
+              "fallbackOrder": "nextResetTime"
+            },
+            "emit": [
+              {
+                "utilization": { "percent": { "path": "percentage", "strict": true, "default": 0 } },
+                "resetsAt": { "path": "nextResetTime", "format": "epochMillis" }
+              }
+            ]
+          }
+        ],
+        "plan": { "template": "{level}", "vars": { "level": { "path": "level" } } }
+      }
+    ]
+  },
+  {
+    "id": "minimax",
+    "hosts": ["api.minimaxi.com"],
+    "requires": ["apiKey"],
+    "requests": [
+      {
+        "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains",
+        "headers": { "Authorization": "Bearer {apiKey}", "Content-Type": "application/json" },
+        "errorWhen": [
+          {
+            "when": [
+              { "path": "base_resp", "exists": true },
+              { "path": "base_resp.status_code", "notEquals": 0 }
+            ],
+            "message": {
+              "template": "API error (code {code}): {msg}",
+              "vars": {
+                "code": { "path": "base_resp.status_code", "as": "integer", "default": -1 },
+                "msg": { "path": "base_resp.status_msg", "default": "Unknown error" }
+              }
+            }
+          }
+        ],
+        "tiers": [
+          {
+            "each": "model_remains",
+            "where": [{ "path": "model_name", "equals": "general" }],
+            "first": true,
+            "emit": [
+              {
+                "tier": "five_hour",
+                "windowSeconds": 18000,
+                "utilization": { "remainingPercent": { "path": "current_interval_remaining_percent", "strict": true } },
+                "resetsAt": { "path": "end_time", "format": "epochMillis" }
+              },
+              {
+                "tier": "weekly_limit",
+                "windowSeconds": 604800,
+                "when": [{ "path": "current_weekly_status", "equals": 1 }],
+                "utilization": { "remainingPercent": { "path": "current_weekly_remaining_percent", "strict": true } },
+                "resetsAt": { "path": "weekly_end_time", "format": "epochMillis" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "minimax-en",
+    "hosts": ["api.minimax.io"],
+    "requires": ["apiKey"],
+    "requests": [
+      {
+        "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
+        "headers": { "Authorization": "Bearer {apiKey}", "Content-Type": "application/json" },
+        "errorWhen": [
+          {
+            "when": [
+              { "path": "base_resp", "exists": true },
+              { "path": "base_resp.status_code", "notEquals": 0 }
+            ],
+            "message": {
+              "template": "API error (code {code}): {msg}",
+              "vars": {
+                "code": { "path": "base_resp.status_code", "as": "integer", "default": -1 },
+                "msg": { "path": "base_resp.status_msg", "default": "Unknown error" }
+              }
+            }
+          }
+        ],
+        "tiers": [
+          {
+            "each": "model_remains",
+            "where": [{ "path": "model_name", "equals": "general" }],
+            "first": true,
+            "emit": [
+              {
+                "tier": "five_hour",
+                "windowSeconds": 18000,
+                "utilization": { "remainingPercent": { "path": "current_interval_remaining_percent", "strict": true } },
+                "resetsAt": { "path": "end_time", "format": "epochMillis" }
+              },
+              {
+                "tier": "weekly_limit",
+                "windowSeconds": 604800,
+                "when": [{ "path": "current_weekly_status", "equals": 1 }],
+                "utilization": { "remainingPercent": { "path": "current_weekly_remaining_percent", "strict": true } },
+                "resetsAt": { "path": "weekly_end_time", "format": "epochMillis" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "zenmux",
+    "hosts": ["zenmux"],
+    "requires": ["apiKey"],
+    "requests": [
+      {
+        "url": "{baseUrl}",
+        "headers": { "Authorization": "Bearer {apiKey}", "Accept": "application/json" },
+        "errorWhen": [
+          {
+            "when": [{ "path": "success", "notEquals": true }],
+            "message": { "template": "API error: {msg}", "vars": { "msg": { "path": "message", "default": "Unknown error" } } }
+          }
+        ],
+        "root": { "path": "data", "required": true },
+        "tiers": [
+          {
+            "at": "quota_5_hour",
+            "emit": [
+              {
+                "tier": "five_hour",
+                "windowSeconds": 18000,
+                "utilization": { "percent": { "path": "usage_percentage", "default": 0, "scale": 100 } },
+                "resetsAt": { "path": "resets_at", "format": "text" },
+                "usedValueUsd": { "path": "used_value_usd" },
+                "maxValueUsd": { "path": "max_value_usd" }
+              }
+            ]
+          },
+          {
+            "at": "quota_7_day",
+            "emit": [
+              {
+                "tier": "weekly_limit",
+                "windowSeconds": 604800,
+                "utilization": { "percent": { "path": "usage_percentage", "default": 0, "scale": 100 } },
+                "resetsAt": { "path": "resets_at", "format": "text" },
+                "usedValueUsd": { "path": "used_value_usd" },
+                "maxValueUsd": { "path": "max_value_usd" }
+              }
+            ]
+          }
+        ],
+        "plan": {
+          "template": "{tier} ({status})",
+          "vars": {
+            "tier": { "path": "plan.tier", "nonEmpty": true },
+            "status": { "path": "account_status", "default": "" }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "volcengine",
+    "hosts": ["volces.com/api/coding"],
+    "requires": ["accessKeyId", "secretAccessKey"],
+    "missingCredentialsMessage": "Volcengine usage query needs the account AccessKey ID + Secret (not the inference API key)",
+    "vars": { "region": { "hostLabelPrefix": ["cn-", "ap-"], "default": "cn-beijing" } },
+    "noResultMessage": "No active subscription found (signature OK)",
+    "requests": [
+      {
+        "label": "GetAFPUsage",
+        "method": "POST",
+        "url": "https://open.volcengineapi.com/",
+        "query": { "Action": "GetAFPUsage", "Region": "{region}", "Version": "2024-01-01" },
+        "auth": { "scheme": "volcengineV4", "service": "ark", "region": "{region}" },
+        "errorEnvelope": {
+          "paths": ["ResponseMetadata.Error", "Error"],
+          "code": "Code",
+          "message": "Message",
+          "authCodeKeywords": ["auth", "signature", "accessdenied", "denied", "unauthorized", "forbidden", "credential", "token"]
+        },
+        "authHint": "Check the AccessKey ID / Secret are correct and the account has Ark usage-query (OpenAPI) permission.",
+        "onError": "continue",
+        "onEmpty": "continue",
+        "root": { "path": "Result" },
+        "tiers": [
+          {
+            "at": "AFPFiveHour",
+            "where": [{ "path": "Quota", "greaterThan": 0 }],
+            "emit": [
+              {
+                "tier": "five_hour",
+                "windowSeconds": 18000,
+                "utilization": { "used": { "path": "Used", "default": 0 }, "limit": { "path": "Quota", "default": 0 } },
+                "resetsAt": { "path": "ResetTime" }
+              }
+            ]
+          },
+          {
+            "at": "AFPWeekly",
+            "where": [{ "path": "Quota", "greaterThan": 0 }],
+            "emit": [
+              {
+                "tier": "weekly_limit",
+                "windowSeconds": 604800,
+                "utilization": { "used": { "path": "Used", "default": 0 }, "limit": { "path": "Quota", "default": 0 } },
+                "resetsAt": { "path": "ResetTime" }
+              }
+            ]
+          },
+          {
+            "at": "AFPMonthly",
+            "where": [{ "path": "Quota", "greaterThan": 0 }],
+            "emit": [
+              {
+                "tier": "monthly",
+                "utilization": { "used": { "path": "Used", "default": 0 }, "limit": { "path": "Quota", "default": 0 } },
+                "resetsAt": { "path": "ResetTime" }
+              }
+            ]
+          }
+        ],
+        "plan": {
+          "template": "Agent Plan {plan}",
+          "vars": { "plan": { "path": "PlanType", "trim": true, "nonEmpty": true } }
+        }
+      },
+      {
+        "label": "GetCodingPlanUsage",
+        "method": "POST",
+        "url": "https://open.volcengineapi.com/",
+        "query": { "Action": "GetCodingPlanUsage", "Region": "{region}", "Version": "2024-01-01" },
+        "auth": { "scheme": "volcengineV4", "service": "ark", "region": "{region}" },
+        "errorEnvelope": {
+          "paths": ["ResponseMetadata.Error", "Error"],
+          "code": "Code",
+          "message": "Message",
+          "authCodeKeywords": ["auth", "signature", "accessdenied", "denied", "unauthorized", "forbidden", "credential", "token"]
+        },
+        "authHint": "Check the AccessKey ID / Secret are correct and the account has Ark usage-query (OpenAPI) permission.",
+        "onError": "continue",
+        "onEmpty": "continue",
+        "root": { "path": "Result" },
+        "tiers": [
+          {
+            "each": ["QuotaUsage", "Usages", "Details"],
+            "emit": [
+              {
+                "tierFrom": {
+                  "path": ["Level", "Type", "Period", "Label", "Window"],
+                  "ignoreCase": true,
+                  "table": {
+                    "session": "five_hour",
+                    "5h": "five_hour",
+                    "fivehour": "five_hour",
+                    "five_hour": "five_hour",
+                    "rolling_5h": "five_hour",
+                    "weekly": "weekly_limit",
+                    "week": "weekly_limit",
+                    "7d": "weekly_limit",
+                    "monthly": "monthly",
+                    "month": "monthly"
+                  }
+                },
+                "utilization": { "percent": { "path": ["Percent", "UsedPercent", "UsagePercent"], "default": 0 } },
+                "resetsAt": { "path": ["ResetTime", "ResetTimestamp"], "firstPresent": true }
+              }
+            ]
+          }
+        ],
+        "plan": { "template": "Coding Plan" }
+      }
+    ]
+  }
+]

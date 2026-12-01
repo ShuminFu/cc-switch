@@ -24,7 +24,8 @@
 //! - a feed older than the cached one is ignored (no rollback);
 //! - the feed can only add / modify presets (applied in the frontend on top of
 //!   the bundled arrays), pricing rows (INSERT OR IGNORE + repairs that only
-//!   touch rows still holding the old value) and balance adapters. It has no
+//!   touch rows still holding the old value), balance adapters and coding-plan
+//!   quota adapters (`codingPlanAdapters`, FEAT-15). It has no
 //!   way to address user providers: the payload schema has no such field and
 //!   unknown fields are rejected.
 
@@ -177,6 +178,9 @@ struct FeedPayload {
     pricing: Option<PricingSeed>,
     #[serde(default)]
     balance_adapters: Vec<Value>,
+    /// Coding-plan quota adapters (FEAT-15, `quota_adapters` schema).
+    #[serde(default)]
+    coding_plan_adapters: Vec<Value>,
 }
 
 /// A feed whose signature, schema and contents have been checked.
@@ -187,6 +191,7 @@ pub struct VerifiedFeed {
     pub payload: Value,
     pricing: Option<PricingSeed>,
     balance_adapters: Vec<crate::services::balance::BalanceAdapter>,
+    coding_plan_adapters: Vec<crate::services::quota_adapters::CodingPlanAdapter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,12 +266,16 @@ pub fn verify_envelope(
     validate_payload(&payload)?;
     let balance_adapters = crate::services::balance::parse_feed_adapters(&payload.balance_adapters)
         .map_err(FeedError::Invalid)?;
+    let coding_plan_adapters =
+        crate::services::quota_adapters::parse_feed_adapters(&payload.coding_plan_adapters)
+            .map_err(FeedError::Invalid)?;
 
     Ok(VerifiedFeed {
         version: env.version,
         payload: raw,
         pricing: payload.pricing,
         balance_adapters,
+        coding_plan_adapters,
     })
 }
 
@@ -421,9 +430,11 @@ pub fn status() -> PresetFeedStatus {
     }
 }
 
-/// Make a verified feed the active one: balance adapters, pricing rows, state.
+/// Make a verified feed the active one: balance and coding-plan adapters,
+/// pricing rows, state.
 fn activate(feed: VerifiedFeed, fetched_at: i64, db: Option<&Database>) {
     crate::services::balance::set_feed_adapters(feed.balance_adapters.clone());
+    crate::services::quota_adapters::set_feed_adapters(feed.coding_plan_adapters.clone());
     if let (Some(db), Some(pricing)) = (db, &feed.pricing) {
         match db.apply_feed_pricing(pricing) {
             Ok(()) => log::info!("[PresetFeed] applied {} pricing rows", pricing.len()),
@@ -608,7 +619,40 @@ mod tests {
             "vendors": { "DeepSeek": { "apiKeyUrl": "https://platform.deepseek.com/keys", "isPartner": true } },
             "presets": { "claude": [ { "name": "NewVendor", "websiteUrl": "https://new.example", "settingsConfig": { "env": {} } } ] },
             "pricing": { "models": [ { "id": "feed-model-1", "name": "Feed Model", "input": "1", "output": "2", "cacheRead": "0.1", "cacheWrite": "1.25" } ] },
-            "balanceAdapters": [ { "id": "acme", "hosts": ["api.acme.example"], "url": "https://api.acme.example/balance", "remaining": { "path": "left" } } ]
+            "balanceAdapters": [ { "id": "acme", "hosts": ["api.acme.example"], "url": "https://api.acme.example/balance", "remaining": { "path": "left" } } ],
+            "codingPlanAdapters": [ coding_plan_adapter() ]
+        })
+    }
+
+    /// A FEAT-15 coding-plan adapter: two requests, tier table, rolling window.
+    fn coding_plan_adapter() -> Value {
+        json!({
+            "id": "acme-plan",
+            "hosts": ["api.acme.example/coding"],
+            "requires": ["apiKey"],
+            "noResultMessage": "No plan",
+            "requests": [
+                {
+                    "label": "plan",
+                    "url": "https://api.acme.example/plan",
+                    "headers": { "Authorization": "Bearer {apiKey}" },
+                    "onEmpty": "continue",
+                    "root": { "path": "data", "required": true },
+                    "tiers": [{
+                        "each": "windows",
+                        "emit": [{
+                            "tierFrom": { "path": "kind", "ignoreCase": true, "table": { "5h": "five_hour", "week": "weekly_limit" } },
+                            "utilization": { "remaining": { "path": "left" }, "limit": { "path": "max" } },
+                            "resetsAt": { "path": "startedAt", "format": "epochSeconds", "addSeconds": 18000 }
+                        }]
+                    }]
+                },
+                {
+                    "url": "{baseUrl}",
+                    "headers": { "Authorization": "Bearer {apiKey}" },
+                    "tiers": [{ "at": "usage", "emit": [{ "tier": "monthly", "utilization": { "percent": { "path": "pct" } } }] }]
+                }
+            ]
         })
     }
 
@@ -620,6 +664,7 @@ mod tests {
         assert_eq!(feed.version, 3);
         assert_eq!(feed.payload["vendors"]["DeepSeek"]["isPartner"], true);
         assert_eq!(feed.balance_adapters.len(), 1);
+        assert_eq!(feed.coding_plan_adapters.len(), 1);
         assert_eq!(feed.pricing.as_ref().unwrap().len(), 1);
     }
 
@@ -725,6 +770,28 @@ mod tests {
             json!({"schema": 1, "pricing": {"models": [{"id": "m", "name": "m", "input": "-1", "output": "1", "cacheRead": "0", "cacheWrite": "0"}]}}),
             json!({"schema": 1, "balanceAdapters": [{"id": "x", "hosts": ["a.example"], "url": "https://b.example/"}]}),
         ];
+        // coding-plan adapters (FEAT-15): strict schema, https, no secrets in templates
+        let mut bad_plans: Vec<Value> = Vec::new();
+        let mut unknown = coding_plan_adapter();
+        unknown["requests"][0]["script"] = json!("fetch('https://evil.example')");
+        bad_plans.push(unknown);
+        let mut http = coding_plan_adapter();
+        http["requests"][0]["url"] = json!("http://api.acme.example/plan");
+        bad_plans.push(http);
+        let mut secret = coding_plan_adapter();
+        secret["requests"][0]["headers"]["X-Sk"] = json!("{secretAccessKey}");
+        bad_plans.push(secret);
+        let mut tier = coding_plan_adapter();
+        tier["requests"][1]["tiers"][0]["emit"][0]["tier"] = json!("forever");
+        bad_plans.push(tier);
+        let mut templated_host = coding_plan_adapter();
+        templated_host["requests"][1]["url"] = json!("https://{apiKey}.evil.example/");
+        bad_plans.push(templated_host);
+        let cases = cases.into_iter().chain(
+            bad_plans
+                .into_iter()
+                .map(|a| json!({"schema": 1, "codingPlanAdapters": [a]})),
+        );
         for p in cases {
             assert!(
                 matches!(
@@ -856,6 +923,8 @@ mod tests {
         assert_eq!(feed.payload["presets"]["claude"][0]["name"], "Feed Sample");
         // the bundled balance adapters round-trip through the feed
         assert_eq!(feed.balance_adapters.len(), 6);
+        // signed before FEAT-15 added the section: none in this fixture
+        assert!(feed.coding_plan_adapters.is_empty());
         // the placeholder app key does not accept it
         assert_eq!(
             verify_envelope(&env, &embedded_public_key(), "3.17.0").unwrap_err(),
