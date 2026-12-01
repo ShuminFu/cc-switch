@@ -688,25 +688,35 @@ pub fn auto_switch_pass(
 /// pass a fixed clock and fake sessions).
 pub trait WatchSources {
     fn now_ms(&self) -> i64;
-    fn sessions(&self) -> Vec<crate::session_manager::SessionMeta>;
+    /// Sessions whose files appeared (or became readable) since the
+    /// previous call; never a full scan (CCS-1302).
+    fn new_sessions(&self, since_ms: i64) -> Vec<crate::session_manager::SessionMeta>;
 }
 
-/// The real clock and session index.
-pub struct SystemSources;
+/// The real clock and an incremental read of the session files.
+#[derive(Default)]
+pub struct SystemSources {
+    index: std::sync::Mutex<crate::session_manager::watch_index::IncrementalIndex>,
+}
 
 impl WatchSources for SystemSources {
     fn now_ms(&self) -> i64 {
         chrono::Utc::now().timestamp_millis()
     }
 
-    fn sessions(&self) -> Vec<crate::session_manager::SessionMeta> {
-        crate::session_manager::scan_sessions()
+    fn new_sessions(&self, since_ms: i64) -> Vec<crate::session_manager::SessionMeta> {
+        let sources = crate::session_manager::watch_index::auto_switch_sources();
+        self.index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .changed_sessions(&sources, since_ms)
     }
 }
 
 /// One tick of the watcher: without auto-switch bindings it only moves
-/// `since` to now; otherwise it scans the sessions and runs
-/// [`auto_switch_pass`]. Returns the new `since` and the switches made.
+/// `since` to now; otherwise it reads the sessions that are new since the
+/// last tick and runs [`auto_switch_pass`]. Returns the new `since` and the
+/// switches made.
 pub fn watch_tick(
     state: &AppState,
     sources: &dyn WatchSources,
@@ -718,23 +728,26 @@ pub fn watch_tick(
     {
         return (sources.now_ms(), Vec::new());
     }
-    auto_switch_pass(state, &sources.sessions(), since)
+    auto_switch_pass(state, &sources.new_sessions(since), since)
 }
 
-/// Background watcher (CCS-717): checks the session index for new sessions
-/// in auto-switch directories every 20 s while such bindings exist.
+/// Background watcher (CCS-717): checks for new sessions in auto-switch
+/// directories every 20 s while such bindings exist, reading only session
+/// files that are new since the last tick (CCS-1302).
 pub fn spawn_auto_switch_watcher(app_handle: tauri::AppHandle) {
     use tauri::Manager;
+    let sources = std::sync::Arc::new(SystemSources::default());
     tauri::async_runtime::spawn(async move {
-        let mut since = SystemSources.now_ms();
+        let mut since = sources.now_ms();
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
         loop {
             interval.tick().await;
             let handle = app_handle.clone();
+            let sources = sources.clone();
             let from = since;
             let pass = tauri::async_runtime::spawn_blocking(move || {
                 let state = handle.state::<AppState>();
-                watch_tick(&state, &SystemSources, from).0
+                watch_tick(&state, sources.as_ref(), from).0
             })
             .await;
             match pass {
@@ -1023,7 +1036,7 @@ mod tests {
             fn now_ms(&self) -> i64 {
                 self.now
             }
-            fn sessions(&self) -> Vec<SessionMeta> {
+            fn new_sessions(&self, _since_ms: i64) -> Vec<SessionMeta> {
                 self.sessions.clone()
             }
         }

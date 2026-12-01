@@ -34,6 +34,18 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     sessions
 }
 
+/// Session files, from the cached directory listing (CCS-1302).
+pub(crate) fn session_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_jsonl_files(&get_claude_config_dir().join("projects"), &mut files);
+    files
+}
+
+/// Metadata of one session file, as [`scan_sessions`] reads it (CCS-1302).
+pub(crate) fn parse_file(path: &Path) -> Option<SessionMeta> {
+    crate::session_manager::index::cached_parse(path, parse_session)
+}
+
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open session file: {e}"))?;
     let reader = BufReader::new(file);

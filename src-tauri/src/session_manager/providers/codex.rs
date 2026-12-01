@@ -53,6 +53,20 @@ pub fn session_roots() -> Vec<PathBuf> {
     ]
 }
 
+/// Session files, from the cached directory listing (CCS-1302).
+pub(crate) fn session_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for root in session_roots() {
+        collect_jsonl_files(&root, &mut files);
+    }
+    files
+}
+
+/// Metadata of one session file without the thread title (CCS-1302).
+pub(crate) fn parse_file(path: &Path) -> Option<SessionMeta> {
+    crate::session_manager::index::cached_parse(path, parse_session)
+}
+
 fn scan_sessions_in_roots(roots: &[PathBuf]) -> Vec<SessionMeta> {
     let thread_titles = load_thread_titles();
     scan_sessions_in_roots_with_titles(roots, &thread_titles)

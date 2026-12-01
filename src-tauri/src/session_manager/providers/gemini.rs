@@ -59,6 +59,32 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     sessions
 }
 
+/// Chat files (`tmp/<project>/chats/*.json`), from the cached directory
+/// listing (CCS-1302).
+pub(crate) fn session_files() -> Vec<std::path::PathBuf> {
+    super::utils::collect_files_cached(&get_gemini_dir().join("tmp"), 3, "gemini-chats", |path| {
+        path.extension().and_then(|e| e.to_str()) == Some("json")
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "chats")
+    })
+}
+
+/// Metadata of one chat file with its project directory, as
+/// [`scan_sessions`] reads it (CCS-1302).
+pub(crate) fn parse_file(path: &Path) -> Option<SessionMeta> {
+    let meta = crate::session_manager::index::cached_parse(path, parse_session)?;
+    let project_dir = path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|project| std::fs::read_to_string(project.join(".project_root")).ok());
+    Some(SessionMeta {
+        project_dir,
+        ..meta
+    })
+}
+
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
     let data = std::fs::read_to_string(path).map_err(|e| format!("Failed to read session: {e}"))?;
     let value: Value =

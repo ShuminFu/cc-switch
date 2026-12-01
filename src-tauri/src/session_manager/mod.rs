@@ -10,6 +10,7 @@ pub mod resume;
 pub mod sqlite_rows;
 pub mod terminal;
 pub mod trash;
+pub mod watch_index;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
