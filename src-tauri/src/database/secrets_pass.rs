@@ -125,6 +125,36 @@ impl Database {
             changed += usize::from(row_changed);
         }
 
+        // EX-01: MCP server env / headers secrets.
+        let mcp_rows: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, server_config FROM mcp_servers")
+                .map_err(db_err)?;
+            let iter = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(db_err)?;
+            iter.collect::<Result<_, _>>().map_err(db_err)?
+        };
+        for (id, raw) in mcp_rows {
+            let Ok(original) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let mut value = original.clone();
+            match pass {
+                SecretPass::Protect => crate::secrets::protect_mcp_spec(&mut value, &id),
+                SecretPass::Reveal => crate::secrets::reveal_mcp_spec(&mut value),
+                SecretPass::Strip => crate::secrets::strip_mcp_spec(&mut value),
+            }
+            if value != original {
+                conn.execute(
+                    "UPDATE mcp_servers SET server_config = ?1 WHERE id = ?2",
+                    params![value.to_string(), id],
+                )
+                .map_err(db_err)?;
+                changed += 1;
+            }
+        }
+
         for key in JSON_SECRET_SETTINGS {
             let Some(raw) = read_setting(conn, key)? else {
                 continue;
@@ -170,7 +200,18 @@ impl Database {
             return Ok(0);
         }
         let conn = lock_conn!(self.conn);
-        Self::transform_secrets_on_conn(&conn, SecretPass::Protect)
+        // EX-01: zero the replaced plaintext cells instead of leaving them in
+        // free space, then fold the WAL (which may still hold old frames)
+        // into the main file, so no secret survives in the database files.
+        let _ = conn.execute_batch("PRAGMA secure_delete = ON;");
+        let result = Self::transform_secrets_on_conn(&conn, SecretPass::Protect);
+        let _ = conn.execute_batch("PRAGMA secure_delete = OFF;");
+        if matches!(result, Ok(n) if n > 0) {
+            if let Err(e) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
+                log::warn!("[secrets] WAL checkpoint after migration failed: {e}");
+            }
+        }
+        result
     }
 
     /// Write every secret back into the database as plaintext (used when the
@@ -521,6 +562,136 @@ http_headers = { Authorization = "Bearer ghp_abcdefghijklmnopqrstuvwxyz0123", "X
         assert!(!without.contains(crate::secrets::REF_PREFIX));
 
         // Turning the feature off restores plaintext (downgrade path).
+        db.reveal_all_secrets().unwrap();
+        assert!(!dump_all_tables(&db).contains(crate::secrets::REF_PREFIX));
+    }
+
+    // ----- EX-01: MCP server secrets ---------------------------------------
+
+    fn insert_legacy_mcp(db: &Database) {
+        let conn = db.conn.lock().unwrap();
+        for (id, spec) in [
+            (
+                "github",
+                json!({"type": "stdio", "command": "npx", "args": ["-y", "server-github"],
+                       "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_MCPPLAINTEXTabcdefghijklmnop",
+                               "LOG_LEVEL": "debug"}}),
+            ),
+            (
+                "remote",
+                json!({"type": "http", "url": "https://mcp.example/mcp",
+                       "headers": {"Authorization": "Bearer sk-mcpHeaderPLAINTEXT000",
+                                   "X-Api-Key": "mcpkey-PLAINTEXT-2", "X-Team": "core"}}),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO mcp_servers (id, name, server_config) VALUES (?1, ?1, ?2)",
+                params![id, spec.to_string()],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn mcp_secrets_leave_the_database_file() {
+        let home = tempfile::tempdir().unwrap();
+        let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+        let read_files = || {
+            let mut bytes = std::fs::read(&db_path).unwrap();
+            for ext in ["-wal", "-journal"] {
+                let side = db_path.with_file_name(format!("cc-switch.db{ext}"));
+                bytes.extend(std::fs::read(side).unwrap_or_default());
+            }
+            String::from_utf8_lossy(&bytes).to_string()
+        };
+        {
+            let db = Database::init().unwrap();
+            insert_legacy_mcp(&db);
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+            assert!(read_files().contains("ghp_MCPPLAINTEXT"), "fixture on disk");
+
+            crate::secrets::install_memory_for_tests();
+            assert_eq!(db.protect_all_secrets().unwrap(), 2);
+            let servers = db.get_all_mcp_servers().unwrap();
+            assert_eq!(
+                servers["github"].server["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"],
+                "ghp_MCPPLAINTEXTabcdefghijklmnop"
+            );
+            assert_eq!(
+                servers["remote"].server["headers"]["Authorization"],
+                "Bearer sk-mcpHeaderPLAINTEXT000"
+            );
+            assert_eq!(servers["remote"].server["headers"]["X-Team"], "core");
+            assert_eq!(servers["github"].server["env"]["LOG_LEVEL"], "debug");
+        }
+        let on_disk = read_files();
+        match old {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        let leaks = scan("cc-switch.db", &on_disk);
+        assert!(
+            leaks.is_empty(),
+            "MCP secrets left in the DB file: {leaks:?}"
+        );
+        assert!(on_disk.contains(crate::secrets::REF_PREFIX));
+    }
+
+    #[test]
+    fn mcp_secrets_in_exports_and_new_writes() {
+        crate::secrets::install_memory_for_tests();
+        let db = Database::memory().unwrap();
+        insert_legacy_mcp(&db);
+        db.protect_all_secrets().unwrap();
+        // A plaintext export (backups / sync) resolves, a stripped one blanks.
+        let with = db.export_sql_string().unwrap();
+        assert!(with.contains("ghp_MCPPLAINTEXTabcdefghijklmnop"));
+        assert!(!with.contains(crate::secrets::REF_PREFIX));
+        let without = db.export_sql_string_without_secrets().unwrap();
+        assert!(scan("export", &without).is_empty());
+        assert!(!without.contains(crate::secrets::REF_PREFIX));
+
+        // Saving through the DAO protects, rotating a value forgets the old entry.
+        let mut s = db.get_all_mcp_servers().unwrap()["github"].clone();
+        let old_ref = {
+            let raw: String = db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT server_config FROM mcp_servers WHERE id = 'github'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            crate::secrets::mcp_refs(&serde_json::from_str(&raw).unwrap())[0].clone()
+        };
+        s.server["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"] = json!("ghp_ROTATEDPLAINTEXTabcdefghijkl");
+        s.server["env"]["NEW_API_KEY"] = json!("sk-newMCPPLAINTEXT0000");
+        db.save_mcp_server(&s).unwrap();
+        assert!(scan("db", &dump_all_tables(&db)).is_empty());
+        assert_eq!(
+            db.get_all_mcp_servers().unwrap()["github"].server["env"]["NEW_API_KEY"],
+            "sk-newMCPPLAINTEXT0000"
+        );
+        // Same account, new value: the reference is reused, not dangling.
+        assert_eq!(
+            crate::secrets::reveal_str(&old_ref),
+            "ghp_ROTATEDPLAINTEXTabcdefghijkl"
+        );
+        db.delete_mcp_server("github").unwrap();
+        assert!(crate::secrets::is_ref(&crate::secrets::reveal_str(
+            &old_ref
+        )));
+
+        // Turning secure storage off writes plaintext back.
         db.reveal_all_secrets().unwrap();
         assert!(!dump_all_tables(&db).contains(crate::secrets::REF_PREFIX));
     }

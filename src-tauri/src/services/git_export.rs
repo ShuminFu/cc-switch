@@ -544,6 +544,20 @@ mod tests {
         add_provider(&db, "claude", "p1", "One", "sk-live-secret-1");
         add_provider(&db, "codex", "weird/id:x", "Two", "sk-live-secret-2");
         db.set_setting("custom_flag", "on").unwrap();
+        // EX-01: an MCP server with a token in env and headers.
+        db.save_mcp_server(&crate::app_config::McpServer {
+            id: "gh".into(),
+            name: "GitHub".into(),
+            server: serde_json::json!({"type": "http", "url": "https://mcp.example",
+                "headers": {"Authorization": "Bearer sk-live-secret-mcp"},
+                "env": {"GITHUB_TOKEN": "sk-live-secret-env"}}),
+            apps: Default::default(),
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .unwrap();
         db
     }
 
@@ -580,6 +594,10 @@ mod tests {
         assert_eq!(
             p.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
             "sk-live-secret-1"
+        );
+        assert_eq!(
+            dst.get_all_mcp_servers().unwrap()["gh"].server["headers"]["Authorization"],
+            "Bearer sk-live-secret-mcp"
         );
 
         // Re-export is a no-op; a deleted item's file is removed.

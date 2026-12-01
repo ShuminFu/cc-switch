@@ -736,7 +736,15 @@ fn apply_item(
                 crate::services::ProviderService::add(state, app, provider, false)?;
             }
         }
-        Item::Mcp(m) => crate::services::McpService::upsert_server(state, m.clone())?,
+        Item::Mcp(m) => {
+            // EX-01: bundles carry no MCP secrets; keep the member's own
+            // env / headers values for the fields the bundle left blank.
+            let mut server = m.clone();
+            if let Some(local) = state.db.get_all_mcp_servers()?.get(&m.id) {
+                keep_local_mcp_secrets(&mut server.server, &local.server);
+            }
+            crate::services::McpService::upsert_server(state, server)?
+        }
         Item::SkillRepo(r) => state
             .db
             .save_skill_repo(&crate::services::skill::SkillRepo {
@@ -774,6 +782,23 @@ fn apply_item(
         }
     }
     Ok(())
+}
+
+/// Fill blank secret `env` / `headers` values of `incoming` from `local`.
+fn keep_local_mcp_secrets(incoming: &mut Value, local: &Value) {
+    for section in ["env", "headers", "http_headers"] {
+        let Some(map) = incoming.get_mut(section).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for (k, v) in map.iter_mut() {
+            let blank = v.as_str().is_some_and(str::is_empty);
+            if blank && crate::secrets::is_secret_key(k) {
+                if let Some(old) = local.get(section).and_then(|m| m.get(k)) {
+                    *v = old.clone();
+                }
+            }
+        }
+    }
 }
 
 fn remove_item(state: &AppState, key: &str) -> Result<(), AppError> {
@@ -1155,8 +1180,32 @@ mod tests {
                 ),
             )
             .unwrap();
+        // EX-01: MCP secrets (kept in the keychain) never reach a bundle.
+        let mcp = McpServer {
+            id: "gh".into(),
+            name: "GitHub".into(),
+            server: serde_json::json!({"command": "npx", "args": ["gh-mcp"],
+                "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_adminSECRET", "LOG": "1"}}),
+            apps: Default::default(),
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        };
+        state.db.save_mcp_server(&mcp).unwrap();
         let text = export_bundle(&state, "Acme", 7, None).unwrap();
         assert!(!text.contains("sk-admin"));
+        assert!(!text.contains("ghp_adminSECRET"));
+        assert!(!text.contains(crate::secrets::REF_PREFIX));
+        let bundle = parse_bundle(text.as_bytes()).unwrap();
+        assert_eq!(bundle.mcp_servers[0].server["env"]["LOG"], "1");
+        // Applying the bundle keeps the member's own token.
+        apply_item(&state, &Item::Mcp(bundle.mcp_servers[0].clone()), None).unwrap();
+        assert_eq!(
+            state.db.get_all_mcp_servers().unwrap()["gh"].server["env"]
+                ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+            "ghp_adminSECRET"
+        );
         let parsed = parse_bundle(text.as_bytes()).unwrap();
         assert_eq!(parsed.bundle_version, 7);
         assert_eq!(
