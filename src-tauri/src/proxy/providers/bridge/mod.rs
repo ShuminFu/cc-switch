@@ -33,7 +33,7 @@
 //!
 //! Every change is gated by byte-identical differential tests: the
 //! hand-written corpus in `differential_tests.rs` and the generated corpus in
-//! `corpus.rs` (oracles: `legacy_oracle.rs`, `legacy_streams/`, and outputs
+//! `corpus.rs` (oracles: `legacy_oracle.rs`, `tests/fixtures/bridge/legacy_streams/`, and outputs
 //! recorded from the point-to-point code before each migration).
 
 pub(crate) mod anthropic;
@@ -52,7 +52,10 @@ mod differential_tests;
 mod legacy_oracle;
 #[cfg(test)]
 #[allow(dead_code, clippy::all)]
-// Justified: verbatim pre-refactor oracle code, kept unedited on purpose.
+// Justified: verbatim pre-refactor oracle code, kept unedited on purpose. It
+// is a frozen test fixture, so it lives with the corpus it checks (outside
+// `src/proxy` and its REF-20 line limit: a verbatim copy cannot be split).
+#[path = "../../../../tests/fixtures/bridge/legacy_streams/mod.rs"]
 mod legacy_streams;
 #[cfg(test)]
 mod recorded_corpus;

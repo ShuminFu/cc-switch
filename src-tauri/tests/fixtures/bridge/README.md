@@ -40,8 +40,9 @@ Kinds (`kind`):
 `expected` is the output of the **legacy implementation** (the oracle):
 
 - streaming kinds and `a2o` / `o2a`: the verbatim pre-refactor code kept as
-  test-only oracles — `bridge/legacy_streams/*` (the three SSE converters at
-  commit 683bebf3) and `bridge/legacy_oracle.rs` (the pre-IR Chat transforms);
+  test-only oracles — `legacy_streams/*` next to this file (the three SSE
+  converters at commit 683bebf3, compiled into the crate's tests from
+  `src/proxy/providers/bridge/mod.rs`) and `bridge/legacy_oracle.rs` (the pre-IR Chat transforms);
 - the other first-batch non-streaming kinds: the transforms as they were at
   commit 683bebf3 (unchanged when the corpus was recorded);
 - the second-batch kinds (`a2resp` … `a2r_stream`, 681 cases): the
