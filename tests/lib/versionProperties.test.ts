@@ -39,7 +39,7 @@ describe("compareVersions (property)", () => {
   it("is antisymmetric and reflexive", () => {
     fc.assert(
       fc.property(version, version, (a, b) => {
-        expect(sign(compareVersions(a, b))).toBe(-sign(compareVersions(b, a)));
+        expect(sign(compareVersions(a, b))).toBe(0 - sign(compareVersions(b, a)) || 0);
         expect(compareVersions(a, a)).toBe(0);
       }),
       { numRuns },
