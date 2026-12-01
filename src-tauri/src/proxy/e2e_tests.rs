@@ -1381,17 +1381,60 @@ async fn proxy_overhead_benchmark() {
         samples
     });
 
-    let direct = run_batch(direct_url).await;
-    let proxied = run_batch(proxy_url).await;
+    // One batch pair is noisy (client, proxy and upstream share this
+    // runtime's 4 workers, and the machine may be busy): run several
+    // alternating rounds and report the median added p95.
+    // Process CPU time (user + system) from /proc, to tell the proxy's own
+    // work apart from scheduling delay on a busy machine. Linux only.
+    fn process_cpu() -> Option<Duration> {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let fields: Vec<&str> = stat.rsplit_once(") ")?.1.split(' ').collect();
+        let ticks: u64 =
+            fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+        // USER_HZ is 100 on every Linux target we build for.
+        Some(Duration::from_millis(ticks * 10))
+    }
+    const ROUNDS: usize = 7;
+    let mut rounds = Vec::with_capacity(ROUNDS);
+    let (mut cpu_direct, mut cpu_proxied) = (Duration::ZERO, Duration::ZERO);
+    for _ in 0..ROUNDS {
+        let t0 = process_cpu();
+        let direct = run_batch(direct_url.clone()).await;
+        let t1 = process_cpu();
+        let proxied = run_batch(proxy_url.clone()).await;
+        let t2 = process_cpu();
+        if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
+            cpu_direct += t1.saturating_sub(t0);
+            cpu_proxied += t2.saturating_sub(t1);
+        }
+        rounds.push((p95(&direct), p95(&proxied)));
+    }
+    let requests = (ROUNDS * 50) as u32;
+    println!(
+        "REF-04 bench CPU: direct {:?}/request, proxied {:?}/request, proxy adds {:?}/request (UI-read thread included in both)",
+        cpu_direct / requests,
+        cpu_proxied / requests,
+        cpu_proxied.saturating_sub(cpu_direct) / requests
+    );
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let ui = ui.await.unwrap();
 
-    let overhead = p95(&proxied).saturating_sub(p95(&direct));
+    let mut added: Vec<Duration> = rounds
+        .iter()
+        .map(|(direct, proxied)| proxied.saturating_sub(*direct))
+        .collect();
+    added.sort();
+    let (direct, proxied) = rounds[ROUNDS / 2];
     println!(
-        "REF-04 bench: direct p95 {:?}, proxied p95 {:?}, added p95 {:?}; UI reads p95 {:?} max {:?} over {} samples",
-        p95(&direct),
-        p95(&proxied),
-        overhead,
+        "REF-04 bench: median added p95 {:?} over {ROUNDS} rounds (min {:?}, max {:?}; per round {:?}); \
+         e.g. direct p95 {direct:?}, proxied p95 {proxied:?}; UI reads p95 {:?} max {:?} over {} samples",
+        added[ROUNDS / 2],
+        added[0],
+        added[ROUNDS - 1],
+        rounds
+            .iter()
+            .map(|(d, p)| p.saturating_sub(*d))
+            .collect::<Vec<_>>(),
         p95(&ui),
         ui.last().copied().unwrap_or_default(),
         ui.len()
