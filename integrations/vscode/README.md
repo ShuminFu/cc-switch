@@ -1,6 +1,6 @@
 # CC Switch for VS Code
 
-Shows the current [CC Switch](https://github.com/farion1231/cc-switch) provider of Claude Code, Codex, Gemini CLI (or any app you choose) in the status bar, and switches providers from a quick pick — without leaving the editor.
+Shows the current [CC Switch](https://github.com/farion1231/cc-switch) provider of Claude Code, Codex, Gemini CLI (or any app you choose), today's spend and the nearest budget in the status bar, switches providers from a quick pick, pins a provider for the workspace and toggles MCP servers — without leaving the editor.
 
 ## Requirements
 
@@ -9,9 +9,11 @@ Shows the current [CC Switch](https://github.com/farion1231/cc-switch) provider 
 
 ## Use
 
-* The status bar shows e.g. `Claude: DeepSeek · Codex: OpenAI`. Hover for details.
+* The status bar shows e.g. `Claude: DeepSeek · Codex: OpenAI · $2.75 today · Daily 80%`. Hover for details. With the app running it updates live (`events.subscribe`, local API protocol 2); over `cc-switch-cli` it refreshes every 30 s.
 * Click it (or run **CC Switch: Switch Provider**) → pick the app → pick the provider. The CC Switch window and tray update at once.
-* **CC Switch: Refresh Status** refreshes immediately (it also refreshes every 30 s).
+* **CC Switch: Pin Provider for This Workspace** / **Remove Workspace Provider Pin**: per-project provider (AG-01), the global choice stays.
+* **CC Switch MCP Servers** (Explorer view): tick / untick an app under a server to enable / disable it.
+* **CC Switch: Refresh Status** refreshes immediately.
 
 ## Settings
 
@@ -25,14 +27,14 @@ Shows the current [CC Switch](https://github.com/farion1231/cc-switch) provider 
 ## Security
 
 * The extension talks to CC Switch over its local socket / named pipe, which only your user account can open, and authenticates with the per-install token from `local-api.json`. The token is read for each connection and never stored, logged or sent anywhere else. When the token is kept in the OS keychain, the extension does not read the keychain; it runs `cc-switch-cli` instead.
-* Provider lists contain ids, names and categories only. API keys never reach the extension.
+* Results contain ids, names, categories, amounts and file paths only. API keys, MCP server specs and prompt texts never reach the extension.
 
 ## Develop
 
 ```bash
 cd integrations/vscode
 npm ci
-npm test          # node:test unit tests (protocol client against a fake API, CLI fallback, formatting)
+npm test          # node:test: every command and the live status bar against fake API servers, CLI fallback, formatting
 npm run build     # compiles to out/
 npm run package   # builds a .vsix with @vscode/vsce
 ```
