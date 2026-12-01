@@ -147,6 +147,11 @@ harness = false
 required-features = ["bench"]
 
 [[bench]]
+name = "sse_overhead"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
 name = "session_scan"
 harness = false
 required-features = ["bench"]

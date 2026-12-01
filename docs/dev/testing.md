@@ -9,7 +9,7 @@
 | `pnpm test:coverage` | Vitest with coverage; thresholds in `vitest.config.ts`, CI also compares with main's baseline (NX-07) |
 | `pnpm gate` | everything CI checks, frontend then Rust |
 | `pnpm ladle` / `pnpm ladle:build` | component workshop (Ladle, DX-03): stories in `ladle/stories/`, served on :61000 / built to `dist-ladle/`; `pnpm ladle:typecheck` type-checks them |
-| `cd src-tauri && cargo bench --features bench --bench proxy_transforms --bench session_scan` | criterion benches (`benches/`): proxy transforms, SSE parsing/streaming, session scan (DX-05) |
+| `cd src-tauri && cargo bench --features bench --bench proxy_transforms --bench sse_overhead --bench session_scan` | criterion benches (`benches/`): proxy transforms, SSE parsing/streaming, passthrough vs converted streaming (NX-01, [performance.md](performance.md)), session scan (DX-05) |
 
 ## CI layout (DX-02)
 

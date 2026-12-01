@@ -337,24 +337,6 @@ pub(super) async fn handle_claude_transform(
     let tool_schema_hints = (!tool_schema_hints.is_empty()).then_some(tool_schema_hints);
 
     if use_streaming {
-        // 根据 api_format 选择流式转换器
-        let stream = response.bytes_stream();
-        let sse_stream: Box<
-            dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
-        > = if api_format == "openai_responses" {
-            Box::new(Box::pin(create_anthropic_sse_stream_from_responses(stream)))
-        } else if api_format == "gemini_native" {
-            Box::new(Box::pin(create_anthropic_sse_stream_from_gemini(
-                stream,
-                Some(state.gemini_shadow.clone()),
-                Some(ctx.provider.id.clone()),
-                Some(ctx.session_id.clone()),
-                tool_schema_hints.clone(),
-            )))
-        } else {
-            Box::new(Box::pin(create_anthropic_sse_stream(stream)))
-        };
-
         // 创建使用量收集器；关闭 usage logging 时不要再解析转换后的 SSE。
         let usage_collector = if usage_logging_enabled(state) {
             let state = state.clone();
@@ -417,6 +399,33 @@ pub(super) async fn handle_claude_transform(
             ))
         } else {
             None
+        };
+        // NX-01: the OpenAI chat converter feeds the collector itself.
+        let usage_collector = if api_format == "openai_responses" || api_format == "gemini_native" {
+            usage_collector
+        } else {
+            usage_collector.map(SseUsageCollector::fed_by_producer)
+        };
+
+        // 根据 api_format 选择流式转换器
+        let stream = response.bytes_stream();
+        let sse_stream: Box<
+            dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
+        > = if api_format == "openai_responses" {
+            Box::new(Box::pin(create_anthropic_sse_stream_from_responses(stream)))
+        } else if api_format == "gemini_native" {
+            Box::new(Box::pin(create_anthropic_sse_stream_from_gemini(
+                stream,
+                Some(state.gemini_shadow.clone()),
+                Some(ctx.provider.id.clone()),
+                Some(ctx.session_id.clone()),
+                tool_schema_hints.clone(),
+            )))
+        } else {
+            Box::new(Box::pin(create_anthropic_sse_stream_with_usage(
+                stream,
+                usage_collector.clone(),
+            )))
         };
 
         // 获取流式超时配置

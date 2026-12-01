@@ -354,6 +354,8 @@ struct SseUsageCollectorInner {
     on_complete: UsageCallbackWithTiming,
     should_collect: Option<StreamUsageEventFilter>,
     finished: AtomicBool,
+    /// NX-01: the stream producer pushes the usage events itself.
+    fed_by_producer: bool,
 }
 
 impl SseUsageCollector {
@@ -373,8 +375,23 @@ impl SseUsageCollector {
                 on_complete,
                 should_collect,
                 finished: AtomicBool::new(false),
+                fed_by_producer: false,
             }),
         }
+    }
+
+    /// NX-01: the stream's producer (a protocol converter) pushes the usage
+    /// events itself, so `create_logged_passthrough_stream` forwards the bytes
+    /// without parsing them. Call right after [`Self::new`], before cloning.
+    pub fn fed_by_producer(mut self) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.fed_by_producer = true;
+        }
+        self
+    }
+
+    pub fn is_fed_by_producer(&self) -> bool {
+        self.inner.fed_by_producer
     }
 
     pub fn should_collect(&self, data: &str) -> bool {
@@ -729,8 +746,10 @@ pub fn create_logged_passthrough_stream(
         let mut utf8_remainder: Vec<u8> = Vec::new();
         let mut collector = usage_collector;
         let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
+        // NX-01: a producer-fed collector already has its events.
+        let producer_fed = collector.as_ref().is_some_and(SseUsageCollector::is_fed_by_producer);
         let inspect_sse_events =
-            collector.is_some() || log::log_enabled!(log::Level::Debug);
+            (collector.is_some() && !producer_fed) || log::log_enabled!(log::Level::Debug);
         let mut is_first_chunk = true;
 
         // 超时配置
@@ -801,7 +820,7 @@ pub fn create_logged_passthrough_stream(
                                     if let Some(data) = strip_sse_field(line, "data") {
                                         if data.trim() != "[DONE]" {
                                             let collected = match &collector {
-                                                Some(c) if c.should_collect(data) => {
+                                                Some(c) if !producer_fed && c.should_collect(data) => {
                                                     match serde_json::from_str::<Value>(data) {
                                                         Ok(json_value) => {
                                                             c.push(json_value).await;

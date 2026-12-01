@@ -2170,3 +2170,88 @@ async fn usage_rows_carry_session_attribution_hints() {
     assert_eq!(rows[1].2.as_deref(), Some("/work/e2e"));
     h.shutdown().await;
 }
+
+/// NX-01: a streamed OpenAI Chat answer converted for a Claude client still
+/// logs its usage although the converter now hands the usage events to the
+/// collector itself (the logged passthrough no longer re-parses them).
+#[tokio::test]
+#[serial]
+async fn converted_chat_stream_logs_usage_from_the_converter() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Sse {
+        chunks: vec![
+            "data: {\"id\":\"chatcmpl-nx01\",\"model\":\"llama3.2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-nx01\",\"model\":\"llama3.2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello \\\"message_delta\\\" \"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-nx01\",\"model\":\"llama3.2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-nx01\",\"model\":\"llama3.2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}\n\n",
+            "data: [DONE]\n\n",
+        ],
+        delay: Duration::from_millis(5),
+        stall: false,
+    });
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude_custom(&[("p1", &url)], false, |id, provider| {
+        let local = crate::services::local_models::build_provider(
+            &AppType::Claude,
+            crate::services::local_models::LocalRuntime::Ollama,
+            &url,
+            "llama3.2",
+        )
+        .unwrap();
+        *provider = Provider {
+            id: id.to_string(),
+            ..local
+        };
+    })
+    .await;
+
+    let resp = h.post_messages(STREAM_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let text = resp.text().await.unwrap();
+    let events: Vec<Value> = text
+        .split("\n\n")
+        .filter_map(|block| {
+            let data = block
+                .lines()
+                .find_map(|l| crate::proxy::sse::strip_sse_field(l, "data"))?;
+            serde_json::from_str(data).ok()
+        })
+        .collect();
+    let types: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(
+        types,
+        [
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop"
+        ],
+        "{text}"
+    );
+    let streamed: String = events
+        .iter()
+        .filter_map(|e| e["delta"]["text"].as_str())
+        .collect();
+    assert_eq!(streamed, "hello \"message_delta\" world");
+
+    let (input, output): (i64, i64) = wait_for(|| {
+        h.db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT input_tokens, output_tokens FROM proxy_request_logs LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+    })
+    .await;
+    assert_eq!((input, output), (11, 7));
+    assert_eq!(
+        count_rows(&h.db, "SELECT COUNT(*) FROM proxy_request_logs"),
+        1
+    );
+    h.shutdown().await;
+}

@@ -74,24 +74,7 @@ pub use prompt::Prompt;
 /// (`cargo bench --features bench`). Not part of the app's API.
 #[cfg(feature = "bench")]
 #[doc(hidden)]
-pub mod bench_api {
-    pub use crate::proxy::providers::streaming::create_anthropic_sse_stream;
-    pub use crate::proxy::providers::transform::{
-        anthropic_to_openai_with_reasoning_content, openai_to_anthropic,
-    };
-    pub use crate::proxy::providers::transform_codex_anthropic::anthropic_sse_to_message_value;
-    pub use crate::proxy::providers::transform_responses::{
-        anthropic_to_responses, responses_to_anthropic,
-    };
-    pub use crate::session_manager::scan_sessions;
-    // UX-11 / UX-12 performance budgets (benches/sessions.rs).
-    pub use crate::database::Database;
-    pub use crate::session_manager::export::{render as render_export, ExportFormat, ExportHeader};
-    pub use crate::session_manager::search::{
-        search as search_sessions, sync as sync_search_index,
-    };
-    pub use crate::session_manager::{SessionMessage, SessionMeta};
-}
+pub mod bench_api;
 /// SR-02: fuzz entry points (see `fuzz_api.rs`).
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]

@@ -13,3 +13,4 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0007](0007-ts-rs-bindings.md) | ts-rs and a hand-rolled command table instead of tauri-specta |
 | [0008](0008-session-index.md) | Persistent session index keyed by file stamp |
 | [0009](0009-trash.md) | File-based trash for destructive actions |
+| [0010](0010-converter-fed-usage.md) | Protocol converters feed the usage collector directly |
