@@ -93,6 +93,6 @@ Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strin
 
 ## Composed, shared and templated prompts (AG-13, AG-14, CA-13, v26)
 
-`prompts` gains `sort_index INTEGER` (order of composed prompts, `NULL` = by `created_at`), `target_apps TEXT` (JSON array of other app ids the prompt is also written to, `NULL` = own app only) and `templated BOOLEAN NOT NULL DEFAULT 0` (render `{{variables}}` at write time). The v26 migration only adds the columns (`add_column_if_missing`), so existing rows keep their meaning and single-prompt files are untouched. (v25 is reserved for a parallel branch; on this branch `24 → 25` is a no-op step.)
+`prompts` gains `sort_index INTEGER` (order of composed prompts, `NULL` = by `created_at`), `target_apps TEXT` (JSON array of other app ids the prompt is also written to, `NULL` = own app only) and `templated BOOLEAN NOT NULL DEFAULT 0` (render `{{variables}}` at write time). The v26 migration only adds the columns (`add_column_if_missing`), so existing rows keep their meaning and single-prompt files are untouched. (v25 is reserved: `24 → 25` is a no-op step that keeps versions sequential.)
 
 Settings keys: `prompt_compose.<app>` (`"true"`: several prompts between `<!-- cc-switch:begin/end <id> -->` markers), `prompt_variables` (JSON map of global variables), `prompt_project_context` (JSON `{name, dir?, variables}` of the active project, set on profile activation). Version history keeps the template text, never the rendered file.
