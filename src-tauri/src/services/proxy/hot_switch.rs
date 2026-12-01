@@ -157,6 +157,8 @@ impl ProxyService {
 
             if let Some(takeover) = direct_write {
                 takeover.write_live_directly(self, &provider)?;
+                // FIX-19: CC Switch wrote this, not the user.
+                self.record_takeover_snapshot(&app_type_enum, false);
             }
 
             Ok(())
@@ -447,6 +449,9 @@ impl ProxyService {
             return Ok(());
         }
         let urls = self.takeover_urls().await?;
-        live.sync_live_from_provider(self, &urls, provider)
+        live.sync_live_from_provider(self, &urls, provider)?;
+        // FIX-19: CC Switch rewrote the live config; record it as takeover's.
+        self.record_takeover_snapshot(app_type, false);
+        Ok(())
     }
 }
