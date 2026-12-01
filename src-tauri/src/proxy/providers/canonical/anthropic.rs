@@ -1,24 +1,79 @@
-//! Anthropic Messages codec（REF-13 PR 2）。
+//! Anthropic Messages codec（REF-13 PR 2 / PR 3）。
 //!
-//! 已实现：请求解码、响应编码、流编码（Claude 客户端一侧需要的方向）。
-//! 请求编码 / 响应解码 / 流解码留给 PR 3（Responses → Anthropic 桥接）。
+//! 客户端一侧（Claude → Chat 桥接，PR 2）：请求解码、响应编码、流编码，在本文件。
+//! 上游一侧（Codex → Anthropic 桥接，PR 3）：请求编码、响应解码、流解码，在
+//! `anthropic_upstream.rs`。
 
+use super::anthropic_upstream;
 use super::{
-    BlockDelta, BlockStart, ContentPart, Message, MessageContent, ProtocolCodec, ReasoningEffort,
-    Request, Response, Role, StreamEvent, Tool, ToolChoice, ToolResultContent, Usage,
+    BlockDelta, BlockStart, ContentPart, DocumentSource, ImageSource, Message, MessageContent,
+    ProtocolCodec, ReasoningEffort, Request, Response, Role, StreamEvent, Tool, ToolChoice,
+    ToolResultContent, Usage,
 };
 use crate::proxy::error::ProxyError;
+use crate::proxy::json_canonical::canonical_json_string;
 use crate::proxy::providers::transform::{
     resolve_reasoning_effort, strip_leading_anthropic_billing_header,
 };
 use crate::proxy::sse::SseEvent;
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct AnthropicCodec;
+#[derive(Debug, Default)]
+pub(crate) struct AnthropicCodec {
+    /// Anthropic 要求 `max_tokens`；规范化请求没有给出时使用（请求编码）
+    default_max_tokens: u64,
+    /// 上游流解码状态
+    stream: anthropic_upstream::StreamDecoder,
+}
+
+impl AnthropicCodec {
+    /// 作为上游（请求编码 / 响应与流解码）使用的 codec
+    pub(crate) fn upstream(default_max_tokens: u64) -> Self {
+        Self {
+            default_max_tokens,
+            ..Self::default()
+        }
+    }
+
+    /// 完整的非流式消息按流事件重放（上游无视 `stream:true` 返回 JSON 时）
+    pub(crate) fn decode_message_as_stream(&mut self, body: &Value) -> Vec<StreamEvent> {
+        self.stream.decode_message(body, false)
+    }
+}
 
 impl ProtocolCodec for AnthropicCodec {
     const NAME: &'static str = "Anthropic Messages";
+
+    fn encode_request(&self, request: Request) -> Result<Value, ProxyError> {
+        anthropic_upstream::encode_request(request, self.default_max_tokens)
+    }
+
+    fn decode_response(&self, body: Value) -> Result<Response, ProxyError> {
+        anthropic_upstream::decode_response(body)
+    }
+
+    fn decode_stream(&mut self, event: SseEvent) -> Result<Vec<StreamEvent>, ProxyError> {
+        Ok(self.stream.on_event(event))
+    }
+
+    fn finish_stream(&mut self) -> Result<Vec<StreamEvent>, ProxyError> {
+        Ok(self.stream.finish(""))
+    }
+
+    fn stream_failed(&self) -> bool {
+        self.stream.failed()
+    }
+
+    fn hold_stream_buffer(&self, buffer: &str) -> bool {
+        anthropic_upstream::StreamDecoder::hold_buffer(buffer)
+    }
+
+    fn finish_stream_with_residual(
+        &mut self,
+        residual: &str,
+    ) -> Result<Vec<StreamEvent>, ProxyError> {
+        Ok(self.stream.finish(residual))
+    }
 
     fn decode_request(&self, body: Value) -> Result<Request, ProxyError> {
         let mut system = Vec::new();
@@ -56,6 +111,8 @@ impl ProtocolCodec for AnthropicCodec {
                             .to_string(),
                         description: t.get("description").cloned(),
                         input_schema: t.get("input_schema").cloned().unwrap_or(json!({})),
+                        strict: None,
+                        openai_function: None,
                     })
                     .collect()
             })
@@ -69,10 +126,7 @@ impl ProtocolCodec for AnthropicCodec {
         });
 
         Ok(Request {
-            model: body
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            model: body.get("model").filter(|model| model.is_string()).cloned(),
             system,
             messages,
             max_tokens: body.get("max_tokens").cloned(),
@@ -83,13 +137,14 @@ impl ProtocolCodec for AnthropicCodec {
             reasoning_effort,
             tools,
             tool_choice: body.get("tool_choice").map(decode_tool_choice),
+            ..Request::default()
         })
     }
 
     fn encode_response(&self, response: Response) -> Result<Value, ProxyError> {
         let content: Vec<Value> = response.content.iter().map(encode_part).collect();
         Ok(json!({
-            "id": response.id,
+            "id": response.id.unwrap_or_default(),
             "type": "message",
             "role": "assistant",
             "content": content,
@@ -117,9 +172,10 @@ impl ProtocolCodec for AnthropicCodec {
             ),
             StreamEvent::BlockStart { index, block } => {
                 let content_block = match block {
-                    BlockStart::Text => json!({"type": "text", "text": ""}),
+                    BlockStart::Text { initial } => json!({"type": "text", "text": initial}),
                     BlockStart::Reasoning => json!({"type": "thinking", "thinking": ""}),
-                    BlockStart::ToolUse { id, name } => {
+                    BlockStart::NativeReasoning { block } => block,
+                    BlockStart::ToolUse { id, name, .. } => {
                         json!({"type": "tool_use", "id": id, "name": name})
                     }
                 };
@@ -141,13 +197,19 @@ impl ProtocolCodec for AnthropicCodec {
                     BlockDelta::ToolInputJson(partial_json) => {
                         json!({"type": "input_json_delta", "partial_json": partial_json})
                     }
+                    BlockDelta::Signature(signature) => {
+                        json!({"type": "signature_delta", "signature": signature})
+                    }
+                    // Anthropic 的 tool_use 块开始后不能改名
+                    BlockDelta::ToolIdentity { .. } => return Ok(Vec::new()),
                 };
                 (
                     "content_block_delta",
                     json!({"type": "content_block_delta", "index": index, "delta": delta}),
                 )
             }
-            StreamEvent::BlockStop { index } => (
+            StreamEvent::Metadata { .. } => return Ok(Vec::new()),
+            StreamEvent::BlockStop { index } | StreamEvent::ToolUseStop { index, .. } => (
                 "content_block_stop",
                 json!({"type": "content_block_stop", "index": index}),
             ),
@@ -193,10 +255,7 @@ fn decode_message(msg: &Value) -> Message {
         }
         Some(other) => MessageContent::Opaque(other.clone()),
     };
-    Message {
-        role: Role::parse(role),
-        content,
-    }
+    Message::new(Role::parse(role), content)
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -212,17 +271,13 @@ fn decode_block(block: &Value) -> Option<ContentPart> {
                 text: text.to_string(),
             }),
         "image" => block.get("source").map(|source| ContentPart::Image {
-            media_type: source
-                .get("media_type")
-                .and_then(Value::as_str)
-                .unwrap_or("image/png")
-                .to_string(),
-            data: str_field(source, "data").to_string(),
+            source: decode_image_source(source),
         }),
         "tool_use" => Some(ContentPart::ToolUse {
             id: str_field(block, "id").to_string(),
             name: str_field(block, "name").to_string(),
             input: block.get("input").cloned().unwrap_or(json!({})),
+            arguments: None,
         }),
         "tool_result" => Some(ContentPart::ToolResult {
             tool_use_id: str_field(block, "tool_use_id").to_string(),
@@ -231,6 +286,7 @@ fn decode_block(block: &Value) -> Option<ContentPart> {
                 Some(Value::String(text)) => ToolResultContent::Text(text.clone()),
                 Some(other) => ToolResultContent::Structured(other.clone()),
             },
+            is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
         }),
         "thinking" => {
             block
@@ -238,12 +294,42 @@ fn decode_block(block: &Value) -> Option<ContentPart> {
                 .and_then(Value::as_str)
                 .map(|text| ContentPart::Reasoning {
                     text: text.to_string(),
+                    signature: block
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 })
         }
         "redacted_thinking" => Some(ContentPart::RedactedReasoning {
             data: str_field(block, "data").to_string(),
         }),
-        _ => None,
+        // 服务端工具等 Anthropic 原生块：原样保留，非 Anthropic 编码器忽略
+        _ => Some(ContentPart::Opaque {
+            block: block.clone(),
+        }),
+    }
+}
+
+/// URL 图片只有在不带 base64 字段时才按 URL 解读；其余一律按 base64 读取
+/// （缺省 `image/png` / 空数据，与旧桥接一致）。
+fn decode_image_source(source: &Value) -> ImageSource {
+    if source.get("type").and_then(Value::as_str) == Some("url")
+        && source.get("media_type").is_none()
+        && source.get("data").is_none()
+    {
+        if let Some(url) = source.get("url").and_then(Value::as_str) {
+            return ImageSource::Url {
+                url: url.to_string(),
+            };
+        }
+    }
+    ImageSource::Base64 {
+        media_type: source
+            .get("media_type")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png")
+            .to_string(),
+        data: str_field(source, "data").to_string(),
     }
 }
 
@@ -266,32 +352,83 @@ fn decode_tool_choice(tool_choice: &Value) -> ToolChoice {
     }
 }
 
-fn encode_part(part: &ContentPart) -> Value {
+pub(super) fn encode_part(part: &ContentPart) -> Value {
     match part {
-        ContentPart::Text { text } => json!({"type": "text", "text": text}),
-        ContentPart::Reasoning { text } => json!({"type": "thinking", "thinking": text}),
+        ContentPart::Text { text } | ContentPart::Refusal { text } => {
+            json!({"type": "text", "text": text})
+        }
+        ContentPart::Reasoning { text, signature } => {
+            let mut block = json!({"type": "thinking", "thinking": text});
+            if let Some(signature) = signature {
+                block["signature"] = json!(signature);
+            }
+            block
+        }
         ContentPart::RedactedReasoning { data } => {
             json!({"type": "redacted_thinking", "data": data})
         }
-        ContentPart::ToolUse { id, name, input } => {
+        ContentPart::ToolUse {
+            id, name, input, ..
+        } => {
             json!({"type": "tool_use", "id": id, "name": name, "input": input})
         }
-        ContentPart::Image { media_type, data } => json!({
+        ContentPart::Image { source } => json!({
             "type": "image",
-            "source": {"type": "base64", "media_type": media_type, "data": data}
+            "source": encode_image_source(source)
         }),
+        ContentPart::Document { source, title } => {
+            let source = match source {
+                DocumentSource::Base64 { media_type, data } => {
+                    json!({"type": "base64", "media_type": media_type, "data": data})
+                }
+                DocumentSource::Url { url } => json!({"type": "url", "url": url}),
+            };
+            let mut block = json!({"type": "document", "source": source});
+            if let Some(title) = title {
+                block["title"] = json!(title);
+            }
+            block
+        }
         ContentPart::ToolResult {
             tool_use_id,
             content,
+            is_error,
         } => {
             let mut block = json!({"type": "tool_result", "tool_use_id": tool_use_id});
             match content {
                 ToolResultContent::Missing => {}
                 ToolResultContent::Text(text) => block["content"] = json!(text),
                 ToolResultContent::Structured(value) => block["content"] = value.clone(),
+                ToolResultContent::Parts(parts) => {
+                    block["content"] = Value::Array(parts.iter().map(encode_part).collect())
+                }
+            }
+            if *is_error {
+                block["is_error"] = json!(true);
             }
             block
         }
+        ContentPart::Opaque { block } => block.clone(),
+        // Anthropic 没有对应的块：退化成文本，避免静默丢失
+        ContentPart::File { file: value } | ContentPart::Audio { input_audio: value } => {
+            json!({"type": "text", "text": canonical_json_string(value)})
+        }
+    }
+}
+
+fn encode_image_source(source: &ImageSource) -> Value {
+    match source {
+        ImageSource::Base64 { media_type, data } => {
+            json!({"type": "base64", "media_type": media_type, "data": data})
+        }
+        ImageSource::Url { url } => json!({"type": "url", "url": url}),
+        ImageSource::OpenAi(image_url) => json!({
+            "type": "url",
+            "url": image_url
+                .as_str()
+                .or_else(|| image_url.get("url").and_then(Value::as_str))
+                .unwrap_or("")
+        }),
     }
 }
 

@@ -151,6 +151,26 @@ impl SseEvent {
             .collect()
     }
 
+    /// 把整个 SSE 块解析成一个事件：多行 `data:` 以 `\n` 拼接，`event:` 取最后
+    /// 一行（去掉首尾空白）。块里没有 `data:` 行时返回 `None`。
+    /// Codex 两条流式桥接按这种块语义解析上游。
+    pub(crate) fn from_block(block: &str) -> Option<Self> {
+        let mut event = None;
+        let mut data: Vec<&str> = Vec::new();
+        for line in block.lines() {
+            if let Some(name) = strip_sse_field(line, "event") {
+                event = Some(name.trim().to_string());
+            }
+            if let Some(chunk) = strip_sse_field(line, "data") {
+                data.push(chunk);
+            }
+        }
+        (!data.is_empty()).then(|| Self {
+            event,
+            data: data.join("\n"),
+        })
+    }
+
     /// 序列化为线格式（`event: …\ndata: …\n\n`）
     pub(crate) fn to_wire(&self) -> String {
         match &self.event {

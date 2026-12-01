@@ -691,13 +691,13 @@ fn chat_delta_reasoning_text(delta: &Value) -> Option<String> {
     extract_reasoning_field_text(delta)
 }
 
-enum ThinkPrefixDecision {
+pub(crate) enum ThinkPrefixDecision {
     NeedMore,
     Reasoning,
     Text,
 }
 
-fn leading_think_prefix_decision(buffer: &str) -> ThinkPrefixDecision {
+pub(crate) fn leading_think_prefix_decision(buffer: &str) -> ThinkPrefixDecision {
     let trimmed = buffer.trim_start();
     if trimmed.is_empty() {
         return ThinkPrefixDecision::NeedMore;
@@ -725,6 +725,26 @@ pub fn create_responses_sse_stream_from_chat<E: std::error::Error + Send + 'stat
 /// Create a stream that converts Chat Completions SSE chunks into Responses SSE
 /// events while restoring Codex tool namespace/custom/tool_search metadata.
 pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error + Send + 'static>(
+    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+    tool_context: CodexToolContext,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    if super::canonical::CANONICAL_CODEX_CHAT_BRIDGE {
+        futures::future::Either::Left(super::canonical::chat_stream_to_responses(
+            stream,
+            tool_context,
+        ))
+    } else {
+        futures::future::Either::Right(legacy_create_responses_sse_stream_from_chat_with_context(
+            stream,
+            tool_context,
+        ))
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::codex_parity_tests`）
+pub(crate) fn legacy_create_responses_sse_stream_from_chat_with_context<
+    E: std::error::Error + Send + 'static,
+>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     tool_context: CodexToolContext,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
@@ -821,7 +841,7 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     }
 }
 
-fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
+pub(crate) fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
     let error = value.get("error").unwrap_or(value);
     let message = error
         .as_str()

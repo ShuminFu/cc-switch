@@ -20,7 +20,7 @@ use crate::proxy::{
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-const EXTRA_CHAT_PASSTHROUGH_FIELDS: &[&str] = &[
+pub(crate) const EXTRA_CHAT_PASSTHROUGH_FIELDS: &[&str] = &[
     "frequency_penalty",
     "logit_bias",
     "logprobs",
@@ -37,8 +37,8 @@ const EXTRA_CHAT_PASSTHROUGH_FIELDS: &[&str] = &[
     "user",
 ];
 
-const TOOL_SEARCH_PROXY_NAME: &str = "tool_search";
-const CUSTOM_TOOL_INPUT_FIELD: &str = "input";
+pub(crate) const TOOL_SEARCH_PROXY_NAME: &str = "tool_search";
+pub(crate) const CUSTOM_TOOL_INPUT_FIELD: &str = "input";
 const CHAT_TOOL_NAME_MAX_LEN: usize = 64;
 const CUSTOM_TOOL_INPUT_DESCRIPTION: &str = "Raw string input for the original custom tool. Preserve formatting exactly and follow the original tool definition embedded in the description.";
 const CUSTOM_TOOL_PRESERVED_METADATA_HEADING: &str = "Original tool definition:";
@@ -261,6 +261,18 @@ pub fn responses_to_chat_completions_with_reasoning(
     body: Value,
     reasoning_config: Option<&CodexChatReasoningConfig>,
 ) -> Result<Value, ProxyError> {
+    if super::canonical::CANONICAL_CODEX_CHAT_BRIDGE {
+        super::canonical::responses_request_to_chat(body, reasoning_config)
+    } else {
+        legacy_responses_to_chat_completions_with_reasoning(body, reasoning_config)
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::codex_parity_tests`）
+pub(crate) fn legacy_responses_to_chat_completions_with_reasoning(
+    body: Value,
+    reasoning_config: Option<&CodexChatReasoningConfig>,
+) -> Result<Value, ProxyError> {
     let mut result = json!({});
     let tool_context = build_codex_tool_context_from_request(&body);
 
@@ -346,7 +358,7 @@ pub fn responses_to_chat_completions_with_reasoning(
     Ok(result)
 }
 
-fn apply_reasoning_options(
+pub(crate) fn apply_reasoning_options(
     result: &mut Value,
     body: &Value,
     model: &str,
@@ -494,7 +506,7 @@ fn map_reasoning_effort(effort: &str, mode: Option<&str>) -> Option<&'static str
 /// 否则返回 `invalid params, chat content has invalid message role: system (2013)`。
 /// 把所有 system 消息合并到首位，避免中间 system（如 Codex 的 `developer` 指令）触发该约束；
 /// 该重排对 OpenAI / DeepSeek 等宽松兼容层也是无损的。
-fn collapse_system_messages_to_head(messages: Vec<Value>) -> Vec<Value> {
+pub(crate) fn collapse_system_messages_to_head(messages: Vec<Value>) -> Vec<Value> {
     let mut system_chunks: Vec<String> = Vec::new();
     let mut rest: Vec<Value> = Vec::with_capacity(messages.len());
 
@@ -522,7 +534,7 @@ fn collapse_system_messages_to_head(messages: Vec<Value>) -> Vec<Value> {
     out
 }
 
-fn instruction_text(value: &Value) -> String {
+pub(crate) fn instruction_text(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts
@@ -890,7 +902,7 @@ fn attach_pending_reasoning_to_assistant(
 /// 必须作为管线末端的最终兜底执行：真实 reasoning 可能以尾随 `reasoning` item 的形式经
 /// `attach_pending_reasoning_to_previous_assistant` 回填，过早注入占位会被
 /// `append_reasoning_content` 追加而污染真实思考。
-fn backfill_tool_call_reasoning_placeholders(messages: &mut [Value]) {
+pub(crate) fn backfill_tool_call_reasoning_placeholders(messages: &mut [Value]) {
     for message in messages.iter_mut() {
         let is_assistant_tool_call = message.get("role").and_then(|value| value.as_str())
             == Some("assistant")
@@ -1056,7 +1068,7 @@ fn responses_content_to_chat_content(_role: &str, content: &Value) -> Value {
     Value::Array(chat_parts)
 }
 
-fn responses_input_file_to_chat_file(part: &Value) -> Option<Value> {
+pub(crate) fn responses_input_file_to_chat_file(part: &Value) -> Option<Value> {
     let mut file = serde_json::Map::new();
     let has_supported_file_ref = part.get("file_id").is_some() || part.get("file_data").is_some();
     if !has_supported_file_ref {
@@ -1314,6 +1326,18 @@ pub(crate) fn chat_completion_to_response_with_context(
     body: Value,
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
+    if super::canonical::CANONICAL_CODEX_CHAT_BRIDGE {
+        super::canonical::chat_response_to_responses(body, tool_context)
+    } else {
+        legacy_chat_completion_to_response_with_context(body, tool_context)
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::codex_parity_tests`）
+pub(crate) fn legacy_chat_completion_to_response_with_context(
+    body: Value,
+    tool_context: &CodexToolContext,
+) -> Result<Value, ProxyError> {
     let choices = body
         .get("choices")
         .and_then(|v| v.as_array())
@@ -1382,7 +1406,7 @@ fn chat_reasoning_to_response_output_item(
     }))
 }
 
-fn chat_reasoning_text(message: &Value) -> Option<String> {
+pub(crate) fn chat_reasoning_text(message: &Value) -> Option<String> {
     if let Some(reasoning) = extract_reasoning_field_text(message) {
         return Some(reasoning);
     }

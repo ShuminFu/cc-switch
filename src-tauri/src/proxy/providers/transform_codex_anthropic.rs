@@ -40,7 +40,7 @@ pub(crate) fn effort_to_thinking_budget(effort: &str) -> Option<u64> {
     }
 }
 
-fn codex_effort_to_anthropic(effort: &str) -> Option<&'static str> {
+pub(crate) fn codex_effort_to_anthropic(effort: &str) -> Option<&'static str> {
     match effort.trim().to_ascii_lowercase().as_str() {
         "minimal" | "low" => Some("low"),
         "medium" => Some("medium"),
@@ -50,7 +50,7 @@ fn codex_effort_to_anthropic(effort: &str) -> Option<&'static str> {
     }
 }
 
-fn reasoning_explicitly_disabled(effort: Option<&str>) -> bool {
+pub(crate) fn reasoning_explicitly_disabled(effort: Option<&str>) -> bool {
     matches!(
         effort
             .map(str::trim)
@@ -186,7 +186,7 @@ pub(crate) fn build_responses_usage_from_anthropic(usage: Option<&Value>) -> Val
 ///
 /// `default_max_tokens`: injected when the Responses body has no
 /// `max_output_tokens` (Anthropic's `max_tokens` is required; missing it yields a 400).
-fn responses_system_text(item: &Value) -> Vec<String> {
+pub(crate) fn responses_system_text(item: &Value) -> Vec<String> {
     match item.get("content") {
         Some(Value::String(text)) if is_meaningful_text(text) => {
             vec![text.trim().to_string()]
@@ -209,6 +209,18 @@ fn responses_system_text(item: &Value) -> Vec<String> {
 }
 
 pub fn responses_request_to_anthropic(
+    body: Value,
+    default_max_tokens: u64,
+) -> Result<Value, ProxyError> {
+    if super::canonical::CANONICAL_CODEX_ANTHROPIC_BRIDGE {
+        super::canonical::responses_request_to_anthropic(body, default_max_tokens)
+    } else {
+        legacy_responses_request_to_anthropic(body, default_max_tokens)
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::codex_parity_tests`）
+pub(crate) fn legacy_responses_request_to_anthropic(
     body: Value,
     default_max_tokens: u64,
 ) -> Result<Value, ProxyError> {
@@ -771,7 +783,7 @@ fn tool_result_content_from_responses_item(item: &Value) -> ToolResultContent {
 /// Ensures the first message is a user: compacted/resumed sessions may start with
 /// assistant or function_call, but Anthropic requires the first to be user, else 400.
 /// An empty array is not handled (the caller decides whether to error).
-fn ensure_leading_user_message(messages: &mut Vec<Value>) {
+pub(crate) fn ensure_leading_user_message(messages: &mut Vec<Value>) {
     let leads_with_user = messages
         .first()
         .and_then(|m| m.get("role"))
@@ -793,7 +805,7 @@ fn ensure_leading_user_message(messages: &mut Vec<Value>) {
 /// call in an assistant turn to be answered together in the immediately following
 /// user turn. Dropping the whole incomplete assistant turn also avoids modifying a
 /// subset of a signed thinking/tool-use response.
-fn drop_incomplete_tool_turns(messages: &mut Vec<Value>) {
+pub(crate) fn drop_incomplete_tool_turns(messages: &mut Vec<Value>) {
     let original = std::mem::take(messages);
     let mut sanitized = Vec::with_capacity(original.len());
     let mut index = 0;
@@ -880,7 +892,7 @@ fn message_has_content(message: &Value) -> bool {
 /// A fresh user prompt can start a new thinking turn. A tool-result continuation
 /// may keep thinking enabled only when the preceding assistant turn includes the
 /// signed thinking/redacted-thinking block that Anthropic requires callers to replay.
-fn trailing_turn_supports_thinking(messages: &[Value]) -> bool {
+pub(crate) fn trailing_turn_supports_thinking(messages: &[Value]) -> bool {
     let Some(last) = messages.last() else {
         return false;
     };
@@ -942,7 +954,7 @@ fn trailing_turn_supports_thinking(messages: &[Value]) -> bool {
 /// Removes whitespace-only assistant prefills and trims trailing whitespace from a
 /// real prefill. Anthropic rejects an assistant prefill whose final text ends in
 /// whitespace, and Codex may replay an empty assistant text beside a tool call.
-fn trim_trailing_assistant_text(messages: &mut [Value]) {
+pub(crate) fn trim_trailing_assistant_text(messages: &mut [Value]) {
     let Some(last) = messages.last_mut() else {
         return;
     };
@@ -973,13 +985,13 @@ fn trim_trailing_assistant_text(messages: &mut [Value]) {
 /// Such blocks arise when a prior Responses turn recorded an empty
 /// input_text/output_text (e.g. an empty assistant text emitted alongside a
 /// tool_use); replaying it verbatim would fail the next follow-up request.
-fn is_meaningful_text(text: &str) -> bool {
+pub(crate) fn is_meaningful_text(text: &str) -> bool {
     !text.trim().is_empty()
 }
 
 /// Removes messages whose content array ended up empty (e.g. a turn that carried
 /// only empty text that was filtered out). Anthropic 400s on empty content.
-fn drop_empty_messages(messages: &mut Vec<Value>) {
+pub(crate) fn drop_empty_messages(messages: &mut Vec<Value>) {
     messages.retain(|msg| {
         msg.get("content")
             .and_then(|c| c.as_array())
@@ -1125,6 +1137,18 @@ pub fn anthropic_response_to_responses(body: Value) -> Result<Value, ProxyError>
 }
 
 pub(crate) fn anthropic_response_to_responses_with_context(
+    body: Value,
+    tool_context: &CodexToolContext,
+) -> Result<Value, ProxyError> {
+    if super::canonical::CANONICAL_CODEX_ANTHROPIC_BRIDGE {
+        super::canonical::anthropic_response_to_responses(body, tool_context)
+    } else {
+        legacy_anthropic_response_to_responses_with_context(body, tool_context)
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::codex_parity_tests`）
+pub(crate) fn legacy_anthropic_response_to_responses_with_context(
     body: Value,
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {

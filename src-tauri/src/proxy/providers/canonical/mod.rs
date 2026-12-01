@@ -4,23 +4,32 @@
 //! 规范化类型，或从规范化类型编码回去。任意 A→B 桥接于是变成
 //! `A.decode → canonical → B.encode`，新增协议只需要一个 codec。
 //!
-//! 目前实现了 Anthropic Messages（[`anthropic`]）与 OpenAI Chat Completions
-//! （[`openai_chat`]）两侧中 Claude→Chat 桥接用到的方向；其余方向在 trait 上
-//! 默认返回 [`ProxyError::TransformError`]，由 PR 3（Responses）/ PR 4（Gemini）补齐。
+//! 目前实现了 Anthropic Messages（[`anthropic`]）、OpenAI Chat Completions
+//! （[`openai_chat`]）与 OpenAI Responses（[`openai_responses`]）三个 codec 中
+//! Claude→Chat、Codex→Chat、Codex→Anthropic 三条桥接用到的方向；其余方向在
+//! trait 上默认返回 [`ProxyError::TransformError`]，Gemini 由 PR 4 补齐。
 //!
 //! 规范化类型刻意保留了旧桥接的“宽松”输入语义（例如采样参数原样透传、
-//! 非字符串 `tool_choice` 原样保留），这样新旧路径能逐字节一致（见 `parity_tests`）。
+//! 非字符串 `tool_choice` 原样保留），这样新旧路径能逐字节一致（见 `parity_tests`
+//! 与 `codex_parity_tests`）。
 
 pub(crate) mod anthropic;
+mod anthropic_upstream;
 pub(crate) mod openai_chat;
+mod openai_chat_codex;
+pub(crate) mod openai_responses;
 pub(crate) mod stream;
 
 #[cfg(test)]
+mod codex_parity_tests;
+#[cfg(test)]
 mod parity_tests;
 
+use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
+use crate::proxy::providers::transform_codex_chat::CodexToolContext;
 use crate::proxy::sse::SseEvent;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub(crate) use super::stop_reason::StopReason;
 
@@ -30,6 +39,35 @@ pub(crate) use super::stop_reason::StopReason;
 /// `false` 时走 `transform.rs` / `streaming.rs` 中的旧实现。
 /// 两条路径的输出由 `parity_tests` 逐字节比对。
 pub(crate) const CANONICAL_CHAT_BRIDGE: bool = true;
+
+/// Codex 客户端 ⇄ OpenAI Chat 上游桥接是否走规范化路径
+/// （`Responses.decode → canonical → Chat.encode`，响应与流反向）。
+///
+/// `false` 时走 `transform_codex_chat.rs` / `streaming_codex_chat.rs` 中的旧实现。
+/// 两条路径的输出由 `codex_parity_tests` 逐字节比对。
+pub(crate) const CANONICAL_CODEX_CHAT_BRIDGE: bool = true;
+
+/// Codex 客户端 ⇄ Anthropic 上游桥接是否走规范化路径
+/// （`Responses.decode → canonical → Anthropic.encode`，响应与流反向）。
+///
+/// `false` 时走 `transform_codex_anthropic.rs` / `streaming_codex_anthropic.rs`
+/// 中的旧实现。两条路径的输出由 `codex_parity_tests` 逐字节比对。
+pub(crate) const CANONICAL_CODEX_ANTHROPIC_BRIDGE: bool = true;
+
+/// 要复现哪一条旧 Codex 桥接的行为。
+///
+/// 两条旧桥接对同一份 Responses 输入的解读（system 文本是否 trim、
+/// `type: "text"` 内容块、未完成的工具调用、函数参数解析是否严格、推理如何归属 …）
+/// 以及产出的 Responses 形态（条目 id 是否带序号、custom 工具是否补发 input delta …）
+/// 并不一致。为了与旧路径逐字节一致，Responses codec 按这里选择行为；
+/// PR 4 删除旧路径时逐项选定一种，这个枚举随之消失。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodexBridge {
+    /// Codex ⇄ OpenAI Chat 上游（`transform_codex_chat.rs`）
+    Chat,
+    /// Codex ⇄ Anthropic 上游（`transform_codex_anthropic.rs`）
+    Anthropic,
+}
 
 /// 消息角色。旧桥接接受任意字符串角色并原样转发，`Other` 保留这一行为。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +118,20 @@ pub(crate) enum MessageContent {
 pub(crate) struct Message {
     pub role: Role,
     pub content: MessageContent,
+    /// 附着在这一轮上的明文推理（OpenAI 兼容上游的 `reasoning_content` 语义）。
+    /// 由 Responses 解码器在合并扁平 `input` 时填写；Anthropic 一侧的推理仍以
+    /// [`ContentPart::Reasoning`] 块表示。
+    pub reasoning: Option<String>,
+}
+
+impl Message {
+    pub(crate) fn new(role: Role, content: MessageContent) -> Self {
+        Self {
+            role,
+            content,
+            reasoning: None,
+        }
+    }
 }
 
 /// 工具结果的内容
@@ -87,8 +139,31 @@ pub(crate) struct Message {
 pub(crate) enum ToolResultContent {
     Missing,
     Text(String),
-    /// 结构化内容（例如 Anthropic 内容块数组）
+    /// 结构化内容（例如 Anthropic 内容块数组），原样保留
     Structured(Value),
+    /// 已解码成规范化内容块的结果（文本 / 图片 / 文档）
+    Parts(Vec<ContentPart>),
+}
+
+/// 图片来源
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ImageSource {
+    Base64 {
+        media_type: String,
+        data: String,
+    },
+    Url {
+        url: String,
+    },
+    /// OpenAI 的 `image_url` 载荷（可能带 `detail` 等字段），原样交给 OpenAI 系编码器
+    OpenAi(Value),
+}
+
+/// 文档来源（Anthropic `document` 块 / Responses `input_file`）
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum DocumentSource {
+    Base64 { media_type: String, data: String },
+    Url { url: String },
 }
 
 /// 内容块
@@ -97,27 +172,52 @@ pub(crate) enum ContentPart {
     Text {
         text: String,
     },
-    /// base64 图片
+    /// 模型拒答文本（Chat `refusal` / Responses `refusal` 内容块）
+    Refusal {
+        text: String,
+    },
     Image {
-        media_type: String,
-        data: String,
+        source: ImageSource,
+    },
+    Document {
+        source: DocumentSource,
+        title: Option<String>,
+    },
+    /// OpenAI 文件引用（`{file_id | file_data, filename}`），原样保留
+    File {
+        file: Value,
+    },
+    /// OpenAI `input_audio` 载荷，原样保留
+    Audio {
+        input_audio: Value,
     },
     ToolUse {
         id: String,
         name: String,
         input: Value,
+        /// 源协议给出的参数 JSON 文本（已规范化）。以字符串发送参数的编码器
+        /// （OpenAI 系）优先使用它，缺失时序列化 `input`。
+        arguments: Option<String>,
     },
     ToolResult {
         tool_use_id: String,
         content: ToolResultContent,
+        is_error: bool,
     },
-    /// 明文推理内容
+    /// 明文推理内容；`signature` 是 Anthropic 回放 thinking 块所需的签名
     Reasoning {
         text: String,
+        signature: Option<String>,
     },
     /// 加密 / 被隐藏的推理内容（Anthropic `redacted_thinking` 的 `data`）
     RedactedReasoning {
         data: String,
+    },
+    /// 只有 Anthropic 能理解的原生块，原样携带：服务端工具块
+    /// （`server_tool_use`、`web_search_tool_result` …）以及经 Responses
+    /// `encrypted_content` 往返回来的已签名 thinking 块
+    Opaque {
+        block: Value,
     },
 }
 
@@ -127,7 +227,13 @@ pub(crate) struct Tool {
     pub name: String,
     /// 原样保留（旧桥接不校验类型；缺失时编码为 `null`）
     pub description: Option<Value>,
+    /// 参数 JSON Schema；源没有给出时为 `null`
     pub input_schema: Value,
+    /// `strict`，原样保留
+    pub strict: Option<Value>,
+    /// 源请求里已经是 OpenAI Chat 形态的 `function` 定义时原样保留，
+    /// OpenAI Chat 编码器直接发出它（保留厂商扩展字段与键顺序）
+    pub openai_function: Option<Value>,
 }
 
 /// 工具选择
@@ -156,7 +262,8 @@ pub(crate) enum ReasoningEffort {
 /// 规范化请求
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Request {
-    pub model: Option<String>,
+    /// 模型名，原样保留（OpenAI 系旧桥接连非字符串也透传）
+    pub model: Option<Value>,
     /// 系统提示片段（已去掉空串），按出现顺序
     pub system: Vec<String>,
     pub messages: Vec<Message>,
@@ -167,8 +274,16 @@ pub(crate) struct Request {
     pub stop_sequences: Option<Value>,
     pub stream: Option<Value>,
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// OpenAI 风格的 `reasoning` 请求对象（`{effort, summary}`），原样保留：
+    /// 两条 Codex 桥接对它的解读不同（见各自编码器）
+    pub reasoning: Option<Value>,
     pub tools: Vec<Tool>,
     pub tool_choice: Option<ToolChoice>,
+    /// `parallel_tool_calls`，原样保留
+    pub parallel_tool_calls: Option<Value>,
+    /// 没有规范化含义、只在 OpenAI 系协议之间透传的字段（`seed`、`user`、
+    /// `max_completion_tokens` …），按源顺序保留
+    pub openai_passthrough: Map<String, Value>,
 }
 
 /// token 用量（Anthropic 语义：`input_tokens` 不含缓存读写，三桶互斥）
@@ -178,24 +293,44 @@ pub(crate) struct Usage {
     pub output_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    /// 输出中推理（thinking）所占的 token
+    pub reasoning_tokens: u64,
 }
 
 /// 规范化（非流式）响应
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Response {
-    pub id: String,
+    /// 上游消息 id；`None` 表示上游没有给出
+    pub id: Option<String>,
     pub model: String,
+    /// 创建时间（Unix 秒）
+    pub created: Option<u64>,
     pub content: Vec<ContentPart>,
     pub stop_reason: Option<StopReason>,
     pub usage: Usage,
+    /// OpenAI 系上游的原始 `usage` 对象，供 OpenAI 系编码器透传厂商明细
+    /// （`completion_tokens_details` 等）
+    pub openai_usage: Option<Value>,
 }
 
 /// 流式内容块的类型
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BlockStart {
-    Text,
+    /// 文本块；`initial` 是开始事件里已经携带的文本（通常为空）
+    Text {
+        initial: String,
+    },
     Reasoning,
-    ToolUse { id: String, name: String },
+    /// Anthropic 原生 thinking / redacted_thinking 开始块，原样携带以便回放签名
+    NativeReasoning {
+        block: Value,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        /// 归属于该工具调用的推理（OpenAI 兼容 thinking 上游）
+        reasoning: Option<String>,
+    },
 }
 
 /// 流式内容块增量
@@ -205,6 +340,13 @@ pub(crate) enum BlockDelta {
     Reasoning(String),
     /// 工具参数 JSON 片段
     ToolInputJson(String),
+    /// Anthropic thinking 签名
+    Signature(String),
+    /// 工具块开始后上游又改了调用 id / 名字（OpenAI Chat 增量允许）
+    ToolIdentity {
+        id: String,
+        name: String,
+    },
 }
 
 /// 规范化流事件：块结构的消息流（块索引由解码端分配）
@@ -214,6 +356,15 @@ pub(crate) enum StreamEvent {
         id: String,
         model: String,
         usage: Usage,
+    },
+    /// 更新消息元数据（不开始新消息）；缺失字段保持不变，用量整体替换
+    Metadata {
+        id: Option<String>,
+        model: Option<String>,
+        created: Option<u64>,
+        usage: Option<Usage>,
+        /// 见 [`Response::openai_usage`]
+        openai_usage: Option<Value>,
     },
     BlockStart {
         index: u32,
@@ -225,6 +376,14 @@ pub(crate) enum StreamEvent {
     },
     BlockStop {
         index: u32,
+    },
+    /// 工具块结束，附带解码端确定的最终参数与推理；`truncated` 表示上游在
+    /// 该调用完成前就中断了
+    ToolUseStop {
+        index: u32,
+        arguments: String,
+        reasoning: Option<String>,
+        truncated: bool,
     },
     /// 停止原因与最终用量；`usage` 缺失时按 0 编码
     MessageDelta {
@@ -278,6 +437,25 @@ pub(crate) trait ProtocolCodec {
     fn encode_stream(&mut self, _event: StreamEvent) -> Result<Vec<SseEvent>, ProxyError> {
         unsupported(Self::NAME, "encode streams")
     }
+
+    /// 块语义驱动（[`stream::bridge_sse_block_stream`]）：解码器遇到上游错误事件后
+    /// 返回 `true`，驱动停止读取并且不再调用收尾
+    fn stream_failed(&self) -> bool {
+        false
+    }
+
+    /// 块语义驱动：返回 `true` 时暂不从缓冲里切 SSE 块（缓冲看起来是一份 JSON 文档）
+    fn hold_stream_buffer(&self, _buffer: &str) -> bool {
+        false
+    }
+
+    /// 块语义驱动：上游正常结束时调用，`residual` 是没有切成完整块的剩余缓冲
+    fn finish_stream_with_residual(
+        &mut self,
+        _residual: &str,
+    ) -> Result<Vec<StreamEvent>, ProxyError> {
+        self.finish_stream()
+    }
 }
 
 /// Anthropic Messages 请求 → OpenAI Chat Completions 请求
@@ -285,14 +463,14 @@ pub(crate) fn anthropic_request_to_chat(
     body: Value,
     preserve_reasoning_content: bool,
 ) -> Result<Value, ProxyError> {
-    let request = anthropic::AnthropicCodec.decode_request(body)?;
+    let request = anthropic::AnthropicCodec::default().decode_request(body)?;
     openai_chat::OpenAiChatCodec::new(preserve_reasoning_content).encode_request(request)
 }
 
 /// OpenAI Chat Completions 响应 → Anthropic Messages 响应
 pub(crate) fn chat_response_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let response = openai_chat::OpenAiChatCodec::default().decode_response(body)?;
-    anthropic::AnthropicCodec.encode_response(response)
+    anthropic::AnthropicCodec::default().encode_response(response)
 }
 
 /// OpenAI Chat SSE → Anthropic SSE
@@ -302,6 +480,88 @@ pub(crate) fn chat_stream_to_anthropic<E: std::error::Error + Send + 'static>(
     stream::bridge_sse_stream(
         upstream,
         openai_chat::OpenAiChatCodec::default(),
-        anthropic::AnthropicCodec,
+        anthropic::AnthropicCodec::default(),
+    )
+}
+
+fn responses_codec(
+    bridge: CodexBridge,
+    tool_context: CodexToolContext,
+) -> openai_responses::OpenAiResponsesCodec {
+    openai_responses::OpenAiResponsesCodec::new(bridge, tool_context)
+}
+
+/// Codex Responses 请求 → OpenAI Chat Completions 请求
+pub(crate) fn responses_request_to_chat(
+    body: Value,
+    reasoning_config: Option<&CodexChatReasoningConfig>,
+) -> Result<Value, ProxyError> {
+    let request =
+        responses_codec(CodexBridge::Chat, CodexToolContext::default()).decode_request(body)?;
+    openai_chat::OpenAiChatCodec::for_codex(reasoning_config.cloned()).encode_request(request)
+}
+
+/// OpenAI Chat Completions 响应 → Codex Responses 响应
+pub(crate) fn chat_response_to_responses(
+    body: Value,
+    tool_context: &CodexToolContext,
+) -> Result<Value, ProxyError> {
+    let response = openai_chat::OpenAiChatCodec::for_codex(None).decode_response(body)?;
+    responses_codec(CodexBridge::Chat, tool_context.clone()).encode_response(response)
+}
+
+/// OpenAI Chat SSE → Codex Responses SSE
+pub(crate) fn chat_stream_to_responses<E: std::error::Error + Send + 'static>(
+    upstream: impl futures::Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
+    tool_context: CodexToolContext,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
+    stream::bridge_sse_block_stream(
+        upstream,
+        openai_chat::OpenAiChatCodec::for_codex(None),
+        responses_codec(CodexBridge::Chat, tool_context),
+    )
+}
+
+/// Codex Responses 请求 → Anthropic Messages 请求
+pub(crate) fn responses_request_to_anthropic(
+    body: Value,
+    default_max_tokens: u64,
+) -> Result<Value, ProxyError> {
+    let request = responses_codec(CodexBridge::Anthropic, CodexToolContext::default())
+        .decode_request(body)?;
+    anthropic::AnthropicCodec::upstream(default_max_tokens).encode_request(request)
+}
+
+/// Anthropic Messages 响应 → Codex Responses 响应
+pub(crate) fn anthropic_response_to_responses(
+    body: Value,
+    tool_context: &CodexToolContext,
+) -> Result<Value, ProxyError> {
+    let response = anthropic::AnthropicCodec::default().decode_response(body)?;
+    responses_codec(CodexBridge::Anthropic, tool_context.clone()).encode_response(response)
+}
+
+/// Anthropic Messages SSE → Codex Responses SSE
+pub(crate) fn anthropic_stream_to_responses<E: std::error::Error + Send + 'static>(
+    upstream: impl futures::Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
+    tool_context: CodexToolContext,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
+    stream::bridge_sse_block_stream(
+        upstream,
+        anthropic::AnthropicCodec::default(),
+        responses_codec(CodexBridge::Anthropic, tool_context),
+    )
+}
+
+/// 完整的非流式 Anthropic 消息（或错误信封）→ Codex Responses SSE 事件序列
+/// （上游无视 `stream:true` 直接返回 JSON 时使用）
+pub(crate) fn anthropic_message_to_responses_sse(
+    body: &Value,
+    tool_context: CodexToolContext,
+) -> Vec<bytes::Bytes> {
+    let events = anthropic::AnthropicCodec::default().decode_message_as_stream(body);
+    stream::encode_all(
+        &mut responses_codec(CodexBridge::Anthropic, tool_context),
+        events,
     )
 }

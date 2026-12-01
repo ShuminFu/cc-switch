@@ -6,10 +6,13 @@
 //! 横切处理暂时留在原处：工具 schema 清理调用 `transform::clean_schema`，
 //! `prompt_cache_key` 与 `stream_options.include_usage` 仍由 `claude.rs` 注入。
 
+use super::openai_chat_codex;
 use super::{
-    BlockDelta, BlockStart, ContentPart, Message, MessageContent, ProtocolCodec, ReasoningEffort,
-    Request, Response, StopReason, StreamEvent, ToolChoice, ToolResultContent, Usage,
+    BlockDelta, BlockStart, ContentPart, ImageSource, Message, MessageContent, ProtocolCodec,
+    ReasoningEffort, Request, Response, StopReason, StreamEvent, ToolChoice, ToolResultContent,
+    Usage,
 };
+use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
 use crate::proxy::providers::transform::{
@@ -25,6 +28,15 @@ pub(crate) struct OpenAiChatCodec {
     /// 仅 Moonshot/Kimi/DeepSeek/MiMo 等需要 `reasoning_content` 兼容字段的上游开启
     preserve_reasoning_content: bool,
     stream: StreamState,
+    /// `Some` 时按 Codex 桥接的规则处理（见 `openai_chat_codex.rs`）
+    codex: Option<CodexProfile>,
+}
+
+#[derive(Debug, Default)]
+struct CodexProfile {
+    /// 供应商声明的 reasoning 能力
+    reasoning_config: Option<CodexChatReasoningConfig>,
+    stream: openai_chat_codex::StreamDecoder,
 }
 
 impl OpenAiChatCodec {
@@ -32,6 +44,18 @@ impl OpenAiChatCodec {
         Self {
             preserve_reasoning_content,
             stream: StreamState::default(),
+            codex: None,
+        }
+    }
+
+    /// Codex Responses 客户端一侧使用的 Chat codec
+    pub(crate) fn for_codex(reasoning_config: Option<CodexChatReasoningConfig>) -> Self {
+        Self {
+            codex: Some(CodexProfile {
+                reasoning_config,
+                stream: Default::default(),
+            }),
+            ..Self::default()
         }
     }
 }
@@ -40,10 +64,13 @@ impl ProtocolCodec for OpenAiChatCodec {
     const NAME: &'static str = "OpenAI Chat";
 
     fn encode_request(&self, request: Request) -> Result<Value, ProxyError> {
+        if let Some(codex) = &self.codex {
+            return openai_chat_codex::encode_request(request, codex.reasoning_config.as_ref());
+        }
         let mut result = json!({});
         // NOTE: 模型映射由上游统一处理（proxy::model_mapper），这里只做结构转换。
         if let Some(model) = &request.model {
-            result["model"] = json!(model);
+            result["model"] = model.clone();
         }
 
         let mut messages: Vec<Value> = request
@@ -58,7 +85,7 @@ impl ProtocolCodec for OpenAiChatCodec {
         result["messages"] = json!(messages);
 
         // o-series 模型需要 max_completion_tokens
-        let model = request.model.as_deref().unwrap_or("");
+        let model = request.model.as_ref().and_then(Value::as_str).unwrap_or("");
         if let Some(v) = request.max_tokens {
             if is_openai_o_series(model) {
                 result["max_completion_tokens"] = v;
@@ -124,6 +151,9 @@ impl ProtocolCodec for OpenAiChatCodec {
     }
 
     fn decode_response(&self, body: Value) -> Result<Response, ProxyError> {
+        if self.codex.is_some() {
+            return openai_chat_codex::decode_response(body);
+        }
         let choice = body
             .get("choices")
             .and_then(Value::as_array)
@@ -151,6 +181,7 @@ impl ProtocolCodec for OpenAiChatCodec {
         {
             content.push(ContentPart::Reasoning {
                 text: reasoning.to_string(),
+                signature: None,
             });
         }
 
@@ -193,6 +224,7 @@ impl ProtocolCodec for OpenAiChatCodec {
                         .to_string(),
                     name: field("name").unwrap_or_default(),
                     input: serde_json::from_str(&args).unwrap_or(json!({})),
+                    arguments: None,
                 });
             }
         }
@@ -218,6 +250,7 @@ impl ProtocolCodec for OpenAiChatCodec {
                         id: str_of("id"),
                         name,
                         input,
+                        arguments: None,
                     });
                     has_tool_use = true;
                 }
@@ -231,24 +264,38 @@ impl ProtocolCodec for OpenAiChatCodec {
             .or(has_tool_use.then_some(StopReason::ToolUse));
 
         Ok(Response {
-            id: str_or_empty(&body, "id"),
+            id: Some(str_or_empty(&body, "id")),
             model: str_or_empty(&body, "model"),
+            created: None,
             content,
             stop_reason,
             usage: decode_response_usage(body.get("usage").unwrap_or(&json!({}))),
+            openai_usage: None,
         })
     }
 
     fn decode_stream(&mut self, event: SseEvent) -> Result<Vec<StreamEvent>, ProxyError> {
+        if let Some(codex) = &mut self.codex {
+            return Ok(codex.stream.on_event(event));
+        }
         let mut out = Vec::new();
         self.stream.on_data(&event.data, &mut out);
         Ok(out)
     }
 
     fn finish_stream(&mut self) -> Result<Vec<StreamEvent>, ProxyError> {
+        if let Some(codex) = &mut self.codex {
+            return Ok(codex.stream.finish());
+        }
         let mut out = Vec::new();
         self.stream.finish(&mut out);
         Ok(out)
+    }
+
+    fn stream_failed(&self) -> bool {
+        self.codex
+            .as_ref()
+            .is_some_and(|codex| codex.stream.failed())
     }
 }
 
@@ -291,13 +338,20 @@ fn encode_message(message: &Message, preserve_reasoning_content: bool, out: &mut
             ContentPart::Text { text } => {
                 content_parts.push(json!({"type": "text", "text": text}));
             }
-            ContentPart::Image { media_type, data } => {
-                content_parts.push(json!({
-                    "type": "image_url",
-                    "image_url": {"url": format!("data:{media_type};base64,{data}")}
-                }));
+            ContentPart::Image { source } => {
+                let image_url = match source {
+                    ImageSource::Base64 { media_type, data } => {
+                        json!({"url": format!("data:{media_type};base64,{data}")})
+                    }
+                    // 旧桥接把 URL 图片当成缺省 base64 处理（见 roadmap REF-13 偏差 4）
+                    ImageSource::Url { .. } => json!({"url": "data:image/png;base64,"}),
+                    ImageSource::OpenAi(image_url) => image_url.clone(),
+                };
+                content_parts.push(json!({"type": "image_url", "image_url": image_url}));
             }
-            ContentPart::ToolUse { id, name, input } => {
+            ContentPart::ToolUse {
+                id, name, input, ..
+            } => {
                 tool_calls.push(json!({
                     "id": id,
                     "type": "function",
@@ -307,19 +361,16 @@ fn encode_message(message: &Message, preserve_reasoning_content: bool, out: &mut
             ContentPart::ToolResult {
                 tool_use_id,
                 content,
+                ..
             } => {
-                let content = match content {
-                    ToolResultContent::Missing => String::new(),
-                    ToolResultContent::Text(text) => text.clone(),
-                    ToolResultContent::Structured(value) => canonical_json_string(value),
-                };
+                let content = tool_result_text(content);
                 out.push(json!({
                     "role": "tool",
                     "tool_call_id": tool_use_id,
                     "content": content
                 }));
             }
-            ContentPart::Reasoning { text } => {
+            ContentPart::Reasoning { text, .. } => {
                 if !text.is_empty() {
                     reasoning_parts.push(text);
                 }
@@ -330,6 +381,12 @@ fn encode_message(message: &Message, preserve_reasoning_content: bool, out: &mut
                 reasoning_parts.push("[redacted thinking]");
             }
             ContentPart::RedactedReasoning { .. } => {}
+            // Chat 没有对应字段（服务端工具块、文档等）
+            ContentPart::Refusal { .. }
+            | ContentPart::Document { .. }
+            | ContentPart::File { .. }
+            | ContentPart::Audio { .. }
+            | ContentPart::Opaque { .. } => {}
         }
     }
 
@@ -357,6 +414,23 @@ fn encode_message(message: &Message, preserve_reasoning_content: bool, out: &mut
         }
     }
     out.push(msg);
+}
+
+/// 工具结果压成 Chat `tool` 消息需要的字符串
+pub(super) fn tool_result_text(content: &ToolResultContent) -> String {
+    match content {
+        ToolResultContent::Missing => String::new(),
+        ToolResultContent::Text(text) => text.clone(),
+        ToolResultContent::Structured(value) => canonical_json_string(value),
+        ToolResultContent::Parts(parts) => parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
 }
 
 /// 只保留一条 system 消息并放在最前：一条时前移，多条时按顺序以换行合并。
@@ -428,6 +502,7 @@ fn decode_response_usage(usage: &Value) -> Usage {
         output_tokens: u64::from(u64_at("/completion_tokens").unwrap_or(0) as u32),
         cache_read_input_tokens: cache_read,
         cache_creation_input_tokens: cache_creation,
+        reasoning_tokens: 0,
     }
 }
 
@@ -537,6 +612,7 @@ impl StreamUsage {
             output_tokens: u64::from(self.completion_tokens),
             cache_read_input_tokens: u64::from(cache_read),
             cache_creation_input_tokens: u64::from(cache_creation),
+            reasoning_tokens: 0,
         }
     }
 }
@@ -627,7 +703,9 @@ impl StreamState {
         out.push(StreamEvent::BlockStart {
             index,
             block: match kind {
-                NonToolBlock::Text => BlockStart::Text,
+                NonToolBlock::Text => BlockStart::Text {
+                    initial: String::new(),
+                },
                 NonToolBlock::Reasoning => BlockStart::Reasoning,
             },
         });
@@ -764,6 +842,7 @@ impl StreamState {
                 block: BlockStart::ToolUse {
                     id: state.id.clone(),
                     name: state.name.clone(),
+                    reasoning: None,
                 },
             });
             self.open_tool_blocks.insert(index);
@@ -830,7 +909,11 @@ impl StreamState {
         for (index, id, name, pending) in late_starts {
             out.push(StreamEvent::BlockStart {
                 index,
-                block: BlockStart::ToolUse { id, name },
+                block: BlockStart::ToolUse {
+                    id,
+                    name,
+                    reasoning: None,
+                },
             });
             self.open_tool_blocks.insert(index);
             if !pending.is_empty() {

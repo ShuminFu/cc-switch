@@ -505,7 +505,7 @@ impl AnthropicToResponsesState {
     }
 }
 
-fn extract_anthropic_sse_error(value: &Value) -> (String, Option<String>) {
+pub(crate) fn extract_anthropic_sse_error(value: &Value) -> (String, Option<String>) {
     let error = value.get("error").unwrap_or(value);
     let message = error
         .as_str()
@@ -576,7 +576,7 @@ fn process_anthropic_sse_block(
     (events, false)
 }
 
-fn json_document_candidate(input: &str) -> Option<&str> {
+pub(crate) fn json_document_candidate(input: &str) -> Option<&str> {
     let trimmed = input.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     matches!(trimmed.as_bytes().first(), Some(b'{') | Some(b'[')).then_some(trimmed)
 }
@@ -585,6 +585,18 @@ fn json_document_candidate(input: &str) -> Option<&str> {
 /// the same Responses SSE lifecycle emitted by the live stream converter. Some
 /// compatible gateways ignore `stream:true` and return JSON with HTTP 200.
 pub(crate) fn responses_sse_events_from_anthropic_message(
+    body: &Value,
+    tool_context: CodexToolContext,
+) -> Vec<Bytes> {
+    if super::canonical::CANONICAL_CODEX_ANTHROPIC_BRIDGE {
+        super::canonical::anthropic_message_to_responses_sse(body, tool_context)
+    } else {
+        legacy_responses_sse_events_from_anthropic_message(body, tool_context)
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::codex_parity_tests`）
+pub(crate) fn legacy_responses_sse_events_from_anthropic_message(
     body: &Value,
     tool_context: CodexToolContext,
 ) -> Vec<Bytes> {
@@ -670,6 +682,25 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     tool_context: CodexToolContext,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    if super::canonical::CANONICAL_CODEX_ANTHROPIC_BRIDGE {
+        futures::future::Either::Left(super::canonical::anthropic_stream_to_responses(
+            stream,
+            tool_context,
+        ))
+    } else {
+        futures::future::Either::Right(
+            legacy_create_responses_sse_stream_from_anthropic_with_context(stream, tool_context),
+        )
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::codex_parity_tests`）
+pub(crate) fn legacy_create_responses_sse_stream_from_anthropic_with_context<
+    E: std::error::Error + Send + 'static,
+>(
+    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+    tool_context: CodexToolContext,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let mut buffer = String::new(); let mut sse_scanned = 0usize;
         let mut utf8_remainder: Vec<u8> = Vec::new();
@@ -723,7 +754,7 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
             if !state.response_started {
                 if let Some(candidate) = json_document_candidate(&buffer) {
                     if let Ok(body) = serde_json::from_str::<Value>(candidate) {
-                        for event in responses_sse_events_from_anthropic_message(
+                        for event in legacy_responses_sse_events_from_anthropic_message(
                             &body,
                             state.tool_context.clone(),
                         ) {
