@@ -337,8 +337,7 @@ fn encode_message(message: &Message, preserve_reasoning_content: bool, out: &mut
                     ImageSource::Base64 { media_type, data } => {
                         json!({"url": format!("data:{media_type};base64,{data}")})
                     }
-                    // 旧桥接把 URL 图片当成缺省 base64 处理（见 roadmap REF-13 偏差 4）
-                    ImageSource::Url { .. } => json!({"url": "data:image/png;base64,"}),
+                    ImageSource::Url { url } => json!({"url": url}),
                     ImageSource::OpenAi(image_url) => image_url.clone(),
                 };
                 content_parts.push(json!({"type": "image_url", "image_url": image_url}));

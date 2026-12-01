@@ -57,3 +57,14 @@ deltas got an empty input. Both now send the delta.
 |---|---|---|
 | `codex__anthropic_stream_corpus_matches_snapshot` `corpus #0` (the 8 variants with the full Codex tool context) | `custom_tool_call_input.done("*** Begin")` → `custom_tool_call_input.delta("*** Begin")`, then the same `done` | matches the delta-then-done sequence of the spec |
 | `codex__response_corpus_matches_snapshot` `anthropic_response #5` (JSON-to-SSE replay with the full tool context) | same as above | same |
+
+## 4. Claude → OpenAI Chat: URL images are sent as URLs
+
+Spec: OpenAI Chat Completions. An `image_url` content part takes either an http(s) URL or
+a base64 `data:` URL. An Anthropic image with a `url` source was sent as the empty data
+URL `data:image/png;base64,` (PR 2 divergence 4), so the model received no image. It is
+now sent as `{"type":"image_url","image_url":{"url":"<the URL>"}}`.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `chat__request_edge_cases_match_snapshot` `request_corpus #7` (both `preserve_reasoning_content` settings) | `{"type":"image_url","image_url":{"url":"data:image/png;base64,"}}` → `{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}` | Chat accepts http(s) image URLs; the empty data URL carried no image |
