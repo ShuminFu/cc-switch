@@ -1276,6 +1276,7 @@ export type Settings = {
   failoverConfirmed?: boolean,
   firstRunNoticeConfirmed?: boolean,
   commonConfigConfirmed?: boolean,
+  autoSyncConfirmed?: boolean,
   language?: string,
   updateChannel?: string,
   visibleApps?: VisibleApps,

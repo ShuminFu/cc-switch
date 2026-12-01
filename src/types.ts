@@ -148,13 +148,7 @@ export type Settings = Refine<
     /** When to preview the files a provider switch writes (default "never"). */
     switchPreviewMode?: SwitchPreviewMode;
   }
-> & {
-  /**
-   * Sent by the WebDAV auto-sync confirmation, but `AppSettings` has no such
-   * field, so the backend drops it on save (CCS-616 finding).
-   */
-  autoSyncConfirmed?: boolean;
-};
+>;
 
 const DEFAULT_USAGE_SCRIPT: UsageScript = {
   enabled: false,

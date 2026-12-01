@@ -536,6 +536,10 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub common_config_confirmed: Option<bool>,
+    /// User has confirmed the WebDAV auto-sync notice (traffic warning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub auto_sync_confirmed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub language: Option<String>,
@@ -829,6 +833,7 @@ impl Default for AppSettings {
             failover_confirmed: None,
             first_run_notice_confirmed: None,
             common_config_confirmed: None,
+            auto_sync_confirmed: None,
             language: None,
             update_channel: None,
             visible_apps: None,
@@ -1643,6 +1648,40 @@ fn is_language_tag(tag: &str) -> bool {
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+
+    #[test]
+    fn auto_sync_confirmed_is_optional_in_old_settings_files() {
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(settings.auto_sync_confirmed, None);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert!(json.get("autoSyncConfirmed").is_none());
+    }
+
+    /// The WebDAV auto-sync confirmation is saved through `patch_settings`
+    /// (and `save_settings`); it used to be dropped because the field was
+    /// missing here, so the notice came back on every launch.
+    #[test]
+    #[serial_test::serial]
+    fn auto_sync_confirmed_persists_to_the_settings_file() {
+        let home = tempfile::tempdir().unwrap();
+        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let previous = get_settings();
+
+        let mut patch = serde_json::Map::new();
+        patch.insert("autoSyncConfirmed".into(), serde_json::json!(true));
+        let saved = patch_settings(&patch, |merged, _| merged).unwrap();
+        assert_eq!(saved.auto_sync_confirmed, Some(true));
+        assert_eq!(get_settings().auto_sync_confirmed, Some(true));
+        let on_disk = AppSettings::load_from_file();
+        assert_eq!(on_disk.auto_sync_confirmed, Some(true));
+
+        *settings_store().write().unwrap() = previous;
+        match old_home {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
 
     #[test]
     fn language_accepts_any_locale_tag_and_drops_garbage() {
