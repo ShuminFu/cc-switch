@@ -6,6 +6,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { ToggleRow } from "@/components/ui/toggle-row";
+import { LiveBackupsPanel } from "./LiveBackupsPanel";
 
 interface LiveConfigSettingsSectionsProps {
   previewLiveChanges: boolean;
@@ -37,8 +38,8 @@ function SectionTrigger({
 }
 
 /**
- * Settings → Advanced: live-config safety (LIVE-F1 preview toggle). Rendered
- * inside the page's Accordion.
+ * Settings → Advanced: live-config safety (LIVE-F1 preview toggle, LIVE-F3
+ * backup browser). Rendered inside the page's Accordion.
  */
 export function LiveConfigSettingsSections({
   previewLiveChanges,
@@ -64,6 +65,10 @@ export function LiveConfigSettingsSections({
             checked={previewLiveChanges}
             onCheckedChange={onPreviewLiveChangesChange}
           />
+          <h4 className="text-sm font-semibold">
+            {t("liveConfig.backups.title")}
+          </h4>
+          <LiveBackupsPanel />
         </div>
       </AccordionContent>
     </AccordionItem>
