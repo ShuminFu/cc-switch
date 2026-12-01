@@ -1,6 +1,6 @@
 # CC Switch — Roadmap, phase 3
 
-> Status: **Proposal** · Drafted 2026-12-01 · Base: branch `claude/nifty-feynman-s6le9x` after phase 2 ([../next/README.md](../next/README.md), status in [../next/STATUS.md](../next/STATUS.md)).
+> Status: **Implemented** (see [STATUS.md](STATUS.md) and [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)) · Drafted 2026-12-01 · Base: branch `claude/nifty-feynman-s6le9x` after phase 2 ([../next/README.md](../next/README.md), status in [../next/STATUS.md](../next/STATUS.md)).
 >
 > **90 tickets** in [tickets.md](tickets.md) (CSV: [tickets.csv](tickets.csv)).
 
