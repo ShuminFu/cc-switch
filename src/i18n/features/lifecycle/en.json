@@ -76,7 +76,8 @@
     "unbind": "Remove binding",
     "gitExcludeTitle": "Keep the API key out of git?",
     "gitExcludeMessage": "This project is a git repository and the file cc-switch writes (it holds the API key) is not ignored. cc-switch can add it to .git/info/exclude, which only affects this clone. Otherwise the binding is not created.",
-    "gitExcludeConfirm": "Exclude and bind"
+    "gitExcludeConfirm": "Exclude and bind",
+    "stale": "Its provider no longer exists: sessions here fail until you remove or rebind it."
   },
   "teamBundles": {
     "hint": "Share providers, MCP servers and prompts as a signed file; imports are verified and reviewed.",

@@ -76,7 +76,8 @@
     "unbind": "移除绑定",
     "gitExcludeTitle": "避免 API 密钥进入 git？",
     "gitExcludeMessage": "该项目是 git 仓库，cc-switch 要写入的文件（包含 API 密钥）未被忽略。cc-switch 可以将其加入 .git/info/exclude（仅影响本地克隆）；否则不会创建绑定。",
-    "gitExcludeConfirm": "排除并绑定"
+    "gitExcludeConfirm": "排除并绑定",
+    "stale": "绑定的供应商已不存在：在此目录启动的会话会失败，请移除或重新绑定。"
   },
   "teamBundles": {
     "hint": "将供应商、MCP 服务器和提示词作为签名文件分享；导入时会校验签名并逐项审查。",

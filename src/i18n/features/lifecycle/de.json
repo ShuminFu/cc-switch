@@ -76,7 +76,8 @@
     "unbind": "Bindung entfernen",
     "gitExcludeTitle": "API-Schlüssel aus git heraushalten?",
     "gitExcludeMessage": "Dieses Projekt ist ein git-Repository, und die Datei, die cc-switch schreibt (sie enthält den API-Schlüssel), wird nicht ignoriert. cc-switch kann sie in .git/info/exclude eintragen (betrifft nur diesen Klon). Andernfalls wird die Bindung nicht angelegt.",
-    "gitExcludeConfirm": "Ausschließen und binden"
+    "gitExcludeConfirm": "Ausschließen und binden",
+    "stale": "Der Anbieter existiert nicht mehr: Sitzungen hier schlagen fehl, bis du die Bindung entfernst oder neu setzt."
   },
   "teamBundles": {
     "hint": "Anbieter, MCP-Server und Prompts als signierte Datei teilen; Importe werden geprüft und überprüft.",
