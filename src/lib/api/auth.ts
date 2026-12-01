@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 export type ManagedAuthProvider = "github_copilot" | "codex_oauth";
 
@@ -33,7 +33,7 @@ export async function authStartLogin(
   authProvider: ManagedAuthProvider,
   githubDomain?: string,
 ): Promise<ManagedAuthDeviceCodeResponse> {
-  return invoke<ManagedAuthDeviceCodeResponse>("auth_start_login", {
+  return commands.authStartLogin<ManagedAuthDeviceCodeResponse>({
     authProvider,
     githubDomain: githubDomain || null,
   });
@@ -44,7 +44,7 @@ export async function authPollForAccount(
   deviceCode: string,
   githubDomain?: string,
 ): Promise<ManagedAuthAccount | null> {
-  return invoke<ManagedAuthAccount | null>("auth_poll_for_account", {
+  return commands.authPollForAccount<ManagedAuthAccount | null>({
     authProvider,
     deviceCode,
     githubDomain: githubDomain || null,
@@ -54,7 +54,7 @@ export async function authPollForAccount(
 export async function authListAccounts(
   authProvider: ManagedAuthProvider,
 ): Promise<ManagedAuthAccount[]> {
-  return invoke<ManagedAuthAccount[]>("auth_list_accounts", {
+  return commands.authListAccounts<ManagedAuthAccount[]>({
     authProvider,
   });
 }
@@ -62,7 +62,7 @@ export async function authListAccounts(
 export async function authGetStatus(
   authProvider: ManagedAuthProvider,
 ): Promise<ManagedAuthStatus> {
-  return invoke<ManagedAuthStatus>("auth_get_status", {
+  return commands.authGetStatus<ManagedAuthStatus>({
     authProvider,
   });
 }
@@ -71,7 +71,7 @@ export async function authRemoveAccount(
   authProvider: ManagedAuthProvider,
   accountId: string,
 ): Promise<void> {
-  return invoke("auth_remove_account", {
+  return commands.authRemoveAccount({
     authProvider,
     accountId,
   });
@@ -81,7 +81,7 @@ export async function authSetDefaultAccount(
   authProvider: ManagedAuthProvider,
   accountId: string,
 ): Promise<void> {
-  return invoke("auth_set_default_account", {
+  return commands.authSetDefaultAccount({
     authProvider,
     accountId,
   });
@@ -90,7 +90,7 @@ export async function authSetDefaultAccount(
 export async function authLogout(
   authProvider: ManagedAuthProvider,
 ): Promise<void> {
-  return invoke("auth_logout", {
+  return commands.authLogout({
     authProvider,
   });
 }

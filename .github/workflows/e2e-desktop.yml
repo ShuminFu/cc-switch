@@ -1,0 +1,77 @@
+name: Desktop E2E
+
+# DX-04: drive the real app window with WebdriverIO through tauri-driver
+# (WebKitWebDriver) under xvfb. Linux only: there is no WebDriver for macOS
+# WKWebView. Specs: tests/e2e-desktop/ (see docs/dev/testing.md).
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "src-tauri/**"
+      - "tests/e2e-desktop/**"
+      - ".github/workflows/e2e-desktop.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: WebdriverIO smoke (Linux, xvfb)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.12.3
+          run_install: false
+
+      - name: Setup Rust (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install Linux system deps (+ WebKitWebDriver, xvfb)
+        run: |
+          bash scripts/bootstrap.sh --deps-only
+          sudo apt-get install -y webkit2gtk-driver xvfb
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux-e2e
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+
+      - name: Install app dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build app (debug, no bundle)
+        run: pnpm tauri build --debug --no-bundle
+
+      - name: Install E2E dependencies
+        run: pnpm install --frozen-lockfile --ignore-workspace --dir tests/e2e-desktop
+
+      - name: Type-check specs
+        run: pnpm --dir tests/e2e-desktop typecheck
+
+      - name: Run smoke specs
+        run: xvfb-run -a pnpm --dir tests/e2e-desktop test

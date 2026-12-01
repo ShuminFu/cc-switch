@@ -1,0 +1,19 @@
+{
+  "name": "cc-switch-e2e-desktop",
+  "private": true,
+  "description": "DX-04: WebDriver E2E tests that drive the real CC Switch window through tauri-driver (Linux CI only).",
+  "type": "module",
+  "scripts": {
+    "test": "wdio run wdio.conf.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@wdio/cli": "9.33.1",
+    "@wdio/globals": "9.33.1",
+    "@wdio/local-runner": "9.33.1",
+    "@wdio/mocha-framework": "9.33.1",
+    "@wdio/spec-reporter": "9.33.1",
+    "typescript": "^5.3.0"
+  }
+}

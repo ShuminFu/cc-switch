@@ -6,6 +6,9 @@
 
 #[cfg(test)]
 mod generate {
+    mod object_commands;
+    mod tests;
+
     use crate::database::integrity::{IntegrityReport, ReadableExport};
     use crate::database::PromptVersion;
     use crate::provider::Provider;
@@ -54,10 +57,10 @@ mod generate {
     use crate::settings::AppSettings;
     use ts_rs::TS;
 
-    struct Cmd {
-        name: &'static str,
+    pub(super) struct Cmd {
+        pub(super) name: &'static str,
         /// (camelCase arg name, TS type)
-        args: Vec<(&'static str, String)>,
+        pub(super) args: Vec<(&'static str, String)>,
         ret: String,
         /// generated type files to import
         imports: Vec<String>,
@@ -70,7 +73,7 @@ mod generate {
         T::name()
     }
 
-    fn commands() -> Vec<Cmd> {
+    pub(super) fn commands() -> Vec<Cmd> {
         let void = || "void".to_string();
         vec![
             Cmd {
@@ -1070,7 +1073,9 @@ mod generate {
 
     pub(super) fn render() -> String {
         let cmds = commands();
+        let obj_cmds = object_commands::object_commands();
         let mut imports: Vec<String> = cmds.iter().flat_map(|c| c.imports.clone()).collect();
+        imports.extend(obj_cmds.iter().flat_map(object_commands::referenced_types));
         imports.sort();
         imports.dedup();
         let mut out = String::from(
@@ -1131,6 +1136,10 @@ mod generate {
                 c.name
             ));
         }
+        // NX-05: object-argument wrappers for the rest of the UI's commands.
+        for c in &obj_cmds {
+            out.push_str(&object_commands::render(c, &camel(c.name)));
+        }
         out.push_str("};\n");
         out
     }
@@ -1147,23 +1156,27 @@ mod generate {
 
     /// Every registered command name, from `generate_handler!` in lib.rs
     /// (QA-06: lets the MSW test mocks be generated and checked for drift).
-    fn registered_commands() -> Vec<String> {
+    pub(super) fn registered_commands() -> Vec<String> {
         let src = include_str!("lib.rs");
         let start = src
             .find("generate_handler![")
             .expect("generate_handler! in lib.rs");
         let end = start + src[start..].find(']').expect("end of generate_handler!");
-        let mut names: Vec<String> = src[start..end]
+        // Drop `// …` comments first: they may contain `,` or `::`. Names are
+        // any Rust identifier (NX-05: `queryProviderUsage` and
+        // `testUsageScript` are camelCase and used to be dropped).
+        let list: String = src[start + "generate_handler![".len()..end]
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut names: Vec<String> = list
             .split(',')
             .filter_map(|item| {
-                let item = item.trim();
-                let name = item.rsplit("::").next()?.trim();
-                (!name.is_empty() && !name.starts_with("generate_handler"))
-                    .then(|| name.to_string())
-            })
-            .filter(|n| {
-                n.chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                let name = item.trim().rsplit("::").next()?.trim();
+                let ident = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                ident.then(|| name.to_string())
             })
             .collect();
         names.sort();

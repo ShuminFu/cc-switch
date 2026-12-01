@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { commands } from "@/types/generated/commands";
 import { useTranslation } from "react-i18next";
-import { invoke } from "@/lib/tauri";
 import { listen } from "@tauri-apps/api/event";
 import { exit } from "@tauri-apps/plugin-process";
 import {
@@ -62,9 +62,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     let cancelled = false;
     (async () => {
       try {
-        const version = await invoke<string | null>(
-          "check_app_update_available",
-        );
+        const version = await commands.checkAppUpdateAvailable();
         if (cancelled) return;
         if (version) {
           setAvailableVersion(version);
@@ -99,7 +97,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
         (e) => setProgress(e.payload),
       );
       // 成功时后端会下载+安装+重启，不会返回；返回 false 表示无可用更新。
-      const updating = await invoke<boolean>("install_update_and_restart");
+      const updating = await commands.installUpdateAndRestart();
       unlistenRef.current?.();
       unlistenRef.current = null;
       if (!updating) {
@@ -256,9 +254,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
             <Button
               variant="outline"
               className="gap-2"
-              onClick={() =>
-                void invoke("open_external", { url: RELEASES_URL })
-              }
+              onClick={() => void commands.openExternal({ url: RELEASES_URL })}
             >
               <ExternalLink className="h-4 w-4" />
               {t("dbUpgrade.openReleases")}
@@ -268,7 +264,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           <Button
             variant="outline"
             className="gap-2"
-            onClick={() => void invoke("open_app_config_folder")}
+            onClick={() => void commands.openAppConfigFolder()}
             disabled={phase === "updating"}
           >
             <FolderOpen className="h-4 w-4" />

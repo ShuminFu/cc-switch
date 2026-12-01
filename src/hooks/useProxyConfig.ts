@@ -3,7 +3,7 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import { toast } from "@/lib/toast";
 import { useTranslation } from "react-i18next";
 import type { ProxyConfig } from "@/types/proxy";
@@ -18,13 +18,13 @@ export function useProxyConfig() {
   // 查询配置
   const { data: config, isLoading } = useQuery({
     queryKey: ["proxyConfig"],
-    queryFn: () => invoke<ProxyConfig>("get_proxy_config"),
+    queryFn: () => commands.getProxyConfig(),
   });
 
   // 更新配置
   const updateMutation = useMutation({
     mutationFn: (newConfig: ProxyConfig) =>
-      invoke("update_proxy_config", { config: newConfig }),
+      commands.updateProxyConfig(newConfig),
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       queryClient.invalidateQueries({ queryKey: ["proxyConfig"] });

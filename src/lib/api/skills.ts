@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 import type { AppId } from "@/lib/api/types";
 
@@ -140,17 +140,17 @@ export const skillsApi = {
 
   /** 获取所有已安装的 Skills */
   async getInstalled(): Promise<InstalledSkill[]> {
-    return await invoke("get_installed_skills");
+    return await commands.getInstalledSkills();
   },
 
   /** 获取可恢复的 Skill 备份列表 */
   async getBackups(): Promise<SkillBackupEntry[]> {
-    return await invoke("get_skill_backups");
+    return await commands.getSkillBackups();
   },
 
   /** 删除 Skill 备份 */
   async deleteBackup(backupId: string): Promise<boolean> {
-    return await invoke("delete_skill_backup", { backupId });
+    return await commands.deleteSkillBackup({ backupId });
   },
 
   /** 安装 Skill（统一安装） */
@@ -158,12 +158,12 @@ export const skillsApi = {
     skill: DiscoverableSkill,
     currentApp: AppId,
   ): Promise<InstalledSkill> {
-    return await invoke("install_skill_unified", { skill, currentApp });
+    return await commands.installSkillUnified({ skill, currentApp });
   },
 
   /** 卸载 Skill（统一卸载） */
   async uninstallUnified(id: string): Promise<SkillUninstallResult> {
-    return await invoke("uninstall_skill_unified", { id });
+    return await commands.uninstallSkillUnified({ id });
   },
 
   /** 从备份恢复 Skill */
@@ -171,34 +171,34 @@ export const skillsApi = {
     backupId: string,
     currentApp: AppId,
   ): Promise<InstalledSkill> {
-    return await invoke("restore_skill_backup", { backupId, currentApp });
+    return await commands.restoreSkillBackup({ backupId, currentApp });
   },
 
   /** 切换 Skill 的应用启用状态 */
   async toggleApp(id: string, app: AppId, enabled: boolean): Promise<boolean> {
-    return await invoke("toggle_skill_app", { id, app, enabled });
+    return await commands.toggleSkillApp({ id, app, enabled });
   },
 
   /** 扫描未管理的 Skills */
   async scanUnmanaged(): Promise<UnmanagedSkill[]> {
-    return await invoke("scan_unmanaged_skills");
+    return await commands.scanUnmanagedSkills();
   },
 
   /** 从应用目录导入 Skills */
   async importFromApps(
     imports: ImportSkillSelection[],
   ): Promise<InstalledSkill[]> {
-    return await invoke("import_skills_from_apps", { imports });
+    return await commands.importSkillsFromApps({ imports });
   },
 
   /** 发现可安装的 Skills（从仓库获取） */
   async discoverAvailable(): Promise<DiscoverableSkill[]> {
-    return await invoke("discover_available_skills");
+    return await commands.discoverAvailableSkills();
   },
 
   /** 检查 Skills 更新 */
   async checkUpdates(): Promise<SkillUpdateInfo[]> {
-    return await invoke("check_skill_updates");
+    return await commands.checkSkillUpdates();
   },
 
   /** PL-13: updates found by the last background or manual check (no network). */
@@ -208,14 +208,14 @@ export const skillsApi = {
 
   /** 更新单个 Skill */
   async updateSkill(id: string): Promise<InstalledSkill> {
-    return await invoke("update_skill", { id });
+    return await commands.updateSkill({ id });
   },
 
   /** 迁移 Skill 存储位置 */
   async migrateStorage(
     target: "cc_switch" | "unified",
   ): Promise<MigrationResult> {
-    return await invoke("migrate_skill_storage", { target });
+    return await commands.migrateSkillStorage({ target });
   },
 
   /** 搜索 skills.sh 公共目录 */
@@ -224,7 +224,7 @@ export const skillsApi = {
     limit: number,
     offset: number,
   ): Promise<SkillsShSearchResult> {
-    return await invoke("search_skills_sh", { query, limit, offset });
+    return await commands.searchSkillsSh({ query, limit, offset });
   },
 
   // ========== 兼容旧 API ==========
@@ -232,17 +232,17 @@ export const skillsApi = {
   /** 获取技能列表（兼容旧 API） */
   async getAll(app: AppId = "claude"): Promise<Skill[]> {
     if (app === "claude") {
-      return await invoke("get_skills");
+      return await commands.getSkills();
     }
-    return await invoke("get_skills_for_app", { app });
+    return await commands.getSkillsForApp({ app });
   },
 
   /** 安装技能（兼容旧 API） */
   async install(directory: string, app: AppId = "claude"): Promise<boolean> {
     if (app === "claude") {
-      return await invoke("install_skill", { directory });
+      return await commands.installSkill({ directory });
     }
-    return await invoke("install_skill_for_app", { app, directory });
+    return await commands.installSkillForApp({ app, directory });
   },
 
   /** 卸载技能（兼容旧 API） */
@@ -251,33 +251,33 @@ export const skillsApi = {
     app: AppId = "claude",
   ): Promise<SkillUninstallResult> {
     if (app === "claude") {
-      return await invoke("uninstall_skill", { directory });
+      return await commands.uninstallSkill({ directory });
     }
-    return await invoke("uninstall_skill_for_app", { app, directory });
+    return await commands.uninstallSkillForApp({ app, directory });
   },
 
   // ========== 仓库管理 ==========
 
   /** 获取仓库列表 */
   async getRepos(): Promise<SkillRepo[]> {
-    return await invoke("get_skill_repos");
+    return await commands.getSkillRepos();
   },
 
   /** 添加仓库 */
   async addRepo(repo: SkillRepo): Promise<boolean> {
-    return await invoke("add_skill_repo", { repo });
+    return await commands.addSkillRepo({ repo });
   },
 
   /** 删除仓库 */
   async removeRepo(owner: string, name: string): Promise<boolean> {
-    return await invoke("remove_skill_repo", { owner, name });
+    return await commands.removeSkillRepo({ owner, name });
   },
 
   // ========== ZIP 安装 ==========
 
   /** 打开 ZIP 文件选择对话框 */
   async openZipFileDialog(): Promise<string | null> {
-    return await invoke("open_zip_file_dialog");
+    return await commands.openZipFileDialog();
   },
 
   /** 从 ZIP 文件安装 Skills */
@@ -285,6 +285,6 @@ export const skillsApi = {
     filePath: string,
     currentApp: AppId,
   ): Promise<InstalledSkill[]> {
-    return await invoke("install_skills_from_zip", { filePath, currentApp });
+    return await commands.installSkillsFromZip({ filePath, currentApp });
   },
 };

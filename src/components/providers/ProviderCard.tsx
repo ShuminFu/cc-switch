@@ -311,6 +311,9 @@ export function ProviderCard({
 
   return (
     <div
+      // DX-04: stable hooks for the desktop E2E tests.
+      data-testid={`provider-card-${provider.id}`}
+      data-current={isCurrent ? "true" : "false"}
       className={cn(
         "relative overflow-hidden rounded-xl border border-border p-4 transition-all duration-300",
         "bg-card text-card-foreground group",

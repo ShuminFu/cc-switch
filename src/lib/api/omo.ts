@@ -1,17 +1,17 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import type { OmoLocalFileData } from "@/types/omo";
 
 export const omoApi = {
-  readLocalFile: (): Promise<OmoLocalFileData> => invoke("read_omo_local_file"),
+  readLocalFile: (): Promise<OmoLocalFileData> => commands.readOmoLocalFile(),
   getCurrentOmoProviderId: (): Promise<string> =>
-    invoke("get_current_omo_provider_id"),
-  disableCurrentOmo: (): Promise<void> => invoke("disable_current_omo"),
+    commands.getCurrentOmoProviderId(),
+  disableCurrentOmo: (): Promise<void> => commands.disableCurrentOmo(),
 };
 
 export const omoSlimApi = {
   readLocalFile: (): Promise<OmoLocalFileData> =>
-    invoke("read_omo_slim_local_file"),
+    commands.readOmoSlimLocalFile(),
   getCurrentProviderId: (): Promise<string> =>
-    invoke("get_current_omo_slim_provider_id"),
-  disableCurrent: (): Promise<void> => invoke("disable_current_omo_slim"),
+    commands.getCurrentOmoSlimProviderId(),
+  disableCurrent: (): Promise<void> => commands.disableCurrentOmoSlim(),
 };

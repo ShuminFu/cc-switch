@@ -15,6 +15,8 @@ export default tseslint.config(
       "src-tauri/**",
       "src/types/generated/**",
       "node_modules/**",
+      // DX-04: standalone WebdriverIO package with its own tsconfig/deps.
+      "tests/e2e-desktop/**",
     ],
   },
   js.configs.recommended,
@@ -73,12 +75,36 @@ export default tseslint.config(
               message: 'Import { invoke } from "@/lib/tauri" instead.',
             },
             {
+              // NX-05: commands go through the generated typed wrappers.
+              name: "@/lib/tauri",
+              importNames: ["invoke"],
+              message:
+                'Call the typed wrapper from "@/types/generated/commands" instead (add the command to src-tauri/src/ipc_bindings.rs).',
+            },
+            {
               // DX-09: error toasts show the backend error code.
               name: "sonner",
               importNames: ["toast"],
               message: 'Import { toast } from "@/lib/toast" instead.',
             },
           ],
+        },
+      ],
+    },
+  },
+  {
+    // NX-05: no raw `invoke("command")` calls outside src/lib/tauri.ts and
+    // the generated bindings (which ESLint ignores).
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/lib/tauri.ts", "src/**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.name='invoke'][arguments.0.type=/^(Literal|TemplateLiteral)$/]",
+          message:
+            'Use the typed wrapper from "@/types/generated/commands" instead of a raw invoke("…") call.',
         },
       ],
     },

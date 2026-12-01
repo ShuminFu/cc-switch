@@ -1,7 +1,8 @@
 #[inline]
 pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str> {
-    line.strip_prefix(&format!("{field}: "))
-        .or_else(|| line.strip_prefix(&format!("{field}:")))
+    // NX-01: no per-line `format!` allocations on the streaming hot path.
+    let rest = line.strip_prefix(field)?.strip_prefix(':')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 /// Maximum size of a single buffered SSE event. An upstream that never sends
@@ -15,17 +16,7 @@ pub(crate) const MAX_SSE_EVENT_BYTES: usize = 32 * 1024 * 1024;
 /// whole buffer is returned as one block so memory stays bounded.
 #[inline]
 pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
-    let mut best: Option<(usize, usize)> = None;
-
-    for (delimiter, len) in [("\r\n\r\n", 4usize), ("\n\n", 2usize), ("\r\r", 2usize)] {
-        if let Some(pos) = buffer.find(delimiter) {
-            if best.is_none_or(|(best_pos, _)| pos < best_pos) {
-                best = Some((pos, len));
-            }
-        }
-    }
-
-    let Some((pos, len)) = best else {
+    let Some((pos, len)) = find_sse_delimiter(buffer.as_bytes()) else {
         if buffer.len() > MAX_SSE_EVENT_BYTES {
             log::warn!(
                 "[SSE] event exceeded {} bytes without a delimiter; flushing",
@@ -38,6 +29,48 @@ pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     let block = buffer[..pos].to_string();
     buffer.drain(..pos + len);
     Some(block)
+}
+
+/// Borrowing variant of [`take_sse_block`] (NX-01): returns the next complete
+/// block of `buffer[*from..]` and advances `from` past it, without copying
+/// the block or shifting the buffer. The caller drains `..from` once it is
+/// done with the borrowed blocks. Same blocks, same size cap.
+pub(crate) fn next_sse_block<'a>(buffer: &'a str, from: &mut usize) -> Option<&'a str> {
+    let rest = &buffer[*from..];
+    match find_sse_delimiter(rest.as_bytes()) {
+        Some((pos, len)) => {
+            *from += pos + len;
+            Some(&rest[..pos])
+        }
+        None if rest.len() > MAX_SSE_EVENT_BYTES => {
+            log::warn!(
+                "[SSE] event exceeded {} bytes without a delimiter; flushing",
+                MAX_SSE_EVENT_BYTES
+            );
+            *from = buffer.len();
+            Some(rest)
+        }
+        None => None,
+    }
+}
+
+/// Earliest SSE event delimiter (`\r\n\r\n`, `\n\n` or `\r\r`) in `bytes`
+/// as `(position, length)`. NX-01: one pass that stops at the first
+/// delimiter, instead of three searches over the whole buffer per event.
+fn find_sse_delimiter(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(offset) = bytes[from..].iter().position(|&b| b == b'\n' || b == b'\r') {
+        let i = from + offset;
+        let rest = &bytes[i..];
+        if rest.starts_with(b"\r\n\r\n") {
+            return Some((i, 4));
+        }
+        if rest.starts_with(b"\n\n") || rest.starts_with(b"\r\r") {
+            return Some((i, 2));
+        }
+        from = i + 1;
+    }
+    None
 }
 
 /// Normalize one SSE event block into lines, joining multiple `data:` lines
@@ -71,6 +104,42 @@ pub(crate) fn sse_block_lines(block: &str) -> Vec<String> {
         out[i] = format!("data: {}", data_parts.join("\n"));
     }
     out
+}
+
+/// The `data` payload of one SSE event block: what
+/// `strip_sse_field(line, "data")` returns for the `data:` line of
+/// [`sse_block_lines`] (multiple `data:` lines joined with `\n`), or `None`
+/// when the block has no data line. NX-01: borrows from `block` unless the
+/// event has several data lines, so the converters' hot path does not
+/// allocate a line vector and a joined copy per event.
+pub(crate) fn sse_block_data(block: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let mut first: Option<&str> = None;
+    let mut joined: Option<String> = None;
+    for raw in block.split(['\n', '\r']) {
+        if raw.is_empty() {
+            continue;
+        }
+        let part = match strip_sse_field(raw, "data") {
+            Some(data) => data,
+            None if raw == "data" => "",
+            None => continue,
+        };
+        if let Some(joined) = joined.as_mut() {
+            joined.push('\n');
+            joined.push_str(part);
+        } else if let Some(first) = first {
+            let mut out = String::with_capacity(first.len() + part.len() + 1);
+            out.push_str(first);
+            out.push('\n');
+            out.push_str(part);
+            joined = Some(out);
+        } else {
+            first = Some(part);
+        }
+    }
+    joined
+        .map(std::borrow::Cow::Owned)
+        .or(first.map(std::borrow::Cow::Borrowed))
 }
 
 /// Wrap an upstream byte stream so it always ends with an SSE event
@@ -155,7 +224,9 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
 
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, sse_block_lines, strip_sse_field, take_sse_block};
+    use super::{
+        append_utf8_safe, sse_block_data, sse_block_lines, strip_sse_field, take_sse_block,
+    };
 
     #[test]
     fn take_sse_block_supports_cr_delimiters() {
@@ -170,6 +241,89 @@ mod tests {
         let mut buffer = "data: a\n\ndata: b\r\n\r\n".to_string();
         assert_eq!(take_sse_block(&mut buffer), Some("data: a".to_string()));
         assert_eq!(take_sse_block(&mut buffer), Some("data: b".to_string()));
+    }
+
+    #[test]
+    fn find_sse_delimiter_matches_earliest_of_three_searches() {
+        // The pre-NX-01 algorithm: earliest of the three delimiters.
+        fn reference(s: &str) -> Option<(usize, usize)> {
+            let mut best: Option<(usize, usize)> = None;
+            for (delimiter, len) in [("\r\n\r\n", 4usize), ("\n\n", 2), ("\r\r", 2)] {
+                if let Some(pos) = s.find(delimiter) {
+                    if best.is_none_or(|(b, _)| pos < b) {
+                        best = Some((pos, len));
+                    }
+                }
+            }
+            best
+        }
+        // Every string of length ≤ 7 over {a, \n, \r}.
+        let alphabet = ['a', '\n', '\r'];
+        let mut inputs = vec![String::new()];
+        for _ in 0..7 {
+            let next: Vec<String> = inputs
+                .iter()
+                .flat_map(|s| alphabet.iter().map(move |c| format!("{s}{c}")))
+                .collect();
+            inputs.extend(next.clone());
+            inputs = next.into_iter().chain(inputs).collect();
+            inputs.sort();
+            inputs.dedup();
+        }
+        assert!(inputs.len() > 3000);
+        for s in &inputs {
+            assert_eq!(
+                super::find_sse_delimiter(s.as_bytes()),
+                reference(s),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn next_sse_block_yields_the_same_blocks_as_take_sse_block() {
+        for input in [
+            "data: a\n\ndata: b\r\n\r\nevent: x\rdata: c\r\rtail",
+            "\n\n\n\ndata: only\n\n",
+            "no delimiter yet",
+            "",
+        ] {
+            let mut owned = input.to_string();
+            let mut expected = Vec::new();
+            while let Some(block) = take_sse_block(&mut owned) {
+                expected.push(block);
+            }
+            let mut from = 0;
+            let mut got = Vec::new();
+            while let Some(block) = super::next_sse_block(input, &mut from) {
+                got.push(block.to_string());
+            }
+            assert_eq!(got, expected, "{input:?}");
+            assert_eq!(&input[from..], owned, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn sse_block_data_matches_sse_block_lines() {
+        for block in [
+            "data: {\"a\":1}",
+            "event: message\ndata: {\"a\":\ndata: 1}\nid: 7",
+            "event: ping",
+            "data",
+            "data:\ndata",
+            "data:  two spaces",
+            "data:x\r\ndata: y",
+            ": comment\ndata: z",
+            "",
+        ] {
+            let lines = sse_block_lines(block);
+            let expected = lines.iter().find_map(|l| strip_sse_field(l, "data"));
+            assert_eq!(sse_block_data(block).as_deref(), expected, "{block:?}");
+        }
+        assert!(matches!(
+            sse_block_data("event: x\ndata: {}"),
+            Some(std::borrow::Cow::Borrowed("{}"))
+        ));
     }
 
     #[test]

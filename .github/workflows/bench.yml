@@ -52,7 +52,7 @@ jobs:
       - name: Run benches
         working-directory: src-tauri
         shell: bash
-        run: cargo bench --features bench --bench proxy_transforms --bench session_scan -- --output-format bencher | tee ../bench-output.txt
+        run: cargo bench --features bench --bench proxy_transforms --bench sse_overhead --bench session_scan -- --output-format bencher | tee ../bench-output.txt
 
       # Baseline from the latest main run (caches written on main are
       # readable by PRs).

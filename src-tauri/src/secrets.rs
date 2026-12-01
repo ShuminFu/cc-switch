@@ -808,4 +808,35 @@ env_key = "X_API_KEY"
         assert!(probe(&Broken).is_err());
         assert!(probe(&MemoryBackend::default()).is_ok());
     }
+
+    /// NX-10: round-trips a real secret through the OS keychain. Needs a
+    /// usable keychain, so it only runs when `CC_SWITCH_KEYCHAIN_TESTS=1`
+    /// (set by CI on macOS, and on Linux inside `dbus-run-session` with an
+    /// unlocked gnome-keyring); elsewhere it returns immediately.
+    #[test]
+    fn os_keychain_round_trip() {
+        if std::env::var("CC_SWITCH_KEYCHAIN_TESTS").as_deref() != Ok("1") {
+            eprintln!("skipped: set CC_SWITCH_KEYCHAIN_TESTS=1 to use the OS keychain");
+            return;
+        }
+        let backend = KeyringBackend;
+        probe(&backend).expect("keychain probe");
+
+        let account = format!("ci-test/{}", uuid::Uuid::new_v4().simple());
+        assert_eq!(backend.get(&account).expect("get missing"), None);
+        backend.set(&account, "sk-ant-ü-🔑").expect("set");
+        assert_eq!(
+            backend.get(&account).expect("get").as_deref(),
+            Some("sk-ant-ü-🔑")
+        );
+        backend.set(&account, "rotated").expect("overwrite");
+        assert_eq!(
+            backend.get(&account).expect("get rotated").as_deref(),
+            Some("rotated")
+        );
+        backend.delete(&account).expect("delete");
+        assert_eq!(backend.get(&account).expect("get deleted"), None);
+        // Deleting a missing entry is not an error.
+        backend.delete(&account).expect("delete again");
+    }
 }

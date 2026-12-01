@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import type { AppId } from "./types";
 
 // ===== 连通性检查类型 =====
@@ -34,7 +34,7 @@ export async function streamCheckProvider(
   appType: AppId,
   providerId: string,
 ): Promise<StreamCheckResult> {
-  return invoke("stream_check_provider", { appType, providerId });
+  return commands.streamCheckProvider({ appType, providerId });
 }
 
 /**
@@ -44,14 +44,14 @@ export async function streamCheckAllProviders(
   appType: AppId,
   proxyTargetsOnly: boolean = false,
 ): Promise<Array<[string, StreamCheckResult]>> {
-  return invoke("stream_check_all_providers", { appType, proxyTargetsOnly });
+  return commands.streamCheckAllProviders({ appType, proxyTargetsOnly });
 }
 
 /**
  * 获取连通性检查配置
  */
 export async function getStreamCheckConfig(): Promise<StreamCheckConfig> {
-  return invoke("get_stream_check_config");
+  return commands.getStreamCheckConfig();
 }
 
 /**
@@ -60,5 +60,5 @@ export async function getStreamCheckConfig(): Promise<StreamCheckConfig> {
 export async function saveStreamCheckConfig(
   config: StreamCheckConfig,
 ): Promise<void> {
-  return invoke("save_stream_check_config", { config });
+  return commands.saveStreamCheckConfig({ config });
 }

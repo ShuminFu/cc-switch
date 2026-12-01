@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 /** Signed remote preset & pricing catalog (FEAT-08). */
 export interface CatalogInfo {
@@ -10,6 +10,6 @@ export interface CatalogInfo {
 }
 
 export const catalogApi = {
-  get: () => invoke<CatalogInfo>("get_catalog"),
-  refresh: () => invoke<CatalogInfo>("refresh_catalog"),
+  get: () => commands.getCatalog<CatalogInfo>(),
+  refresh: () => commands.refreshCatalog<CatalogInfo>(),
 };

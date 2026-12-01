@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "profile";
 
@@ -92,7 +92,7 @@ export const deeplinkApi = {
    * @returns Parsed deep link request
    */
   parseDeeplink: async (url: string): Promise<DeepLinkImportRequest> => {
-    return invoke("parse_deeplink", { url });
+    return commands.parseDeeplink({ url });
   },
 
   /**
@@ -104,7 +104,7 @@ export const deeplinkApi = {
   mergeDeeplinkConfig: async (
     request: DeepLinkImportRequest,
   ): Promise<DeepLinkImportRequest> => {
-    return invoke("merge_deeplink_config", { request });
+    return commands.mergeDeeplinkConfig({ request });
   },
 
   /**
@@ -115,6 +115,6 @@ export const deeplinkApi = {
   importFromDeeplink: async (
     request: DeepLinkImportRequest,
   ): Promise<ImportResult> => {
-    return invoke("import_from_deeplink_unified", { request });
+    return commands.importFromDeeplinkUnified({ request });
   },
 };

@@ -71,7 +71,7 @@ client CLI ──► server.rs (hyper accept loop, access control, header-case r
 * **Side requests** (PX-04 replay, PX-05 shadow, `side_request.rs`): an in-process call through the same router with a `SideRequest` in `RequestMeta`. They are pinned to one provider, non-streaming, use a throwaway `ProviderRouter::isolated` (no breaker / health / sticky / active-target updates), never switch live configs, and are logged to `proxy_tagged_logs` (tag `replay` / `shadow`), so they never count toward limits or budgets. Shadow duplicates go through a bounded queue (16 jobs, 2 in flight) drained by a separate task; a full queue drops the duplicate.
 * **Response cache** (PX-09, `response_cache.rs`): opt-in per app (`proxy_response_cache.<app>`); non-streaming `200` responses keyed by SHA-256 of (provider, model, canonical body), size-capped LRU with TTL. Tools or temperature > 0 are skipped unless forced. Hits return `x-cc-switch-cache: hit` and are logged with `request_tag = cache_hit` and cost 0.
 * **Hooks** (PX-10, `hooks.rs`, table `provider_hooks`): per-provider QuickJS `onRequest(request)` / `onResponse(response)` run in `forwarder/attempt.rs` with the usage-script limits (32 MB, 10 s). Credential headers are hidden and protected; the URL is read-only. A failing hook sends the unmodified request and records a `hook_failed` activity event (once a minute per provider).
-* **Metrics** (PX-12, `metrics.rs`): `GET /metrics` (Prometheus text 0.0.4), off by default (`proxy_metrics`). Counters are in-process and fed by the usage logger; breaker states come from the router. On a LAN listen address the remote-access token check in the accept loop applies to it like to every route.
+* **Metrics** (PX-12, `metrics.rs`): `GET /metrics` (Prometheus text 0.0.4), off by default (`proxy_metrics`). Counters are in-process and fed by the usage logger; breaker states come from the router. On a LAN listen address the remote-access token check in the accept loop applies to it like to every route. Example recording/alerting rules: `integrations/prometheus/cc-switch.rules.yml` (unit tests in `cc-switch.rules.test.yml`).
 
 ### Upstream connections (PX-13)
 
@@ -109,6 +109,13 @@ client CLI ──► server.rs (hyper accept loop, access control, header-case r
 
 * Server state: `@tanstack/react-query` hooks in `src/lib/query/*` and `src/hooks/*`.
 * All IPC goes through `src/lib/tauri.ts` (`invoke`, `CommandError`, `getErrorCode`).
+
+### Typed IPC (REF-04, NX-05)
+
+* Callers use the generated wrappers in `src/types/generated/commands.ts` (`commands.getProviders(app)`), never a raw `invoke("…")`: ESLint rejects importing `invoke` from `@/lib/tauri` and any `invoke("literal")` call outside `src/lib/tauri.ts`.
+* `cargo test` writes the wrappers from two tables: the positional ones in `src-tauri/src/ipc_bindings.rs` and the object-argument ones in `src-tauri/src/ipc_bindings/generate/object_commands.rs` (`commands.getMcpServers({ app })`, the default for new commands). Tests there fail when a wrapper names an unregistered command or its argument names drift from the `#[tauri::command]` signature.
+* Argument and return types come from ts-rs. Commands whose DTOs do not derive `ts_rs::TS` yet are `cmd_untyped`: the wrapper is generic (`<R = unknown>`) and the caller passes the frontend type from `src/types` (UI-declared DTOs, e.g. MCP servers, skills, prompts, usage stats). To type one, derive `ts_rs::TS` on the DTO and turn the entry into `cmd(…)`.
+* `src/types/generated/commandNames.ts` lists every registered command (MSW mocks, QA-06), camelCase ones (`queryProviderUsage`) included.
 * i18n: `src/i18n/locales/{en,ja,zh,zh-TW}.json`; `pnpm i18n:check` enforces key parity.
 
 ## Sessions (FEAT-05, UX-11..13)

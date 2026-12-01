@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import type { TFunction } from "i18next";
 import { toast } from "@/lib/toast";
 
@@ -20,7 +20,7 @@ export async function fetchModelsForConfig(
   modelsUrl?: string,
   customUserAgent?: string,
 ): Promise<FetchedModel[]> {
-  return invoke("fetch_models_for_config", {
+  return commands.fetchModelsForConfig({
     baseUrl,
     apiKey,
     isFullUrl,
@@ -37,7 +37,7 @@ export async function fetchModelsForConfig(
 export async function fetchCodexOauthModels(
   accountId?: string | null,
 ): Promise<FetchedModel[]> {
-  return invoke("get_codex_oauth_models", {
+  return commands.getCodexOauthModels({
     accountId: accountId || null,
   });
 }
