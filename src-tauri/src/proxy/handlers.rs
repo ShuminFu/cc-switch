@@ -43,7 +43,8 @@ use super::{
     ProxyError,
 };
 use crate::app_config::AppType;
-use crate::database::PRICING_SOURCE_REQUEST;
+// REF-21: one usage-logging path, shared with the response processor.
+use super::response_processor::log_usage;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -2454,82 +2455,6 @@ fn log_forward_error(
             log::warn!("记录失败请求日志失败: {e}");
         }
     });
-}
-
-/// 记录请求使用量
-///
-/// `outbound_model` 是「按请求计价」模式的锚点：实际发往上游的模型
-/// （路由接管映射后的真值，无映射时等于 request_model）。
-#[allow(clippy::too_many_arguments)]
-async fn log_usage(
-    state: &ProxyState,
-    provider_id: &str,
-    app_type: &str,
-    model: &str,
-    request_model: &str,
-    outbound_model: &str,
-    usage: TokenUsage,
-    latency_ms: u64,
-    first_token_ms: Option<u64>,
-    is_streaming: bool,
-    status_code: u16,
-    session_id: Option<String>,
-) {
-    use super::usage::logger::UsageLogger;
-
-    if !usage_logging_enabled(state) {
-        return;
-    }
-
-    // PERF-04: pricing defaults come from the router's cached snapshot.
-    let (multiplier, pricing_model_source) = state
-        .provider_router
-        .resolve_pricing(provider_id, app_type)
-        .await;
-    let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
-        outbound_model
-    } else {
-        model
-    };
-
-    let request_id = usage.dedup_request_id();
-
-    // FIX-04: SQLite work stays off the tokio workers.
-    let db = state.db.clone();
-    let (provider_id, app_type, model, request_model, pricing_model) = (
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
-    );
-    let write = tokio::task::spawn_blocking(move || {
-        UsageLogger::new(&db).log_with_calculation(
-            request_id,
-            provider_id,
-            app_type,
-            model,
-            request_model,
-            pricing_model,
-            usage,
-            multiplier,
-            latency_ms,
-            first_token_ms,
-            status_code,
-            session_id,
-            None, // provider_type
-            is_streaming,
-        )
-    })
-    .await
-    .unwrap_or_else(|e| {
-        Err(crate::error::AppError::Message(format!(
-            "usage log task failed: {e}"
-        )))
-    });
-    if let Err(e) = write {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
-    }
 }
 
 #[cfg(test)]

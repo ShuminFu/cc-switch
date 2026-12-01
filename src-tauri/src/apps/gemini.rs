@@ -59,7 +59,11 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
     },
     base_url: |p| StreamCheckService::adapter_base_url(&AppType::Gemini, p),
     usage_credentials,
-    proxy: ProxyProfile::new(ApiFamily::Gemini),
+    proxy: ProxyProfile {
+        input_includes_cache_read: true,
+        session_logs_omit_cache_creation: true,
+        ..ProxyProfile::new(ApiFamily::Gemini)
+    },
     deeplink_settings: crate::deeplink::provider::build_gemini_settings,
     deeplink_meta: None,
     terminal_env: TerminalEnv {

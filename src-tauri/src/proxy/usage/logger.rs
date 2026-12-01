@@ -63,12 +63,12 @@ impl<'a> UsageLogger<'a> {
                 None => (0, 0, 0, 0, 0),
             };
 
-        let input_token_semantics =
-            if matches!(log.app_type.as_str(), "codex" | "gemini" | "grokbuild") {
-                INPUT_TOKEN_SEMANTICS_TOTAL
-            } else {
-                INPUT_TOKEN_SEMANTICS_FRESH
-            };
+        // REF-21: per-app token semantics come from the app registry.
+        let input_token_semantics = if crate::apps::input_includes_cache_read(&log.app_type) {
+            INPUT_TOKEN_SEMANTICS_TOTAL
+        } else {
+            INPUT_TOKEN_SEMANTICS_FRESH
+        };
 
         // PERF-03: rows are queued to the batched writer (flushed every 250 ms or
         // 100 rows); the frontend is notified once the batch commits.
@@ -205,11 +205,7 @@ impl<'a> UsageLogger<'a> {
         // Claude Desktop 网关没有独立的全局计费配置（proxy_config 的 CHECK 仅
         // 允许 claude/codex/gemini，前端也只暴露三项），全局默认继承 claude；
         // 供应商级 meta 覆盖仍按 claude-desktop 查找（providers 表按该 app_type 存）。
-        let default_app_type = if app_type == "claude-desktop" {
-            "claude"
-        } else {
-            app_type
-        };
+        let default_app_type = crate::apps::pricing_defaults_app(app_type);
         let default_multiplier_raw = match crate::commands::run_blocking(|| {
             self.db.get_default_cost_multiplier(default_app_type)
         }) {

@@ -56,6 +56,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         codex_responses: true,
         // Grok Build exposes a stable client-side model profile in config.toml.
         pins_upstream_model: true,
+        input_includes_cache_read: true,
         ..ProxyProfile::new(ApiFamily::OpenAi)
     },
     deeplink_settings: crate::deeplink::provider::build_grokbuild_settings,

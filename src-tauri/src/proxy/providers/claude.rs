@@ -692,6 +692,14 @@ impl ProviderAdapter for ClaudeAdapter {
         "Claude"
     }
 
+    fn is_anthropic_native(&self) -> bool {
+        true
+    }
+
+    fn supports_media_retry(&self) -> bool {
+        true
+    }
+
     fn extract_base_url(&self, provider: &Provider) -> Result<String, ProxyError> {
         // Codex OAuth: 强制使用 ChatGPT 后端 API 端点（忽略用户配置的 base_url）
         if self.is_codex_oauth(provider) {

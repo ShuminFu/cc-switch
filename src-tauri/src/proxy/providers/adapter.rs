@@ -17,6 +17,18 @@ pub trait ProviderAdapter: Send + Sync {
     /// 适配器名称（用于日志和调试）
     fn name(&self) -> &'static str;
 
+    /// REF-21: speaks the Anthropic Messages API natively (request
+    /// rectifiers, Anthropic headers, exact header case, API-format routing).
+    fn is_anthropic_native(&self) -> bool {
+        false
+    }
+
+    /// REF-21: an upstream error about image input may be retried once with
+    /// the images replaced (media fallback).
+    fn supports_media_retry(&self) -> bool {
+        false
+    }
+
     /// 从 Provider 配置中提取 base_url
     fn extract_base_url(&self, provider: &Provider) -> Result<String, ProxyError>;
 

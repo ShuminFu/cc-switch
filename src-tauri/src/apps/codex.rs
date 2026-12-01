@@ -64,6 +64,8 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
     proxy: ProxyProfile {
         codex_responses: true,
         official_auth_passthrough: true,
+        input_includes_cache_read: true,
+        session_logs_omit_cache_creation: true,
         ..ProxyProfile::new(ApiFamily::OpenAi)
     },
     deeplink_settings: crate::deeplink::provider::build_codex_settings,

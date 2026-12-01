@@ -120,11 +120,7 @@ fn load_snapshot(
     };
 
     // Claude Desktop 网关没有独立的全局计费配置，全局默认继承 claude。
-    let pricing_app = if app_type == "claude-desktop" {
-        "claude"
-    } else {
-        app_type
-    };
+    let pricing_app = crate::apps::pricing_defaults_app(app_type);
     let default_cost_multiplier = db
         .default_cost_multiplier_blocking(pricing_app)
         .unwrap_or_else(|e| {

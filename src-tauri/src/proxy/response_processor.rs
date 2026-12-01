@@ -509,7 +509,7 @@ fn create_usage_collector(
                 let outbound_model = fallback_model.clone();
 
                 tokio::spawn(async move {
-                    log_usage_internal(
+                    log_usage(
                         &state,
                         &provider_id,
                         app_type_str,
@@ -535,7 +535,7 @@ fn create_usage_collector(
                 let outbound_model = fallback_model.clone();
 
                 tokio::spawn(async move {
-                    log_usage_internal(
+                    log_usage(
                         &state,
                         &provider_id,
                         app_type_str,
@@ -588,7 +588,7 @@ fn spawn_log_usage(
     let session_id = ctx.session_id.clone();
 
     tokio::spawn(async move {
-        log_usage_internal(
+        log_usage(
             &state,
             &provider_id,
             &app_type_str,
@@ -614,14 +614,14 @@ pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
         .unwrap_or(true)
 }
 
-/// 内部使用量记录函数
+/// 记录请求使用量（REF-21: the single usage-logging path for every handler）
 ///
 /// `outbound_model` 是「按请求计价」模式的锚点：实际发往上游的模型
 /// （路由接管映射后的真值，无映射时等于 request_model）。该模式的语义是
 /// 「按代理发出的请求计价、不信任上游回显」，接管场景下发出的请求模型是
 /// 映射后的 Y 而非客户端别名 X，按 X 计价会用错定价表行。
 #[allow(clippy::too_many_arguments)]
-async fn log_usage_internal(
+pub(crate) async fn log_usage(
     state: &ProxyState,
     provider_id: &str,
     app_type: &str,
@@ -636,6 +636,10 @@ async fn log_usage_internal(
     session_id: Option<String>,
 ) {
     use super::usage::logger::UsageLogger;
+
+    if !usage_logging_enabled(state) {
+        return;
+    }
 
     // PERF-04: pricing defaults come from the router's cached snapshot.
     let (multiplier, pricing_model_source) = state
@@ -1075,7 +1079,7 @@ mod tests {
             message_id: None,
         };
 
-        log_usage_internal(
+        log_usage(
             &state,
             "provider-1",
             app_type,
@@ -1145,7 +1149,7 @@ mod tests {
 
         // 路由接管场景：客户端请求 req-model（$2/M），代理实际发出 outbound-model
         // （$4/M），上游回显 resp-model。「按请求计价」必须锚定实际发出的模型。
-        log_usage_internal(
+        log_usage(
             &state,
             "provider-3",
             app_type,
@@ -1225,7 +1229,7 @@ mod tests {
             message_id: None,
         };
 
-        log_usage_internal(
+        log_usage(
             &state,
             "provider-2",
             app_type,

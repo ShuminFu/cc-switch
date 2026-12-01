@@ -70,7 +70,7 @@ impl Rectifier for MediaRectifier {
         error: &ProxyError,
         flags: &RectifierFlags,
     ) -> bool {
-        fwd.media_retry_should_trigger(ctx.adapter.name(), flags.media, body, error)
+        fwd.media_retry_should_trigger(ctx.adapter.supports_media_retry(), flags.media, body, error)
     }
 
     fn rewrites_in_place(&self) -> bool {

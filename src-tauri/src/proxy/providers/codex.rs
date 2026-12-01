@@ -637,6 +637,10 @@ impl ProviderAdapter for CodexAdapter {
         "Codex"
     }
 
+    fn supports_media_retry(&self) -> bool {
+        true
+    }
+
     fn extract_base_url(&self, provider: &Provider) -> Result<String, ProxyError> {
         if is_codex_official_provider(provider) {
             return Ok(super::CHATGPT_CODEX_BASE_URL.to_string());
