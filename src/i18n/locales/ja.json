@@ -2132,6 +2132,19 @@
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"
+    },
+    "template": {
+      "hint": "テンプレート変数（ファイル書き込み時に展開。include は別のプロンプトを名前で挿入）:",
+      "preview": "プレビュー",
+      "hidePreview": "プレビューを隠す"
+    },
+    "project": {
+      "export": "プロジェクトフォルダーに書き込む…",
+      "written": "{{path}} に書き込みました",
+      "backedUp": "以前のファイルは {{path}} にバックアップされました",
+      "overwriteTitle": "プロジェクトファイルを置き換えますか？",
+      "overwriteMessage": "{{path}} は既に存在し、内容が異なります。置き換えますか？同じ場所にバックアップが残ります。",
+      "failed": "プロジェクトファイルの書き込みに失敗しました"
     }
   },
   "profiles": {

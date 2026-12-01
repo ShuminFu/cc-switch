@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { Edit3, Trash2 } from "lucide-react";
+import { Edit3, FolderOutput, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Prompt } from "@/lib/api";
 import { Switch } from "@/components/ui/switch";
@@ -11,6 +11,7 @@ interface PromptListItemProps {
   onToggle: (id: string, enabled: boolean) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  onExportToProject?: (id: string) => void;
 }
 
 const PromptListItem: React.FC<PromptListItemProps> = ({
@@ -19,6 +20,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
   onToggle,
   onEdit,
   onDelete,
+  onExportToProject,
 }) => {
   const { t } = useTranslation();
 
@@ -46,6 +48,17 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-shrink-0">
+          {onExportToProject && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => onExportToProject(id)}
+              title={t("prompts.project.export")}
+            >
+              <FolderOutput size={16} />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

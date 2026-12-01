@@ -5,7 +5,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import type { Prompt, AppId } from "@/lib/api";
+import { promptsApi, type Prompt, type AppId } from "@/lib/api";
+
+/** 模板占位符（PROMPT-F1，与后端 prompt_template.rs 一致） */
+const TEMPLATE_VARIABLES = [
+  "{{project}}",
+  "{{app}}",
+  "{{date}}",
+  "{{include:Name}}",
+];
 
 interface PromptFormPanelProps {
   appId: AppId;
@@ -39,6 +47,22 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
+  // 模板预览（PROMPT-F1）
+  const [preview, setPreview] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const togglePreview = async () => {
+    if (preview !== null) {
+      setPreview(null);
+      return;
+    }
+    try {
+      setPreviewError(null);
+      setPreview(await promptsApi.renderPreview(appId, content));
+    } catch (e) {
+      setPreviewError(String(e));
+    }
+  };
   const [isDarkMode, setIsDarkMode] = useState(false);
 
   useEffect(() => {
@@ -155,6 +179,34 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
             darkMode={isDarkMode}
             minHeight="167px"
           />
+          <div className="mt-2 flex items-start justify-between gap-3 text-xs text-muted-foreground">
+            <span>
+              {t("prompts.template.hint")}{" "}
+              <code className="font-mono">{TEMPLATE_VARIABLES.join("  ")}</code>
+            </span>
+            <button
+              type="button"
+              className="shrink-0 text-blue-500 hover:text-blue-600 dark:text-blue-400"
+              onClick={togglePreview}
+            >
+              {preview !== null
+                ? t("prompts.template.hidePreview")
+                : t("prompts.template.preview")}
+            </button>
+          </div>
+          {previewError && (
+            <div role="alert" className="mt-2 text-xs text-red-500">
+              {previewError}
+            </div>
+          )}
+          {preview !== null && (
+            <pre
+              data-testid="prompt-preview"
+              className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-border-default bg-muted/40 p-3 text-xs"
+            >
+              {preview}
+            </pre>
+          )}
         </div>
       </div>
     </FullScreenPanel>

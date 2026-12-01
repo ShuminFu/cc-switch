@@ -1,6 +1,7 @@
 import {
   commands as promptCommands,
   type Prompt as GeneratedPrompt,
+  type PromptExportResult,
 } from "./bindings/prompt";
 import { denseRecord, unwrap } from "@/lib/api/invoke";
 import type { AppId } from "./types";
@@ -31,5 +32,22 @@ export const promptsApi = {
 
   async getCurrentFileContent(app: AppId): Promise<string | null> {
     return await unwrap(promptCommands.getCurrentPromptFileContent(app));
+  },
+
+  /** 模板展开预览（PROMPT-F1） */
+  async renderPreview(app: AppId, content: string): Promise<string> {
+    return await unwrap(promptCommands.renderPromptPreview(app, content));
+  },
+
+  /** 写入项目目录下的 CLAUDE.md / AGENTS.md / GEMINI.md（PROMPT-F1） */
+  async exportToProject(
+    app: AppId,
+    id: string,
+    dir: string,
+    overwrite: boolean,
+  ): Promise<PromptExportResult> {
+    return await unwrap(
+      promptCommands.exportPromptToProject(app, id, dir, overwrite),
+    );
   },
 };

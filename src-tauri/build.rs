@@ -2,6 +2,7 @@
 /// 向任意地址发请求或替换应用本身。
 const HIGH_RISK_COMMANDS: &[&str] = &[
     "check_mcp_server_health",
+    "export_prompt_to_project",
     "install_update_and_restart",
     "launch_hermes_dashboard",
     "launch_session_terminal",

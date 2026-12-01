@@ -254,6 +254,7 @@ permissions = [
   "allow-remove-provider-from-live-config",
   "allow-remove-skill-repo",
   "allow-rename-db-backup",
+  "allow-render-prompt-preview",
   "allow-reprice-model-history",
   "allow-reset-circuit-breaker",
   "allow-restart-app",
@@ -357,6 +358,8 @@ permissions = [
 identifier = "app-high-risk"
 description = "Commands that run external programs, open links or send requests to arbitrary hosts."
 permissions = [
+  "allow-check-mcp-server-health",
+  "allow-export-prompt-to-project",
   "allow-install-update-and-restart",
   "allow-launch-hermes-dashboard",
   "allow-launch-session-terminal",

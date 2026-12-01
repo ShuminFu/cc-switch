@@ -2132,6 +2132,19 @@
     "confirm": {
       "deleteTitle": "確認刪除",
       "deleteMessage": "確定要刪除提示詞 \"{{name}}\" 嗎？"
+    },
+    "template": {
+      "hint": "範本變數，寫入檔案時展開（include 依名稱插入另一則提示詞）：",
+      "preview": "預覽",
+      "hidePreview": "隱藏預覽"
+    },
+    "project": {
+      "export": "寫入專案資料夾…",
+      "written": "已寫入 {{path}}",
+      "backedUp": "原檔案已備份到 {{path}}",
+      "overwriteTitle": "取代專案檔案？",
+      "overwriteMessage": "{{path}} 已存在且內容不同。要取代嗎？會在同目錄保留備份。",
+      "failed": "寫入專案檔案失敗"
     }
   },
   "profiles": {

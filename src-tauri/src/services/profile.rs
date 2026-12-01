@@ -798,6 +798,15 @@ impl ProfileService {
             state
                 .db
                 .set_current_profile_id(scope.as_str(), Some(profile_id))?;
+            // 提示词模板里的 {{project}} 跟随新项目（PROMPT-F1）
+            for app in scope.apps() {
+                if let Err(e) = PromptService::rerender_active_template(state, app) {
+                    warnings.push(format!(
+                        "[{}] prompt template refresh failed: {e}",
+                        app.as_str()
+                    ));
+                }
+            }
         }
 
         // 当前分组内所有接管已关闭；若其它应用也无接管，可停止代理服务。

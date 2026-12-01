@@ -557,6 +557,8 @@ mod tests {
                 crate::commands::prompt::enable_prompt,
                 crate::commands::prompt::import_prompt_from_file,
                 crate::commands::prompt::get_current_prompt_file_content,
+                crate::commands::prompt::render_prompt_preview,
+                crate::commands::prompt::export_prompt_to_project,
             ]),
             "prompt.ts",
         );

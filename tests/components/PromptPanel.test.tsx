@@ -25,6 +25,20 @@ vi.mock("@/hooks/usePromptActions", () => ({
 }));
 vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: vi.fn() }));
 
+const api = vi.hoisted(() => ({
+  pickDirectory: vi.fn(),
+  exportToProject: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+}));
+vi.mock("@/lib/api", () => ({
+  settingsApi: { pickDirectory: api.pickDirectory },
+  promptsApi: { exportToProject: api.exportToProject },
+}));
+vi.mock("sonner", () => ({
+  toast: { success: api.toastSuccess, error: api.toastError },
+}));
+
 vi.mock("@/components/prompts/PromptListItem", () => ({
   default: ({
     id,
@@ -32,18 +46,21 @@ vi.mock("@/components/prompts/PromptListItem", () => ({
     onEdit,
     onDelete,
     onToggle,
+    onExportToProject,
   }: {
     id: string;
     prompt: { name: string };
     onEdit: (id: string) => void;
     onDelete: (id: string) => void;
     onToggle: (id: string, enabled: boolean) => void;
+    onExportToProject?: (id: string) => void;
   }) => (
     <div data-testid={`item-${id}`}>
       <span>{prompt.name}</span>
       <button onClick={() => onEdit(id)}>edit-{id}</button>
       <button onClick={() => onDelete(id)}>delete-{id}</button>
       <button onClick={() => onToggle(id, true)}>toggle-{id}</button>
+      <button onClick={() => onExportToProject?.(id)}>export-{id}</button>
     </div>
   ),
 }));
@@ -159,5 +176,53 @@ describe("PromptPanel (UX-26)", () => {
     expect(screen.getByTestId("form")).toHaveTextContent("editing:new");
     fireEvent.click(screen.getByText("toggle-a"));
     expect(actions.toggleEnabled).toHaveBeenCalledWith("a", true);
+  });
+
+  it("writes a prompt to a project folder and asks before replacing a file (PROMPT-F1)", async () => {
+    actions.prompts = { a: { id: "a", name: "Alpha", enabled: false } };
+    api.pickDirectory.mockResolvedValue("/work/proj");
+    api.exportToProject
+      .mockResolvedValueOnce({
+        path: "/work/proj/CLAUDE.md",
+        written: false,
+        existed: true,
+      })
+      .mockResolvedValueOnce({
+        path: "/work/proj/CLAUDE.md",
+        written: true,
+        existed: true,
+        backupPath: "/work/proj/CLAUDE.md.bak",
+      });
+    render(<PromptPanel open onOpenChange={vi.fn()} appId="claude" />);
+
+    fireEvent.click(screen.getByText("export-a"));
+    await waitFor(() =>
+      expect(api.exportToProject).toHaveBeenCalledWith(
+        "claude",
+        "a",
+        "/work/proj",
+        false,
+      ),
+    );
+    fireEvent.click(await screen.findByText("confirm"));
+    await waitFor(() =>
+      expect(api.exportToProject).toHaveBeenLastCalledWith(
+        "claude",
+        "a",
+        "/work/proj",
+        true,
+      ),
+    );
+    await waitFor(() => expect(api.toastSuccess).toHaveBeenCalled());
+  });
+
+  it("does nothing when no folder is picked", async () => {
+    actions.prompts = { a: { id: "a", name: "Alpha", enabled: false } };
+    api.pickDirectory.mockResolvedValue(null);
+    api.exportToProject.mockReset();
+    render(<PromptPanel open onOpenChange={vi.fn()} appId="claude" />);
+    fireEvent.click(screen.getByText("export-a"));
+    await waitFor(() => expect(api.pickDirectory).toHaveBeenCalled());
+    expect(api.exportToProject).not.toHaveBeenCalled();
   });
 });

@@ -251,5 +251,7 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
 
 **P3 · M.** Use a token kept in the vault (MCP-F2) to call codeload with an Authorization header. Show the remaining rate limit on 403/429 (`skill.rs:~2246`).
 
-### PROMPT-F1 · Prompt templates per profile or project
+### PROMPT-F1 · Prompt templates per profile or project · ✅ Done
+> `services/prompt_template.rs` renders `{{project}}` (name of the app's current project / profile), `{{app}}`, `{{date}}` and `{{include:<id or name>}}` (another prompt of the same app, nested up to 5 levels, cycles left as written); unknown `{{…}}` stay as written and content without `{{` is byte-for-byte unchanged. Rendering happens whenever a prompt is written to the live file (enable / upsert); external-edit detection compares against the rendered text, and enabling no longer backfills a rendered file over a template (a real external edit of a template prompt is saved as a backup prompt instead). Applying a project re-renders the active template after the project is marked current, so `{{project}}` follows the switch. Project-level files: "Write to a project folder…" on a prompt writes the rendered prompt as `<folder>/CLAUDE.md` / `AGENTS.md` / `GEMINI.md`; a different existing file is only replaced after confirmation and is backed up next to it first (`export_prompt_to_project`). The prompt editor lists the variables and has a rendered preview (`render_prompt_preview`). Projects have no folder of their own, so the project file is written on demand rather than kept in sync automatically.
+
 **P3 · M.** Support variables (`{{project}}`), compose several snippets into one CLAUDE.md, and add project-level files (`./CLAUDE.md`) alongside the global ones.

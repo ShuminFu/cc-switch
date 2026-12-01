@@ -53,6 +53,29 @@ async getCurrentPromptFileContent(app: string) : Promise<Result<string | null, C
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * 预览模板展开结果（PROMPT-F1）：`{{project}}`、`{{app}}`、`{{date}}`、`{{include:…}}`
+ */
+async renderPromptPreview(app: string, content: string) : Promise<Result<string, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("render_prompt_preview", { app, content }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 把提示词（展开后）写入项目目录下的 CLAUDE.md / AGENTS.md / GEMINI.md（PROMPT-F1）。
+ * 目标文件已存在且内容不同时不写入，除非 `overwrite`（覆盖前先备份）。
+ */
+async exportPromptToProject(app: string, id: string, dir: string, overwrite: boolean) : Promise<Result<PromptExportResult, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_prompt_to_project", { app, id, dir, overwrite }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -71,6 +94,19 @@ async getCurrentPromptFileContent(app: string) : Promise<Result<string | null, C
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
 export type Prompt = { id: string; name: string; content: string; description?: string | null; enabled?: boolean; createdAt?: number | null; updatedAt?: number | null }
+/**
+ * Result of writing a prompt to a project folder (PROMPT-F1).
+ */
+export type PromptExportResult = { path: string; 
+/**
+ * The file was written.
+ */
+written: boolean; 
+/**
+ * A file with different content already existed (not written unless
+ * `overwrite` was set; then it was backed up first).
+ */
+existed: boolean; backupPath?: string | null }
 
 /** tauri-specta globals **/
 

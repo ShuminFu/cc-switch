@@ -75,3 +75,30 @@ pub async fn get_current_prompt_file_content(app: String) -> Result<Option<Strin
     (PromptService::get_current_file_content(app_type).map_err(|e| e.to_string()))
         .map_err(AppError::from)
 }
+
+/// 预览模板展开结果（PROMPT-F1）：`{{project}}`、`{{app}}`、`{{date}}`、`{{include:…}}`
+#[tauri::command]
+#[specta::specta]
+pub async fn render_prompt_preview(
+    app: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    PromptService::rendered_content(&state, &app_type, &content)
+}
+
+/// 把提示词（展开后）写入项目目录下的 CLAUDE.md / AGENTS.md / GEMINI.md（PROMPT-F1）。
+/// 目标文件已存在且内容不同时不写入，除非 `overwrite`（覆盖前先备份）。
+#[tauri::command]
+#[specta::specta]
+pub async fn export_prompt_to_project(
+    app: String,
+    id: String,
+    dir: String,
+    overwrite: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::services::prompt::PromptExportResult, AppError> {
+    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    PromptService::export_to_project(&state, app_type, &id, &dir, overwrite)
+}

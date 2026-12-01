@@ -18,6 +18,7 @@ pub mod omo;
 pub mod profile;
 pub mod profile_bundle;
 pub mod prompt;
+pub mod prompt_template;
 pub mod provider;
 pub mod proxy;
 pub mod reachability;

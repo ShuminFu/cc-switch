@@ -108,6 +108,8 @@ pub(crate) fn invoke_handler(
         crate::commands::enable_prompt,
         crate::commands::import_prompt_from_file,
         crate::commands::get_current_prompt_file_content,
+        crate::commands::render_prompt_preview,
+        crate::commands::export_prompt_to_project,
         // Profile management (项目配置方案)
         crate::commands::list_profiles,
         crate::commands::get_profile_status,

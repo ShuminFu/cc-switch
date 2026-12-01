@@ -5,6 +5,7 @@ use crate::config::write_text_file;
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::prompt_files::prompt_file_path;
+use crate::services::prompt_template::{self, TemplateContext};
 use crate::store::AppState;
 
 /// 安全地获取当前 Unix 时间戳
@@ -17,7 +18,130 @@ fn get_unix_timestamp() -> Result<i64, AppError> {
 
 pub struct PromptService;
 
+/// Result of writing a prompt to a project folder (PROMPT-F1).
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptExportResult {
+    pub path: String,
+    /// The file was written.
+    pub written: bool,
+    /// A file with different content already existed (not written unless
+    /// `overwrite` was set; then it was backed up first).
+    pub existed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<String>,
+}
+
 impl PromptService {
+    /// Template context for `app`: the current project's name fills `{{project}}`.
+    fn template_context(state: &AppState, app: &AppType) -> TemplateContext {
+        let project = state
+            .db
+            .get_current_profile_id(app.as_str())
+            .ok()
+            .flatten()
+            .and_then(|id| state.db.get_profile(&id).ok().flatten())
+            .map(|p| p.name);
+        TemplateContext::new(app.as_str(), project)
+    }
+
+    /// Content as written to a prompt file: templates rendered (PROMPT-F1).
+    pub fn rendered_content(
+        state: &AppState,
+        app: &AppType,
+        content: &str,
+    ) -> Result<String, AppError> {
+        if !prompt_template::is_template(content) {
+            return Ok(content.to_string());
+        }
+        let prompts = state.db.get_prompts(app.as_str())?;
+        let ctx = Self::template_context(state, app);
+        Ok(prompt_template::render(content, &prompts, &ctx))
+    }
+
+    /// Re-render the active prompt of `app` into its live file when it is a
+    /// template (e.g. after switching project, so `{{project}}` is current).
+    pub fn rerender_active_template(state: &AppState, app: &AppType) -> Result<(), AppError> {
+        if !app.capabilities().prompts {
+            return Ok(());
+        }
+        let prompts = state.db.get_prompts(app.as_str())?;
+        let Some(active) = prompts.values().find(|p| p.enabled) else {
+            return Ok(());
+        };
+        if !prompt_template::is_template(&active.content) {
+            return Ok(());
+        }
+        let rendered = Self::rendered_content(state, app, &active.content)?;
+        let target_path = prompt_file_path(app)?;
+        let current = std::fs::read_to_string(&target_path).unwrap_or_default();
+        if current != rendered {
+            write_text_file(&target_path, &rendered)?;
+        }
+        Ok(())
+    }
+
+    /// Write a prompt (rendered) as the project-level file in `dir`, e.g.
+    /// `<dir>/CLAUDE.md` (PROMPT-F1). An existing file with other content is
+    /// left alone unless `overwrite`, and then backed up next to it first.
+    pub fn export_to_project(
+        state: &AppState,
+        app: AppType,
+        id: &str,
+        dir: &str,
+        overwrite: bool,
+    ) -> Result<PromptExportResult, AppError> {
+        let prompts = state.db.get_prompts(app.as_str())?;
+        let prompt = prompts
+            .get(id)
+            .ok_or_else(|| AppError::InvalidInput(format!("提示词 {id} 不存在")))?;
+        let dir_path = std::path::PathBuf::from(dir.trim());
+        if !dir_path.is_absolute() || !dir_path.is_dir() {
+            return Err(AppError::InvalidInput(format!(
+                "Not an existing folder: {}",
+                dir_path.display()
+            )));
+        }
+        let file_name = prompt_file_path(&app)?
+            .file_name()
+            .map(|n| n.to_os_string())
+            .ok_or_else(|| AppError::Message("prompt file name unknown".into()))?;
+        let target = dir_path.join(file_name);
+        let content = Self::rendered_content(state, &app, &prompt.content)?;
+        let path = target.display().to_string();
+
+        let mut backup_path = None;
+        let existing = std::fs::read_to_string(&target).ok();
+        let existed = existing
+            .as_deref()
+            .is_some_and(|e| e.trim() != content.trim());
+        if existed {
+            if !overwrite {
+                return Ok(PromptExportResult {
+                    path,
+                    written: false,
+                    existed: true,
+                    backup_path: None,
+                });
+            }
+            let backup = target.with_file_name(format!(
+                "{}.cc-switch-backup-{}",
+                target.file_name().unwrap_or_default().to_string_lossy(),
+                chrono::Local::now().format("%Y%m%d-%H%M%S")
+            ));
+            std::fs::copy(&target, &backup).map_err(|e| AppError::io(&backup, e))?;
+            backup_path = Some(backup.display().to_string());
+        }
+        write_text_file(&target, &content)?;
+        log::info!("[PROMPT-F1] prompt {id} written to project file {path}");
+        Ok(PromptExportResult {
+            path,
+            written: true,
+            existed,
+            backup_path,
+        })
+    }
+
     pub fn get_prompts(
         state: &AppState,
         app: AppType,
@@ -52,8 +176,9 @@ impl PromptService {
                     state.db.save_prompt(app.as_str(), &other)?;
                 }
             }
-            // 启用提示词：写入内容到文件
-            write_text_file(&target_path, &prompt.content)?;
+            // 启用提示词：写入内容到文件（模板变量在写入时展开，PROMPT-F1）
+            let rendered = Self::rendered_content(state, &app, &prompt.content)?;
+            write_text_file(&target_path, &rendered)?;
         } else {
             // 禁用提示词：检查是否还有其他已启用的提示词
             let prompts = state.db.get_prompts(app.as_str())?;
@@ -87,10 +212,13 @@ impl PromptService {
             return Ok(());
         }
         let prompts = state.db.get_prompts(app.as_str())?;
-        let known = prompts
-            .values()
-            .chain(incoming)
-            .any(|p| p.content.trim() == live_content.trim());
+        let live = live_content.trim();
+        let known = prompts.values().chain(incoming).any(|p| {
+            p.content.trim() == live
+                || (prompt_template::is_template(&p.content)
+                    && Self::rendered_content(state, app, &p.content)
+                        .is_ok_and(|r| r.trim() == live))
+        });
         if known {
             return Ok(());
         }
@@ -145,10 +273,24 @@ impl PromptService {
                 if !live_content.trim().is_empty() {
                     let mut prompts = state.db.get_prompts(app.as_str())?;
 
+                    // 模板展开后的内容与 live 相同：不是外部修改，不能把展开结果回填覆盖模板（PROMPT-F1）
+                    let rendered_active = prompts
+                        .values()
+                        .find(|p| p.enabled && prompt_template::is_template(&p.content))
+                        .map(|p| p.content.clone())
+                        .map(|c| Self::rendered_content(state, &app, &c))
+                        .transpose()?;
+                    let unchanged_template = rendered_active
+                        .as_deref()
+                        .is_some_and(|r| r.trim() == live_content.trim());
+
                     // 尝试回填到当前已启用的提示词
-                    if let Some((enabled_id, enabled_prompt)) = prompts
+                    if unchanged_template {
+                        // nothing to back up
+                    } else if let Some((enabled_id, enabled_prompt)) = prompts
                         .iter_mut()
-                        .find(|(_, p)| p.enabled)
+                        // 模板提示词不回填（会丢掉占位符），改为下方的备份
+                        .find(|(_, p)| p.enabled && !prompt_template::is_template(&p.content))
                         .map(|(id, p)| (id.clone(), p))
                     {
                         let timestamp = get_unix_timestamp()?;
@@ -181,7 +323,8 @@ impl PromptService {
 
         if let Some(prompt) = prompts.get_mut(id) {
             prompt.enabled = true;
-            write_text_file(&target_path, &prompt.content)?; // 原子写入
+            let rendered = Self::rendered_content(state, &app, &prompt.content)?;
+            write_text_file(&target_path, &rendered)?; // 原子写入
             state.db.save_prompt(app.as_str(), prompt)?;
         } else {
             return Err(AppError::InvalidInput(format!("提示词 {id} 不存在")));

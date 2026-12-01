@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileText } from "lucide-react";
-import { type AppId } from "@/lib/api";
+import { type AppId, promptsApi, settingsApi } from "@/lib/api";
+import { toast } from "sonner";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { usePromptActions } from "@/hooks/usePromptActions";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import PromptListItem from "./PromptListItem";
@@ -95,6 +97,47 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
       });
     };
 
+    // 写入项目目录（PROMPT-F1）：已有内容不同的文件时先确认，覆盖前后端会备份
+    const handleExportToProject = async (id: string) => {
+      try {
+        const dir = await settingsApi.pickDirectory();
+        if (!dir) return;
+        const result = await promptsApi.exportToProject(appId, id, dir, false);
+        if (result.written) {
+          toast.success(t("prompts.project.written", { path: result.path }), {
+            closeButton: true,
+          });
+          return;
+        }
+        setConfirmDialog({
+          isOpen: true,
+          titleKey: "prompts.project.overwriteTitle",
+          messageKey: "prompts.project.overwriteMessage",
+          messageParams: { path: result.path },
+          onConfirm: async () => {
+            setConfirmDialog(null);
+            try {
+              const r = await promptsApi.exportToProject(appId, id, dir, true);
+              toast.success(t("prompts.project.written", { path: r.path }), {
+                description: r.backupPath
+                  ? t("prompts.project.backedUp", { path: r.backupPath })
+                  : undefined,
+                closeButton: true,
+              });
+            } catch (e) {
+              toast.error(t("prompts.project.failed"), {
+                description: extractErrorMessage(e),
+              });
+            }
+          },
+        });
+      } catch (e) {
+        toast.error(t("prompts.project.failed"), {
+          description: extractErrorMessage(e),
+        });
+      }
+    };
+
     const promptEntries = useMemo(() => Object.entries(prompts), [prompts]);
 
     const enabledPrompt = promptEntries.find(([_, p]) => p.enabled);
@@ -137,6 +180,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
                   onToggle={toggleEnabled}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
+                  onExportToProject={handleExportToProject}
                 />
               ))}
             </div>

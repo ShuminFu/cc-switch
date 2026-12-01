@@ -2132,6 +2132,19 @@
     "confirm": {
       "deleteTitle": "Confirm Delete",
       "deleteMessage": "Are you sure you want to delete prompt \"{{name}}\"?"
+    },
+    "template": {
+      "hint": "Template variables, filled in when the file is written (include inserts another prompt by name):",
+      "preview": "Preview",
+      "hidePreview": "Hide preview"
+    },
+    "project": {
+      "export": "Write to a project folder…",
+      "written": "Written to {{path}}",
+      "backedUp": "Previous file backed up to {{path}}",
+      "overwriteTitle": "Replace the project file?",
+      "overwriteMessage": "{{path}} already exists with different content. Replace it? A backup is kept next to it.",
+      "failed": "Failed to write the project file"
     }
   },
   "profiles": {
