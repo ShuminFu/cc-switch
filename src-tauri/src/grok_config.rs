@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 
-use crate::config::{get_home_dir, write_text_file};
+use crate::config::get_home_dir;
 use crate::error::AppError;
 use crate::provider::Provider;
 
@@ -357,12 +357,13 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
         })?;
     validate_config_toml(config)?;
     let path = get_grok_config_path();
-    // 与 Codex 相同：保留 CLI 自己写入的 [projects.*] 信任记录（LIVE-20）
-    let merged = match std::fs::read_to_string(&path) {
-        Ok(live) => crate::codex_config::merge_cli_owned_codex_tables(&live, config),
-        Err(_) => config.to_string(),
-    };
-    write_text_file(&path, &merged)
+    // 只替换供应商拥有的键，保留 CLI / 用户写入的其余内容（LIVE-20），
+    // 并以比较并交换方式写入（LIVE-13）
+    crate::codex_config::write_provider_toml_merged(
+        &path,
+        config,
+        crate::codex_config::GROK_PROVIDER_OWNED_KEYS,
+    )
 }
 
 #[cfg(test)]

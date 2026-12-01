@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{
     atomic_write_secret, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
-    write_json_file, write_text_file,
+    write_json_file,
 };
 use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
@@ -211,32 +211,106 @@ pub fn delete_codex_provider_config(
     Ok(())
 }
 
-/// 把 live `config.toml` 中由 CLI 自己维护、而供应商快照里没有的条目合并进新文本
-/// （LIVE-20）：目前是 `[projects."<path>"]`（目录信任级别）。两次切换之间 Codex
-/// 新增的信任记录不会因为用数据库快照整体覆盖而丢失；其余键仍以供应商配置为准。
-pub fn merge_cli_owned_codex_tables(live_text: &str, new_text: &str) -> String {
+/// Codex `config.toml` 中属于供应商的顶层键（LIVE-20）：切换时以新供应商快照为准，
+/// 快照里没有就删除。其余顶层键（`[projects]` 信任记录、`[tui]`、`[notice]`、
+/// `mcp_servers`、用户手写的 `[profiles]` 等）只要快照没写，就保留 live 中的值。
+pub(crate) const CODEX_PROVIDER_OWNED_KEYS: &[&str] = &[
+    "model_provider",
+    "model",
+    "model_catalog_json",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "model_context_window",
+    "model_auto_compact_token_limit",
+    "review_model",
+    "disable_response_storage",
+    "personality",
+    "preferred_auth_method",
+];
+
+/// Grok Build `config.toml` 中属于供应商的顶层键（`[models]` 默认模型、
+/// `[model."…"]` 模型定义）。
+pub(crate) const GROK_PROVIDER_OWNED_KEYS: &[&str] = &[
+    "models",
+    "model",
+    "model_provider",
+    "model_providers",
+    "model_catalog_json",
+];
+
+/// 只用供应商快照替换供应商写入的键，其余 live 内容保留（LIVE-20）。
+///
+/// 以快照文本为基础（保持其格式），把 live 中“快照没有、也不是供应商写入”的条目补进去：
+/// - `[projects."<path>"]`（目录信任）总是逐条保留，快照里已有的以快照为准；
+/// - 其它顶层键与 `[model_providers.<id>]` 条目：只有在 `previously_written`（上一次
+///   由 CC Switch 写入该文件的快照所含的键，见 [`snapshot_written_keys`]）里没有、
+///   也不在 `provider_owned` 里时才保留——也就是 CLI 或用户在两次切换之间新加的内容。
+///   没有记录时（升级后第一次切换、文件由其它途径写入）只保留 `projects`，因为无法
+///   区分上一个供应商写入的键（例如其 `experimental_bearer_token`）和 CLI 写入的键。
+///
+/// 没有可保留的内容时原样返回快照文本，因此接管 / 恢复备份仍是逐字节写回。
+/// 空快照表示“清空文件”（LIVE-19），不做合并。
+pub fn merge_live_into_provider_snapshot(
+    live_text: &str,
+    new_text: &str,
+    provider_owned: &[&str],
+    previously_written: Option<&std::collections::BTreeSet<String>>,
+) -> String {
     use toml_edit::{DocumentMut, Item};
+    if new_text.trim().is_empty() {
+        return new_text.to_string();
+    }
     let (Ok(live), Ok(mut next)) = (
         live_text.parse::<DocumentMut>(),
         new_text.parse::<DocumentMut>(),
     ) else {
         return new_text.to_string();
     };
-    let Some(live_projects) = live.get("projects").and_then(Item::as_table_like) else {
-        return new_text.to_string();
-    };
-    if next.get("projects").is_none() {
-        let mut table = toml_edit::Table::new();
-        table.set_implicit(true);
-        next.insert("projects", Item::Table(table));
-    }
-    let Some(next_projects) = next.get_mut("projects").and_then(Item::as_table_like_mut) else {
-        return new_text.to_string();
-    };
+    let live_active = active_codex_model_provider_id(&live);
+    let next_active = active_codex_model_provider_id(&next);
+    let written = |key: &str| previously_written.is_none_or(|w| w.contains(key));
+
     let mut changed = false;
-    for (path, entry) in live_projects.iter() {
-        if next_projects.get(path).is_none() {
-            next_projects.insert(path, entry.clone());
+    for (key, item) in live.iter() {
+        let per_entry = key == "projects"
+            || (key == "model_providers" && !provider_owned.contains(&"model_providers"));
+        if per_entry {
+            let Some(live_entries) = item.as_table_like() else {
+                continue;
+            };
+            let carried: Vec<(String, Item)> = live_entries
+                .iter()
+                .filter(|(id, _)| {
+                    key == "projects"
+                        || (Some(*id) != live_active.as_deref()
+                            && Some(*id) != next_active.as_deref()
+                            && !written(&format!("{key}.{id}")))
+                })
+                .filter(|(id, _)| {
+                    next.get(key)
+                        .and_then(Item::as_table_like)
+                        .is_none_or(|t| t.get(id).is_none())
+                })
+                .map(|(id, entry)| (id.to_string(), entry.clone()))
+                .collect();
+            if carried.is_empty() {
+                continue;
+            }
+            if next.get(key).is_none() {
+                let mut table = toml_edit::Table::new();
+                table.set_implicit(true);
+                next.insert(key, Item::Table(table));
+            }
+            let Some(next_entries) = next.get_mut(key).and_then(Item::as_table_like_mut) else {
+                continue;
+            };
+            for (id, entry) in carried {
+                next_entries.insert(&id, entry);
+            }
+            changed = true;
+        } else if !provider_owned.contains(&key) && !written(key) && next.get(key).is_none() {
+            next.insert(key, item.clone());
             changed = true;
         }
     }
@@ -247,12 +321,95 @@ pub fn merge_cli_owned_codex_tables(live_text: &str, new_text: &str) -> String {
     }
 }
 
-/// 读取当前 live config.toml 并合并 CLI 自有条目（文件不存在时原样返回）。
-fn with_live_cli_tables(config_path: &std::path::Path, new_text: &str) -> String {
-    match crate::live_write::read_to_string(config_path) {
-        Ok(live) => merge_cli_owned_codex_tables(&live, new_text),
-        Err(_) => new_text.to_string(),
+/// 快照写入了哪些键：顶层键，以及 `model_providers.<id>` 条目（LIVE-20 记录用）。
+pub(crate) fn snapshot_written_keys(text: &str) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    let Ok(doc) = text.parse::<DocumentMut>() else {
+        return keys;
+    };
+    for (key, item) in doc.iter() {
+        keys.insert(key.to_string());
+        if key == "model_providers" {
+            if let Some(entries) = item.as_table_like() {
+                for (id, _) in entries.iter() {
+                    keys.insert(format!("{key}.{id}"));
+                }
+            }
+        }
     }
+    keys
+}
+
+fn written_keys_record_path() -> PathBuf {
+    crate::config::get_app_config_dir().join("live-written-keys.json")
+}
+
+/// 上一次由 CC Switch 写入 `path` 的快照键（LIVE-20）；没有记录时为 `None`。
+pub(crate) fn load_written_keys(path: &Path) -> Option<std::collections::BTreeSet<String>> {
+    let text = std::fs::read_to_string(written_keys_record_path()).ok()?;
+    let map: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        serde_json::from_str(&text).ok()?;
+    map.get(&path.to_string_lossy().to_string()).cloned()
+}
+
+/// 记录本次写入的快照键；预览（dry run）期间不记录。失败只记日志。
+pub(crate) fn store_written_keys(path: &Path, keys: std::collections::BTreeSet<String>) {
+    if crate::live_write::is_capturing() {
+        return;
+    }
+    let record = written_keys_record_path();
+    let mut map: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::fs::read_to_string(&record)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+    map.insert(path.to_string_lossy().to_string(), keys);
+    let result = serde_json::to_string_pretty(&map)
+        .map_err(|e| AppError::Config(e.to_string()))
+        .and_then(|json| {
+            if let Some(parent) = record.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+            }
+            crate::config::atomic_write(&record, json.as_bytes())
+        });
+    if let Err(err) = result {
+        log::warn!("记录 {} 的供应商键失败: {err}", path.display());
+    }
+}
+
+/// 以比较并交换方式写入供应商 `config.toml`（LIVE-13 + LIVE-20）：读取 live、只替换
+/// 供应商写入的键、写前复核；期间被 CLI 改写则基于最新内容重新合并一次。
+pub(crate) fn write_provider_toml_merged(
+    path: &Path,
+    new_text: &str,
+    provider_owned: &[&str],
+) -> Result<(), AppError> {
+    let previously_written = load_written_keys(path);
+    crate::config::update_text_file_cas(path, |live| {
+        let merged = match live {
+            Some(live) => merge_live_into_provider_snapshot(
+                live,
+                new_text,
+                provider_owned,
+                previously_written.as_ref(),
+            ),
+            None => new_text.to_string(),
+        };
+        Ok((live != Some(merged.as_str())).then_some(merged))
+    })?;
+    store_written_keys(path, snapshot_written_keys(new_text));
+    Ok(())
+}
+
+/// 兼容旧名：Codex 版本的 [`merge_live_into_provider_snapshot`]。
+/// 没有写入记录时等同于旧行为：只保留 `[projects]` 信任条目。
+#[cfg(test)]
+pub fn merge_cli_owned_codex_tables(live_text: &str, new_text: &str) -> String {
+    merge_live_into_provider_snapshot(live_text, new_text, CODEX_PROVIDER_OWNED_KEYS, None)
+}
+
+fn write_codex_config_merged(config_path: &Path, new_text: &str) -> Result<(), AppError> {
+    write_provider_toml_merged(config_path, new_text, CODEX_PROVIDER_OWNED_KEYS)
 }
 
 /// 原子写 Codex 的 `auth.json` 与 `config.toml`，在第二步失败时回滚第一步
@@ -291,13 +448,12 @@ pub fn write_codex_live_atomic(
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
-    let cfg_text = with_live_cli_tables(&config_path, &cfg_text);
 
     // 第一步：写 auth.json
     write_json_file(&auth_path, auth)?;
 
-    // 第二步：写 config.toml（失败则回滚 auth.json）
-    if let Err(e) = write_text_file(&config_path, &cfg_text) {
+    // 第二步：写 config.toml（只替换供应商拥有的键 + CAS；失败则回滚 auth.json）
+    if let Err(e) = write_codex_config_merged(&config_path, &cfg_text) {
         // 回滚 auth.json
         if let Some(bytes) = old_auth {
             let _ = atomic_write_secret(&auth_path, &bytes);
@@ -369,9 +525,7 @@ pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
-    let cfg_text = with_live_cli_tables(&config_path, &cfg_text);
-
-    write_text_file(&config_path, &cfg_text)
+    write_codex_config_merged(&config_path, &cfg_text)
 }
 
 pub fn extract_codex_auth_api_key(auth: &Value) -> Option<String> {

@@ -2077,3 +2077,42 @@ fn mcp_shared_secret_is_resolved_only_in_live_configs() {
             .all(|c| c.id != "a" && c.id != "b"));
     });
 }
+
+/// LIVE-13 / LIVE-20：切换 Claude 供应商时只替换供应商写入的键，Claude Code 在两次切换
+/// 之间新增的顶层键被保留；上一个供应商写入的键被移除
+#[test]
+#[serial]
+fn claude_switch_keeps_keys_added_by_claude_code_between_switches() {
+    with_test_home(|_state, _home| {
+        let path = crate::config::get_claude_settings_path();
+        let a = Provider::with_id(
+            "a".into(),
+            "A".into(),
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://a"}, "includeCoAuthoredBy": false}),
+            None,
+        );
+        super::live::write_live_snapshot(&AppType::Claude, &a).expect("write a");
+
+        // Claude Code writes its own key in between.
+        let mut live: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        live["feedbackSurveyState"] = json!({"lastShownTime": 1});
+        fs::write(&path, serde_json::to_string_pretty(&live).unwrap()).unwrap();
+
+        let b = Provider::with_id(
+            "b".into(),
+            "B".into(),
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://b"}}),
+            None,
+        );
+        super::live::write_live_snapshot(&AppType::Claude, &b).expect("write b");
+        let live: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], "https://b");
+        assert_eq!(live["feedbackSurveyState"]["lastShownTime"], 1);
+        assert!(
+            live.get("includeCoAuthoredBy").is_none(),
+            "key written by provider A is removed: {live}"
+        );
+    });
+}

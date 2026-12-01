@@ -1584,3 +1584,165 @@ fn set_catalog_json_none_removes_relative_path() {
         "None arm should remove relative cc-switch-owned field"
     );
 }
+
+#[test]
+fn switch_replaces_only_provider_owned_codex_keys() {
+    let live = r#"model_provider = "old"
+model = "old-model"
+model_reasoning_effort = "low"
+notice_seen = true
+
+[model_providers.old]
+base_url = "https://old"
+
+[model_providers.ollama]
+base_url = "http://localhost:11434/v1"
+
+[tui]
+theme = "dark"
+
+[projects."/work/app"]
+trust_level = "trusted"
+"#;
+    let snapshot = "model_provider = \"p\"\nmodel = \"new\"\n\n[model_providers.p]\nbase_url = \"https://x\"\n";
+    // What CC Switch wrote last time (the previous provider's snapshot).
+    let written = snapshot_written_keys(
+        "model_provider = \"old\"\nmodel = \"old-model\"\nexperimental_bearer_token = \"sk-old\"\n\n[model_providers.old]\nbase_url = \"https://old\"\n",
+    );
+    let live = format!("experimental_bearer_token = \"sk-old\"\n{live}");
+    let merged = merge_live_into_provider_snapshot(
+        &live,
+        snapshot,
+        CODEX_PROVIDER_OWNED_KEYS,
+        Some(&written),
+    );
+    let doc: toml::Table = toml::from_str(&merged).unwrap();
+    assert!(
+        doc.get("experimental_bearer_token").is_none(),
+        "key written by the previous provider is not carried over"
+    );
+    assert_eq!(doc["model_provider"].as_str(), Some("p"));
+    assert_eq!(doc["model"].as_str(), Some("new"));
+    assert!(
+        doc.get("model_reasoning_effort").is_none(),
+        "provider-owned key absent from the snapshot is removed"
+    );
+    let providers = doc["model_providers"].as_table().unwrap();
+    assert!(providers.contains_key("p"));
+    assert!(
+        !providers.contains_key("old"),
+        "previous provider's entry dropped"
+    );
+    assert!(providers.contains_key("ollama"), "user-defined entry kept");
+    assert_eq!(doc["notice_seen"].as_bool(), Some(true));
+    assert_eq!(doc["tui"]["theme"].as_str(), Some("dark"));
+    assert_eq!(
+        doc["projects"]["/work/app"]["trust_level"].as_str(),
+        Some("trusted")
+    );
+
+    // Without a record only trust entries are carried (legacy behaviour).
+    let legacy: toml::Table =
+        toml::from_str(&merge_cli_owned_codex_tables(&live, snapshot)).unwrap();
+    assert!(legacy.get("tui").is_none() && legacy.get("experimental_bearer_token").is_none());
+    assert!(legacy.get("projects").is_some());
+
+    // Nothing to carry over → the snapshot is written byte for byte.
+    let live_plain = "model = \"x\"\nmodel_provider = \"old\"\n\n[model_providers.old]\nbase_url = \"https://old\"\n";
+    assert_eq!(
+        merge_live_into_provider_snapshot(
+            live_plain,
+            snapshot,
+            CODEX_PROVIDER_OWNED_KEYS,
+            Some(&written)
+        ),
+        snapshot
+    );
+    // An explicit empty snapshot still empties the file (LIVE-19).
+    assert_eq!(merge_cli_owned_codex_tables(&live, ""), "");
+}
+
+#[test]
+fn switch_replaces_only_provider_owned_grok_keys() {
+    let live = r#"[models]
+default = "a"
+
+[model."a"]
+model = "grok-a"
+
+[mcp_servers.fs]
+command = "npx"
+
+[projects."/w"]
+trust_level = "trusted"
+"#;
+    let snapshot = "[models]\ndefault = \"b\"\n\n[model.\"b\"]\nmodel = \"grok-b\"\n";
+    let written =
+        snapshot_written_keys("[models]\ndefault = \"a\"\n\n[model.\"a\"]\nmodel = \"grok-a\"\n");
+    let merged =
+        merge_live_into_provider_snapshot(live, snapshot, GROK_PROVIDER_OWNED_KEYS, Some(&written));
+    let doc: toml::Table = toml::from_str(&merged).unwrap();
+    assert_eq!(doc["models"]["default"].as_str(), Some("b"));
+    let models = doc["model"].as_table().unwrap();
+    assert!(models.contains_key("b") && !models.contains_key("a"));
+    assert_eq!(doc["mcp_servers"]["fs"]["command"].as_str(), Some("npx"));
+    assert_eq!(
+        doc["projects"]["/w"]["trust_level"].as_str(),
+        Some("trusted")
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn codex_config_write_keeps_cli_keys_and_skips_identical_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+    let prev_codex = std::env::var_os("CODEX_HOME");
+    std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+    std::env::remove_var("CODEX_HOME");
+
+    let path = get_codex_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "model = \"old\"\n\n[tui]\ntheme = \"dark\"\n").unwrap();
+    // First switch (no record yet): the snapshot replaces the file, keys recorded.
+    let first = "model_provider = \"a\"\nmodel = \"m-a\"\nexperimental_bearer_token = \"sk-a\"\n\n[model_providers.a]\nbase_url = \"https://a\"\n";
+    write_codex_live_config_atomic(Some(first)).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+    // Codex adds its own keys between two switches.
+    std::fs::write(
+        &path,
+        format!(
+            "{first}\n[tui]\ntheme = \"dark\"\n\n[projects.\"/w\"]\ntrust_level = \"trusted\"\n"
+        ),
+    )
+    .unwrap();
+    let snapshot = "model_provider = \"p\"\nmodel = \"new\"\n\n[model_providers.p]\nbase_url = \"https://x\"\n";
+    write_codex_live_config_atomic(Some(snapshot)).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let doc: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(doc["model"].as_str(), Some("new"));
+    assert_eq!(doc["tui"]["theme"].as_str(), Some("dark"), "CLI key kept");
+    assert_eq!(
+        doc["projects"]["/w"]["trust_level"].as_str(),
+        Some("trusted")
+    );
+    assert!(
+        !text.contains("sk-a"),
+        "previous provider's key not carried: {text}"
+    );
+    assert!(doc["model_providers"].get("a").is_none());
+
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_codex_live_config_atomic(Some(snapshot)).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+
+    match prev {
+        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
+    if let Some(v) = prev_codex {
+        std::env::set_var("CODEX_HOME", v);
+    }
+}

@@ -1013,13 +1013,49 @@ impl LiveSnapshot {
     }
 }
 
+/// Claude `settings.json` 中属于供应商的顶层键：快照里没有就删除（LIVE-20 / LIVE-13）。
+const CLAUDE_PROVIDER_OWNED_KEYS: &[&str] = &["env", "model", "apiKeyHelper"];
+
+/// 以供应商快照写 Claude `settings.json`，但保留 Claude Code / 用户在两次切换之间新增的
+/// 顶层键（上一次写入的快照里没有、也不属于供应商的键），并以比较并交换方式写入，
+/// 不会覆盖 Claude Code 同时写入的内容（LIVE-13）。没有写入记录时整体替换（旧行为）。
+fn write_claude_settings_merged(path: &std::path::Path, settings: &Value) -> Result<(), AppError> {
+    let Some(snapshot) = settings.as_object() else {
+        return write_json_file(path, settings);
+    };
+    let previously_written = crate::codex_config::load_written_keys(path);
+    let result = crate::config::update_json_file_cas(path, |live| {
+        let mut next = snapshot.clone();
+        if let (Some(written), Some(live_obj)) = (previously_written.as_ref(), live.as_object()) {
+            for (key, value) in live_obj {
+                if !next.contains_key(key)
+                    && !written.contains(key)
+                    && !CLAUDE_PROVIDER_OWNED_KEYS.contains(&key.as_str())
+                {
+                    next.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        *live = Value::Object(next);
+        Ok(())
+    });
+    match result {
+        Ok(()) => {}
+        // 现有文件不是合法 JSON：按旧行为整体替换，而不是让切换失败
+        Err(AppError::Json { .. }) => write_json_file(path, settings)?,
+        Err(err) => return Err(err),
+    }
+    crate::codex_config::store_written_keys(path, snapshot.keys().cloned().collect());
+    Ok(())
+}
+
 /// Write live configuration snapshot for a provider
 pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
     match app_type {
         AppType::Claude => {
             let path = get_claude_settings_path();
             let settings = sanitize_claude_settings_for_live(&provider.settings_config);
-            write_json_file(&path, &settings)?;
+            write_claude_settings_merged(&path, &settings)?;
         }
         AppType::ClaudeDesktop => {
             return Err(AppError::localized(
