@@ -342,7 +342,7 @@ mod stdio {
         // start directly; clients run them through cmd as well.
         #[cfg(windows)]
         let mut cmd = {
-            use std::os::windows::process::CommandExt as _;
+            // tokio's Command has `creation_flags` built in on Windows.
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let mut c = Command::new("cmd");
             c.arg("/C").arg(program).args(&args);

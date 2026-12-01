@@ -39,13 +39,13 @@ pub(crate) use dao::proxy::{
     validate_cost_multiplier, validate_pricing_source, PRICING_SOURCE_REQUEST,
     PRICING_SOURCE_RESPONSE,
 };
+pub use dao::skills::SkillTokenStatus;
 pub(crate) use dao::usage_rollup::last_rollup_cutoff;
 pub use dao::usage_rollup::RollupTimezoneInfo;
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;
 pub use dao::SessionAnnotation;
 pub use dao::{SecretMigrationReport, SecretStorageStatus};
-pub use dao::skills::SkillTokenStatus;
 
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
