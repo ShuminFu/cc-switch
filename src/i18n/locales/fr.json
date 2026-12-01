@@ -4215,6 +4215,20 @@
         "description": "Une bibliothèque de commandes, écrites comme commandes Claude Code, prompts Codex et commandes Gemini CLI (TOML) pour les applications activées. $ARGUMENTS devient {{args}} pour Gemini CLI.",
         "newTitle": "Nouvelle commande slash"
       }
+    },
+    "pins": {
+      "title": "Épingler un fournisseur par projet",
+      "description": "Le projet utilise ce fournisseur tandis que la configuration globale reste sur l'actuel : deux projets peuvent tourner côte à côte. .cc-switch.toml ne nomme que le fournisseur ; les clés vont dans des fichiers locaux ignorés par git (ou une règle de routage quand le proxy tourne). Désépingler retire exactement ce qui a été ajouté.",
+      "chooseProject": "Choisir un projet…",
+      "provider": "Fournisseur pour {{app}}",
+      "pin": "Épingler",
+      "unpin": "Désépingler",
+      "unpinned": "Épinglage retiré",
+      "mode": {
+        "file": "Épinglé dans les fichiers du projet",
+        "route": "Épinglé comme règle de routage du proxy",
+        "profile": "Épinglé comme profil Codex"
+      }
     }
   }
 }

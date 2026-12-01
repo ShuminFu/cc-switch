@@ -4215,6 +4215,20 @@
         "description": "統一的指令庫，依啟用的應用寫成 Claude Code 指令、Codex prompts 與 Gemini CLI 指令（TOML）。$ARGUMENTS 在 Gemini CLI 中會變為 {{args}}。",
         "newTitle": "新增斜線指令"
       }
+    },
+    "pins": {
+      "title": "依專案固定供應商",
+      "description": "此專案使用這個供應商，全域設定維持目前的供應商，兩個專案可同時執行。.cc-switch.toml 只記錄供應商名稱；金鑰寫入被 git 忽略的本機檔案（代理執行時改為路由規則）。取消固定會準確移除新增的內容。",
+      "chooseProject": "選擇專案…",
+      "provider": "{{app}} 的供應商",
+      "pin": "固定",
+      "unpin": "取消固定",
+      "unpinned": "已取消固定",
+      "mode": {
+        "file": "已寫入專案檔案",
+        "route": "已作為代理路由規則固定",
+        "profile": "已作為 Codex profile 固定"
+      }
     }
   }
 }

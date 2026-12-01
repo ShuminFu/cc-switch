@@ -360,6 +360,10 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("set_permission_preset", vec![("app", s()), ("presetId?", opt(s())), ("projectDir?", opt(s()))], void()),
         cmd("list_codex_profiles", vec![], array(ty::<crate::services::codex_profiles::CodexProfileEntry>())),
         cmd("set_codex_profile_exposed", vec![("providerId", s()), ("exposed", boolean())], void()),
+        // commands/project_pin.rs
+        cmd("list_project_pins", vec![("projectDir", s())], array(ty::<crate::services::project_pin::ProjectPin>())),
+        cmd("pin_project_provider", vec![("projectDir", s()), ("app", s()), ("provider", s())], ty::<crate::services::project_pin::PinOutcome>()),
+        cmd("unpin_project_provider", vec![("projectDir", s()), ("app", s())], void()),
         // commands/library.rs
         cmd("list_library_items", vec![("kind", ty::<crate::database::dao::library::LibraryKind>())], array(ty::<crate::services::library::LibraryEntry>())),
         cmd("save_library_item", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("item", ty::<crate::database::dao::library::LibraryItem>())], ty::<crate::database::dao::library::LibraryItem>()),

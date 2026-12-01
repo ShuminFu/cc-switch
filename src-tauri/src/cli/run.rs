@@ -44,11 +44,19 @@ pub(super) fn parse_run(rest: &[String]) -> Result<Command, String> {
             }
         }
     }
-    let provider = provider
-        .filter(|p| !p.trim().is_empty())
-        .ok_or("usage: run [--app APP] --provider <PROVIDER> [-- ARGS...]")?;
     let app = app.unwrap_or_else(|| "claude".into());
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    // AG-01: without --provider, use the project's pin (`.cc-switch.toml`).
+    let provider = provider
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| {
+            let dir = cwd
+                .as_ref()
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())?;
+            crate::services::project_pin::pinned_provider(&dir, &app_type)
+        })
+        .ok_or("usage: run [--app APP] --provider <PROVIDER> [-- ARGS...] (or pin a provider in .cc-switch.toml)")?;
     if !launch::supports_app(&app_type) {
         return Err(format!(
             "run supports claude, codex, gemini and grokbuild (not {app})"

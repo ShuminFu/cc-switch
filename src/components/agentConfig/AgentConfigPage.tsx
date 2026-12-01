@@ -4,6 +4,7 @@ import { HooksSection } from "./HooksSection";
 import { PermissionPresetsSection } from "./PermissionPresetsSection";
 import { CodexProfilesSection } from "./CodexProfilesSection";
 import { LibrarySection } from "./LibrarySection";
+import { ProjectPinsSection } from "./ProjectPinsSection";
 
 /**
  * Agent settings that live next to the provider in the CLI's own config:
@@ -26,6 +27,7 @@ export default function AgentConfigPage({ appId }: { appId: AppId }) {
           <PermissionPresetsSection app={isClaude ? "claude" : "codex"} />
         )}
         {isCodex && <CodexProfilesSection />}
+        {(isClaude || isCodex || appId === "gemini") && <ProjectPinsSection />}
         {(isClaude || appId === "opencode") && <LibrarySection kind="agent" />}
         {(isClaude || isCodex || appId === "gemini") && (
           <LibrarySection kind="command" />

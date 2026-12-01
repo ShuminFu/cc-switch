@@ -4215,6 +4215,20 @@
         "description": "명령 라이브러리입니다. 활성화한 앱에 따라 Claude Code 명령, Codex 프롬프트, Gemini CLI 명령(TOML)으로 기록합니다. Gemini CLI에서는 $ARGUMENTS가 {{args}}가 됩니다.",
         "newTitle": "새 슬래시 명령"
       }
+    },
+    "pins": {
+      "title": "프로젝트별 공급자 고정",
+      "description": "전역 설정은 현재 공급자를 유지한 채 이 프로젝트만 이 공급자를 사용하므로 두 프로젝트를 나란히 실행할 수 있습니다. .cc-switch.toml에는 공급자 이름만 적고, 키는 git이 무시하는 로컬 파일(프록시 실행 중에는 라우팅 규칙)에 들어갑니다. 고정 해제는 추가한 내용만 정확히 제거합니다.",
+      "chooseProject": "프로젝트 선택…",
+      "provider": "{{app}} 공급자",
+      "pin": "고정",
+      "unpin": "고정 해제",
+      "unpinned": "고정이 해제되었습니다",
+      "mode": {
+        "file": "프로젝트 파일에 고정됨",
+        "route": "프록시 라우팅 규칙으로 고정됨",
+        "profile": "Codex 프로필로 고정됨"
+      }
     }
   }
 }

@@ -307,6 +307,23 @@ fn parses_run_with_passthrough_arguments() {
     assert!(parse(&args(&["run", "--app", "nope", "-p", "x"])).is_err());
 }
 
+/// AG-01: without `--provider`, `run` uses the pin in `.cc-switch.toml`.
+#[test]
+fn run_without_provider_uses_the_project_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".cc-switch.toml"),
+        "[provider]\ncodex = \"Relay\"\n",
+    )
+    .unwrap();
+    let sub = dir.path().join("src");
+    std::fs::create_dir_all(&sub).unwrap();
+    let cwd = sub.to_string_lossy().to_string();
+    let (cmd, _) = parse(&args(&["run", "--app", "codex", "--cwd", &cwd])).unwrap();
+    assert!(matches!(cmd, Command::Run { provider, .. } if provider == "Relay"));
+    assert!(parse(&args(&["run", "--app", "claude", "--cwd", &cwd])).is_err());
+}
+
 /// AG-02: `run` starts the CLI with the provider and leaves the live config.
 #[cfg(unix)]
 #[test]

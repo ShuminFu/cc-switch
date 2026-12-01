@@ -29,6 +29,7 @@ pub mod omo;
 pub mod permission_presets;
 pub mod profile;
 pub mod profile_link;
+pub mod project_pin;
 pub mod prompt;
 pub mod prompt_compose;
 pub mod prompt_vars;

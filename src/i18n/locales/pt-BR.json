@@ -4215,6 +4215,20 @@
         "description": "Uma biblioteca de comandos, gravados como comandos do Claude Code, prompts do Codex e comandos do Gemini CLI (TOML) para os apps que você ativar. $ARGUMENTS vira {{args}} no Gemini CLI.",
         "newTitle": "Novo comando de barra"
       }
+    },
+    "pins": {
+      "title": "Fixar um provedor por projeto",
+      "description": "O projeto usa este provedor enquanto a configuração global continua no atual, então dois projetos rodam lado a lado. O .cc-switch.toml só nomeia o provedor; as chaves vão para arquivos locais ignorados pelo git (ou uma regra de roteamento quando o proxy está ativo). Desafixar remove exatamente o que foi adicionado.",
+      "chooseProject": "Escolher projeto…",
+      "provider": "Provedor para {{app}}",
+      "pin": "Fixar",
+      "unpin": "Desafixar",
+      "unpinned": "Fixação removida",
+      "mode": {
+        "file": "Fixado nos arquivos do projeto",
+        "route": "Fixado como regra de roteamento do proxy",
+        "profile": "Fixado como perfil do Codex"
+      }
     }
   }
 }

@@ -4215,6 +4215,20 @@
         "description": "One command library, written as Claude Code commands, Codex prompts and Gemini CLI commands (TOML) for the apps you enable. $ARGUMENTS becomes {{args}} for Gemini CLI.",
         "newTitle": "New slash command"
       }
+    },
+    "pins": {
+      "title": "Pin a provider per project",
+      "description": "The project uses this provider while the global config stays on the current one, so two projects can run side by side. .cc-switch.toml only names the provider; keys go into git-ignored local files (or a routing rule when the proxy runs). Unpin removes exactly what was added.",
+      "chooseProject": "Choose project…",
+      "provider": "Provider for {{app}}",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "unpinned": "Pin removed",
+      "mode": {
+        "file": "Pinned in project files",
+        "route": "Pinned as a proxy routing rule",
+        "profile": "Pinned as a Codex profile"
+      }
     }
   }
 }

@@ -487,8 +487,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Two projects pinned to different providers run side by side; the global `~/.claude/settings.json` is byte-for-byte unchanged (test with captured writes).
-- [ ] Unpinning removes exactly the keys CC Switch added.
+- [x] Two projects pinned to different providers run side by side; the global `~/.claude/settings.json` is byte-for-byte unchanged (test with captured writes).
+- [x] Unpinning removes exactly the keys CC Switch added.
 - [ ] The manual documents the precedence assumed per CLI, verified against each CLI's docs.
 
 **Depends on:** AG-04 (Codex), RT-05 (proxy mode)

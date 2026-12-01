@@ -4215,6 +4215,20 @@
         "description": "Eine Befehlsbibliothek, für die aktivierten Apps als Claude-Code-Befehle, Codex-Prompts und Gemini-CLI-Befehle (TOML) geschrieben. $ARGUMENTS wird in Gemini CLI zu {{args}}.",
         "newTitle": "Neuer Slash-Befehl"
       }
+    },
+    "pins": {
+      "title": "Anbieter pro Projekt festlegen",
+      "description": "Das Projekt nutzt diesen Anbieter, während die globale Konfiguration beim aktuellen bleibt – zwei Projekte laufen nebeneinander. .cc-switch.toml nennt nur den Anbieter; Schlüssel landen in von git ignorierten lokalen Dateien (oder einer Routing-Regel, wenn der Proxy läuft). Lösen entfernt genau das Hinzugefügte.",
+      "chooseProject": "Projekt wählen…",
+      "provider": "Anbieter für {{app}}",
+      "pin": "Festlegen",
+      "unpin": "Lösen",
+      "unpinned": "Festlegung entfernt",
+      "mode": {
+        "file": "In Projektdateien festgelegt",
+        "route": "Als Proxy-Routing-Regel festgelegt",
+        "profile": "Als Codex-Profil festgelegt"
+      }
     }
   }
 }

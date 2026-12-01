@@ -59,10 +59,12 @@ import type { ManagedHook } from "./ManagedHook";
 import type { McpHealthResult } from "./McpHealthResult";
 import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
+import type { PinOutcome } from "./PinOutcome";
 import type { PluginInfo } from "./PluginInfo";
 import type { PresetStatus } from "./PresetStatus";
 import type { ProjectMcpApp } from "./ProjectMcpApp";
 import type { ProjectMcpState } from "./ProjectMcpState";
+import type { ProjectPin } from "./ProjectPin";
 import type { ProjectStats } from "./ProjectStats";
 import type { PromptSettings } from "./PromptSettings";
 import type { PromptVersion } from "./PromptVersion";
@@ -449,6 +451,9 @@ export const commands = {
   setPermissionPreset: (args: { app: string; presetId?: string | null; projectDir?: string | null }) => invoke<void>("set_permission_preset", args),
   listCodexProfiles: () => invoke<CodexProfileEntry[]>("list_codex_profiles"),
   setCodexProfileExposed: (args: { providerId: string; exposed: boolean }) => invoke<void>("set_codex_profile_exposed", args),
+  listProjectPins: (args: { projectDir: string }) => invoke<ProjectPin[]>("list_project_pins", args),
+  pinProjectProvider: (args: { projectDir: string; app: string; provider: string }) => invoke<PinOutcome>("pin_project_provider", args),
+  unpinProjectProvider: (args: { projectDir: string; app: string }) => invoke<void>("unpin_project_provider", args),
   listLibraryItems: (args: { kind: LibraryKind }) => invoke<LibraryEntry[]>("list_library_items", args),
   saveLibraryItem: (args: { kind: LibraryKind; item: LibraryItem }) => invoke<LibraryItem>("save_library_item", args),
   deleteLibraryItem: (args: { kind: LibraryKind; id: string }) => invoke<void>("delete_library_item", args),

@@ -73,6 +73,7 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `prompt.compose_required` | composition cannot be turned off while a prompt shared from another app is enabled (AG-13/14) |
 | `library.file_conflict` | a subagent / command file with that name exists and was not written by CC Switch (or was edited since); nothing was overwritten (AG-06/07) |
 | `library.invalid_name` / `library.name_exists` | the item name is not a safe file name / another item has that name |
+| `project_pin.unsupported_app` / `project_pin.project_missing` | pins exist for Claude Code, Codex and Gemini CLI only / the project folder does not exist (AG-01) |
 
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 

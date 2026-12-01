@@ -711,6 +711,10 @@ pub fn run() {
             commands::set_session_search_enabled,
             commands::launch_session_terminal,
             commands::launch_session_with_provider,
+            // AG-01: per-project provider pins
+            commands::list_project_pins,
+            commands::pin_project_provider,
+            commands::unpin_project_provider,
             // AG-06 / AG-07: subagent and slash-command libraries
             commands::list_library_items,
             commands::save_library_item,
