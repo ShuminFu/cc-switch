@@ -191,8 +191,7 @@ fn register_db_change_hook(
                 if ROUTING_TABLES.contains(&table) {
                     routing_generation.fetch_add(1, Ordering::AcqRel);
                 }
-                crate::services::webdav_auto_sync::notify_db_changed(table);
-                crate::services::s3_auto_sync::notify_db_changed(table);
+                crate::services::sync_auto::notify_db_changed(table);
             }
             _ => {}
         },

@@ -1,0 +1,382 @@
+//! Auto-sync worker shared by every sync backend (CCS-609).
+//!
+//! Each backend gets its own worker, change channel and suppression depth
+//! (see [`AutoSyncState`]): a database change that touches a synced table
+//! schedules a debounced upload on every backend whose settings have
+//! auto-sync enabled.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use tauri::{AppHandle, Emitter};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::{channel, Receiver, Sender};
+
+use crate::error::AppError;
+use crate::services::sync_backend::{self, AutoSyncState, S3Backend, SyncBackend, WebDavBackend};
+use crate::settings::WebDavSyncStatus;
+
+const AUTO_SYNC_DEBOUNCE_MS: u64 = 1000;
+pub(crate) const MAX_AUTO_SYNC_WAIT_MS: u64 = 10_000;
+
+/// Pauses the auto upload of backend `B` while alive (manual download or
+/// snapshot restore: the applied data must not be re-uploaded right away).
+pub(crate) struct AutoSyncSuppressionGuard {
+    state: &'static AutoSyncState,
+}
+
+impl AutoSyncSuppressionGuard {
+    pub fn new<B: SyncBackend>() -> Self {
+        let state = B::auto_sync_state();
+        state.suppress_depth.fetch_add(1, Ordering::SeqCst);
+        Self { state }
+    }
+}
+
+impl Drop for AutoSyncSuppressionGuard {
+    fn drop(&mut self) {
+        let _ =
+            self.state
+                .suppress_depth
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                    Some(value.saturating_sub(1))
+                });
+    }
+}
+
+pub(crate) fn is_auto_sync_suppressed<B: SyncBackend>() -> bool {
+    B::auto_sync_state().suppress_depth.load(Ordering::SeqCst) > 0
+}
+
+pub fn should_trigger_for_table(table: &str) -> bool {
+    let normalized = table.trim().to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "providers"
+            | "provider_endpoints"
+            | "mcp_servers"
+            | "prompts"
+            | "skills"
+            | "skill_repos"
+            | "settings"
+            | "proxy_config"
+    )
+}
+
+pub(crate) fn enqueue_change_signal(tx: &Sender<String>, table: &str) -> bool {
+    match tx.try_send(table.to_string()) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) | Err(TrySendError::Closed(_)) => false,
+    }
+}
+
+pub(crate) fn auto_sync_wait_duration(started_at: Instant, now: Instant) -> Option<Duration> {
+    let max_wait = Duration::from_millis(MAX_AUTO_SYNC_WAIT_MS);
+    let debounce = Duration::from_millis(AUTO_SYNC_DEBOUNCE_MS);
+    let elapsed = now.saturating_duration_since(started_at);
+    if elapsed >= max_wait {
+        return None;
+    }
+    Some(debounce.min(max_wait - elapsed))
+}
+
+/// Whether the settings allow an auto upload. A detected conflict pauses
+/// auto-sync until the user resolves it (manual download, or a confirmed
+/// forced upload, clears the status).
+pub(crate) fn should_run_auto_sync<B: SyncBackend>(settings: Option<&B::Settings>) -> bool {
+    let Some(sync) = settings else {
+        return false;
+    };
+    B::enabled(sync) && B::auto_sync(sync) && status_source(B::status(sync)) != Some("conflict")
+}
+
+fn status_source(status: &WebDavSyncStatus) -> Option<&str> {
+    status.last_error_source.as_deref()
+}
+
+fn emit_auto_sync_status_updated<B: SyncBackend>(
+    app: &AppHandle,
+    status: &str,
+    error: Option<&str>,
+) {
+    let payload = match error {
+        Some(message) => json!({
+            "source": "auto",
+            "status": status,
+            "error": message,
+        }),
+        None => json!({
+            "source": "auto",
+            "status": status,
+        }),
+    };
+
+    if let Err(err) = app.emit(B::STATUS_EVENT, payload) {
+        log::debug!(
+            "[{}] failed to emit sync status update event: {err}",
+            B::LABEL
+        );
+    }
+}
+
+async fn run_auto_sync_upload<B: SyncBackend>(
+    db: &crate::database::Database,
+    app: &AppHandle,
+) -> Result<(), AppError> {
+    let settings = B::load_settings();
+    if !should_run_auto_sync::<B>(settings.as_ref()) {
+        return Ok(());
+    }
+    let Some(mut sync_settings) = settings else {
+        return Ok(());
+    };
+
+    let result =
+        sync_backend::run_with_sync_lock(B::upload(db, &mut sync_settings, false, false)).await;
+    match result {
+        Ok(_) => {
+            emit_auto_sync_status_updated::<B>(app, "success", None);
+            Ok(())
+        }
+        Err(err) => {
+            sync_backend::persist_sync_error::<B>(&mut sync_settings, &err, "auto");
+            emit_auto_sync_status_updated::<B>(app, "error", Some(&err.to_string()));
+            Err(err)
+        }
+    }
+}
+
+fn notify_backend<B: SyncBackend>(table: &str) {
+    if is_auto_sync_suppressed::<B>() {
+        return;
+    }
+    let Some(tx) = B::auto_sync_state().change_tx.get() else {
+        return;
+    };
+    let _ = enqueue_change_signal(tx, table);
+}
+
+/// Database update hook: schedule an auto upload on every backend.
+pub fn notify_db_changed(table: &str) {
+    if !should_trigger_for_table(table) {
+        return;
+    }
+    notify_backend::<WebDavBackend>(table);
+    notify_backend::<S3Backend>(table);
+}
+
+/// Start the auto-sync worker of every backend (idempotent).
+pub fn start_workers(db: Arc<crate::database::Database>, app: AppHandle) {
+    start_worker::<WebDavBackend>(db.clone(), app.clone());
+    start_worker::<S3Backend>(db, app);
+}
+
+fn start_worker<B: SyncBackend>(db: Arc<crate::database::Database>, app: AppHandle) {
+    let state = B::auto_sync_state();
+    if state.change_tx.get().is_some() {
+        return;
+    }
+
+    // Buffer size 1 is enough: we only need "dirty" signals, not every event.
+    let (tx, rx) = channel::<String>(1);
+    if state.change_tx.set(tx).is_err() {
+        return;
+    }
+
+    tauri::async_runtime::spawn(async move {
+        run_worker_loop::<B>(db, rx, app).await;
+    });
+}
+
+async fn run_worker_loop<B: SyncBackend>(
+    db: Arc<crate::database::Database>,
+    mut rx: Receiver<String>,
+    app: AppHandle,
+) {
+    while let Some(first_table) = rx.recv().await {
+        let started_at = Instant::now();
+        let mut merged_count = 1usize;
+
+        while let Some(wait_for) = auto_sync_wait_duration(started_at, Instant::now()) {
+            let timeout = tokio::time::timeout(wait_for, rx.recv()).await;
+
+            match timeout {
+                Ok(Some(_)) => merged_count += 1,
+                Ok(None) => return,
+                Err(_) => break,
+            }
+        }
+
+        log::debug!(
+            "[{}][AutoSync] Triggered by table={first_table}, merged_changes={merged_count}",
+            B::LABEL
+        );
+
+        if let Err(err) = run_auto_sync_upload::<B>(&db, &app).await {
+            log::warn!("[{}][AutoSync] Upload failed: {err}", B::LABEL);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        auto_sync_wait_duration, enqueue_change_signal, is_auto_sync_suppressed,
+        should_run_auto_sync, should_trigger_for_table, AutoSyncSuppressionGuard,
+        MAX_AUTO_SYNC_WAIT_MS,
+    };
+    use crate::services::sync_backend::{S3Backend, SyncBackend, WebDavBackend};
+    use crate::settings::{S3SyncSettings, WebDavSyncSettings, WebDavSyncStatus};
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc::channel;
+
+    #[test]
+    fn should_trigger_sync_for_config_tables_only() {
+        assert!(should_trigger_for_table("providers"));
+        assert!(should_trigger_for_table("settings"));
+        assert!(!should_trigger_for_table("proxy_request_logs"));
+        assert!(!should_trigger_for_table("provider_health"));
+    }
+
+    #[test]
+    fn max_wait_caps_flush_latency_for_continuous_events() {
+        let started = Instant::now();
+        let later = started + Duration::from_millis(MAX_AUTO_SYNC_WAIT_MS + 1);
+        assert!(auto_sync_wait_duration(started, later).is_none());
+    }
+
+    #[tokio::test]
+    async fn enqueue_change_signal_drops_when_channel_is_full() {
+        let (tx, _rx) = channel::<String>(1);
+        assert!(enqueue_change_signal(&tx, "providers"));
+        assert!(!enqueue_change_signal(&tx, "providers"));
+    }
+
+    #[test]
+    fn service_layer_does_not_depend_on_commands_layer() {
+        let needle = ["crate", "commands", ""].join("::");
+        for source in [
+            include_str!("sync_auto.rs"),
+            include_str!("sync_backend.rs"),
+        ] {
+            assert!(
+                !source.contains(&needle),
+                "services layer should not depend on commands layer"
+            );
+        }
+    }
+
+    /// Builds settings of backend `B` with the given flags.
+    trait AutoSyncFixture: SyncBackend {
+        fn with_flags(enabled: bool, auto_sync: bool, status: WebDavSyncStatus) -> Self::Settings;
+    }
+
+    impl AutoSyncFixture for WebDavBackend {
+        fn with_flags(enabled: bool, auto_sync: bool, status: WebDavSyncStatus) -> Self::Settings {
+            WebDavSyncSettings {
+                enabled,
+                auto_sync,
+                status,
+                ..WebDavSyncSettings::default()
+            }
+        }
+    }
+
+    impl AutoSyncFixture for S3Backend {
+        fn with_flags(enabled: bool, auto_sync: bool, status: WebDavSyncStatus) -> Self::Settings {
+            S3SyncSettings {
+                enabled,
+                auto_sync,
+                status,
+                ..S3SyncSettings::default()
+            }
+        }
+    }
+
+    fn should_run_auto_sync_requires_enabled_and_auto_sync_flag<B: AutoSyncFixture>() {
+        assert!(!should_run_auto_sync::<B>(None));
+        let ok = WebDavSyncStatus::default();
+        assert!(!should_run_auto_sync::<B>(Some(&B::with_flags(
+            false,
+            true,
+            ok.clone()
+        ))));
+        assert!(!should_run_auto_sync::<B>(Some(&B::with_flags(
+            true,
+            false,
+            ok.clone()
+        ))));
+        assert!(should_run_auto_sync::<B>(Some(&B::with_flags(
+            true, true, ok
+        ))));
+    }
+
+    fn conflict_pauses_auto_sync<B: AutoSyncFixture>() {
+        let conflict = WebDavSyncStatus {
+            last_error_source: Some("conflict".to_string()),
+            ..WebDavSyncStatus::default()
+        };
+        assert!(!should_run_auto_sync::<B>(Some(&B::with_flags(
+            true, true, conflict
+        ))));
+        let auto_error = WebDavSyncStatus {
+            last_error_source: Some("auto".to_string()),
+            ..WebDavSyncStatus::default()
+        };
+        assert!(should_run_auto_sync::<B>(Some(&B::with_flags(
+            true, true, auto_error
+        ))));
+    }
+
+    fn suppression_guard_enables_and_restores_state<B: SyncBackend>() {
+        assert!(!is_auto_sync_suppressed::<B>());
+        {
+            let _guard = AutoSyncSuppressionGuard::new::<B>();
+            assert!(is_auto_sync_suppressed::<B>());
+            {
+                let _nested = AutoSyncSuppressionGuard::new::<B>();
+                assert!(is_auto_sync_suppressed::<B>());
+            }
+            assert!(is_auto_sync_suppressed::<B>());
+        }
+        assert!(!is_auto_sync_suppressed::<B>());
+    }
+
+    /// The same suite for every backend (CCS-609).
+    macro_rules! auto_sync_suite {
+        ($module:ident, $backend:ty) => {
+            mod $module {
+                use super::*;
+
+                #[test]
+                fn should_run_auto_sync_requires_enabled_and_auto_sync_flag() {
+                    super::should_run_auto_sync_requires_enabled_and_auto_sync_flag::<$backend>();
+                }
+
+                #[test]
+                fn conflict_pauses_auto_sync() {
+                    super::conflict_pauses_auto_sync::<$backend>();
+                }
+
+                #[test]
+                #[serial_test::serial(auto_sync_suppression)]
+                fn suppression_guard_enables_and_restores_state() {
+                    super::suppression_guard_enables_and_restores_state::<$backend>();
+                }
+            }
+        };
+    }
+
+    auto_sync_suite!(webdav, WebDavBackend);
+    auto_sync_suite!(s3, S3Backend);
+
+    #[test]
+    #[serial_test::serial(auto_sync_suppression)]
+    fn suppression_is_per_backend() {
+        let _guard = AutoSyncSuppressionGuard::new::<WebDavBackend>();
+        assert!(is_auto_sync_suppressed::<WebDavBackend>());
+        assert!(!is_auto_sync_suppressed::<S3Backend>());
+    }
+}
