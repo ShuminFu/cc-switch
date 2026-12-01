@@ -115,7 +115,7 @@ describe("lint: no commented-out code (CCS-1422)", () => {
 export function Example() {
   return (
     <div>
-      {/* ID (标题) */}
+      {/* ID (title) */}
       <span />
     </div>
   );

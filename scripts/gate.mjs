@@ -21,7 +21,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function commentsBase() {
   if (process.env.GATE_BASE) return process.env.GATE_BASE;
-  for (const ref of ["origin/main", "main"]) {
+  for (const ref of ["@{upstream}", "origin/main", "main"]) {
     const r = spawnSync("git", ["merge-base", "HEAD", ref], {
       cwd: root,
       encoding: "utf8",
