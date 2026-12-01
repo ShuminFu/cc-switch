@@ -104,6 +104,105 @@ pub struct DigestSummary {
     pub request_count: u64,
     pub top_model: String,
     pub anomalies: u64,
+    /// OB-07: busiest providers of the period, lowest uptime first, with
+    /// their 30-day daily history.
+    pub uptime: Vec<DigestUptime>,
+}
+
+/// Days of history shown per provider in the digest.
+pub const UPTIME_DAYS: i64 = 30;
+/// Providers listed in the digest.
+const UPTIME_PROVIDERS: usize = 5;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DigestUptimeDay {
+    pub date: String,
+    /// `None`: no proxied request that day.
+    pub pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DigestUptime {
+    pub app: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    /// Uptime in the digest period, one decimal (`"99.5"`).
+    pub uptime_pct: String,
+    pub requests: u64,
+    pub days: Vec<DigestUptimeDay>,
+}
+
+/// OB-07: uptime of the busiest providers in `[first, next)` plus their
+/// history over the [`UPTIME_DAYS`] days before `next`.
+fn uptime_digest<Tz: TimeZone>(
+    db: &Database,
+    tz: &Tz,
+    first: NaiveDate,
+    next: NaiveDate,
+) -> Result<Vec<DigestUptime>, AppError> {
+    let history_start = next - Duration::days(UPTIME_DAYS);
+    let rows = db.provider_uptime_range(
+        None,
+        local_midnight_ts(tz, history_start),
+        local_midnight_ts(tz, next),
+    )?;
+    let in_period = |date: &str| {
+        NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|d| d >= first && d < next)
+    };
+    let mut out: Vec<DigestUptime> = rows
+        .into_iter()
+        .filter_map(|(app, p)| {
+            let (s, e, r) = p
+                .days
+                .iter()
+                .filter(|d| in_period(&d.date))
+                .fold((0, 0, 0), |(s, e, r), d| {
+                    (s + d.success, e + d.errors, r + d.rate_limited)
+                });
+            let pct = crate::database::dao::provider_uptime::uptime_pct(s, e, r)?;
+            let days = (0..UPTIME_DAYS)
+                .map(|i| {
+                    let date = (history_start + Duration::days(i))
+                        .format("%Y-%m-%d")
+                        .to_string();
+                    let pct = p.days.iter().find(|d| d.date == date).and_then(|d| {
+                        crate::database::dao::provider_uptime::uptime_pct(
+                            d.success,
+                            d.errors,
+                            d.rate_limited,
+                        )
+                    });
+                    DigestUptimeDay { date, pct }
+                })
+                .collect();
+            let provider_name = db
+                .get_provider_by_id(&p.provider_id, &app)
+                .ok()
+                .flatten()
+                .map(|pr| pr.name)
+                .unwrap_or_else(|| p.provider_id.clone());
+            Some(DigestUptime {
+                app,
+                provider_id: p.provider_id,
+                provider_name,
+                uptime_pct: format!("{pct:.1}"),
+                requests: s + e + r,
+                days,
+            })
+        })
+        .collect();
+    out.sort_by_key(|u| std::cmp::Reverse(u.requests));
+    out.truncate(UPTIME_PROVIDERS);
+    out.sort_by(|a, b| {
+        let pct = |u: &DigestUptime| u.uptime_pct.parse::<f64>().unwrap_or(100.0);
+        pct(a)
+            .partial_cmp(&pct(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.requests.cmp(&a.requests))
+    });
+    Ok(out)
 }
 
 fn summarize<Tz: TimeZone>(
@@ -150,6 +249,7 @@ fn summarize<Tz: TimeZone>(
         request_count: summary.total_requests,
         top_model,
         anomalies: anomalies.max(0) as u64,
+        uptime: uptime_digest(db, tz, first, next)?,
     })
 }
 
@@ -251,6 +351,41 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "usage_digest");
         assert_eq!(events[0].payload["topModel"], "pricey");
+    }
+
+    #[test]
+    fn digest_lists_provider_uptime_with_30_day_history() {
+        let db = Database::memory().unwrap();
+        enable(&db, DigestFrequency::Daily);
+        let yesterday = at(2026, 11, 9, 12).timestamp();
+        insert(&db, "a", "m", "0.1", yesterday);
+        insert(&db, "b", "m", "0.1", yesterday + 60);
+        insert(&db, "c", "m", "0.1", at(2026, 11, 1, 12).timestamp());
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                    latency_ms, status_code, created_at)
+                 VALUES ('fail', 'p', 'claude', 'm', 1, 502, ?1)",
+                [yesterday + 120],
+            )
+            .unwrap();
+        db.rebuild_provider_uptime(None).unwrap();
+        let s = run_with(&db, &at(2026, 11, 10, 9), None).unwrap().unwrap();
+        assert_eq!(s.uptime.len(), 1);
+        let u = &s.uptime[0];
+        assert_eq!((u.app.as_str(), u.provider_id.as_str()), ("claude", "p"));
+        assert_eq!(u.uptime_pct, "66.7");
+        assert_eq!(u.requests, 3);
+        assert_eq!(u.days.len(), UPTIME_DAYS as usize);
+        assert_eq!(u.days.last().unwrap().date, "2026-11-09");
+        assert!((u.days.last().unwrap().pct.unwrap() - 66.666).abs() < 0.01);
+        let nov1 = u.days.iter().find(|d| d.date == "2026-11-01").unwrap();
+        assert_eq!(nov1.pct, Some(100.0));
+        assert_eq!(u.days[0].pct, None);
+        let events = db.list_activity(10).unwrap();
+        assert_eq!(events[0].payload["uptime"][0]["uptimePct"], "66.7");
     }
 
     #[test]

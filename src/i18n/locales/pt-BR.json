@@ -181,7 +181,12 @@
         "apiKeyPlaceholder": "Informe a chave de API do Gemini"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Falha ao ler os identificadores de provedor da configuração; corrija a configuração e tente novamente"
+    "duplicateLiveIdsLoadFailed": "Falha ao ler os identificadores de provedor da configuração; corrija a configuração e tente novamente",
+    "uptime": {
+      "label": "Disponibilidade (30 dias): {{pct}}%",
+      "day": "{{date}}: {{pct}}% de {{total}} requisições bem-sucedidas ({{errors}} erros, {{rateLimited}} limitadas)",
+      "noData": "{{date}}: nenhuma requisição pelo proxy"
+    }
   },
   "claudeCode": {
     "needsRouting": "Requer roteamento",
@@ -3636,7 +3641,8 @@
       "skill_updates_available": "Atualizações de skills",
       "secret_detected": "Segredos em prompts"
     },
-    "openInspector": "Abrir no inspetor"
+    "openInspector": "Abrir no inspetor",
+    "digestUptime": "{{name}} ({{app}}): {{pct}}% de disponibilidade, {{requests}} requisições"
   },
   "ux": {
     "bulk": {

@@ -181,7 +181,12 @@
         "apiKeyPlaceholder": "請輸入 Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別失敗，請先修正設定後再試"
+    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別失敗，請先修正設定後再試",
+    "uptime": {
+      "label": "可用率（30 天）：{{pct}}%",
+      "day": "{{date}}：{{total}} 個請求中成功 {{pct}}%（{{errors}} 個錯誤，{{rateLimited}} 個被限流）",
+      "noData": "{{date}}：沒有經過代理的請求"
+    }
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -3636,7 +3641,8 @@
       "skill_updates_available": "Skill 更新",
       "secret_detected": "提示詞中的密鑰"
     },
-    "openInspector": "在請求日誌中查看"
+    "openInspector": "在請求日誌中查看",
+    "digestUptime": "{{name}}（{{app}}）：可用率 {{pct}}%，{{requests}} 個請求"
   },
   "ux": {
     "bulk": {

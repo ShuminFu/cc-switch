@@ -96,3 +96,11 @@ Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strin
 `prompts` gains `sort_index INTEGER` (order of composed prompts, `NULL` = by `created_at`), `target_apps TEXT` (JSON array of other app ids the prompt is also written to, `NULL` = own app only) and `templated BOOLEAN NOT NULL DEFAULT 0` (render `{{variables}}` at write time). The v26 migration only adds the columns (`add_column_if_missing`), so existing rows keep their meaning and single-prompt files are untouched. (v25 is reserved: `24 → 25` is a no-op step that keeps versions sequential.)
 
 Settings keys: `prompt_compose.<app>` (`"true"`: several prompts between `<!-- cc-switch:begin/end <id> -->` markers), `prompt_variables` (JSON map of global variables), `prompt_project_context` (JSON `{name, dir?, variables}` of the active project, set on profile activation). Version history keeps the template text, never the rendered file.
+
+## Provider uptime history (OB-07, v30)
+
+* `provider_uptime_hourly(app_type, provider_id, hour, success_count, error_count, rate_limited_count)`: proxied requests per provider and UTC hour (`hour` = unix seconds of the hour start). Success = status 2xx/3xx, rate limited = 429, everything else is an error; session-log rows and response-cache hits are not counted (`dao/provider_uptime.rs`).
+* Derived data, rebuilt idempotently from `proxy_request_logs`: every hour the raw logs still cover is recomputed (`rebuild_provider_uptime`) at startup, for the last two hours by the periodic job and by `get_provider_uptime`.
+* Retention (CO-10): right before raw logs are pruned, the rollup is rebuilt and the hours before the cutoff are frozen (`settings.provider_uptime_frozen_before`), so a later rebuild never recomputes them from the partial remainder; hourly rows are kept 90 days. The table is listed in the storage panel and is local-only (`SYNC_SKIP_TABLES` / `SYNC_PRESERVE_TABLES`).
+* v28 and v29 are other changes of the same release; on this branch `27 → 28 → 29` are no-op steps.
+* The provider card shows a 30-day bar (`ProviderUptimeBar`), and the usage digest (CO-08) lists the busiest providers of the period, lowest uptime first, with their 30-day history (`DigestSummary.uptime`).

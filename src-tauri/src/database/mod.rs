@@ -59,7 +59,7 @@ use std::sync::Mutex;
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 27;
+pub(crate) const SCHEMA_VERSION: i32 = 30;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -262,6 +262,10 @@ impl Database {
         let retain_days = crate::services::usage_controls::retention::raw_log_days(self);
         if let Err(e) = self.rollup_and_prune(retain_days) {
             log::warn!("Startup rollup_and_prune failed: {e}");
+        }
+        // OB-07: hours logged while the app was closed (or before v30).
+        if let Err(e) = self.rebuild_provider_uptime(None) {
+            log::warn!("Startup provider uptime rebuild failed: {e}");
         }
         match self.conn.lock() {
             Ok(conn) => {

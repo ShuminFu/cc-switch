@@ -231,3 +231,21 @@ pub async fn vacuum_database(state: State<'_, AppState>) -> Result<u32, AppError
     })
     .await
 }
+
+/// OB-07: daily uptime history of every provider of `app_type` over the last
+/// `days` local days (1..=90), from the hourly rollup.
+#[tauri::command]
+pub async fn get_provider_uptime(
+    state: State<'_, AppState>,
+    app_type: String,
+    days: u32,
+) -> Result<Vec<crate::database::dao::provider_uptime::ProviderUptime>, AppError> {
+    blocking(&state, move |s| {
+        let now = chrono::Local::now();
+        s.db.rebuild_provider_uptime(Some(now.timestamp() - 2 * 3600))?;
+        let first = now.date_naive() - chrono::Duration::days(i64::from(days.clamp(1, 90)) - 1);
+        let since = crate::services::usage_controls::local_midnight_ts(&chrono::Local, first);
+        s.db.provider_uptime(&app_type, since)
+    })
+    .await
+}

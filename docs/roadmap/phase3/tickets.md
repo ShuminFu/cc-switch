@@ -1245,7 +1245,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Rollups are covered by retention (CO-10) and rebuilt idempotently from logs.
+- [x] Rollups are covered by retention (CO-10) and rebuilt idempotently from logs.
 
 **Depends on:** —
 

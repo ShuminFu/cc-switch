@@ -174,6 +174,7 @@ export const COMMAND_NAMES = [
   "get_provider_hooks",
   "get_provider_stats",
   "get_provider_statuses",
+  "get_provider_uptime",
   "get_providers",
   "get_proxy_config",
   "get_proxy_config_for_app",

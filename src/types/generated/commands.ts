@@ -63,6 +63,7 @@ import type { ProviderLimitStatus } from "./ProviderLimitStatus";
 import type { ProviderQuota } from "./ProviderQuota";
 import type { ProviderQuotaStatus } from "./ProviderQuotaStatus";
 import type { ProviderRuntimeStatus } from "./ProviderRuntimeStatus";
+import type { ProviderUptime } from "./ProviderUptime";
 import type { ProxyConfig } from "./ProxyConfig";
 import type { ProxyServerInfo } from "./ProxyServerInfo";
 import type { ProxyStatus } from "./ProxyStatus";
@@ -503,6 +504,7 @@ export const commands = {
   emptyTrash: () => invoke<number>("empty_trash"),
   listTrash: <R = unknown>() => invoke<R>("list_trash"),
   restoreTrashItem: (args: { id: string }) => invoke<void>("restore_trash_item", args),
+  getProviderUptime: (args: { appType: string; days: number }) => invoke<ProviderUptime[]>("get_provider_uptime", args),
   checkProviderLimits: (args: { providerId: string; appType: string }) => invoke<ProviderLimitStatus>("check_provider_limits", args),
   deleteModelPricing: (args: { modelId: string }) => invoke<void>("delete_model_pricing", args),
   getModelPricing: <R = unknown>() => invoke<R>("get_model_pricing"),

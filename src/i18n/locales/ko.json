@@ -181,7 +181,12 @@
         "apiKeyPlaceholder": "Gemini API 키 입력"
       }
     },
-    "duplicateLiveIdsLoadFailed": "구성에서 공급자 식별자를 읽지 못했습니다. 구성을 수정한 뒤 다시 시도하세요"
+    "duplicateLiveIdsLoadFailed": "구성에서 공급자 식별자를 읽지 못했습니다. 구성을 수정한 뒤 다시 시도하세요",
+    "uptime": {
+      "label": "가동률(30일): {{pct}}%",
+      "day": "{{date}}: 요청 {{total}}건 중 {{pct}}% 성공(오류 {{errors}}건, 속도 제한 {{rateLimited}}건)",
+      "noData": "{{date}}: 프록시를 거친 요청 없음"
+    }
   },
   "claudeCode": {
     "needsRouting": "라우팅 필요",
@@ -3636,7 +3641,8 @@
       "skill_updates_available": "스킬 업데이트",
       "secret_detected": "프롬프트의 비밀 정보"
     },
-    "openInspector": "검사기에서 열기"
+    "openInspector": "검사기에서 열기",
+    "digestUptime": "{{name}}({{app}}): 가동률 {{pct}}%, 요청 {{requests}}건"
   },
   "ux": {
     "bulk": {

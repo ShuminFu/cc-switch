@@ -662,6 +662,7 @@ pub fn run() {
             commands::get_usage_webhook,
             commands::save_usage_webhook,
             commands::test_usage_webhook,
+            commands::get_provider_uptime,
             commands::get_usage_digest,
             commands::save_usage_digest,
             commands::get_anomaly_settings,

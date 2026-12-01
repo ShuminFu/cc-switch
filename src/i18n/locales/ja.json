@@ -181,7 +181,12 @@
         "apiKeyPlaceholder": "Gemini API Key を入力"
       }
     },
-    "duplicateLiveIdsLoadFailed": "設定からプロバイダー識別子を読み込めませんでした。設定を修正してから再試行してください"
+    "duplicateLiveIdsLoadFailed": "設定からプロバイダー識別子を読み込めませんでした。設定を修正してから再試行してください",
+    "uptime": {
+      "label": "稼働率（30 日間）：{{pct}}%",
+      "day": "{{date}}：{{total}} 件中 {{pct}}% 成功（エラー {{errors}} 件、レート制限 {{rateLimited}} 件）",
+      "noData": "{{date}}：プロキシ経由のリクエストなし"
+    }
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -3636,7 +3641,8 @@
       "skill_updates_available": "スキルの更新",
       "secret_detected": "プロンプト内のシークレット"
     },
-    "openInspector": "リクエストログで表示"
+    "openInspector": "リクエストログで表示",
+    "digestUptime": "{{name}}（{{app}}）：稼働率 {{pct}}%、{{requests}} 件のリクエスト"
   },
   "ux": {
     "bulk": {

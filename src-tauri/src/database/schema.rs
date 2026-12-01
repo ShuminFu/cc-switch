@@ -432,6 +432,8 @@ impl Database {
         Self::add_session_attribution_columns(conn)?;
         // PL-14: prompt edit history.
         Self::create_prompt_versions_table(conn)?;
+        // OB-07: hourly provider uptime rollup.
+        Self::create_provider_uptime_table(conn)?;
 
         Ok(())
     }

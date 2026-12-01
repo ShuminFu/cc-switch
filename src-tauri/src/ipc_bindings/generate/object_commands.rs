@@ -430,6 +430,8 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("empty_trash", vec![], num()),
         cmd_untyped("list_trash", vec![]),
         cmd("restore_trash_item", vec![("id", s())], void()),
+        // commands/usage_controls.rs
+        cmd("get_provider_uptime", vec![("appType", s()), ("days", num())], array(ty::<crate::database::dao::provider_uptime::ProviderUptime>())),
         // commands/usage.rs
         cmd("check_provider_limits", vec![("providerId", s()), ("appType", s())], ty::<crate::services::usage_stats::ProviderLimitStatus>()),
         cmd("delete_model_pricing", vec![("modelId", s())], void()),

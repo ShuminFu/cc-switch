@@ -181,7 +181,12 @@
         "apiKeyPlaceholder": "Gemini-API-Schlüssel eingeben"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Anbieterkennungen konnten nicht aus der Konfiguration gelesen werden; beheben Sie die Konfiguration und versuchen Sie es erneut"
+    "duplicateLiveIdsLoadFailed": "Anbieterkennungen konnten nicht aus der Konfiguration gelesen werden; beheben Sie die Konfiguration und versuchen Sie es erneut",
+    "uptime": {
+      "label": "Verfügbarkeit (30 Tage): {{pct}} %",
+      "day": "{{date}}: {{pct}} % von {{total}} Anfragen erfolgreich ({{errors}} Fehler, {{rateLimited}} ratenbegrenzt)",
+      "noData": "{{date}}: keine Anfragen über den Proxy"
+    }
   },
   "claudeCode": {
     "needsRouting": "Routing erforderlich",
@@ -3636,7 +3641,8 @@
       "skill_updates_available": "Skill-Updates",
       "secret_detected": "Geheimnisse in Prompts"
     },
-    "openInspector": "Im Anfrageprotokoll öffnen"
+    "openInspector": "Im Anfrageprotokoll öffnen",
+    "digestUptime": "{{name}} ({{app}}): {{pct}} % Verfügbarkeit, {{requests}} Anfragen"
   },
   "ux": {
     "bulk": {

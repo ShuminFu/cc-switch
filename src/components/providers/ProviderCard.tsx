@@ -18,6 +18,7 @@ import CodexOauthQuotaFooter from "@/components/CodexOauthQuotaFooter";
 import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
+import { ProviderUptimeBar } from "@/components/providers/ProviderUptimeBar";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
 import { ProviderStatusDot } from "@/components/providers/ProviderStatusDot";
 import type { ProviderRuntimeStatus } from "@/lib/api";
@@ -493,6 +494,7 @@ export function ProviderCard({
                 <span className="min-w-0 truncate">{displayUrl}</span>
               </button>
             )}
+            <ProviderUptimeBar appId={appId} providerId={provider.id} />
           </div>
         </div>
 

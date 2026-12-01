@@ -174,6 +174,13 @@ impl Database {
                         Self::migrate_v26_to_v27(conn)?;
                         Self::set_user_version(conn, 27)?;
                     }
+                    // 28 and 29 belong to other changes of this release (no-op here).
+                    27 | 28 => Self::set_user_version(conn, version + 1)?,
+                    29 => {
+                        log::info!("Migrating database -> v30 (provider uptime history, OB-07)");
+                        Self::create_provider_uptime_table(conn)?;
+                        Self::set_user_version(conn, 30)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"

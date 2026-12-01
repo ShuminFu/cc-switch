@@ -181,7 +181,12 @@
         "apiKeyPlaceholder": "请输入 Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试"
+    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试",
+    "uptime": {
+      "label": "可用率（30 天）：{{pct}}%",
+      "day": "{{date}}：{{total}} 个请求中成功 {{pct}}%（{{errors}} 个错误，{{rateLimited}} 个被限流）",
+      "noData": "{{date}}：没有经过代理的请求"
+    }
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -3636,7 +3641,8 @@
       "skill_updates_available": "Skill 更新",
       "secret_detected": "提示词中的密钥"
     },
-    "openInspector": "在请求日志中查看"
+    "openInspector": "在请求日志中查看",
+    "digestUptime": "{{name}}（{{app}}）：可用率 {{pct}}%，{{requests}} 个请求"
   },
   "ux": {
     "bulk": {

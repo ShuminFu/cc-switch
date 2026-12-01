@@ -2,7 +2,8 @@
 //!
 //! Raw request logs older than `raw_log_days` (aligned to local midnight) are
 //! rolled up into `usage_daily_rollups` and deleted; rollups are kept
-//! forever. Retention runs in `Database::run_startup_maintenance` and once a
+//! forever. The hourly provider uptime rollup (OB-07) is brought up to date
+//! and frozen before each prune and kept 90 days. Retention runs in `Database::run_startup_maintenance` and once a
 //! day from the periodic job. The storage panel shows per-table sizes and can
 //! run `VACUUM`.
 
@@ -118,9 +119,10 @@ pub struct StorageInfo {
 }
 
 /// Tables shown in the storage panel (usage first).
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 7] = [
     "proxy_request_logs",
     "usage_daily_rollups",
+    "provider_uptime_hourly",
     "activity_events",
     "stream_check_logs",
     "session_log_sync",

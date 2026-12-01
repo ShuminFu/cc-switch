@@ -132,7 +132,7 @@ fn class(c: char) -> Class {
 fn word_tokens(word: &[char]) -> u64 {
     let mut tokens = 0u64;
     let mut piece_len = 0usize;
-    let mut flush = |len: usize, tokens: &mut u64| {
+    let flush = |len: usize, tokens: &mut u64| {
         if len > 0 {
             *tokens += if len <= ONE_TOKEN_WORD {
                 1

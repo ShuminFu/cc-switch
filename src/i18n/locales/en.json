@@ -181,7 +181,12 @@
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Failed to read provider identifiers from the config; fix the config and try again"
+    "duplicateLiveIdsLoadFailed": "Failed to read provider identifiers from the config; fix the config and try again",
+    "uptime": {
+      "label": "Uptime (30 days): {{pct}}%",
+      "day": "{{date}}: {{pct}}% of {{total}} requests ({{errors}} errors, {{rateLimited}} rate limited)",
+      "noData": "{{date}}: no proxied requests"
+    }
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -3636,7 +3641,8 @@
       "skill_updates_available": "Skill updates",
       "secret_detected": "Secrets in prompts"
     },
-    "openInspector": "Open in inspector"
+    "openInspector": "Open in inspector",
+    "digestUptime": "{{name}} ({{app}}): {{pct}}% uptime, {{requests}} requests"
   },
   "ux": {
     "bulk": {

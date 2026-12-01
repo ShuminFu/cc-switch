@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod profiles;
 pub mod prompt_versions;
 pub mod prompts;
+pub mod provider_uptime;
 pub mod providers;
 pub mod providers_seed;
 pub mod proxy;
