@@ -2,8 +2,10 @@
 Type=Application
 Name=CC Switch
 Comment=All-in-One Assistant for Claude Code, Codex & Gemini CLI
-Exec=cc-switch
+Exec=cc-switch %u
 Icon=com.ccswitch.desktop
 Terminal=false
 Categories=Utility;Development;
 StartupNotify=true
+# REL-05: ccswitch:// deep links open in the Flatpak app
+MimeType=x-scheme-handler/ccswitch;

@@ -1,17 +1,26 @@
 # cargo-deny configuration (QA-08).
-# CI runs `cargo deny check advisories licenses bans`.
+# CI runs `cargo deny check advisories licenses bans sources` (REL-06).
 [graph]
 all-features = false
 
 [advisories]
-# Fail on known vulnerabilities; unmaintained/yanked crates only warn so that
-# transitive Tauri/WebKit dependencies don't block unrelated PRs.
-unmaintained = "workspace"
+# Fail on known vulnerabilities and on unmaintained crates anywhere in the
+# tree (REL-06); each accepted unmaintained crate is listed below with why.
+# Yanked crates only warn so an upstream yank doesn't block unrelated PRs.
+unmaintained = "all"
 yanked = "warn"
 ignore = [
   # chrono is flagged as unmaintained (informational, no vulnerability and no
   # fixed release). Migrating the codebase to jiff/time is tracked separately.
   { id = "RUSTSEC-2026-0543", reason = "unmaintained notice only; no known vulnerability" },
+  # Transitive, unmaintained-only notices (no vulnerability) accepted when
+  # unmaintained = "all" was turned on (REL-06). Revisit when the parent
+  # crate moves on.
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error: build-time macro crate via gtk-rs glib-macros (Tauri's GTK stack)" },
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml via serde_yaml (Hermes config, skill front matter); no replacement chosen yet" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus (keyring Secret Service, tauri-plugin-opener); follows zbus upstream" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus (keyring, tauri-plugin-opener); follows zbus upstream" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus (keyring, tauri-plugin-opener); follows zbus upstream" },
 ]
 
 [licenses]
@@ -45,3 +54,11 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "simplest-path"
+
+[sources]
+# REL-06: crates come from crates.io only; a git or other-registry dependency
+# fails CI until it is reviewed and allowed here.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

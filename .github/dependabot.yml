@@ -1,4 +1,10 @@
 version: 2
+# REL-06: one PR per kind of change instead of one PR per ecosystem, so a
+# security fix or a patch bump is never stuck behind a breaking major.
+#   *-security  security updates (any size)
+#   *-patch     patch bumps
+#   *-minor     minor bumps
+#   *-major     major bumps
 updates:
   - package-ecosystem: "npm"
     directory: "/"
@@ -10,9 +16,28 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
-      frontend-deps:
+      npm-security:
+        applies-to: security-updates
         patterns:
           - "*"
+      npm-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "patch"
+      npm-minor:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+      npm-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
 
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
@@ -24,10 +49,31 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
-      cargo-deps:
+      cargo-security:
+        applies-to: security-updates
         patterns:
           - "*"
+      cargo-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "patch"
+      cargo-minor:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+      cargo-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
 
+  # Actions are pinned by commit SHA (REL-02); Dependabot bumps the SHA and
+  # the version comment together.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -37,3 +83,26 @@ updates:
       - "actions"
     commit-message:
       prefix: "chore(deps)"
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      actions-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "patch"
+      actions-minor:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+      actions-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"

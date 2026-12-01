@@ -1,0 +1,108 @@
+name: CI (macOS)
+
+# REL-01: macOS runners are sometimes unavailable for hours. The macOS backend
+# job therefore lives in its own workflow that is never a required PR check:
+# it runs on pushes to main, nightly, on PRs labelled `ci:macos`, and by hand.
+# A watchdog cancels the run with a clear error when no runner picks the job up
+# within MACOS_QUEUE_LIMIT_MINUTES, instead of leaving it queued for a day.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MACOS_QUEUE_LIMIT_MINUTES: "15"
+
+jobs:
+  backend-macos:
+    name: Backend Checks (macos-14)
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust (pinned, matches rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          # keep in step with rust-toolchain.toml
+          toolchain: "1.95"
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --bins --tests -- -D warnings
+
+      - name: Run tests (nextest)
+        env:
+          CC_SWITCH_DISABLE_KEYCHAIN: "1"
+        run: cargo nextest run --manifest-path src-tauri/Cargo.toml --profile ci
+
+      - name: Test durations and flaky tests
+        if: always()
+        run: node scripts/test-report.mjs src-tauri/target/nextest/ci/junit.xml --title "Backend tests (macos-14)" >> "$GITHUB_STEP_SUMMARY"
+
+  runner-watchdog:
+    name: macOS runner watchdog
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: write # cancel this run when no macOS runner shows up
+    steps:
+      - name: Fail fast when no macOS runner picks up the job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          job="Backend Checks (macos-14)"
+          deadline=$(( $(date +%s) + MACOS_QUEUE_LIMIT_MINUTES * 60 ))
+          while :; do
+            status=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+              --jq ".jobs[] | select(.name == \"$job\") | .status" || true)
+            case "$status" in
+              in_progress|completed)
+                echo "macOS job picked up by a runner (status: $status)."
+                exit 0 ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              msg="No macos-14 runner picked up '$job' within ${MACOS_QUEUE_LIMIT_MINUTES} minutes; cancelling this run. Re-run it later or via workflow_dispatch."
+              echo "::error title=macOS runner unavailable::$msg"
+              echo "### macOS runner unavailable" >> "$GITHUB_STEP_SUMMARY"
+              echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+              gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/cancel" || true
+              exit 1
+            fi
+            sleep 30
+          done

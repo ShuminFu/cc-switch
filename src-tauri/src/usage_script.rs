@@ -213,6 +213,15 @@ fn parse_request_config(json: &str, vars: &TemplateVars) -> Result<RequestConfig
     })
 }
 
+/// The per-phase limit; tests shorten it (QA-12) instead of waiting 2 s.
+fn eval_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(short) = tests::EVAL_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        return short;
+    }
+    SCRIPT_EVAL_TIMEOUT
+}
+
 /// 可重置的执行期限（每个阶段重新计时）
 struct Deadline {
     base: Instant,
@@ -233,7 +242,7 @@ impl Deadline {
     }
 
     fn restart(&self) {
-        let at = self.base.elapsed() + SCRIPT_EVAL_TIMEOUT;
+        let at = self.base.elapsed() + eval_timeout();
         self.at_ms.store(at.as_millis() as u64, Ordering::Relaxed);
     }
 
@@ -785,6 +794,20 @@ fn is_loopback_host(url: &Url) -> bool {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// QA-12: a short per-phase limit for the timeout tests on this thread.
+        pub(super) static EVAL_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Run `f` with a 50 ms script limit instead of the real 2 s.
+    fn with_short_timeout<T>(f: impl FnOnce() -> T) -> T {
+        EVAL_TIMEOUT_OVERRIDE.with(|c| c.set(Some(Duration::from_millis(50))));
+        let out = f();
+        EVAL_TIMEOUT_OVERRIDE.with(|c| c.set(None));
+        out
+    }
+
     /// 测试用：同步跑完整个会话，返回 (request JSON, extractor 结果)
     fn run_session(
         script: &str,
@@ -816,28 +839,33 @@ mod tests {
     #[test]
     fn infinite_loop_is_interrupted_with_timeout_error() {
         let start = Instant::now();
-        let (req, result) = run_session(
-            "while(true){}; ({request:{url:'x',method:'GET'}})",
-            &no_vars(),
-            "{}",
-        );
+        let (req, result) = with_short_timeout(|| {
+            run_session(
+                "while(true){}; ({request:{url:'x',method:'GET'}})",
+                &no_vars(),
+                "{}",
+            )
+        });
         let err = result.expect_err("infinite loop must be interrupted");
         assert!(req.is_none());
-        assert!(start.elapsed() < Duration::from_secs(3));
+        // interrupted at the (shortened) limit, far below the real 2 s
+        assert!(start.elapsed() < SCRIPT_EVAL_TIMEOUT);
         assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
     }
 
     #[test]
     fn infinite_loop_in_extractor_is_interrupted() {
         let start = Instant::now();
-        let (req, result) = run_session(
-            "({request:{url:'https://h',method:'GET'}, extractor: function(r){ while(true){} }})",
-            &no_vars(),
-            "{}",
-        );
+        let (req, result) = with_short_timeout(|| {
+            run_session(
+                "({request:{url:'https://h',method:'GET'}, extractor: function(r){ while(true){} }})",
+                &no_vars(),
+                "{}",
+            )
+        });
         assert!(req.is_some());
         let err = result.expect_err("extractor loop must be interrupted");
-        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(start.elapsed() < SCRIPT_EVAL_TIMEOUT);
         assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
     }
 

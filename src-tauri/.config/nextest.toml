@@ -1,0 +1,18 @@
+# cargo-nextest configuration (QA-12).
+#
+# CI runs `cargo nextest run --profile ci`: every test in its own process,
+# failing tests retried twice (a pass on retry is reported as flaky in the
+# JUnit report and the job summary, see scripts/test-report.mjs), and a JUnit
+# file with per-test durations so suite time is tracked per run.
+
+[profile.default]
+slow-timeout = { period = "30s" }
+
+[profile.ci]
+retries = 2
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "30s", terminate-after = 10 }
+
+[profile.ci.junit]
+path = "junit.xml"

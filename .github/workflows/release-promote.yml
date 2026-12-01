@@ -1,0 +1,75 @@
+name: "Release: promote"
+
+# REL-05: the release workflow publishes a pre-release. The in-app updater
+# reads releases/latest/download/latest.json, which only resolves to the
+# latest *non*-pre-release, so users get an update only once a maintainer
+# promotes it here (after checking the pre-release; see docs/releasing.md).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Pre-release tag to promote to the stable channel (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.tag }} to latest
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: write # edit the release
+      attestations: read # verify provenance
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the release is complete and verifiable
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$TAG' is not a stable vX.Y.Z tag; pre-release tags stay on the beta channel."
+            exit 1
+          fi
+          prerelease=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+          if [ "$prerelease" != "true" ]; then
+            echo "::error::$TAG is not a pre-release (already promoted?)"
+            exit 1
+          fi
+          mkdir -p dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl \
+            --pattern latest.json --pattern SHA256SUMS --pattern '*.cdx.json' --pattern '*-Linux-x86_64.AppImage'
+          (cd dl && sha256sum -c SHA256SUMS --ignore-missing)
+          jq -e --arg v "${TAG#v}" '.version == $v and (.platforms | length) > 0' dl/latest.json > /dev/null
+          for f in dl/*-Linux-x86_64.AppImage dl/latest.json; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+          done
+
+      - name: Promote to the stable channel
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          echo "Promoted $TAG: releases/latest/download/latest.json now serves it to the updater." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The updater endpoint serves the promoted version
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 10); do
+            got=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" | jq -r .version || true)
+            if [ "$got" = "${TAG#v}" ]; then
+              echo "latest.json serves $got"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::releases/latest/download/latest.json serves '$got', expected ${TAG#v}"
+          exit 1

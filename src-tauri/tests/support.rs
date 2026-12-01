@@ -7,7 +7,13 @@ use cc_switch_lib::{update_settings, AppSettings, AppState, Database, MultiAppCo
 pub fn ensure_test_home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
-        let base = std::env::temp_dir().join("cc-switch-test-home");
+        // DOC-04: integration tests link the library without `cfg(test)`, so
+        // switch the OS keychain off here; they must never touch the real one.
+        std::env::set_var("CC_SWITCH_DISABLE_KEYCHAIN", "1");
+        // QA-12: one home per process, so test binaries (and cargo-nextest,
+        // which runs every test in its own process) never delete each
+        // other's home while it is in use.
+        let base = std::env::temp_dir().join(format!("cc-switch-test-home-{}", std::process::id()));
         if base.exists() {
             let _ = std::fs::remove_dir_all(&base);
         }

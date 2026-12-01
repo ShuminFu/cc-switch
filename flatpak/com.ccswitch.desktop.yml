@@ -15,11 +15,32 @@ finish-args:
   # Tray icon permissions (required by Tauri tray-icon)
   - --talk-name=org.kde.StatusNotifierWatcher
   - --filesystem=xdg-run/tray-icon:create
-  # GitHub Releases scenario: Users download and install manually.
-  # For "download and run" convenience (needs read/write access to ~/.cc-switch, ~/.claude, ~/.claude.json, ~/.codex, ~/.gemini,
-  # and supports custom directory overrides), we grant full Home access by default.
-  # If you plan to publish on Flathub or prefer minimal permissions, replace this with more precise directory grants (see flatpak/README.md).
-  - --filesystem=home
+  # REL-05: OS keychain (Secret Service) for the provider-key vault and sync
+  # credentials (FEAT-01); without it keys silently stay in the database.
+  - --talk-name=org.freedesktop.secrets
+  # REL-05: only the directories CC Switch manages, not the whole home.
+  # Custom directory overrides outside these need
+  #   flatpak override --user --filesystem=<dir> com.ccswitch.desktop
+  # (see flatpak/README.md).
+  - --filesystem=~/.cc-switch:create
+  - --filesystem=~/.claude:create
+  - --filesystem=~/.claude.json
+  - --filesystem=~/.codex:create
+  - --filesystem=~/.gemini:create
+  - --filesystem=~/.grok:create
+  - --filesystem=~/.hermes:create
+  - --filesystem=~/.openclaw:create
+  - --filesystem=~/.agents:create
+  - --filesystem=~/.claude-desktop:create
+  - --filesystem=~/.config/opencode:create
+  - --filesystem=~/.config/Claude:create
+  - --filesystem=~/.local/share/opencode:create
+  # Shell rc files are read to detect conflicting API-key variables.
+  - --filesystem=~/.bashrc:ro
+  - --filesystem=~/.bash_profile:ro
+  - --filesystem=~/.profile:ro
+  - --filesystem=~/.zshrc:ro
+  - --filesystem=~/.zprofile:ro
 
 modules:
   # Required for libdbusmenu build (intltool was removed from GNOME SDK since 2019)

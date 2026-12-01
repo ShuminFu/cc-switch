@@ -1,0 +1,8 @@
+# zizmor configuration (REL-02). CI runs `zizmor .github/workflows`; every
+# exception here is deliberate and explained.
+rules:
+  adhoc-packages:
+    ignore:
+      # QA-13 installs the exact, pinned versions of the client CLIs it tests
+      # (Claude Code, Codex, Gemini CLI); they are the subject of the test.
+      - e2e.yml

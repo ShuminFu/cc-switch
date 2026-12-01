@@ -5,43 +5,41 @@ on:
     branches: [main]
   push:
     branches: [main]
-  # Manual runs (e.g. to check a feature branch on macOS / Windows without a PR).
+  # Manual runs (e.g. to check a feature branch without a PR).
   workflow_dispatch:
 
+# REL-02: read-only by default; no job here needs to write.
+permissions:
+  contents: read
+
+# REL-01: a newer push to a PR supersedes the older run; pushes to main always
+# run to completion so every main commit gets a full result.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   frontend:
     name: Frontend Checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          node-version: "22"
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        # Version comes from package.json "packageManager".
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.12.3
           run_install: false
 
-      - name: Get pnpm store directory
-        id: pnpm-store
-        shell: bash
-        run: echo "path=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
-
-      - name: Cache pnpm store
-        uses: actions/cache@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: ${{ runner.os }}-pnpm-store-
+          node-version: "22"
+          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -61,15 +59,24 @@ jobs:
       - name: i18n key parity
         run: pnpm check:i18n
 
-      - name: Unit tests (with coverage report)
-        run: pnpm test:coverage
+      - name: No test sleeps over 100 ms (QA-12)
+        run: pnpm check:test-sleeps
 
-      - name: Upload coverage report
+      - name: Unit tests (with coverage report and JUnit timings)
+        run: pnpm test:coverage --reporter=default --reporter=junit --outputFile.junit=reports/vitest-junit.xml
+
+      - name: Test durations
         if: always()
-        uses: actions/upload-artifact@v4
+        run: node scripts/test-report.mjs reports/vitest-junit.xml --title "Frontend tests" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage and test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend-coverage
-          path: coverage/lcov.info
+          path: |
+            coverage/lcov.info
+            reports/vitest-junit.xml
           if-no-files-found: ignore
 
       # PERF-01: initial-bundle budget (-40 % vs the pre-split baseline) and a
@@ -84,26 +91,34 @@ jobs:
 
       - name: Upload bundle report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle-report
           path: bundle-report/stats.html
           if-no-files-found: ignore
 
+  # REL-01: Linux and Windows gate every PR. macOS runs in ci-macos.yml (main,
+  # nightly, the `ci:macos` PR label or a manual run) so a missing macOS runner
+  # can never hold a PR.
   backend:
-    name: Backend Checks
+    name: Backend Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: [ubuntu-22.04, windows-2022]
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
+
+      - name: Setup Rust (pinned, matches rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          # keep in step with rust-toolchain.toml
+          toolchain: "1.95"
           components: rustfmt, clippy
 
       - name: Install Linux system deps
@@ -112,21 +127,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
-            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
-          sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
-            || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
 
       - name: Cache Cargo registry and build
-        uses: actions/cache@v5
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          workspaces: src-tauri
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
 
       - name: Create frontend dist placeholder
         shell: bash
@@ -136,29 +148,49 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --bins --tests -- -D warnings
 
       # QA-03: non-test unwrap()/expect() count may not grow
       - name: unwrap/expect ratchet
         shell: bash
         run: scripts/check-rust-unwraps.sh
 
-      - name: Run tests
+      # QA-12: nextest retries a failing test twice; a test that passes on a
+      # retry is reported as flaky in the summary instead of passing silently.
+      - name: Run tests (nextest)
         env:
           # Tests must never touch the runner's real OS credential store
           CC_SWITCH_DISABLE_KEYCHAIN: "1"
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo nextest run --manifest-path src-tauri/Cargo.toml --profile ci
+
+      - name: Test durations and flaky tests
+        if: always()
+        shell: bash
+        run: node scripts/test-report.mjs src-tauri/target/nextest/ci/junit.xml --title "Backend tests (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-junit-${{ matrix.os }}
+          path: src-tauri/target/nextest/ci/junit.xml
+          if-no-files-found: ignore
 
   rust-coverage:
     name: Backend coverage (report only)
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          # keep in step with rust-toolchain.toml
+          toolchain: "1.95"
           components: llvm-tools-preview
 
       - name: Install Linux system deps
@@ -168,8 +200,16 @@ jobs:
             build-essential pkg-config libssl-dev \
             libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
 
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: coverage
+
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-llvm-cov
 
       - name: Create frontend dist placeholder
         run: mkdir -p dist
@@ -180,20 +220,71 @@ jobs:
         run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --features test-hooks --lcov --output-path rust-lcov.info
 
       - name: Upload coverage report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-coverage
           path: rust-lcov.info
 
   cargo-deny:
-    name: Dependency advisories, licenses and duplicates
-    runs-on: ubuntu-latest
+    name: Dependency advisories, licenses, bans and sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-      - name: cargo deny (advisories, licenses, duplicate versions)
-        uses: EmbarkStudios/cargo-deny-action@v2
+      # REL-06: `sources` rejects crates from anywhere but crates.io.
+      - name: cargo deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: src-tauri/Cargo.toml
-          command: check advisories licenses bans
+          command: check advisories licenses bans sources
+
+  # REL-06: known-vulnerable npm packages that ship in the app fail the build.
+  npm-audit:
+    name: npm audit (production deps)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+
+      - name: pnpm audit --prod --audit-level high
+        run: pnpm audit --prod --audit-level high
+
+  # REL-02: the workflows themselves are linted (expressions, shell, runner
+  # labels) and audited (injection, credentials, unpinned actions, excessive
+  # permissions).
+  workflow-lint:
+    name: Workflow lint (actionlint + zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -color
+
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pipx run zizmor==1.33.1 --format=github .github/workflows

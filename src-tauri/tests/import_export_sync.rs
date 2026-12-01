@@ -976,12 +976,18 @@ fn create_backup_retains_only_latest_entries() {
 
     let backups_dir = config_dir.join("backups");
     fs::create_dir_all(&backups_dir).expect("create backups dir");
+    // QA-12: backdate the seeds instead of sleeping until the new backup's
+    // mtime is strictly newer (cleanup keeps the newest files by mtime).
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     for idx in 0..12 {
         let manual = backups_dir.join(format!("manual_{idx:02}.json"));
         fs::write(&manual, format!("{{\"idx\":{idx}}}")).expect("seed manual backup");
+        fs::File::options()
+            .write(true)
+            .open(&manual)
+            .and_then(|f| f.set_modified(an_hour_ago))
+            .expect("backdate manual backup");
     }
-
-    std::thread::sleep(std::time::Duration::from_secs(1));
 
     let latest_backup_id =
         ConfigService::create_backup(&config_path).expect("create backup with cleanup");

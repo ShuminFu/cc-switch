@@ -163,6 +163,43 @@ pub(crate) fn handle_deeplink_url(
     true
 }
 
+/// REL-05: whether the Linux `ccswitch://` handler file must be (re)written:
+/// it is missing, it does not claim the scheme, or its `Exec` runs another
+/// binary than `current_exec` (the AppImage path, or this executable).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn handler_needs_register(existing: Option<&str>, current_exec: &str) -> bool {
+    let Some(text) = existing else {
+        return true;
+    };
+    let mut in_entry = false;
+    let mut exec_ok = false;
+    let mut mime_ok = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(exec) = line.strip_prefix("Exec=") {
+            let exec = exec.trim();
+            // `"/path with spaces/app" %u`, `/path/app %u` (ini escapes \" too)
+            let unescaped = exec.replace("\\\"", "\"");
+            let program = match unescaped.strip_prefix('"') {
+                Some(rest) => rest.split('"').next().unwrap_or_default(),
+                None => unescaped.split_whitespace().next().unwrap_or_default(),
+            };
+            exec_ok = program == current_exec;
+        } else if let Some(mime) = line.strip_prefix("MimeType=") {
+            mime_ok = mime
+                .split(';')
+                .any(|m| m.trim() == "x-scheme-handler/ccswitch");
+        }
+    }
+    !(exec_ok && mime_ok)
+}
+
 /// 注册 deep-link URL 处理器（REF-06）
 pub(crate) fn register_deep_link_handlers(app: &tauri::App) {
     // 注册 deep-link URL 处理器（使用正确的 DeepLinkExt API）
@@ -173,13 +210,30 @@ pub(crate) fn register_deep_link_handlers(app: &tauri::App) {
     {
         #[cfg(target_os = "linux")]
         {
-            // Use Tauri's path API to get correct path (includes app identifier)
-            // tauri-plugin-deep-link writes to: ~/.local/share/com.ccswitch.desktop/applications/cc-switch-handler.desktop
-            // Only register if .desktop file doesn't exist to avoid overwriting user customizations
-            let should_register = app
-                .path()
-                .data_dir()
-                .map(|d| !d.join("applications/cc-switch-handler.desktop").exists())
+            // tauri-plugin-deep-link writes
+            // <data_dir>/applications/<binary>-handler.desktop. Register when
+            // it is missing, or (REL-05) when its Exec no longer points at this
+            // binary: an AppImage that was moved or updated would otherwise
+            // keep a stale handler. The plugin only rewrites Exec / MimeType,
+            // so other user customisations survive.
+            let exe = tauri::utils::platform::current_exe().ok();
+            let current_exec = app
+                .env()
+                .appimage
+                .clone()
+                .or_else(|| exe.as_ref().map(|p| p.clone().into_os_string()));
+            let handler_file = exe
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|name| format!("{}-handler.desktop", name.to_string_lossy()));
+            let existing = match (app.path().data_dir(), handler_file) {
+                (Ok(dir), Some(file)) => {
+                    std::fs::read_to_string(dir.join("applications").join(file)).ok()
+                }
+                _ => None,
+            };
+            let should_register = current_exec
+                .map(|exec| handler_needs_register(existing.as_deref(), &exec.to_string_lossy()))
                 .unwrap_or(true);
 
             if should_register {
@@ -240,6 +294,69 @@ pub(crate) fn register_deep_link_handlers(app: &tauri::App) {
         }
         Ok(None) => {}
         Err(e) => log::warn!("读取启动深链接失败: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod handler_file_tests {
+    use super::handler_needs_register;
+
+    const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=CC Switch\n";
+
+    #[test]
+    fn missing_handler_is_registered() {
+        assert!(handler_needs_register(None, "/opt/cc-switch"));
+    }
+
+    #[test]
+    fn current_handler_is_left_alone() {
+        let file = format!(
+            "{ENTRY}Exec=\"/home/u/Apps/CC-Switch.AppImage\" %u\nMimeType=x-scheme-handler/ccswitch;\nNoDisplay=true\n"
+        );
+        assert!(!handler_needs_register(
+            Some(&file),
+            "/home/u/Apps/CC-Switch.AppImage"
+        ));
+        // unquoted and ini-escaped forms point at the same program
+        let unquoted =
+            format!("{ENTRY}Exec=/usr/bin/cc-switch %u\nMimeType=x-scheme-handler/ccswitch;\n");
+        assert!(!handler_needs_register(
+            Some(&unquoted),
+            "/usr/bin/cc-switch"
+        ));
+        let escaped = format!(
+            "{ENTRY}Exec=\\\"/home/u/my apps/cc.AppImage\\\" %u\nMimeType=text/plain;x-scheme-handler/ccswitch;\n"
+        );
+        assert!(!handler_needs_register(
+            Some(&escaped),
+            "/home/u/my apps/cc.AppImage"
+        ));
+    }
+
+    #[test]
+    fn stale_appimage_path_is_re_registered() {
+        let file = format!(
+            "{ENTRY}Exec=\"/home/u/Downloads/CC-Switch-v3.16.0.AppImage\" %u\nMimeType=x-scheme-handler/ccswitch;\n"
+        );
+        assert!(handler_needs_register(
+            Some(&file),
+            "/home/u/Apps/CC-Switch-v3.17.0.AppImage"
+        ));
+    }
+
+    #[test]
+    fn handler_without_the_scheme_or_exec_is_re_registered() {
+        let no_mime = format!("{ENTRY}Exec=/usr/bin/cc-switch %u\n");
+        assert!(handler_needs_register(Some(&no_mime), "/usr/bin/cc-switch"));
+        let no_exec = format!("{ENTRY}MimeType=x-scheme-handler/ccswitch;\n");
+        assert!(handler_needs_register(Some(&no_exec), "/usr/bin/cc-switch"));
+        // Exec outside [Desktop Entry] does not count
+        let other_group =
+            "[Desktop Action x]\nExec=/usr/bin/cc-switch %u\nMimeType=x-scheme-handler/ccswitch;\n";
+        assert!(handler_needs_register(
+            Some(other_group),
+            "/usr/bin/cc-switch"
+        ));
     }
 }
 
