@@ -1879,6 +1879,13 @@
       "UNSUPPORTED": "Not supported",
       "CONFIG_PARSE": "Invalid config file",
       "SKILL": "Skill error"
+    },
+    "shared_projects": {
+      "not_configured": "Cloud sync (WebDAV or S3) isn't enabled. Set it up and enable it in Settings → Cloud sync to share projects through the sync storage.",
+      "not_found": "This shared project is no longer in the sync storage.",
+      "invalid_bundle": "The shared file is not a valid CC Switch project bundle.",
+      "invalid_name": "Invalid shared project file name.",
+      "too_large": "The project is too large to publish (limit 1 MB). Export a bundle file instead."
     }
   },
   "presetSelector": {
@@ -2158,7 +2165,28 @@
       "linkCopied": "Share link copied. Recipients open it to import the project; API keys are not included.",
       "linkFailed": "Could not create a share link"
     },
-    "applyToAllApps": "Apply this project to all its apps"
+    "applyToAllApps": "Apply this project to all its apps",
+    "shared": {
+      "publish": "Publish to sync storage (no API keys)",
+      "publishNamed": "Publish {{name}} to sync storage",
+      "published": "Published to {{path}}. API keys were removed; anyone with access to this storage can import it.",
+      "publishFailed": "Could not publish the project",
+      "import": "Import from sync storage…",
+      "title": "Shared projects in sync storage",
+      "description": "Projects published to the shared-projects folder of your WebDAV / S3 sync storage. Importing only adds missing items, keeps MCP servers off and doesn't change live configs; API keys are never included.",
+      "loading": "Loading shared projects…",
+      "empty": "No shared projects yet. Use \"Publish to sync storage\" on a project to share it.",
+      "listFailed": "Could not list shared projects",
+      "importOne": "Import",
+      "importOneNamed": "Import {{name}}",
+      "remove": "Remove from sync storage",
+      "removeNamed": "Remove {{name}} from sync storage",
+      "removeConfirmTitle": "Remove shared project",
+      "removeConfirmMessage": "Remove \"{{name}}\" from the sync storage? Projects already imported on other devices are kept.",
+      "removed": "Removed \"{{name}}\" from the sync storage",
+      "removeFailed": "Could not remove the shared project",
+      "refresh": "Refresh"
+    }
   },
   "workspace": {
     "title": "Workspace Files",

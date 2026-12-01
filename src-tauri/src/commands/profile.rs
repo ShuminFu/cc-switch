@@ -217,6 +217,48 @@ pub fn import_profile_bundle(
     Ok(result)
 }
 
+/// 发布项目到同步存储的共享目录（FEAT-07）：上传去密钥的分享包，同名覆盖
+#[tauri::command]
+#[specta::specta]
+pub async fn publish_shared_project(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::services::shared_projects::SharedProjectPublishResult, AppError> {
+    let storage = crate::services::shared_projects::SharedStorage::from_settings()?;
+    crate::services::shared_projects::publish(&state, &storage, &id).await
+}
+
+/// 列出同步存储共享目录里的项目（FEAT-07）
+#[tauri::command]
+#[specta::specta]
+pub async fn list_shared_projects(
+) -> Result<Vec<crate::services::shared_projects::SharedProjectEntry>, AppError> {
+    let storage = crate::services::shared_projects::SharedStorage::from_settings()?;
+    crate::services::shared_projects::list(&storage).await
+}
+
+/// 从同步存储导入共享项目（FEAT-07）：规则同分享包导入
+#[tauri::command]
+#[specta::specta]
+pub async fn import_shared_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    fileName: String,
+) -> Result<crate::services::profile_bundle::BundleImportResult, AppError> {
+    let storage = crate::services::shared_projects::SharedStorage::from_settings()?;
+    let result = crate::services::shared_projects::import(&state, &storage, &fileName).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(result)
+}
+
+/// 从同步存储共享目录删除项目（FEAT-07）
+#[tauri::command]
+#[specta::specta]
+pub async fn unpublish_shared_project(fileName: String) -> Result<(), AppError> {
+    let storage = crate::services::shared_projects::SharedStorage::from_settings()?;
+    crate::services::shared_projects::unpublish(&storage, &fileName).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn create_profile(

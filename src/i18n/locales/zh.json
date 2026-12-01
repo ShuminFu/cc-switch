@@ -1879,6 +1879,13 @@
       "UNSUPPORTED": "不支持",
       "CONFIG_PARSE": "配置文件无效",
       "SKILL": "技能错误"
+    },
+    "shared_projects": {
+      "not_configured": "未启用云同步（WebDAV 或 S3）。请先在「设置 → 云同步」中配置并启用，才能通过同步存储共享项目。",
+      "not_found": "同步存储中已没有这个共享项目。",
+      "invalid_bundle": "共享文件不是有效的 CC Switch 项目分享包。",
+      "invalid_name": "无效的共享项目文件名。",
+      "too_large": "项目过大，无法发布（上限 1 MB）。请改为导出分享包文件。"
     }
   },
   "presetSelector": {
@@ -2158,7 +2165,28 @@
       "linkCopied": "分享链接已复制。对方打开即可导入项目，链接不包含 API Key。",
       "linkFailed": "无法生成分享链接"
     },
-    "applyToAllApps": "将此项目应用到其包含的全部应用"
+    "applyToAllApps": "将此项目应用到其包含的全部应用",
+    "shared": {
+      "publish": "发布到同步存储（不含 API Key）",
+      "publishNamed": "将 {{name}} 发布到同步存储",
+      "published": "已发布到 {{path}}。API Key 已移除，能访问该存储的人都可以导入。",
+      "publishFailed": "发布项目失败",
+      "import": "从同步存储导入…",
+      "title": "同步存储中的共享项目",
+      "description": "发布到 WebDAV / S3 同步存储 shared-projects 目录的项目。导入只新增缺失条目，MCP 服务器默认关闭，不改动 live 配置；永远不包含 API Key。",
+      "loading": "正在加载共享项目…",
+      "empty": "还没有共享项目。在项目上点击“发布到同步存储”即可共享。",
+      "listFailed": "无法列出共享项目",
+      "importOne": "导入",
+      "importOneNamed": "导入 {{name}}",
+      "remove": "从同步存储删除",
+      "removeNamed": "从同步存储删除 {{name}}",
+      "removeConfirmTitle": "删除共享项目",
+      "removeConfirmMessage": "确定从同步存储删除“{{name}}”？其他设备上已导入的项目不受影响。",
+      "removed": "已从同步存储删除“{{name}}”",
+      "removeFailed": "删除共享项目失败",
+      "refresh": "刷新"
+    }
   },
   "workspace": {
     "title": "Workspace 文件管理",

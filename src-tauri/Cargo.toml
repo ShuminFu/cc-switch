@@ -76,6 +76,9 @@ zip = { version = "9.9", default-features = false, features = ["deflate", "defla
 serde_yaml = "0.9"
 tempfile = "3"
 url = "2.5"
+# WebDAV PROPFIND / S3 ListObjectsV2 responses (FEAT-07 shared projects)
+quick-xml = "0.38"
+percent-encoding = "2.3"
 auto-launch = "0.5"
 once_cell = "1.21.3"
 base64 = "0.22"

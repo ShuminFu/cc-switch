@@ -181,6 +181,10 @@ mod tests {
                 crate::commands::profile::apply_profile,
                 crate::commands::profile::apply_profile_all_scopes,
                 crate::commands::profile::profile_share_link,
+                crate::commands::profile::publish_shared_project,
+                crate::commands::profile::list_shared_projects,
+                crate::commands::profile::import_shared_project,
+                crate::commands::profile::unpublish_shared_project,
             ]),
             "profiles.ts",
         );

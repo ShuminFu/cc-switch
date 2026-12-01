@@ -112,6 +112,50 @@ async profileShareLink(id: string) : Promise<Result<string, CommandErrorPayload>
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * 发布项目到同步存储的共享目录（FEAT-07）：上传去密钥的分享包，同名覆盖
+ */
+async publishSharedProject(id: string) : Promise<Result<SharedProjectPublishResult, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("publish_shared_project", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 列出同步存储共享目录里的项目（FEAT-07）
+ */
+async listSharedProjects() : Promise<Result<SharedProjectEntry[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_shared_projects") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 从同步存储导入共享项目（FEAT-07）：规则同分享包导入
+ */
+async importSharedProject(fileName: string) : Promise<Result<BundleImportResult, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_shared_project", { fileName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 从同步存储共享目录删除项目（FEAT-07）
+ */
+async unpublishSharedProject(fileName: string) : Promise<Result<null, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("unpublish_shared_project", { fileName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -202,6 +246,31 @@ export type ProfileStatusDto = { profileId: string;
  */
 changed: string[]; corrupt: boolean }
 export type ProfilesResponse = { profiles: ProfileDto[]; currentIds: CurrentProfileIds }
+/**
+ * A shared project found in the sync storage.
+ */
+export type SharedProjectEntry = { 
+/**
+ * Remote file name (`<name>.json`), the handle for import / unpublish.
+ */
+fileName: string; 
+/**
+ * Display name (file name without `.json`).
+ */
+name: string; size: number | null; 
+/**
+ * Unix seconds, when the storage reports it.
+ */
+modifiedAt: number | null }
+export type SharedProjectPublishResult = { fileName: string; 
+/**
+ * `"webdav"` or `"s3"`.
+ */
+backend: string; 
+/**
+ * Where the bundle was written, for display (no credentials).
+ */
+remotePath: string }
 
 /** tauri-specta globals **/
 

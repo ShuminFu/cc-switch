@@ -117,6 +117,10 @@ pub(crate) fn invoke_handler(
         crate::commands::apply_profile,
         crate::commands::apply_profile_all_scopes,
         crate::commands::profile_share_link,
+        crate::commands::publish_shared_project,
+        crate::commands::list_shared_projects,
+        crate::commands::import_shared_project,
+        crate::commands::unpublish_shared_project,
         // model list fetch (OpenAI-compatible /v1/models)
         crate::commands::fetch_models_for_config,
         // ours: endpoint speed test + custom endpoint management

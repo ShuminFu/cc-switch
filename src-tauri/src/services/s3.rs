@@ -672,6 +672,135 @@ pub(crate) async fn head_object(
         .map(|s| s.to_string()))
 }
 
+/// One object from a `ListObjectsV2` listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct S3Object {
+    pub key: String,
+    pub size: Option<u64>,
+    /// Unix seconds, from `LastModified` (ISO 8601).
+    pub modified_at: Option<i64>,
+}
+
+/// Upper bound for one listing page (1000 keys is far below this).
+const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
+/// Stop after this many pages (100k keys) rather than looping forever.
+const MAX_LISTING_PAGES: usize = 100;
+
+/// List every object under `prefix` (`ListObjectsV2`, following continuation tokens).
+pub(crate) async fn list_objects(
+    creds: &S3Credentials,
+    prefix: &str,
+) -> Result<Vec<S3Object>, AppError> {
+    let mut out = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..MAX_LISTING_PAGES {
+        // The query is written in SigV4 canonical encoding so the URL we send and
+        // the string we sign agree byte for byte.
+        let mut url_str = format!(
+            "{}?list-type=2&prefix={}",
+            build_bucket_url(creds),
+            uri_encode(prefix, true)
+        );
+        if let Some(t) = &token {
+            url_str.push_str("&continuation-token=");
+            url_str.push_str(&uri_encode(t, true));
+        }
+        let url = Url::parse(&url_str).map_err(|e| {
+            AppError::localized(
+                "s3.url.invalid",
+                format!("S3 URL 无效: {e}"),
+                format!("Invalid S3 URL: {e}"),
+            )
+        })?;
+        let client = http_client::get();
+        let mut headers = reqwest::header::HeaderMap::new();
+        sign_request(
+            "GET",
+            &url,
+            &mut headers,
+            &sha256_hex(b""),
+            creds,
+            chrono::Utc::now(),
+        )?;
+        let resp = crate::services::http_retry::send_idempotent(|| {
+            client
+                .get(url.as_str())
+                .headers(headers.clone())
+                .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+                .send()
+        })
+        .await
+        .map_err(|e| s3_transport_error("s3.list_failed", "列表请求", "list request", &e))?;
+        if !resp.status().is_success() {
+            return Err(s3_status_error("LIST", resp.status(), &url_str));
+        }
+        ensure_content_length_within_limit(resp.headers(), MAX_LISTING_BYTES, &url_str)?;
+        let mut body = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| {
+                AppError::localized(
+                    "s3.response_read_failed",
+                    format!("读取 S3 响应失败: {e}"),
+                    format!("Failed to read S3 response: {e}"),
+                )
+            })?;
+            if body.len().saturating_add(chunk.len()) > MAX_LISTING_BYTES {
+                return Err(response_too_large_error(&url_str, MAX_LISTING_BYTES));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let (page, next) = parse_list_objects(&body)?;
+        out.extend(page);
+        match next {
+            Some(t) => token = Some(t),
+            None => return Ok(out),
+        }
+    }
+    log::warn!("[S3] listing of {prefix} stopped after {MAX_LISTING_PAGES} pages");
+    Ok(out)
+}
+
+/// Parse one `ListBucketResult` page; returns the objects and the next
+/// continuation token when the listing is truncated.
+fn parse_list_objects(body: &[u8]) -> Result<(Vec<S3Object>, Option<String>), AppError> {
+    let invalid = |e: String| {
+        AppError::localized(
+            "s3.list_invalid",
+            format!("S3 对象列表无法解析: {e}"),
+            format!("Could not parse the S3 object listing: {e}"),
+        )
+    };
+    let objects =
+        crate::services::sync_xml::records(body, "Contents", &["Key", "Size", "LastModified"])
+            .map_err(invalid)?
+            .into_iter()
+            .filter_map(|r| {
+                Some(S3Object {
+                    key: r.get("Key")?.clone(),
+                    size: r.get("Size").and_then(|v| v.parse().ok()),
+                    modified_at: r
+                        .get("LastModified")
+                        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                        .map(|d| d.timestamp()),
+                })
+            })
+            .collect();
+    let top = crate::services::sync_xml::records(
+        body,
+        "ListBucketResult",
+        &["IsTruncated", "NextContinuationToken"],
+    )
+    .map_err(invalid)?;
+    let next = top.first().and_then(|r| {
+        let truncated = r.get("IsTruncated").is_some_and(|v| v == "true");
+        r.get("NextContinuationToken")
+            .filter(|t| truncated && !t.is_empty())
+            .cloned()
+    });
+    Ok((objects, next))
+}
+
 // ─── Tests ───────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1124,10 +1253,52 @@ mod mock_server_tests {
         let Some(rest) = path.strip_prefix("/bucket") else {
             return AxStatus::NOT_FOUND.into_response();
         };
-        let key = rest.trim_start_matches('/').to_string();
+        // Real S3 stores the decoded key
+        let key = percent_encoding::percent_decode_str(rest.trim_start_matches('/'))
+            .decode_utf8_lossy()
+            .into_owned();
         let mut store = store.lock().unwrap();
         match (method.as_str(), key.is_empty()) {
             ("HEAD", true) => AxStatus::OK.into_response(),
+            ("GET", true) => {
+                // ListObjectsV2, two keys per page so pagination is exercised
+                let query: BTreeMap<String, String> =
+                    url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                        .into_owned()
+                        .collect();
+                if query.get("list-type").map(String::as_str) != Some("2") {
+                    return AxStatus::BAD_REQUEST.into_response();
+                }
+                let prefix = query.get("prefix").cloned().unwrap_or_default();
+                let start: usize = query
+                    .get("continuation-token")
+                    .and_then(|t| t.strip_prefix("tok-"))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
+                let keys: Vec<(&String, &Vec<u8>)> = store
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&prefix))
+                    .collect();
+                let page = keys.iter().skip(start).take(2);
+                let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">");
+                for (k, v) in page {
+                    let k = k.replace('&', "&amp;");
+                    xml.push_str(&format!(
+                        "<Contents><Key>{k}</Key><LastModified>2026-12-01T10:00:00.000Z</LastModified><Size>{}</Size></Contents>",
+                        v.len()
+                    ));
+                }
+                if start + 2 < keys.len() {
+                    xml.push_str(&format!(
+                        "<IsTruncated>true</IsTruncated><NextContinuationToken>tok-{}</NextContinuationToken>",
+                        start + 2
+                    ));
+                } else {
+                    xml.push_str("<IsTruncated>false</IsTruncated>");
+                }
+                xml.push_str("</ListBucketResult>");
+                (AxStatus::OK, xml).into_response()
+            }
             ("PUT", false) => {
                 store.insert(key, body.to_vec());
                 AxStatus::OK.into_response()
@@ -1234,5 +1405,44 @@ mod mock_server_tests {
             .expect("get to file")
             .expect("object exists");
         assert_eq!(std::fs::read(&dst).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn list_objects_follows_continuation_tokens() {
+        let (endpoint, _) = start_mock().await;
+        let c = creds(&endpoint, "bucket", "AKIDTEST");
+        assert!(list_objects(&c, "root/shared-projects/")
+            .await
+            .unwrap()
+            .is_empty());
+
+        for key in [
+            "root/shared-projects/a.json",
+            "root/shared-projects/b & c.json",
+            "root/shared-projects/项目.json",
+            "root/v2/db-v6/default/db.sql",
+        ] {
+            put_object(&c, key, b"{}".to_vec(), "application/json")
+                .await
+                .unwrap();
+        }
+        let objects = list_objects(&c, "root/shared-projects/")
+            .await
+            .expect("signed list request accepted");
+        let keys: Vec<&str> = objects.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "root/shared-projects/a.json",
+                "root/shared-projects/b & c.json",
+                "root/shared-projects/项目.json",
+            ],
+            "three keys over two pages, snapshot key excluded"
+        );
+        assert_eq!(objects[0].size, Some(2));
+        assert_eq!(objects[0].modified_at, Some(1_796_119_200));
+
+        let denied = list_objects(&creds(&endpoint, "bucket", "NOPE"), "root/").await;
+        assert!(denied.unwrap_err().to_string().contains("403"));
     }
 }

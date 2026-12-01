@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Share projects through your sync storage** (FEAT-07): "Publish to sync storage" in the project manager uploads the project (no API keys, not encrypted, so teammates without your passphrase can read it) to a `shared-projects/` folder next to the sync data on your WebDAV or S3 storage. "Import from sync storage…" lists the shared projects, imports one with the usual rules (only missing items are added, MCP servers start off, live configs are untouched) and asks for the missing keys; shared projects can also be removed there. The sync snapshot itself is never touched.
 - **Share a project as a link** (FEAT-07): "Copy share link" in the project manager creates a `ccswitch://` link (no API keys); opening it imports the project and asks for the missing keys.
 - **Key prompt after importing a project bundle** (FEAT-07): providers that arrived without API keys are listed with an input for each missing field, so keys can be filled in right away.
 - **Multi-app projects** (FEAT-06): "Apply this project to all its apps" switches every app the project has a snapshot for (e.g. Claude → X, Codex → Y, Gemini → Z) in one step.

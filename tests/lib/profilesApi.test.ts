@@ -7,6 +7,16 @@ const { commands } = vi.hoisted(() => ({
       status: "ok",
       data: ["claude: a", "gemini: b"],
     })),
+    publishSharedProject: vi.fn(async () => ({
+      status: "ok",
+      data: { fileName: "Team.json", backend: "s3", remotePath: "s3://b/k" },
+    })),
+    listSharedProjects: vi.fn(async () => ({ status: "ok", data: [] })),
+    importSharedProject: vi.fn(async () => ({
+      status: "error",
+      error: { code: "LOCALIZED", message: "x", key: "k", en: "Not found" },
+    })),
+    unpublishSharedProject: vi.fn(async () => ({ status: "ok", data: null })),
   },
 }));
 vi.mock("@/lib/api/bindings/profiles", () => ({ commands }));
@@ -29,5 +39,22 @@ describe("profilesApi.apply (FEAT-06)", () => {
     ]);
     expect(commands.applyProfileAllScopes).toHaveBeenCalledWith("p1");
     expect(commands.applyProfile).not.toHaveBeenCalled();
+  });
+});
+
+describe("profilesApi shared projects (FEAT-07)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("passes ids and file names through to the commands", async () => {
+    expect((await profilesApi.publishShared("p1")).fileName).toBe("Team.json");
+    expect(commands.publishSharedProject).toHaveBeenCalledWith("p1");
+    expect(await profilesApi.listShared()).toEqual([]);
+    await profilesApi.unpublishShared("Team.json");
+    expect(commands.unpublishSharedProject).toHaveBeenCalledWith("Team.json");
+  });
+
+  it("rejects when the backend returns an error", async () => {
+    await expect(profilesApi.importShared("Team.json")).rejects.toBeTruthy();
+    expect(commands.importSharedProject).toHaveBeenCalledWith("Team.json");
   });
 });

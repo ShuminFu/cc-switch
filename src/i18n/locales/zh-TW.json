@@ -1879,6 +1879,13 @@
       "UNSUPPORTED": "不支援",
       "CONFIG_PARSE": "設定檔無效",
       "SKILL": "技能錯誤"
+    },
+    "shared_projects": {
+      "not_configured": "未啟用雲端同步（WebDAV 或 S3）。請先在「設定 → 雲端同步」中設定並啟用，才能透過同步儲存共享專案。",
+      "not_found": "同步儲存中已沒有這個共享專案。",
+      "invalid_bundle": "共享檔案不是有效的 CC Switch 專案分享包。",
+      "invalid_name": "無效的共享專案檔名。",
+      "too_large": "專案過大，無法發布（上限 1 MB）。請改為匯出分享包檔案。"
     }
   },
   "presetSelector": {
@@ -2158,7 +2165,28 @@
       "linkCopied": "分享連結已複製。對方開啟即可匯入專案，連結不包含 API Key。",
       "linkFailed": "無法產生分享連結"
     },
-    "applyToAllApps": "將此專案套用到其包含的全部應用"
+    "applyToAllApps": "將此專案套用到其包含的全部應用",
+    "shared": {
+      "publish": "發布到同步儲存（不含 API Key）",
+      "publishNamed": "將 {{name}} 發布到同步儲存",
+      "published": "已發布到 {{path}}。API Key 已移除，能存取該儲存空間的人都可以匯入。",
+      "publishFailed": "發布專案失敗",
+      "import": "從同步儲存匯入…",
+      "title": "同步儲存中的共享專案",
+      "description": "發布到 WebDAV / S3 同步儲存 shared-projects 資料夾的專案。匯入只新增缺少的項目，MCP 伺服器預設關閉，不更動 live 設定；永遠不包含 API Key。",
+      "loading": "正在載入共享專案…",
+      "empty": "還沒有共享專案。在專案上點選「發布到同步儲存」即可共享。",
+      "listFailed": "無法列出共享專案",
+      "importOne": "匯入",
+      "importOneNamed": "匯入 {{name}}",
+      "remove": "從同步儲存刪除",
+      "removeNamed": "從同步儲存刪除 {{name}}",
+      "removeConfirmTitle": "刪除共享專案",
+      "removeConfirmMessage": "確定從同步儲存刪除「{{name}}」？其他裝置上已匯入的專案不受影響。",
+      "removed": "已從同步儲存刪除「{{name}}」",
+      "removeFailed": "刪除共享專案失敗",
+      "refresh": "重新整理"
+    }
   },
   "workspace": {
     "title": "Workspace 檔案管理",

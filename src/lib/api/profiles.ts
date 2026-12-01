@@ -38,6 +38,8 @@ import {
   type ProfilePayload as GeneratedProfilePayload,
   type ProfileStatusDto,
   type ProfilesResponse as GeneratedProfilesResponse,
+  type SharedProjectEntry as GeneratedSharedProjectEntry,
+  type SharedProjectPublishResult as GeneratedSharedProjectPublishResult,
 } from "./bindings/profiles";
 
 // 以下类型由 Rust 生成（REF-02，`src/lib/api/bindings/profiles.ts`），
@@ -53,6 +55,9 @@ export type ProfilesResponse = GeneratedProfilesResponse;
 export type ProfileStatus = ProfileStatusDto;
 /** 项目分享包导入结果（FEAT-07） */
 export type ProfileBundleImportResult = BundleImportResult;
+/** 同步存储共享目录里的项目（FEAT-07） */
+export type SharedProject = GeneratedSharedProjectEntry;
+export type SharedProjectPublishResult = GeneratedSharedProjectPublishResult;
 
 export const profilesApi = {
   /** 导出去密钥的项目分享包（FEAT-07） */
@@ -67,6 +72,26 @@ export const profilesApi = {
 
   async importBundle(filePath: string): Promise<ProfileBundleImportResult> {
     return await unwrap(commands.importProfileBundle(filePath));
+  },
+
+  /** 发布到同步存储（WebDAV / S3）的共享目录；同名项目覆盖（FEAT-07） */
+  async publishShared(id: string): Promise<SharedProjectPublishResult> {
+    return await unwrap(commands.publishSharedProject(id));
+  },
+
+  /** 列出同步存储共享目录里的项目（FEAT-07） */
+  async listShared(): Promise<SharedProject[]> {
+    return await unwrap(commands.listSharedProjects());
+  },
+
+  /** 从同步存储导入共享项目，规则同分享包导入（FEAT-07） */
+  async importShared(fileName: string): Promise<ProfileBundleImportResult> {
+    return await unwrap(commands.importSharedProject(fileName));
+  },
+
+  /** 从同步存储共享目录删除项目（FEAT-07） */
+  async unpublishShared(fileName: string): Promise<void> {
+    await unwrap(commands.unpublishSharedProject(fileName));
   },
 
   async status(scope: ProfileScope): Promise<ProfileStatus | null> {

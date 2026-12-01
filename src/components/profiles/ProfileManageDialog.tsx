@@ -1,6 +1,16 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Download, Link, Pencil, Trash2, Upload, X } from "lucide-react";
+import {
+  Check,
+  CloudDownload,
+  CloudUpload,
+  Download,
+  Link,
+  Pencil,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -26,6 +36,7 @@ import {
 import { queryKeys } from "@/lib/query/keys";
 import type { ProfileBundleImportResult } from "@/lib/api/profiles";
 import { BundleKeyPromptDialog } from "./BundleKeyPromptDialog";
+import { SharedProjectsDialog } from "./SharedProjectsDialog";
 
 interface ProfileManageDialogProps {
   isOpen: boolean;
@@ -59,6 +70,7 @@ export function ProfileManageDialog({
   const [missingSecrets, setMissingSecrets] = useState<
     ProfileBundleImportResult["missingSecrets"]
   >([]);
+  const [sharedOpen, setSharedOpen] = useState(false);
 
   const profiles = data?.profiles ?? [];
   const queryClient = useQueryClient();
@@ -91,41 +103,59 @@ export function ProfileManageDialog({
     }
   };
 
+  // 发布到同步存储的共享目录（FEAT-07）：同样去掉所有密钥，不加密
+  const publishShared = async (id: string) => {
+    try {
+      const result = await profilesApi.publishShared(id);
+      toast.success(
+        t("profiles.shared.published", { path: result.remotePath }),
+      );
+    } catch (error) {
+      toast.error(t("profiles.shared.publishFailed"), {
+        description: extractErrorMessage(error) || undefined,
+      });
+    }
+  };
+
   const importBundle = async () => {
     try {
       const filePath = await settingsApi.openFileDialog(bundleFilter);
       if (!filePath) return;
-      const result = await profilesApi.importBundle(filePath);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.providersAll });
-      const notes: string[] = [];
-      if (result.missingSecrets.length > 0) {
-        setMissingSecrets(result.missingSecrets);
-      }
-      if (result.skillsToInstall.length > 0) {
-        notes.push(
-          t("profiles.bundle.skillsToInstall", {
-            names: result.skillsToInstall.map((s) => s.name).join(", "),
-          }),
-        );
-      }
-      toast.success(
-        t("profiles.bundle.imported", {
-          name: result.profileName,
-          providers: result.providersAdded,
-          mcp: result.mcpAdded,
-        }),
-        {
-          description: notes.join("\n") || undefined,
-          duration: notes.length > 0 ? 12000 : undefined,
-          closeButton: true,
-        },
-      );
+      await handleImported(await profilesApi.importBundle(filePath));
     } catch (error) {
       toast.error(t("profiles.bundle.importFailed"), {
         description: extractErrorMessage(error) || undefined,
       });
     }
+  };
+
+  // 分享包 / 同步存储导入后的共同处理：刷新列表、打开补填密钥对话框
+  const handleImported = async (result: ProfileBundleImportResult) => {
+    await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.providersAll });
+    const notes: string[] = [];
+    if (result.missingSecrets.length > 0) {
+      setMissingSecrets(result.missingSecrets);
+    }
+    if (result.skillsToInstall.length > 0) {
+      notes.push(
+        t("profiles.bundle.skillsToInstall", {
+          names: result.skillsToInstall.map((s) => s.name).join(", "),
+        }),
+      );
+    }
+    toast.success(
+      t("profiles.bundle.imported", {
+        name: result.profileName,
+        providers: result.providersAdded,
+        mcp: result.mcpAdded,
+      }),
+      {
+        description: notes.join("\n") || undefined,
+        duration: notes.length > 0 ? 12000 : undefined,
+        closeButton: true,
+      },
+    );
   };
 
   const startRename = (id: string, name: string) => {
@@ -242,6 +272,18 @@ export function ProfileManageDialog({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      title={t("profiles.shared.publish")}
+                      aria-label={t("profiles.shared.publishNamed", {
+                        name: profile.name,
+                      })}
+                      onClick={() => void publishShared(profile.id)}
+                    >
+                      <CloudUpload className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
                       title={t("profiles.rename")}
                       onClick={() => startRename(profile.id, profile.name)}
                     >
@@ -278,6 +320,15 @@ export function ProfileManageDialog({
             </Button>
             <Button
               type="button"
+              variant="ghost"
+              className="gap-1.5"
+              onClick={() => setSharedOpen(true)}
+            >
+              <CloudDownload className="h-3.5 w-3.5" />
+              {t("profiles.shared.import")}
+            </Button>
+            <Button
+              type="button"
               variant="outline"
               onClick={() => {
                 cancelRename();
@@ -289,6 +340,11 @@ export function ProfileManageDialog({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <SharedProjectsDialog
+        open={sharedOpen}
+        onClose={() => setSharedOpen(false)}
+        onImported={handleImported}
+      />
       <BundleKeyPromptDialog
         missing={missingSecrets}
         open={missingSecrets.length > 0}

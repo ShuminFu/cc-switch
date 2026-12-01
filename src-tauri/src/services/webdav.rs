@@ -426,6 +426,143 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
         .map(|s| s.to_string()))
 }
 
+/// One child of a remote collection, from a `PROPFIND Depth: 1` listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteEntry {
+    /// Decoded last path segment (file or directory name).
+    pub name: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    /// Unix seconds, from `getlastmodified` (RFC 1123).
+    pub modified_at: Option<i64>,
+}
+
+/// Upper bound for a directory listing response body.
+const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
+
+const PROPFIND_LIST_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"#;
+
+/// List the direct children of a remote collection (`PROPFIND Depth: 1`).
+///
+/// Returns `None` when the collection does not exist (404). The collection's
+/// own entry is left out.
+pub async fn list_directory(
+    dir_url: &str,
+    auth: &WebDavAuth,
+) -> Result<Option<Vec<RemoteEntry>>, AppError> {
+    let dir_url = if dir_url.ends_with('/') {
+        dir_url.to_string()
+    } else {
+        format!("{dir_url}/")
+    };
+    let client = http_client::get();
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        apply_auth(
+            client
+                .request(method_propfind(), &dir_url)
+                .header("Depth", "1")
+                .header("Content-Type", "application/xml; charset=utf-8")
+                .body(PROPFIND_LIST_BODY)
+                .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+            auth,
+        )
+        .send()
+    })
+    .await
+    .map_err(|e| {
+        webdav_transport_error(
+            "webdav.propfind_failed",
+            "PROPFIND 请求",
+            "PROPFIND request",
+            &dir_url,
+            &e,
+        )
+    })?;
+
+    let status = resp.status();
+    if status == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !(status.is_success() || status == StatusCode::MULTI_STATUS) {
+        return Err(webdav_status_error("PROPFIND", status, &dir_url));
+    }
+    ensure_content_length_within_limit(resp.headers(), MAX_LISTING_BYTES, &dir_url)?;
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| {
+            AppError::localized(
+                "webdav.response_read_failed",
+                format!("读取 WebDAV 响应失败: {e}"),
+                format!("Failed to read WebDAV response: {e}"),
+            )
+        })?;
+        if body.len().saturating_add(chunk.len()) > MAX_LISTING_BYTES {
+            return Err(response_too_large_error(&dir_url, MAX_LISTING_BYTES));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_multistatus(&body, &dir_url).map(Some)
+}
+
+/// Parse a `PROPFIND Depth: 1` multistatus body into entries, dropping the
+/// entry for the listed collection itself.
+fn parse_multistatus(body: &[u8], dir_url: &str) -> Result<Vec<RemoteEntry>, AppError> {
+    let records = crate::services::sync_xml::records(
+        body,
+        "response",
+        &["href", "collection", "getcontentlength", "getlastmodified"],
+    )
+    .map_err(|e| {
+        AppError::localized(
+            "webdav.propfind_invalid",
+            format!("WebDAV 目录列表无法解析: {e}"),
+            format!("Could not parse the WebDAV directory listing: {e}"),
+        )
+    })?;
+    let dir_path = Url::parse(dir_url)
+        .map(|u| u.path().trim_end_matches('/').to_string())
+        .unwrap_or_default();
+    let decode = |raw: &str| {
+        percent_encoding::percent_decode_str(raw)
+            .decode_utf8_lossy()
+            .into_owned()
+    };
+    let decoded_dir = decode(&dir_path);
+
+    let mut entries = Vec::new();
+    for record in records {
+        let Some(href) = record.get("href") else {
+            continue;
+        };
+        // href may be absolute (`https://host/dav/x`) or a path (`/dav/x`)
+        let path = match Url::parse(href) {
+            Ok(u) => u.path().to_string(),
+            Err(_) => href.clone(),
+        };
+        let path = decode(path.trim_end_matches('/'));
+        if path == decoded_dir || path.is_empty() {
+            continue;
+        }
+        let Some(name) = path.rsplit('/').next().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        entries.push(RemoteEntry {
+            name: name.to_string(),
+            is_dir: record.contains_key("collection"),
+            size: record
+                .get("getcontentlength")
+                .and_then(|v| v.parse::<u64>().ok()),
+            modified_at: record
+                .get("getlastmodified")
+                .and_then(|v| chrono::DateTime::parse_from_rfc2822(v).ok())
+                .map(|d| d.timestamp()),
+        });
+    }
+    Ok(entries)
+}
+
 // ─── Internal helpers ────────────────────────────────────────
 
 /// PROPFIND Depth=0 to check if a remote resource exists.
@@ -838,7 +975,30 @@ mod mock_server_tests {
         match method.as_str() {
             "PROPFIND" => {
                 if path.is_empty() || path == "/dav" || store.dirs.contains(&path) {
-                    AxStatus::MULTI_STATUS.into_response()
+                    if headers.get("depth").and_then(|v| v.to_str().ok()) != Some("1") {
+                        return AxStatus::MULTI_STATUS.into_response();
+                    }
+                    // Depth 1: the collection itself plus its direct children
+                    let child = |p: &str| {
+                        p.strip_prefix(&format!("{path}/"))
+                            .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+                    };
+                    let mut xml = format!(
+                        "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>{path}/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>"
+                    );
+                    for dir in store.dirs.iter().filter(|d| child(d)) {
+                        xml.push_str(&format!(
+                            "<D:response><D:href>{dir}/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>"
+                        ));
+                    }
+                    for (file, bytes) in store.files.iter().filter(|(f, _)| child(f)) {
+                        xml.push_str(&format!(
+                            "<D:response><D:href>{file}</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getlastmodified>Tue, 01 Dec 2026 10:00:00 GMT</D:getlastmodified></D:prop></D:propstat></D:response>",
+                            bytes.len()
+                        ));
+                    }
+                    xml.push_str("</D:multistatus>");
+                    (AxStatus::MULTI_STATUS, xml).into_response()
                 } else {
                     AxStatus::NOT_FOUND.into_response()
                 }
@@ -970,5 +1130,54 @@ mod mock_server_tests {
             .expect("get file")
             .expect("remote file exists");
         assert_eq!(std::fs::read(&dst).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn list_directory_returns_children_with_decoded_names() {
+        let (base, _) = start_mock().await;
+        let segs = vec!["root".to_string(), "shared".to_string()];
+        let dir_url = build_remote_url(&base, &segs).unwrap();
+        assert_eq!(
+            list_directory(&dir_url, &good()).await.unwrap(),
+            None,
+            "missing collection → None"
+        );
+
+        ensure_remote_directories(&base, &segs, &good())
+            .await
+            .unwrap();
+        ensure_remote_directories(
+            &base,
+            &["root".into(), "shared".into(), "sub".into()],
+            &good(),
+        )
+        .await
+        .unwrap();
+        for name in ["Team A.json", "项目.json"] {
+            let url =
+                build_remote_url(&base, &[segs[0].clone(), segs[1].clone(), name.into()]).unwrap();
+            put_bytes(&url, &good(), b"{}".to_vec(), "application/json")
+                .await
+                .unwrap();
+        }
+
+        let mut entries = list_directory(&dir_url, &good())
+            .await
+            .unwrap()
+            .expect("collection exists");
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert_eq!(entries[0].name, "Team A.json");
+        assert_eq!(entries[0].size, Some(2));
+        assert!(!entries[0].is_dir);
+        assert!(entries[0].modified_at.is_some());
+        assert_eq!(entries[1].name, "sub");
+        assert!(entries[1].is_dir);
+        assert_eq!(entries[2].name, "项目.json");
+
+        let err = list_directory(&dir_url, &auth_from_credentials("user", "bad"))
+            .await
+            .expect_err("401 must fail");
+        assert!(err.to_string().contains("401"), "{err}");
     }
 }
