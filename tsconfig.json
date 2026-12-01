@@ -21,6 +21,6 @@
     "types": ["vitest/globals"]
   },
   "include": ["src/**/*", "tests/**/*"],
-  "exclude": ["node_modules", "tests/e2e-desktop"],
+  "exclude": ["node_modules", "tests/e2e-desktop", "tests/visual"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

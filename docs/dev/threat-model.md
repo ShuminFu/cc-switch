@@ -68,12 +68,27 @@ Test runs of MCP servers (PL-12) use `process_util::isolated`: allowlisted envir
 
 ## Fuzzing
 
-`src-tauri/fuzz/` holds cargo-fuzz targets (`sse`, `deeplink`, `config_merge`) that call `cc_switch_lib::fuzz_api` (feature `fuzzing`). `.github/workflows/fuzz.yml` runs each for 10 minutes nightly and uploads crashing inputs. The same entry points run on stable in `cargo test` (`fuzz_api::tests`, a seeded mutation smoke test), so regressions in the fuzzed code show up in normal CI too.
+`src-tauri/fuzz/` holds cargo-fuzz targets that call `cc_switch_lib::fuzz_api` (feature `fuzzing`). `.github/workflows/fuzz.yml` runs each for 10 minutes nightly and uploads crashing inputs. The same entry points run on stable in `cargo test` (`fuzz_api::tests`, a seeded mutation smoke test), so regressions in the fuzzed code show up in normal CI too.
+
+| Target | Untrusted input | Invariant checked (besides "no panic") |
+|---|---|---|
+| `sse` | upstream SSE stream, arbitrary chunking | – |
+| `deeplink` | `ccswitch://` links incl. signatures | – |
+| `config_merge` | provider config JSON / TOML merge | – |
+| `local_api` (QA-03) | JSON-RPC lines on the local API socket (`local_api::server::handle`, in-memory DB, throwaway HOME, `proxy.start` dropped) | every response line is JSON-RPC 2.0; no `result` before `auth` |
+| `plugin_manifest` (QA-03) | declarative plugin documents (`parse_manifest`) | accepted manifest round-trips (serialize → parse → equal) |
+| `declarative_formats` (QA-03) | JSON / TOML / YAML files a declarative app edits, key path and value | an accepted edit re-parses |
+| `catalog` (QA-03) | signed catalog index: signature / key decoding, document | accepted catalog round-trips |
+| `team_bundle` (QA-03) | team bundles incl. the `policy` section (`parse_bundle`) | accepted bundle is accepted again after serializing |
+| `inbound_json` (QA-03) | proxy request bodies, frame-wise reader (ADR-0013) with a lowered long-string threshold | result equals `serde_json::from_slice` (both fail or both give the same value) |
+
+Seeds live in `fuzz/seeds/<target>/` (built from the unit-test fixtures and docs examples) and are passed to cargo-fuzz next to the cached corpus. A crashing input, once fixed, is committed to `fuzz/regressions/<target>/`; the smoke tests replay seeds and regressions on every `cargo test`.
 
 ```bash
 cd src-tauri
 cp Cargo.lock fuzz/Cargo.lock          # match the app's dependency versions
-cargo +nightly fuzz run deeplink -- -max_total_time=600
+mkdir -p fuzz/corpus/team_bundle
+cargo +nightly fuzz run team_bundle fuzz/corpus/team_bundle fuzz/seeds/team_bundle -- -max_total_time=600
 CCS_FUZZ_ITERS=3000000 cargo test --lib fuzz_api   # stable, no nightly needed
 ```
 
@@ -81,3 +96,4 @@ CCS_FUZZ_ITERS=3000000 cargo test --lib fuzz_api   # stable, no nightly needed
 
 * `config_merge`: the TOML merge helpers panic (`toml_edit`: "root should always be a table") when `remove_toml_item` is applied to a document **root** whose content is fully removed. The app only calls the table-level helpers on roots (`remove_toml_table_like`), so this is not reachable today; the harness uses the same entry points as the app.
 * Stable smoke run of 3,000,000 mutated inputs per target (seeded): no crashes in `sse`, `deeplink` or `config_merge`. cargo-fuzz itself was not run locally (no nightly toolchain in the dev container); the targets type-check against the app's lockfile and run nightly in CI.
+* QA-03 (2026-12-01): stable smoke run of 1,000,000 mutated inputs per new target (`CCS_FUZZ_ITERS=1000000`, seeded from `fuzz/seeds/`; 25–45 s each): no panic and no invariant violation in `inbound_json`, `plugin_manifest`, `declarative_formats`, `catalog` or `team_bundle`; `local_api` runs 500 connections per `cargo test` (each builds a database and a runtime). cargo-fuzz itself was built locally with nightly but the ASan build of the crate was OOM-killed (15 GB shared machine) and the sanitizer-free build did not fit the disk, so the 10-minute libFuzzer runs happen in the nightly workflow only. No crash, so `fuzz/regressions/` is empty.

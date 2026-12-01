@@ -43,6 +43,12 @@ pub fn config_merge(data: &[u8]) {
     crate::services::provider::fuzz_config_merge(base, patch);
 }
 
+mod untrusted;
+pub use untrusted::{
+    catalog, declarative_formats, inbound_json, isolate_home, local_api, plugin_manifest,
+    team_bundle,
+};
+
 #[cfg(test)]
 mod tests {
     //! Stable-Rust smoke fuzzing: mutate seed inputs with a fixed-seed
@@ -184,5 +190,70 @@ mod tests {
             20_000,
             0x5EED_0003,
         );
+    }
+
+    /// QA-03: the committed seeds (`fuzz/seeds/<target>/`, from the unit
+    /// test fixtures) and crash reproducers (`fuzz/regressions/<target>/`).
+    fn corpus(target: &str) -> Vec<Vec<u8>> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
+        let mut out = Vec::new();
+        for sub in ["seeds", "regressions"] {
+            let Ok(entries) = std::fs::read_dir(root.join(sub).join(target)) else {
+                continue;
+            };
+            let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            paths.sort();
+            out.extend(paths.iter().map(|p| std::fs::read(p).expect("corpus file")));
+        }
+        assert!(!out.is_empty(), "no seeds for {target}");
+        out
+    }
+
+    fn run_corpus(target: &str, f: fn(&[u8]), iterations: usize, seed: u64) {
+        let files = corpus(target);
+        let seeds: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        run(&seeds, f, iterations, seed);
+    }
+
+    #[test]
+    fn inbound_json_smoke() {
+        run_corpus("inbound_json", super::inbound_json, 20_000, 0x5EED_0004);
+    }
+
+    #[test]
+    fn plugin_manifest_smoke() {
+        run_corpus(
+            "plugin_manifest",
+            super::plugin_manifest,
+            20_000,
+            0x5EED_0005,
+        );
+    }
+
+    #[test]
+    fn declarative_formats_smoke() {
+        run_corpus(
+            "declarative_formats",
+            super::declarative_formats,
+            20_000,
+            0x5EED_0006,
+        );
+    }
+
+    #[test]
+    fn catalog_smoke() {
+        run_corpus("catalog", super::catalog, 20_000, 0x5EED_0007);
+    }
+
+    #[test]
+    fn team_bundle_smoke() {
+        run_corpus("team_bundle", super::team_bundle, 20_000, 0x5EED_0008);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn local_api_smoke() {
+        let _home = crate::test_support::TestHome::new();
+        run_corpus("local_api", super::local_api, 500, 0x5EED_0009);
     }
 }

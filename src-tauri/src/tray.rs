@@ -68,8 +68,14 @@ static TRAY_LIVE_ITEMS: Lazy<std::sync::Mutex<Option<LiveItems>>> =
     Lazy::new(|| std::sync::Mutex::new(None));
 
 /// Proxy listen address when it is running.
+///
+/// CA-11: `futures::executor::block_on`, not `tauri::async_runtime::block_on`:
+/// the menu is also rebuilt from the async `update_tray_menu` command, on a
+/// runtime worker, where starting the runtime again panicked ("Cannot start
+/// a runtime from within a runtime") and took the app down after turning on
+/// proxy takeover. `get_status` only takes tokio locks.
 fn proxy_running_addr(app_state: &AppState) -> Option<(String, u16)> {
-    let status = tauri::async_runtime::block_on(app_state.proxy_service.get_status()).ok()?;
+    let status = futures::executor::block_on(app_state.proxy_service.get_status()).ok()?;
     status.running.then_some((status.address, status.port))
 }
 

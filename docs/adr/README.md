@@ -31,3 +31,4 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0025](0025-latency-day-cache.md) | Exact latency percentiles from a per-day cache of the log (QA-07) |
 | [0026](0026-owner-gated-activation.md) | Owner-gated activation: dormant-until-secret jobs, verify before publish, recorded evidence |
 | [0027](0027-typed-ipc-returns-and-coded-errors.md) | Every command returns a generated type; user-facing errors are coded and translated in the UI (CA-09, QA-04) |
+| [0028](0028-test-gates-coverage-fuzzing-visual-e2e.md) | Test gates: Rust coverage, invariant-checking fuzz targets, visual snapshots, quarantined desktop E2E (QA-01, QA-03, CA-10, CA-11) |

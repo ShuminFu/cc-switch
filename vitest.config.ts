@@ -23,6 +23,7 @@ export default defineConfig({
       "integrations/**",
       // DX-04: WebdriverIO specs run with wdio, not vitest.
       "tests/e2e-desktop/**",
+      "tests/visual/**",
     ],
     coverage: {
       provider: "v8",

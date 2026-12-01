@@ -45,3 +45,45 @@ path = "fuzz_targets/config_merge.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "inbound_json"
+path = "fuzz_targets/inbound_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_manifest"
+path = "fuzz_targets/plugin_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "declarative_formats"
+path = "fuzz_targets/declarative_formats.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "catalog"
+path = "fuzz_targets/catalog.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "team_bundle"
+path = "fuzz_targets/team_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_api"
+path = "fuzz_targets/local_api.rs"
+test = false
+doc = false
+bench = false

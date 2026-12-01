@@ -430,3 +430,15 @@ fn tray_has_no_polling_loop() {
     let events = include_str!("../usage_events.rs");
     assert_eq!(events.matches("update_tray_live_items").count(), 2);
 }
+
+/// CA-11 regression: the tray reads the proxy status from inside the async
+/// `update_tray_menu` command, i.e. on a runtime worker thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_status_can_be_read_from_a_runtime_worker() {
+    let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+    let state = crate::store::AppState::new(db);
+    let addr = tokio::spawn(async move { super::proxy_running_addr(&state) })
+        .await
+        .expect("no panic on the runtime worker");
+    assert_eq!(addr, None);
+}

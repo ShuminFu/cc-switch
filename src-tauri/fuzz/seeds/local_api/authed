@@ -1,0 +1,8 @@
+{"jsonrpc": "2.0", "id": 1, "method": "app.info", "params": {}}
+{"jsonrpc": "2.0", "id": 2, "method": "providers.list", "params": {"app": "claude"}}
+{"jsonrpc": "2.0", "id": 3, "method": "providers.switch", "params": {"app": "claude", "id": "missing"}}
+{"jsonrpc": "2.0", "id": 4, "method": "events.subscribe", "params": {"events": ["provider-switched"]}}
+{"jsonrpc": "2.0", "id": 5, "method": "budgets.save", "params": {"budgets": [{"id": "b", "name": "B", "scope": "global", "period": "daily", "amountUsd": 1.0, "action": "notify"}]}}
+{"jsonrpc": "2.0", "id": 6, "method": "pins.list", "params": {"dir": "/tmp/project"}}
+{"jsonrpc": "2.0", "id": 7, "method": "sessions.cost", "params": {"sessionId": "s"}}
+{"jsonrpc": "2.0", "id": "x", "method": "nope", "params": null}

@@ -38,3 +38,11 @@ coverage/
 packaging/out/
 # CA-07 review packets (scripts/i18n-review.mjs export)
 i18n-review-out/
+
+# CA-10 / CA-11 / QA-03: test outputs
+tests/visual/artifacts/
+tests/e2e-desktop/artifacts/
+src-tauri/fuzz/target/
+src-tauri/fuzz/corpus/
+src-tauri/fuzz/artifacts/
+src-tauri/fuzz/Cargo.lock

@@ -1,0 +1,91 @@
+{
+  "format": "cc-switch-team-bundle",
+  "version": 1,
+  "team": "Acme",
+  "bundleVersion": 5,
+  "generatedAt": "2026-11-01T00:00:00Z",
+  "providers": [
+    {
+      "app": "claude",
+      "id": "acme-relay",
+      "name": "Acme Relay",
+      "settingsConfig": {
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "",
+          "ANTHROPIC_BASE_URL": "https://relay.acme.example"
+        }
+      },
+      "websiteUrl": "https://acme.example"
+    }
+  ],
+  "mcpServers": [
+    {
+      "id": "acme-docs",
+      "name": "Acme Docs",
+      "server": {
+        "type": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@acme/docs-mcp"
+        ]
+      },
+      "apps": {
+        "claude": true,
+        "codex": false,
+        "gemini": false
+      }
+    }
+  ],
+  "skills": [
+    {
+      "owner": "acme",
+      "name": "skills",
+      "branch": "main"
+    }
+  ],
+  "prompts": [
+    {
+      "app": "claude",
+      "id": "acme-style",
+      "name": "Acme style guide",
+      "content": "Follow the Acme style guide."
+    }
+  ],
+  "profiles": [],
+  "policy": {
+    "allowedBaseUrls": [
+      "https://*.acme.example*"
+    ],
+    "budgets": [
+      {
+        "id": "team-monthly",
+        "name": "Team monthly cap",
+        "scope": "global",
+        "period": "monthly",
+        "amountUsd": 200.0,
+        "action": "notify"
+      }
+    ],
+    "routingRules": {
+      "claude": [
+        {
+          "id": "team-long",
+          "name": "Long context",
+          "targetProviderId": "acme-relay",
+          "conditions": {
+            "minBodyBytes": 200000
+          }
+        }
+      ]
+    },
+    "proxy": {
+      "listenAddress": "127.0.0.1",
+      "listenPort": 15800,
+      "enableLogging": false,
+      "autoFailover": {
+        "claude": true
+      }
+    }
+  }
+}

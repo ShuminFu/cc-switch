@@ -17,6 +17,7 @@ export default tseslint.config(
       "node_modules/**",
       // DX-04: standalone WebdriverIO package with its own tsconfig/deps.
       "tests/e2e-desktop/**",
+      "tests/visual/**",
     ],
   },
   js.configs.recommended,

@@ -1,0 +1,16 @@
+{
+  "name": "cc-switch-visual",
+  "private": true,
+  "description": "CA-10: screenshot diffs and real-engine axe contrast checks for the Ladle stories (Chromium via Playwright).",
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs",
+    "update": "node run.mjs --update"
+  },
+  "devDependencies": {
+    "axe-core": "4.11.0",
+    "pixelmatch": "7.1.0",
+    "playwright": "1.63.0",
+    "pngjs": "7.0.0"
+  }
+}

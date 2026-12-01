@@ -91,7 +91,6 @@ where
 }
 
 /// Parse a JSON document received as `frames` (`total` bytes in all).
-/// Parse a JSON document received as `frames` (`total` bytes in all).
 pub(crate) fn parse_frames(frames: Vec<Bytes>, total: usize) -> Result<Value, ProxyError> {
     if total < LARGE_BODY {
         return match frames.as_slice() {
@@ -103,6 +102,22 @@ pub(crate) fn parse_frames(frames: Vec<Bytes>, total: usize) -> Result<Value, Pr
     if layout.spans.is_empty() && layout.arrays.is_empty() {
         return serde_json::from_slice(&frames.concat()).map_err(parse_error);
     }
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let split = split_frames(frames, total, &layout, &nonce)?;
+    assemble(split, &nonce)
+}
+
+/// QA-03: the large-body path for any input, with `long_string` as the
+/// threshold for long strings and split arrays (instead of 64 KB), so the
+/// fuzzer reaches the scanner, the unescaper and the array splitting with
+/// small documents. Not used by the proxy.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn parse_frames_split(
+    frames: Vec<Bytes>,
+    long_string: usize,
+) -> Result<Value, ProxyError> {
+    let total = frames.iter().map(Bytes::len).sum();
+    let layout = scan_with(&frames, long_string.max(1));
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let split = split_frames(frames, total, &layout, &nonce)?;
     assemble(split, &nonce)
@@ -164,6 +179,8 @@ fn is_low_surrogate(unit: u32) -> bool {
 /// concerned, or all of them, so serde_json reports the error itself.
 #[derive(Default)]
 struct Structure {
+    /// Minimum raw length of a split array (QA-03: lowered by the fuzzer).
+    long_string: usize,
     /// Open brackets outside strings.
     stack: Vec<u8>,
     /// The document is an object (first byte `{`).
@@ -216,7 +233,7 @@ impl Structure {
                         }
                         self.stack.pop();
                         let scan = self.current.take().expect("array scan");
-                        if scan.valid && pos + 1 - scan.start >= LONG_STRING {
+                        if scan.valid && pos + 1 - scan.start >= self.long_string {
                             self.arrays.push(ArraySpan {
                                 start: scan.start,
                                 end: pos + 1,
@@ -274,6 +291,12 @@ impl Structure {
 /// Pass 1: locate long string values whose escapes are all well formed, and
 /// the top-level member arrays (CA-15).
 fn scan(frames: &[Bytes]) -> Layout {
+    scan_with(frames, LONG_STRING)
+}
+
+/// [`scan`] with a custom long-string threshold (QA-03: the fuzz target
+/// lowers it so small inputs reach every path).
+fn scan_with(frames: &[Bytes], long_string: usize) -> Layout {
     enum State {
         Outside,
         /// After a candidate string: whitespace until we know it is not a key.
@@ -284,7 +307,10 @@ fn scan(frames: &[Bytes]) -> Layout {
     }
 
     let mut spans = Vec::new();
-    let mut structure = Structure::default();
+    let mut structure = Structure {
+        long_string,
+        ..Structure::default()
+    };
     let mut state = State::Outside;
     let mut start = 0;
     let mut escaped = false;
@@ -325,7 +351,7 @@ fn scan(frames: &[Bytes]) -> Layout {
                             if pending_high {
                                 plain = false;
                             }
-                            state = if plain && pos - start >= LONG_STRING {
+                            state = if plain && pos - start >= long_string {
                                 State::AfterString(Span {
                                     start,
                                     end: pos,
