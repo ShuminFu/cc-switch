@@ -49,6 +49,7 @@ pub(crate) const VALID_TOOLS: [&str; 7] = [
 ];
 
 #[derive(Debug, Clone, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WslShellPreferenceInput {
     #[serde(default)]

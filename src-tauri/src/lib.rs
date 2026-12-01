@@ -226,10 +226,10 @@ fn handle_deeplink_url(
 
             if let Err(emit_err) = app.emit(
                 "deeplink-error",
-                serde_json::json!({
-                    "url": url_str,
-                    "error": e.to_string()
-                }),
+                ui_events::DeeplinkErrorPayload {
+                    url: url_str.to_string(),
+                    error: e.to_string(),
+                },
             ) {
                 log::error!("✗ Failed to emit deeplink-error event: {emit_err}");
             }
@@ -949,10 +949,10 @@ pub fn run() {
 
                                     if let Err(emit_err) = app_handle.emit(
                                         "deeplink-error",
-                                        serde_json::json!({
-                                            "url": url_str,
-                                            "error": e.to_string()
-                                        }),
+                                        ui_events::DeeplinkErrorPayload {
+                                            url: url_str.to_string(),
+                                            error: e.to_string(),
+                                        },
                                     ) {
                                         log::error!(
                                             "Failed to emit deep link error event from RunEvent::Opened: {emit_err}"

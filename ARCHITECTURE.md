@@ -150,11 +150,26 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
 
 ### IPC map
 
-- `src/lib/api/commands.ts` is the **typed command map**: every backend
-  command with its argument and result types. `typedInvoke(name, args)` is
-  the only way the frontend calls the backend (ESLint bans importing
-  `invoke` elsewhere), and `tests/lib/commands.test.ts` checks every name
-  against `generate_handler![…]` in `src-tauri/src/lib.rs`.
+- `src/lib/api/commands/` is the **typed command map**: every backend
+  command with its argument and result types, one file per domain
+  (`providers.ts`, `proxy.ts`, `sync.ts`, …, entries in alphabetical order),
+  merged in `index.ts`. `typedInvoke(name, args)` is the only way the
+  frontend calls the backend (ESLint bans importing `invoke` elsewhere).
+- **Generated command signatures (CCS-1205).** `scripts/ipc-commands.mjs`
+  reads `generate_handler![…]` in `src-tauri/src/lib.rs` and the
+  `#[tauri::command]` signatures into `src/types/generated/commands.ts`
+  (camelCase argument names, `Option` arguments optional). `index.ts` checks
+  the hand-written map against it at compile time (`COMMANDS_MATCH_RUST`):
+  a missing or extra command, a renamed argument, or an argument or result
+  type the Rust side cannot produce fails `pnpm typecheck` and
+  `pnpm check:ipc-types`.
+- **Generated event map (CCS-1206).** The `ipc_events!` list in
+  `src-tauri/src/ipc_types.rs` names every event the backend emits with its
+  payload type and generates `Events` in `src/types/generated/ipc.ts`.
+  Subscribe with `useTauriEvent(name, handler)` or `typedListen` (both in
+  terms of `Events`, so payloads are typed without casts);
+  `tests/lib/tauriEvents.test.mjs` checks the names against the Rust `emit`
+  sites.
 - Feature modules in `src/lib/api/` (`providers.ts`, `settings.ts`,
   `mcp.ts`, `sessions.ts`, `proxy.ts`, …) wrap `typedInvoke` and mirror
   `src-tauri/src/commands/<feature>.rs`.
@@ -179,6 +194,9 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
     the derive too). Use `#[cfg_attr(test, ts(rename = "..."))]` to keep an
     existing TypeScript name and `ts(optional)` for a field that may be
     absent (`skip_serializing_if`).
+  - A type in `src/types.ts` / `src/types/*.ts` with the name of a generated
+    type must be derived from it (`G.Name`, `Refine<…>`); `pnpm
+    check:ipc-types` rejects an independent declaration (CCS-1207).
 
 ### Query keys
 

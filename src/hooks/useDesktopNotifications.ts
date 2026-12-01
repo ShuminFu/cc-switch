@@ -28,6 +28,7 @@ import {
 import { BudgetAlertLedger, budgetAlertKey } from "@/lib/notifications/budget";
 import type { NotificationSettings } from "@/types";
 import type { BudgetAlert } from "@/types/routing";
+import type { SyncStatusUpdatedPayload } from "@/types/generated/ipc";
 
 /** Apps whose providers sit behind the proxy's circuit breaker. */
 const BREAKER_APPS = ["claude", "codex", "gemini"] as const;
@@ -94,23 +95,20 @@ export function useDesktopNotifications(notifier?: Notifier) {
   );
 
   // ----- failover switch -------------------------------------------------
-  useTauriEvent<{ appType: string; providerId: string; source?: string }>(
-    "provider-switched",
-    (payload) => {
-      if (payload?.source !== "failover") return;
-      void service.notify("failoverSwitch", {
-        title: t("notifications.desktop.failoverSwitchTitle"),
-        body: t("notifications.desktop.failoverSwitchBody", {
-          app: payload.appType,
-          provider: providerName(
-            queryClient,
-            payload.appType,
-            payload.providerId,
-          ),
-        }),
-      });
-    },
-  );
+  useTauriEvent("provider-switched", (payload) => {
+    if (payload.source !== "failover") return;
+    void service.notify("failoverSwitch", {
+      title: t("notifications.desktop.failoverSwitchTitle"),
+      body: t("notifications.desktop.failoverSwitchBody", {
+        app: payload.appType,
+        provider: providerName(
+          queryClient,
+          payload.appType,
+          payload.providerId,
+        ),
+      }),
+    });
+  });
 
   // ----- circuit breaker opened -----------------------------------------
   const healthRef = useRef(new Map<string, Map<string, boolean>>());
@@ -194,7 +192,7 @@ export function useDesktopNotifications(notifier?: Notifier) {
   }, [queryClient, service, t]);
 
   // ----- sync conflict (auto-sync paused) --------------------------------
-  const notifySyncConflict = (payload: unknown) => {
+  const notifySyncConflict = (payload: SyncStatusUpdatedPayload) => {
     if (!isSyncConflictStatus(payload)) return;
     void service.notify(
       "syncConflict",
@@ -231,8 +229,7 @@ export function useDesktopNotifications(notifier?: Notifier) {
 
   // ----- spend budget crossed 80 % / 100 % (CCS-701) ----------------------
   const budgetLedger = useRef<BudgetAlertLedger | null>(null);
-  useTauriEvent<BudgetAlert>("budget-alert", (alert) => {
-    if (!alert?.usage) return;
+  useTauriEvent("budget-alert", (alert) => {
     if (!isNotificationEnabled(settingsRef.current, "budgetAlert")) return;
     budgetLedger.current ??= new BudgetAlertLedger();
     // Once per crossing and calendar period, across restarts.
@@ -267,18 +264,15 @@ export function useDesktopNotifications(notifier?: Notifier) {
   });
 
   // ----- tray switch failed ----------------------------------------------
-  useTauriEvent<{ appType: string; providerId: string; error: string }>(
-    "tray-switch-failed",
-    (payload) => {
-      void service.notify(
-        "switchFailed",
-        {
-          title: t("notifications.traySwitchFailed"),
-          body: payload?.error,
-        },
-        // useAppEventBridge already shows the failure as a toast.
-        { fallback: false },
-      );
-    },
-  );
+  useTauriEvent("tray-switch-failed", (payload) => {
+    void service.notify(
+      "switchFailed",
+      {
+        title: t("notifications.traySwitchFailed"),
+        body: payload.error,
+      },
+      // useAppEventBridge already shows the failure as a toast.
+      { fallback: false },
+    );
+  });
 }

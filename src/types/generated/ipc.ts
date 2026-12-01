@@ -61,6 +61,7 @@ export type BackupInfo = {
   timestamp: string,
   conflicts: Array<EnvConflict>,
 };
+// Rust: BackupStatus
 export type BackupScheduleStatus = {
   lastBackupAt?: string,
   lastBackupFile?: string,
@@ -152,6 +153,7 @@ export type CircuitBreakerStats = {
   nextRetryInSecs?: number,
   openReason?: CircuitOpenReason,
 };
+// Rust: OpenReason
 export type CircuitOpenReason = "auth" | "rate_limited" | "server" | "network" | "timeout";
 export type CircuitState = "closed" | "open" | "half_open";
 export type ClaudeDesktopDefaultRoute = {
@@ -242,6 +244,7 @@ export type CopilotAuthStatus = {
   username: string | null,
   expires_at: number | null,
 };
+// Rust: GitHubDeviceCodeResponse
 export type CopilotDeviceCodeResponse = {
   device_code: string,
   user_code: string,
@@ -358,6 +361,18 @@ export type DeepLinkImportRequest = {
   unusualEnvKeys?: Array<string>,
   allowUnusualEnv?: boolean,
 };
+export type DeeplinkErrorPayload = {
+  url: string,
+  error: string,
+};
+// Rust: DeleteSessionRequest
+export type DeleteSessionOptions = {
+  providerId: string,
+  sessionId: string,
+  sourcePath: string,
+  permanent?: boolean,
+};
+// Rust: DeleteSessionOutcome
 export type DeleteSessionResult = {
   providerId: string,
   sessionId: string,
@@ -384,6 +399,7 @@ export type DiscoverableSkill = {
   repoName: string,
   repoBranch: string,
 };
+// Rust: EndpointLatency
 export type EndpointLatencyResult = {
   url: string,
   latency: number | null,
@@ -443,6 +459,8 @@ export type GlobalProxyConfig = {
 };
 export type HealthDot = "healthy" | "degraded" | "down";
 export type HealthStatus = "operational" | "degraded" | "failed";
+// Rust: MemoryKind
+export type HermesMemoryKind = "memory" | "user";
 export type HermesMemoryLimits = {
   memory: number,
   user: number,
@@ -463,6 +481,7 @@ export type ImportSkillSelection = {
   directory: string,
   apps: SkillApps,
 };
+// Rust: InboundKeyRecord
 export type InboundKey = {
   id: string,
   name: string,
@@ -591,6 +610,15 @@ export type LogFilters = {
   endDate?: number | null,
   inboundKeyId?: string | null,
 };
+export type LowBalanceAlert = {
+  app: string,
+  providerId: string,
+  providerName: string,
+  remaining: number,
+  unit: string | null,
+  threshold: number,
+  action: BalanceAction,
+};
 export type ManagedAuthAccount = {
   id: string,
   provider: string,
@@ -615,6 +643,7 @@ export type ManagedAuthStatus = {
   migration_error: string | null,
   accounts: Array<ManagedAuthAccount>,
 };
+// Rust: Format
 export type ManagedFileFormat = "json" | "toml";
 export type ManagedOverview = {
   sources: Array<ManagedSource>,
@@ -682,6 +711,7 @@ export type ModelAlias = {
   model: string,
 };
 export type ModelListFormat = "openai" | "anthropic" | "gemini";
+// Rust: ModelPricingInfo
 export type ModelPricing = {
   modelId: string,
   displayName: string,
@@ -790,6 +820,7 @@ export type PackPreset = {
   index: number,
   preset: unknown,
 };
+// Rust: ScriptDecl
 export type PackScriptDecl = {
   id: string,
   name: string,
@@ -810,6 +841,7 @@ export type PackSummary = {
   usageScripts: Array<PackScriptDecl>,
   installedVersion?: string,
 };
+// Rust: VendorKey
 export type PackVendorKey = {
   name: string,
   keyId: string,
@@ -832,12 +864,17 @@ export type PreviewCandidate = {
   providerName: string,
   outboundModel: string,
 };
+// Rust: ProfileDto
 export type Profile = {
   id: string,
   name: string,
   payload: ProfilePayload,
   createdAt?: number,
   updatedAt?: number,
+};
+export type ProfileAppliedPayload = {
+  profileId: string | null,
+  scope: ProfileScope,
 };
 export type ProfilePayload = {
   providers: PerApp<string | null>,
@@ -1006,6 +1043,13 @@ export type ProviderStats = {
   avgLatencyMs: number,
   cacheHitRate: number,
 };
+export type ProviderSwitchedPayload = {
+  appType: AppType,
+  providerId: string,
+  proxyEnabled: boolean,
+  autoFailoverEnabled: boolean,
+  source: SwitchSource,
+};
 export type ProxyConfig = {
   listen_address: string,
   listen_port: number,
@@ -1017,6 +1061,12 @@ export type ProxyConfig = {
   streaming_idle_timeout: number,
   non_streaming_timeout: number,
 };
+export type ProxyFlagsChangedPayload = {
+  appType: AppType,
+  proxyEnabled: boolean,
+  autoFailoverEnabled: boolean,
+  providerId: string,
+};
 export type ProxyMetricsSnapshot = {
   requests: number,
   attempts: number,
@@ -1025,6 +1075,10 @@ export type ProxyMetricsSnapshot = {
   streamFailures: number,
   upstreamErrors: number,
   ttfbHistogram: Array<[number | null, number]>,
+};
+export type ProxyOfficialWarningPayload = {
+  appType: AppType,
+  providerName: string,
 };
 export type ProxyServerInfo = {
   address: string,
@@ -1105,12 +1159,14 @@ export type RectifierConfig = {
   requestMediaFallback: boolean,
   requestMediaHeuristic: boolean,
 };
+// Rust: SnapshotHistoryEntry
 export type RemoteSnapshotHistoryEntry = {
   snapshotId: string,
   createdAt: string,
   deviceName: string,
   encrypted: boolean,
 };
+// Rust: RequestLogDetail
 export type RequestLog = {
   requestId: string,
   providerId: string,
@@ -1166,6 +1222,7 @@ export type RoutingDecision = {
   notes: Array<CandidateNote>,
   attempts: Array<string>,
 };
+// Rust: JournalEntry
 export type RoutingJournalEntry = {
   traceId: string | null,
   at: number,
@@ -1244,6 +1301,7 @@ export type SessionMessage = {
   content: string,
   ts?: number,
 };
+// Rust: MessagePage
 export type SessionMessagePage = {
   messages: Array<SessionMessage>,
   total: number,
@@ -1261,6 +1319,7 @@ export type SessionMeta = {
   sourcePath?: string,
   resumeCommand?: string,
 };
+// Rust: ProviderScanResult
 export type SessionProviderScanStatus = {
   providerId: string,
   sessionCount: number,
@@ -1279,6 +1338,7 @@ export type SessionSyncResult = {
   filesScanned: number,
   errors: Array<string>,
 };
+// Rust: TrashEntry
 export type SessionTrashEntry = {
   id: string,
   providerId: string,
@@ -1291,6 +1351,7 @@ export type SessionTrashEntry = {
   restorable: boolean,
   items: Array<TrashItem>,
 };
+// Rust: AppSettings
 export type Settings = {
   showInTray: boolean,
   minimizeToTrayOnClose: boolean,
@@ -1360,10 +1421,12 @@ export type Settings = {
   notifications?: NotificationSettings,
   miniSwitcherHotkey?: string,
 };
+// Rust: SettingsRecoveryPayload
 export type SettingsRecoveryNotice = {
   error: string,
   preservedPath?: string,
 };
+// Rust: CandidateReport
 export type ShadowCandidateReport = {
   providerId: string,
   samples: number,
@@ -1432,6 +1495,7 @@ export type SkillRepo = {
   enabled: boolean,
 };
 export type SkillStorageLocation = "cc_switch" | "unified";
+// Rust: SyncMethod
 export type SkillSyncMethod = "auto" | "symlink" | "copy";
 export type SkillUninstallResult = {
   backupPath?: string,
@@ -1442,6 +1506,7 @@ export type SkillUpdateInfo = {
   currentHash: string | null,
   remoteHash: string,
 };
+// Rust: SkillsMigrationPayload
 export type SkillsMigrationResult = {
   count: number,
   error?: string,
@@ -1535,14 +1600,22 @@ export type SwitchPreviewFile = {
   before: string | null,
   after: string | null,
 };
+// Rust: SwitchPreviewMode
 export type SwitchPreviewWriteMode = "write" | "proxyHotSwitch";
 export type SwitchResult = {
   warnings: Array<string>,
 };
+// Rust: RevertTarget
+export type SwitchRevertTarget = "before" | "after";
 export type SwitchSource = "manual" | "tray" | "cli" | "autoSwitch" | "failover" | "profile" | "revert" | "syncApply" | "import" | "edit" | "unknown";
 export type SyncEncryptionStatus = {
   enabled: boolean,
   backend: string,
+};
+export type SyncStatusUpdatedPayload = {
+  source: string,
+  status: string,
+  error?: string,
 };
 export type TeamBundle = {
   format: string,
@@ -1608,6 +1681,16 @@ export type TrashItem = {
   stored: string,
   isDir: boolean,
 };
+export type TraySwitchFailedPayload = {
+  appType: AppType,
+  providerId: string,
+  error: string,
+};
+export type TraySwitchWarningsPayload = {
+  appType: AppType,
+  providerId: string,
+  warnings: Array<string>,
+};
 export type TrustedBundleKey = {
   keyId: string,
   publicKey: string,
@@ -1638,6 +1721,10 @@ export type UniversalProviderModels = {
   codex?: CodexModelConfig,
   gemini?: GeminiModelConfig,
 };
+export type UniversalProviderSyncedEvent = {
+  action: string,
+  id: string,
+};
 export type UnmanagedSkill = {
   directory: string,
   name: string,
@@ -1645,11 +1732,22 @@ export type UnmanagedSkill = {
   foundIn: Array<string>,
   path: string,
 };
+export type UpdateDownloadProgress = {
+  downloaded: number,
+  total: number | null,
+};
+// Rust: ApiFormat
 export type UpstreamApiFormat = "anthropic" | "openai_chat" | "openai_responses" | "gemini_native";
 export type UpstreamProxyStatus = {
   enabled: boolean,
   proxyUrl: string | null,
 };
+export type UsageCacheUpdatedPayload = {
+  "kind": "script",
+  appType: AppType,
+  providerId: string,
+  data: UsageResult,
+} | { "kind": "subscription", appType: AppType, data: SubscriptionQuota, };
 export type UsageData = {
   planName?: string,
   extra?: string,
@@ -1733,4 +1831,32 @@ export type WebDavSyncStatus = {
   lastRemoteEtag?: string,
   lastLocalManifestHash?: string,
   lastRemoteManifestHash?: string,
+};
+export type WslShellPreferenceInput = {
+  wslShell: string | null,
+  wslShellFlag: string | null,
+};
+
+// Tauri event name -> payload (CCS-1206).
+export type Events = {
+  "budget-alert": BudgetAlert,
+  "deeplink-error": DeeplinkErrorPayload,
+  "deeplink-import": DeepLinkImportRequest,
+  "low-balance": LowBalanceAlert,
+  "mcp-health-updated": Array<McpHealth>,
+  "profile-applied": ProfileAppliedPayload,
+  "provider-health-changed": null,
+  "provider-switched": ProviderSwitchedPayload,
+  "proxy-flags-changed": ProxyFlagsChangedPayload,
+  "proxy-official-warning": ProxyOfficialWarningPayload,
+  "proxy-state-changed": null,
+  "s3-sync-status-updated": SyncStatusUpdatedPayload,
+  "sync-remote-merged": null,
+  "tray-switch-failed": TraySwitchFailedPayload,
+  "tray-switch-warnings": TraySwitchWarningsPayload,
+  "universal-provider-synced": UniversalProviderSyncedEvent,
+  "update-download-progress": UpdateDownloadProgress,
+  "usage-cache-updated": UsageCacheUpdatedPayload,
+  "usage-log-recorded": null,
+  "webdav-sync-status-updated": SyncStatusUpdatedPayload,
 };

@@ -1,4 +1,5 @@
 import { typedInvoke } from "./commands";
+import type { AppId } from "./types";
 import type {
   AppPolicy,
   BudgetStatus,
@@ -15,37 +16,37 @@ import type {
 /** Routing policy IPC (mirrors src-tauri/src/commands/routing.rs). */
 export const routingApi = {
   /** Active cooldowns of an app's providers (empty while the proxy is off). */
-  async getCooldowns(appType: string): Promise<CooldownView[]> {
+  async getCooldowns(appType: AppId): Promise<CooldownView[]> {
     return typedInvoke("get_provider_cooldowns", { appType });
   },
 
   /** Upstream rate-limit headers last seen per provider (CCS-714). */
-  async getRateLimitHeaders(appType: string): Promise<RateLimitSnapshot[]> {
+  async getRateLimitHeaders(appType: AppId): Promise<RateLimitSnapshot[]> {
     return typedInvoke("get_rate_limit_headers", { appType });
   },
 
   /** Live concurrency / RPM / TPM usage of limited providers (CCS-705). */
-  async getLimitUsage(appType: string): Promise<LimitUsage[]> {
+  async getLimitUsage(appType: AppId): Promise<LimitUsage[]> {
     return typedInvoke("get_provider_limit_usage", { appType });
   },
 
   /** Shadow-routing comparison per candidate (CCS-712), from the stored
    * samples (CCS-1310). */
-  async getShadowReport(appType: string): Promise<ShadowCandidateReport[]> {
+  async getShadowReport(appType: AppId): Promise<ShadowCandidateReport[]> {
     return typedInvoke("get_shadow_report", { appType });
   },
 
-  async clearShadowReport(appType: string): Promise<void> {
+  async clearShadowReport(appType: AppId): Promise<void> {
     await typedInvoke("clear_shadow_report", { appType });
   },
 
   /** Saves the stored shadow samples as CSV (CCS-1310); the path, or null
    * when the save dialog was cancelled. */
-  async exportShadowSamples(appType: string): Promise<string | null> {
+  async exportShadowSamples(appType: AppId): Promise<string | null> {
     return typedInvoke("export_shadow_samples", { appType });
   },
 
-  async clearCooldown(appType: string, providerId: string): Promise<void> {
+  async clearCooldown(appType: AppId, providerId: string): Promise<void> {
     await typedInvoke("clear_provider_cooldown", { appType, providerId });
   },
 
@@ -59,18 +60,18 @@ export const routingApi = {
   },
 
   /** Replaces one app's policy, keeping the rest as stored (CCS-1026). */
-  async setAppPolicy(appType: string, policy: AppPolicy): Promise<void> {
+  async setAppPolicy(appType: AppId, policy: AppPolicy): Promise<void> {
     await typedInvoke("set_app_routing_policy", { appType, policy });
   },
 
   /** Spend against every configured budget of an app (CCS-701). */
-  async getBudgetStatus(appType: string): Promise<BudgetStatus> {
+  async getBudgetStatus(appType: AppId): Promise<BudgetStatus> {
     return typedInvoke("get_budget_status", { appType });
   },
 
   /** Runs the router on a sample request (CCS-702 "test a request"). */
   async preview(
-    appType: string,
+    appType: AppId,
     request: RoutingPreviewRequest,
   ): Promise<RoutingPreview> {
     return typedInvoke("preview_routing", { appType, request });
@@ -78,7 +79,7 @@ export const routingApi = {
 
   /** Recent routing decisions, newest first. */
   async getJournal(
-    appType?: string,
+    appType?: AppId,
     limit = 20,
   ): Promise<RoutingJournalEntry[]> {
     return typedInvoke("get_routing_journal", {

@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
@@ -193,7 +194,7 @@ export default function ShadowPanel({
   providers,
   proxyRunning,
 }: {
-  appType: string;
+  appType: AppId;
   providers: { id: string; name: string }[];
   proxyRunning: boolean;
 }) {

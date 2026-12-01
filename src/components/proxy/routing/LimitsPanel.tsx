@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -75,7 +76,7 @@ export function LimitsPanel({
   providers,
   proxyRunning,
 }: {
-  appType: string;
+  appType: AppId;
   providers: { id: string; name: string }[];
   proxyRunning: boolean;
 }) {

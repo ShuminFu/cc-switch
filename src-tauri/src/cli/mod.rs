@@ -597,12 +597,12 @@ impl ops::Notifier for AppNotifier {
         proxy_enabled: bool,
     ) {
         use tauri::Emitter;
-        let payload = serde_json::json!({
-            "appType": app_type.as_str(),
-            "proxyEnabled": proxy_enabled,
-            "autoFailoverEnabled": false,
-            "providerId": provider_id,
-        });
+        let payload = crate::ui_events::ProxyFlagsChangedPayload {
+            app_type: app_type.clone(),
+            proxy_enabled,
+            auto_failover_enabled: false,
+            provider_id: provider_id.to_string(),
+        };
         if let Err(e) = self.app.emit("proxy-flags-changed", payload) {
             log::error!("emit proxy-flags-changed failed: {e}");
         }

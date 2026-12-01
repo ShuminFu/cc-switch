@@ -2,6 +2,7 @@
  * 代理服务状态管理 Hook
  */
 
+import type { AppId } from "@/lib/api/types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { proxyApi } from "@/lib/api/proxy";
@@ -108,7 +109,7 @@ export function useProxyStatus() {
   // 按应用开启/关闭接管
   const setTakeoverForAppMutation = useAppMutation({
     meta: SILENT_MUTATION,
-    mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
+    mutationFn: ({ appType, enabled }: { appType: AppId; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: (_data, variables) => {
       const appLabel =
@@ -155,7 +156,7 @@ export function useProxyStatus() {
       appType,
       providerId,
     }: {
-      appType: string;
+      appType: AppId;
       providerId: string;
     }) => proxyApi.switchProxyProvider(appType, providerId),
     onSuccess: () => {

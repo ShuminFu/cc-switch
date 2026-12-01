@@ -11,11 +11,13 @@ import type {
   ProjectBinding,
   ProjectBindingMode,
   ProviderSortUpdate,
+  ProviderSwitchedPayload,
   RevertResult as SwitchRevertResult,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
   SwitchPreview,
   SwitchResult,
+  SwitchRevertTarget,
 } from "@/types/generated/ipc";
 export type {
   ClaudeDesktopDefaultRoute,
@@ -32,12 +34,10 @@ export type {
   SwitchResult,
 } from "@/types/generated/ipc";
 
-export interface ProviderSwitchEvent {
-  appType: AppId;
-  providerId: string;
-}
+/** The `provider-switched` event payload (CCS-1206). */
+export type ProviderSwitchEvent = ProviderSwitchedPayload;
 
-export type SwitchRevertTarget = "before" | "after";
+export type { SwitchRevertTarget } from "@/types/generated/ipc";
 
 export interface OpenTerminalOptions {
   cwd?: string;

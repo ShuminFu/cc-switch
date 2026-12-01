@@ -1,3 +1,5 @@
+import type { AppId } from "@/lib/api/types";
+import { KNOWN_APP_TYPES } from "@/types/usage";
 import { useId } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -34,7 +36,9 @@ function BudgetProgressRow({
  */
 export default function BudgetProgress({ appType }: { appType?: string }) {
   const { t } = useTranslation();
-  const app = appType && appType !== "all" ? appType : "claude";
+  // The usage filter's app ("all" or one of the usage apps).
+  const selected = KNOWN_APP_TYPES.find((known) => known === appType);
+  const app: AppId = selected ?? "claude";
   const { data } = useQuery({
     queryKey: queryKeys.routing.budget(app),
     queryFn: () => routingApi.getBudgetStatus(app),
@@ -46,7 +50,7 @@ export default function BudgetProgress({ appType }: { appType?: string }) {
       label: t("routing.budget.global"),
       usage,
     })),
-    ...(appType && appType !== "all" ? (data?.app ?? []) : []).map((usage) => ({
+    ...(selected ? (data?.app ?? []) : []).map((usage) => ({
       label: t("routing.budget.app"),
       usage,
     })),

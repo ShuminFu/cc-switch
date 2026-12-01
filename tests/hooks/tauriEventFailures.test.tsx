@@ -17,7 +17,7 @@ import { useTauriEvent } from "@/hooks/useTauriEvent";
 function Subscribers() {
   useUsageEventBridge();
   useProxyEvents();
-  useTauriEvent("plain-event", () => undefined);
+  useTauriEvent("sync-remote-merged", () => undefined);
   return (
     <>
       <DeepLinkImportHost />
@@ -32,7 +32,7 @@ const EVENTS = [
   "usage-log-recorded",
   "mcp-health-updated",
   "proxy-state-changed",
-  "plain-event",
+  "sync-remote-merged",
 ];
 
 function renderSubscribers() {

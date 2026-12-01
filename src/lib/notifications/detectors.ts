@@ -1,8 +1,6 @@
 import type { ProviderHealth } from "@/types/proxy";
-import {
-  isSyncConflictError,
-  SYNC_CONFLICT_ERROR_SOURCE,
-} from "../syncConflict";
+import type { SyncStatusUpdatedPayload } from "@/types/generated/ipc";
+import { isSyncConflictError } from "../syncConflict";
 
 /** Usage at or above this share counts as "near the limit" (red in the footers). */
 export const QUOTA_NEAR_LIMIT_PERCENT = 90;
@@ -91,16 +89,8 @@ export const healthSnapshot = (
   new Map(current.map((health) => [health.provider_id, health.is_healthy]));
 
 /** An auto-sync status event reporting a remote conflict. */
-export function isSyncConflictStatus(payload: unknown): boolean {
-  if (!payload || typeof payload !== "object") return false;
-  const status = payload as {
-    status?: string;
-    error?: string;
-    errorSource?: string;
-  };
-  if (status.status !== "error") return false;
-  return (
-    status.errorSource === SYNC_CONFLICT_ERROR_SOURCE ||
-    isSyncConflictError(status.error ?? "")
-  );
+export function isSyncConflictStatus(
+  payload: SyncStatusUpdatedPayload,
+): boolean {
+  return payload.status === "error" && isSyncConflictError(payload.error ?? "");
 }

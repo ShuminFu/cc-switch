@@ -25,7 +25,7 @@ const DOT: Record<McpHealth["status"], string> = {
 
 function useHealth() {
   const queryClient = useQueryClient();
-  useTauriEvent<McpHealth[]>("mcp-health-updated", (payload) => {
+  useTauriEvent("mcp-health-updated", (payload) => {
     queryClient.setQueryData<Record<string, McpHealth>>(
       queryKeys.mcp.health,
       (old) => {

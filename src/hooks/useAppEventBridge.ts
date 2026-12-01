@@ -9,13 +9,6 @@ import {
   budgetScopeLabel,
   useDesktopNotifications,
 } from "@/hooks/useDesktopNotifications";
-import type { BudgetAlert } from "@/types/routing";
-
-interface SyncStatusUpdatedPayload {
-  source?: string;
-  status?: string;
-  error?: string;
-}
 
 /**
  * Everything a provider switch can change (CCS-1031): the switched app's
@@ -48,12 +41,12 @@ export function useAppEventBridge() {
   // Desktop notifications for the same events (CCS-727).
   useDesktopNotifications();
 
-  useTauriEvent<ProviderSwitchEvent>("provider-switched", (event) =>
+  useTauriEvent("provider-switched", (event) =>
     invalidateAfterSwitch(queryClient, event).then(() => undefined),
   );
 
   // CCS-701: a spend budget crossed 80 % / 100 %.
-  useTauriEvent<BudgetAlert>("budget-alert", (alert) => {
+  useTauriEvent("budget-alert", (alert) => {
     const { usage, threshold } = alert;
     const scope = budgetScopeLabel(usage.scope, t, queryClient);
     const message = t(
@@ -99,37 +92,29 @@ export function useAppEventBridge() {
     });
   });
 
-  useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
-    "webdav-sync-status-updated",
-    async (payload) => {
-      const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
-        return;
-      }
-      toast.error(
-        t("settings.webdavSync.autoSyncFailedToast", {
-          error: statusPayload.error || t("common.unknown"),
-        }),
-      );
-    },
-  );
+  useTauriEvent("webdav-sync-status-updated", async (payload) => {
+    await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+    if (payload.source !== "auto" || payload.status !== "error") {
+      return;
+    }
+    toast.error(
+      t("settings.webdavSync.autoSyncFailedToast", {
+        error: payload.error || t("common.unknown"),
+      }),
+    );
+  });
 
-  useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
-    "s3-sync-status-updated",
-    async (payload) => {
-      const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
-        return;
-      }
-      toast.error(
-        t("settings.s3Sync.autoSyncFailedToast", {
-          error: statusPayload.error || t("common.unknown"),
-        }),
-      );
-    },
-  );
+  useTauriEvent("s3-sync-status-updated", async (payload) => {
+    await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+    if (payload.source !== "auto" || payload.status !== "error") {
+      return;
+    }
+    toast.error(
+      t("settings.s3Sync.autoSyncFailedToast", {
+        error: payload.error || t("common.unknown"),
+      }),
+    );
+  });
 
   // CCS-1018: an upload merged another device's rows into the database and
   // re-synced the live files; everything shown may be stale.
@@ -138,35 +123,26 @@ export function useAppEventBridge() {
   });
 
   // Tray switches have no window to report into (CCS-524).
-  useTauriEvent<{ appType: string; providerId: string; error: string }>(
-    "tray-switch-failed",
-    (payload) => {
-      toast.error(t("notifications.traySwitchFailed"), {
-        description: payload.error,
-        duration: 8000,
-      });
-    },
-  );
+  useTauriEvent("tray-switch-failed", (payload) => {
+    toast.error(t("notifications.traySwitchFailed"), {
+      description: payload.error,
+      duration: 8000,
+    });
+  });
 
-  useTauriEvent<{ appType: string; providerId: string; warnings: string[] }>(
-    "tray-switch-warnings",
-    (payload) => {
-      toast.warning(t("notifications.traySwitchWarnings"), {
-        description: payload.warnings.join("\n"),
-        duration: 8000,
-      });
-    },
-  );
+  useTauriEvent("tray-switch-warnings", (payload) => {
+    toast.warning(t("notifications.traySwitchWarnings"), {
+      description: payload.warnings.join("\n"),
+      duration: 8000,
+    });
+  });
 
-  useTauriEvent<{ appType: string; providerName: string }>(
-    "proxy-official-warning",
-    (payload) => {
-      toast.warning(
-        t("notifications.proxyOfficialWarning", {
-          name: payload.providerName,
-        }),
-        { duration: 8000 },
-      );
-    },
-  );
+  useTauriEvent("proxy-official-warning", (payload) => {
+    toast.warning(
+      t("notifications.proxyOfficialWarning", {
+        name: payload.providerName,
+      }),
+      { duration: 8000 },
+    );
+  });
 }

@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
@@ -22,7 +23,7 @@ export function ProviderCooldowns({
   providerNames,
   proxyRunning,
 }: {
-  appType: string;
+  appType: AppId;
   providerNames: Record<string, string>;
   proxyRunning: boolean;
 }) {

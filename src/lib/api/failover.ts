@@ -1,4 +1,5 @@
 import { typedInvoke } from "./commands";
+import type { AppId } from "./types";
 import type {
   ProviderHealth,
   CircuitBreakerConfig,
@@ -26,21 +27,18 @@ export const failoverApi = {
   // 获取供应商健康状态
   async getProviderHealth(
     providerId: string,
-    appType: string,
+    appType: AppId,
   ): Promise<ProviderHealth> {
     return typedInvoke("get_provider_health", { providerId, appType });
   },
 
   // 一次获取某应用全部供应商的健康状态（CCS-527）
-  async getAllProviderHealth(appType: string): Promise<ProviderHealth[]> {
+  async getAllProviderHealth(appType: AppId): Promise<ProviderHealth[]> {
     return typedInvoke("get_all_provider_health", { appType });
   },
 
   // 重置熔断器
-  async resetCircuitBreaker(
-    providerId: string,
-    appType: string,
-  ): Promise<void> {
+  async resetCircuitBreaker(providerId: string, appType: AppId): Promise<void> {
     return typedInvoke("reset_circuit_breaker", { providerId, appType });
   },
 
@@ -59,7 +57,7 @@ export const failoverApi = {
   // 获取熔断器统计信息
   async getCircuitBreakerStats(
     providerId: string,
-    appType: string,
+    appType: AppId,
   ): Promise<CircuitBreakerStats | null> {
     return typedInvoke("get_circuit_breaker_stats", { providerId, appType });
   },
@@ -67,36 +65,36 @@ export const failoverApi = {
   // ========== 故障转移队列 API（新） ==========
 
   // 获取故障转移队列
-  async getFailoverQueue(appType: string): Promise<FailoverQueueItem[]> {
+  async getFailoverQueue(appType: AppId): Promise<FailoverQueueItem[]> {
     return typedInvoke("get_failover_queue", { appType });
   },
 
   // 获取可添加到队列的供应商（不在队列中的）
-  async getAvailableProvidersForFailover(appType: string): Promise<Provider[]> {
+  async getAvailableProvidersForFailover(appType: AppId): Promise<Provider[]> {
     return typedInvoke("get_available_providers_for_failover", { appType });
   },
 
   // 添加供应商到故障转移队列
-  async addToFailoverQueue(appType: string, providerId: string): Promise<void> {
+  async addToFailoverQueue(appType: AppId, providerId: string): Promise<void> {
     return typedInvoke("add_to_failover_queue", { appType, providerId });
   },
 
   // 从故障转移队列移除供应商
   async removeFromFailoverQueue(
-    appType: string,
+    appType: AppId,
     providerId: string,
   ): Promise<void> {
     return typedInvoke("remove_from_failover_queue", { appType, providerId });
   },
 
   // 获取指定应用的自动故障转移开关状态
-  async getAutoFailoverEnabled(appType: string): Promise<boolean> {
+  async getAutoFailoverEnabled(appType: AppId): Promise<boolean> {
     return typedInvoke("get_auto_failover_enabled", { appType });
   },
 
   // 设置指定应用的自动故障转移开关状态
   async setAutoFailoverEnabled(
-    appType: string,
+    appType: AppId,
     enabled: boolean,
   ): Promise<void> {
     return typedInvoke("set_auto_failover_enabled", { appType, enabled });

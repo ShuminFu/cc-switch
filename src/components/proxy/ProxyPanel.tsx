@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useState, useEffect } from "react";
 import {
   Activity,
@@ -91,7 +92,7 @@ export function ProxyPanel({
   const { data: geminiQueue = [] } = useFailoverQueue("gemini");
   const { data: grokQueue = [] } = useFailoverQueue("grokbuild");
 
-  const handleTakeoverChange = async (appType: string, enabled: boolean) => {
+  const handleTakeoverChange = async (appType: AppId, enabled: boolean) => {
     try {
       await setTakeoverForApp.mutateAsync({ appType, enabled });
       toast.success(
@@ -589,7 +590,7 @@ function StatCard({ icon, label, value, variant = "default" }: StatCardProps) {
 }
 
 interface ProviderQueueGroupProps {
-  appType: string;
+  appType: AppId;
   appLabel: string;
   targets: Array<{
     id: string;
@@ -641,7 +642,7 @@ interface ProviderQueueItemProps {
     name: string;
   };
   priority: number;
-  appType: string;
+  appType: AppId;
   isCurrent: boolean;
 }
 

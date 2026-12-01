@@ -418,12 +418,11 @@ pub async fn queryProviderUsage(
     let inner =
         query_provider_usage_inner(&state, &copilot_state, app_type.clone(), &providerId).await;
     if let Ok(snapshot) = &inner {
-        let payload = serde_json::json!({
-            "kind": "script",
-            "appType": app_type.as_str(),
-            "providerId": &providerId,
-            "data": snapshot,
-        });
+        let payload = crate::ui_events::UsageCacheUpdatedPayload::Script {
+            app_type: app_type.clone(),
+            provider_id: providerId.clone(),
+            data: snapshot.clone(),
+        };
         if let Err(e) = app_handle.emit("usage-cache-updated", payload) {
             log::error!("emit usage-cache-updated (script) 失败: {e}");
         }
@@ -776,6 +775,7 @@ use std::collections::HashMap;
 use tauri::AppHandle;
 
 #[derive(Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct UniversalProviderSyncedEvent {
     pub action: String,
     pub id: String,

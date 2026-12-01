@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { systemApi } from "@/lib/api/system";
 import { settingsApi } from "@/lib/api/settings";
-import { safeListen } from "@/lib/safeListen";
+import { typedListen } from "@/lib/safeListen";
+import type { UpdateDownloadProgress } from "@/types/generated/ipc";
 import { exit } from "@tauri-apps/plugin-process";
 import {
   Database,
@@ -34,11 +35,6 @@ interface DatabaseUpgradeProps {
 // error: 升级过程出错
 type Phase = "checking" | "upgradable" | "incompatible" | "updating" | "error";
 
-interface DownloadProgress {
-  downloaded: number;
-  total: number | null;
-}
-
 /**
  * 数据库版本过新（应用过旧）时的应用内恢复界面。
  *
@@ -51,7 +47,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<Phase>("checking");
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
-  const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const [progress, setProgress] = useState<UpdateDownloadProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const unlistenRef = useRef<(() => void) | null>(null);
 
@@ -94,7 +90,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     try {
       unlistenRef.current?.();
       unlistenRef.current =
-        (await safeListen<DownloadProgress>("update-download-progress", (e) =>
+        (await typedListen("update-download-progress", (e) =>
           setProgress(e.payload),
         )) ?? null;
       // 成功时后端会下载+安装+重启，不会返回；返回 false 表示无可用更新。

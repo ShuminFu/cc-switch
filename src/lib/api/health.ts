@@ -6,15 +6,23 @@
  * and src-tauri/src/services/provider_health.rs.
  */
 import { typedInvoke } from "./commands";
-import type { ProviderHealthDashboard } from "@/types/generated/ipc";
+import type * as G from "@/types/generated/ipc";
+import type { Refine } from "@/types/refine";
+import type { AppId } from "./types";
 export type {
   DashboardBreakerState,
   LatencySummary,
-  ProviderHealthDashboard,
-  ProviderHealthRow,
   RowBudget,
   SparkBucket,
 } from "@/types/generated/ipc";
+
+/** One provider of one app; the backend builds rows per app (CCS-1207). */
+export type ProviderHealthRow = Refine<G.ProviderHealthRow, { appType: AppId }>;
+
+export type ProviderHealthDashboard = Refine<
+  G.ProviderHealthDashboard,
+  { rows: ProviderHealthRow[] }
+>;
 
 export const healthApi = {
   getDashboard(): Promise<ProviderHealthDashboard> {

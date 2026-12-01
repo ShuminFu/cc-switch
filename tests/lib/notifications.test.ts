@@ -171,11 +171,16 @@ describe("notification detectors (CCS-727)", () => {
   });
 
   it.each([
-    [{ status: "error", error: "[SYNC_CONFLICT] remote changed" }, true],
-    [{ status: "error", errorSource: "conflict", error: "x" }, true],
-    [{ status: "error", error: "network" }, false],
-    [{ status: "success" }, false],
-    [null, false],
+    [
+      {
+        source: "auto",
+        status: "error",
+        error: "[SYNC_CONFLICT] remote changed",
+      },
+      true,
+    ],
+    [{ source: "auto", status: "error", error: "network" }, false],
+    [{ source: "auto", status: "success" }, false],
   ])("sync conflict status %j -> %s", (payload, expected) => {
     expect(isSyncConflictStatus(payload)).toBe(expected);
   });

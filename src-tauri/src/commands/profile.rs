@@ -75,7 +75,10 @@ pub fn emit_profile_apply_events(
 ) {
     if let Err(e) = app.emit(
         "profile-applied",
-        serde_json::json!({ "profileId": profile_id, "scope": scope.as_str() }),
+        crate::ui_events::ProfileAppliedPayload {
+            profile_id: Some(profile_id.to_string()),
+            scope,
+        },
     ) {
         log::error!("发射 profile-applied 事件失败: {e}");
     }

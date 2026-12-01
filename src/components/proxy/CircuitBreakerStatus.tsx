@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
@@ -6,7 +7,7 @@ import type { CircuitState } from "@/types/proxy";
 
 interface CircuitBreakerStatusProps {
   providerId: string;
-  appType: string;
+  appType: AppId;
   /** Live stats are only polled while the proxy is running. */
   proxyRunning: boolean;
 }

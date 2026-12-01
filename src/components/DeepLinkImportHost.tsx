@@ -17,11 +17,6 @@ const DeepLinkImportDialog = lazy(() =>
   })),
 );
 
-interface DeeplinkError {
-  url: string;
-  error: string;
-}
-
 export function DeepLinkImportHost() {
   const { t } = useTranslation();
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
@@ -33,7 +28,7 @@ export function DeepLinkImportHost() {
 
   // useTauriEvent logs a failed subscription (CCS-1030) and always calls
   // the latest handler, so a language change needs no resubscription.
-  useTauriEvent<DeepLinkImportRequest>("deeplink-import", async (payload) => {
+  useTauriEvent("deeplink-import", async (payload) => {
     const seq = ++requestSeqRef.current;
     const isLatest = () => seq === requestSeqRef.current;
 
@@ -59,7 +54,7 @@ export function DeepLinkImportHost() {
     setOpen(true);
   });
 
-  useTauriEvent<DeeplinkError>("deeplink-error", (payload) => {
+  useTauriEvent("deeplink-error", (payload) => {
     logError("Deep link error:", payload);
     toast.error(t("deeplink.parseError"), {
       description: payload.error,

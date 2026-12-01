@@ -9,7 +9,6 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
@@ -101,16 +100,10 @@ fn emit_auto_sync_status_updated<B: SyncBackend>(
     status: &str,
     error: Option<&str>,
 ) {
-    let payload = match error {
-        Some(message) => json!({
-            "source": "auto",
-            "status": status,
-            "error": message,
-        }),
-        None => json!({
-            "source": "auto",
-            "status": status,
-        }),
+    let payload = crate::ui_events::SyncStatusUpdatedPayload {
+        source: "auto".to_string(),
+        status: status.to_string(),
+        error: error.map(str::to_string),
     };
 
     if let Err(err) = app.emit(B::STATUS_EVENT, payload) {

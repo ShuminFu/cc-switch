@@ -58,6 +58,8 @@ pub struct SessionMessage {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "DeleteSessionOptions"))]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteSessionRequest {
     pub provider_id: String,
@@ -65,6 +67,7 @@ pub struct DeleteSessionRequest {
     pub source_path: String,
     /// Skip the trash (CCS-722).
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub permanent: bool,
 }
 

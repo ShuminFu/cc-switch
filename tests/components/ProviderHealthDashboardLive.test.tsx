@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEnLocale } from "../utils/enLocale";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { seriousAxeViolations } from "../utils/axe";
+import type { AppId } from "@/lib/api/types";
 import type {
   ProviderHealthDashboard as Dashboard,
   ProviderHealthRow,
@@ -57,7 +58,7 @@ useEnLocale([
 const NOW = new Date(2026, 10, 30, 12, 0, 0).getTime();
 
 function row(
-  appType: string,
+  appType: AppId,
   providerId: string,
   over: Partial<ProviderHealthRow> = {},
 ): ProviderHealthRow {

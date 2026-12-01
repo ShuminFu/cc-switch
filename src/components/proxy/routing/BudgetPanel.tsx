@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -140,7 +141,7 @@ function LimitRow({
  * limits with what the router does at 100 % (block / fail over / warn),
  * and live progress against each.
  */
-export function BudgetPanel({ appType }: { appType: string }) {
+export function BudgetPanel({ appType }: { appType: AppId }) {
   const { t } = useTranslation();
   const { policy, savePolicy, isSaving } = useRoutingPolicy();
   const { data: status } = useQuery({

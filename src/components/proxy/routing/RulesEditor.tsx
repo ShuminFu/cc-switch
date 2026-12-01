@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useRef, useState } from "react";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
@@ -342,7 +343,7 @@ function RuleCard({
   );
 }
 
-function PreviewBox({ appType }: { appType: string }) {
+function PreviewBox({ appType }: { appType: AppId }) {
   const { t } = useTranslation();
   const [model, setModel] = useState("");
   const [hasImages, setHasImages] = useState(false);
@@ -448,7 +449,7 @@ const toRows = <T,>(values: T[]): Row<T>[] =>
   values.map((value) => ({ id: `row-${++nextRowId}`, value }));
 const values = <T,>(rows: Row<T>[]): T[] => rows.map((row) => row.value);
 
-const storedKey = (policy: RoutingPolicy, appType: string) => {
+const storedKey = (policy: RoutingPolicy, appType: AppId) => {
   const current = appPolicy(policy, appType);
   return JSON.stringify([appType, current.rules ?? [], current.aliases ?? []]);
 };
@@ -467,7 +468,7 @@ export function RulesEditor({
   appType,
   providers,
 }: {
-  appType: string;
+  appType: AppId;
   providers: { id: string; name: string }[];
 }) {
   const { t } = useTranslation();

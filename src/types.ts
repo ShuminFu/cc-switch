@@ -336,20 +336,23 @@ export type OpenClawToolsProfile = "minimal" | "coding" | "messaging" | "full";
 
 // OpenClaw 供应商配置（settings_config 结构）
 // 对应 OpenClaw 的 models.providers.<provider-id> 配置
-export interface OpenClawProviderConfig {
-  baseUrl?: string; // API 端点
-  apiKey?: string; // API 密钥
-  api?: string; // API 协议类型（如 "openai-completions"、"anthropic"）
-  models?: OpenClawModel[]; // 可用模型列表
-  headers?: Record<string, string>; // 自定义请求头（如 User-Agent）
-  authHeader?: boolean; // 供应商自定义认证开关（如 Longcat）
-}
+// The known fields come from the generated type (CCS-1207); `models` uses the
+// richer form model and `authHeader` is one of the extra keys the Rust type
+// keeps in its flattened map.
+export type OpenClawProviderConfig = Pick<
+  G.OpenClawProviderConfig,
+  "baseUrl" | "apiKey" | "api" | "headers"
+> & {
+  models?: OpenClawModel[];
+  /** Provider-specific auth switch (e.g. Longcat). */
+  authHeader?: boolean;
+};
 
 // ============================================================================
 // Hermes Agent 专属配置
 // ============================================================================
 
-export type HermesMemoryKind = "memory" | "user";
+export type HermesMemoryKind = G.HermesMemoryKind;
 
 /** When the switch dialog previews the files a switch writes (CCS-716). */
 export type SwitchPreviewMode = "always" | "firstSwitch" | "never";

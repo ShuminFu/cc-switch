@@ -4,7 +4,8 @@ use tauri::{AppHandle, Emitter};
 
 /// 应用更新下载进度（通过 `update-download-progress` 事件发给前端）。
 #[derive(Clone, serde::Serialize)]
-struct UpdateDownloadProgress {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UpdateDownloadProgress {
     downloaded: u64,
     total: Option<u64>,
 }
