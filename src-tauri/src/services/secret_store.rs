@@ -460,6 +460,66 @@ fn substitute_secrets(text: &str, pairs: &[(String, String)]) -> String {
     out
 }
 
+/// Embedded secrets of a config-file text with their key paths (sync stripping,
+/// FEAT-12). Empty when the text isn't a parseable multi-line config.
+pub(crate) fn embedded_secrets_with_paths(text: &str) -> Vec<(Vec<String>, String)> {
+    let Some(mut parsed) = parse_config_text(text) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(Vec<String>, String)> = Vec::new();
+    walk_secret_fields(&mut parsed, &mut Vec::new(), &mut |path, s| {
+        if !s.is_empty() && s != MARKER && text.contains(s.as_str()) {
+            found.push((path.to_vec(), s.clone()));
+        }
+    });
+    found
+}
+
+/// The secret at `path` inside a config-file text, if present.
+pub(crate) fn embedded_secret_at(text: &str, path: &[String]) -> Option<String> {
+    embedded_secrets_with_paths(text)
+        .into_iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, v)| v)
+}
+
+/// Percent-encode a key path for use inside a marker token.
+pub(crate) fn encode_path(path: &[String]) -> String {
+    path.iter()
+        .map(|s| encode_segment(s))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Inverse of [`encode_path`].
+pub(crate) fn decode_path(encoded: &str) -> Vec<String> {
+    encoded
+        .split('/')
+        .map(|seg| {
+            let bytes = seg.as_bytes();
+            let mut out = Vec::with_capacity(bytes.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' && i + 2 < bytes.len() {
+                    if let Ok(b) = u8::from_str_radix(&seg[i + 1..i + 3], 16) {
+                        out.push(b);
+                        i += 3;
+                        continue;
+                    }
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        })
+        .collect()
+}
+
+/// [`substitute_secrets`] for other modules.
+pub(crate) fn substitute_embedded(text: &str, pairs: &[(String, String)]) -> String {
+    substitute_secrets(text, pairs)
+}
+
 /// Count of (references, plaintext secrets that would be externalised).
 pub(crate) fn count_secrets(value: &Value) -> (usize, usize) {
     let mut v = value.clone();

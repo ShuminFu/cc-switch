@@ -62,6 +62,10 @@ pub(crate) fn is_secret_key(name: &str) -> bool {
 }
 
 /// Replace secret string values with the marker; returns how many were replaced.
+///
+/// Strings that hold a whole config file (Codex / Grok `config.toml`, …) have
+/// each embedded secret replaced by `MARKER:<key path>`, so the importer can
+/// look the same key up in its own copy of that text.
 pub(crate) fn redact_value(value: &mut Value) -> usize {
     match value {
         Value::Object(map) => {
@@ -72,14 +76,102 @@ pub(crate) fn redact_value(value: &mut Value) -> usize {
                         *s = MARKER.to_string();
                         n += 1;
                     }
+                    Value::Array(items) if k == "args" => n += redact_args(items),
                     _ => n += redact_value(v),
                 }
             }
             n
         }
         Value::Array(items) => items.iter_mut().map(redact_value).sum(),
+        Value::String(text) => redact_embedded(text),
         _ => 0,
     }
+}
+
+/// Command-line flags whose value is a secret (`--api-key sk-…`, `--token=…`).
+fn is_secret_flag(arg: &str) -> bool {
+    let name = arg.trim_start_matches('-');
+    arg.starts_with('-') && !name.is_empty() && is_secret_key(name)
+}
+
+/// Strip secrets passed as command-line arguments of an MCP server.
+fn redact_args(items: &mut [Value]) -> usize {
+    let mut n = 0;
+    let mut next_is_secret = false;
+    for item in items.iter_mut() {
+        let Value::String(arg) = item else {
+            next_is_secret = false;
+            continue;
+        };
+        if next_is_secret && !arg.is_empty() && !arg.starts_with('-') {
+            *arg = MARKER.to_string();
+            n += 1;
+            next_is_secret = false;
+            continue;
+        }
+        next_is_secret = false;
+        if let Some((flag, value)) = arg.split_once('=') {
+            if is_secret_flag(flag) && !value.is_empty() {
+                *arg = format!("{flag}={MARKER}");
+                n += 1;
+            }
+        } else if is_secret_flag(arg) {
+            next_is_secret = true;
+        }
+    }
+    n
+}
+
+/// Strip secrets embedded in a config-file text; returns how many were replaced.
+fn redact_embedded(text: &mut String) -> usize {
+    let found = crate::services::secret_store::embedded_secrets_with_paths(text);
+    if found.is_empty() {
+        return 0;
+    }
+    let pairs: Vec<(String, String)> = found
+        .iter()
+        .map(|(path, secret)| {
+            (
+                secret.clone(),
+                format!(
+                    "{MARKER}:{}",
+                    crate::services::secret_store::encode_path(path)
+                ),
+            )
+        })
+        .collect();
+    *text = crate::services::secret_store::substitute_embedded(text, &pairs);
+    found.len()
+}
+
+/// Characters a marker token's encoded path can contain.
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '%' | '/')
+}
+
+/// Replace `MARKER:<path>` tokens in a text with the value at that path in the
+/// local copy of the text, or with "" when the local copy has none.
+fn restore_embedded(text: &str, local_text: Option<&str>) -> String {
+    let prefix = format!("{MARKER}:");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(&prefix) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + prefix.len()..];
+        let end = after
+            .char_indices()
+            .find(|(_, c)| !is_token_char(*c))
+            .map(|(i, _)| i)
+            .unwrap_or(after.len());
+        let path = crate::services::secret_store::decode_path(&after[..end]);
+        let local = local_text
+            .and_then(|t| crate::services::secret_store::embedded_secret_at(t, &path))
+            .unwrap_or_default();
+        out.push_str(&local);
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Replace markers with the value at the same path in `local`, or "" if absent.
@@ -90,6 +182,19 @@ pub(crate) fn restore_value(remote: &mut Value, local: Option<&Value>) {
                 .and_then(Value::as_str)
                 .filter(|v| *v != MARKER)
                 .unwrap_or("")
+                .to_string();
+        }
+        Value::String(s) if s.contains(&format!("{MARKER}:")) => {
+            *s = restore_embedded(s, local.and_then(Value::as_str));
+        }
+        Value::String(s) if s.ends_with(&format!("={MARKER}")) => {
+            // `--api-key=<marker>` from command-line args: take this device's value
+            // for the same flag at the same position, else leave the flag empty
+            let flag = &s[..s.len() - MARKER.len()];
+            *s = local
+                .and_then(Value::as_str)
+                .filter(|l| l.starts_with(flag) && !l.ends_with(MARKER))
+                .unwrap_or(flag)
                 .to_string();
         }
         Value::Object(map) => {
@@ -403,5 +508,65 @@ mod tests {
             )
             .unwrap();
         assert!(uv.contains("uk"));
+    }
+
+    #[test]
+    fn secrets_inside_config_text_are_stripped_and_restored_by_key_path() {
+        let toml_text = |key: &str| {
+            format!(
+                "model_provider = \"gw\"\n\n[model_providers.gw]\nbase_url = \"https://gw.example/v1\"\nexperimental_bearer_token = \"{key}\"\n"
+            )
+        };
+        let remote = json!({ "auth": {}, "config": toml_text("sk-remote-embedded") });
+        let mut v = remote.clone();
+        assert_eq!(redact_value(&mut v), 1);
+        let stripped = v["config"].as_str().unwrap();
+        assert!(!stripped.contains("sk-remote-embedded"));
+        assert!(
+            stripped.contains("https://gw.example/v1"),
+            "non-secret text kept"
+        );
+        assert!(stripped.contains(&format!(
+            "{MARKER}:model_providers/gw/experimental_bearer_token"
+        )));
+
+        // this device has the same provider with its own key: keep the local key
+        let local = json!({ "auth": {}, "config": toml_text("sk-local-embedded") });
+        let mut restored = v.clone();
+        restore_value(&mut restored, Some(&local));
+        assert_eq!(restored["config"], local["config"]);
+
+        // no local copy: the token is emptied, never left as a marker
+        let mut orphan = v.clone();
+        restore_value(&mut orphan, None);
+        let text = orphan["config"].as_str().unwrap();
+        assert!(!text.contains(MARKER));
+        assert!(text.contains("experimental_bearer_token = \"\""));
+    }
+
+    #[test]
+    fn single_line_and_plain_strings_are_not_treated_as_config_text() {
+        let mut v = json!({ "notes": "api_key = sk-not-a-config", "name": "Acme" });
+        assert_eq!(redact_value(&mut v), 0);
+        assert_eq!(v["notes"], "api_key = sk-not-a-config");
+    }
+
+    #[test]
+    fn secrets_in_mcp_args_are_stripped_and_restored_by_position() {
+        let local = json!({ "command": "npx", "args": ["-y", "server", "--api-key", "sk-local", "--token=tok-local", "--verbose"] });
+        let mut v = json!({ "command": "npx", "args": ["-y", "server", "--api-key", "sk-remote", "--token=tok-remote", "--verbose"] });
+        assert_eq!(redact_value(&mut v), 2);
+        assert!(!v.to_string().contains("remote"));
+        assert_eq!(v["args"][0], "-y", "non-secret args untouched");
+        assert_eq!(v["args"][5], "--verbose");
+
+        let mut restored = v.clone();
+        restore_value(&mut restored, Some(&local));
+        assert_eq!(restored, local);
+
+        let mut orphan = v.clone();
+        restore_value(&mut orphan, None);
+        assert_eq!(orphan["args"][3], "");
+        assert_eq!(orphan["args"][4], "--token=");
     }
 }
