@@ -22,6 +22,7 @@ import { useMigrationNotices } from "@/hooks/useMigrationNotices";
 import { useAppEventBridges } from "@/hooks/useAppEventBridges";
 import { isWindows, isLinux } from "@/lib/platform";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
+import { LiveExternalEditsBanner } from "@/components/liveConfig/LiveExternalEditsBanner";
 import { useSwitchWithPreview } from "@/components/liveConfig/useSwitchWithPreview";
 import type {
   SkillsPageHandle,
@@ -355,6 +356,9 @@ function App() {
       />
 
       <main className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in">
+        {currentView === "providers" && (
+          <LiveExternalEditsBanner appId={activeApp} />
+        )}
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
           <OpenClawHealthBanner warnings={openclawHealthWarnings} />
         )}

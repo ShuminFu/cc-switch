@@ -856,10 +856,9 @@ mod tests {
             // 相同内容重写不应产生新快照
             write_text_file(&target, &format!("v{i}")).unwrap();
         }
-        let snap_root = get_app_config_dir().join("backups").join("live");
-        let snaps: Vec<_> = std::fs::read_dir(&snap_root)
+        // 只统计本文件的快照目录：并行测试可能在同一测试 home 下为其他文件留下快照
+        let snaps: Vec<_> = std::fs::read_dir(crate::live_write::backup_dir_for(&target))
             .unwrap()
-            .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
             .collect();
         assert_eq!(snaps.len(), LIVE_SNAPSHOT_RETAIN);
         match old {
