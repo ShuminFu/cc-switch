@@ -1,6 +1,7 @@
 /// 高风险命令单独成组（PLAT-14）：能执行外部程序/脚本、打开外部链接、
 /// 向任意地址发请求或替换应用本身。
 const HIGH_RISK_COMMANDS: &[&str] = &[
+    "check_mcp_server_health",
     "install_update_and_restart",
     "launch_hermes_dashboard",
     "launch_session_terminal",

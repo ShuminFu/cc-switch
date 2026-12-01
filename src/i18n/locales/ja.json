@@ -2059,6 +2059,17 @@
       "useLive": "アプリの定義を使う",
       "usedLive": "切り替え済み",
       "done": "完了"
+    },
+    "health": {
+      "check": "サーバーのヘルスチェック",
+      "ok": "正常",
+      "error": "エラー",
+      "timeout": "タイムアウト",
+      "latency": "{{ms}} ms",
+      "toolCount": "ツール {{count}} 個",
+      "transport": "トランスポート",
+      "tools": "ツール",
+      "truncated": "一覧は省略されています"
     }
   },
   "prompts": {

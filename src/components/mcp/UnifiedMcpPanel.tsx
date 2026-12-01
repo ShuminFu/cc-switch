@@ -15,6 +15,7 @@ import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { McpImportConflictsDialog } from "./McpImportConflictsDialog";
+import { McpHealthCheck } from "./McpHealthCheck";
 import { mcpApi, type McpImportConflict } from "@/lib/api/mcp";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
 import { settingsApi } from "@/lib/api";
@@ -323,6 +324,8 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
           </p>
         )}
       </div>
+
+      <McpHealthCheck serverId={id} />
 
       <AppToggleGroup
         apps={server.apps}

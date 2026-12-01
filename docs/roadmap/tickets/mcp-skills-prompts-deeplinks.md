@@ -226,7 +226,9 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
 
 ## Feature tickets from this area
 
-### MCP-F1 · MCP health check and ping
+### MCP-F1 · MCP health check and ping · ✅ Done
+> `services/mcp_health.rs` runs `initialize` → `notifications/initialized` → `tools/list` and returns status (ok / error / timeout), latency to the `initialize` answer, server name/version, protocol version and the tool list (capped at 200). stdio servers start in their own process group (Windows: `cmd /C` + `taskkill /T`) with a 20 s default timeout and are always killed with their children afterwards; tests check that neither the server nor a grandchild survives, after success or after a timeout. Streamable HTTP POSTs `initialize` (JSON or SSE answer), reuses `Mcp-Session-Id` and closes it with `DELETE`; legacy SSE reads the `endpoint` event and refuses endpoints on another origin. Env and header values are replaced by `***` in errors and the stderr excerpt, URLs are stripped from transport errors, and the log line has no spec data. UI: an activity button per row in the MCP panel shows a badge (`OK · 42 ms · 5 tools`) with details and tools in its tooltip. Command `check_mcp_server_health(id, timeoutSecs?)`.
+
 **P2 · M.** For stdio servers, spawn the process with a timeout; for HTTP servers, POST `initialize`. Show status, latency and the tool list per server. Builds on `validate_command_in_path` (`claude_mcp.rs:~289`).
 
 ### MCP-F2 · Secrets vault for MCP env and headers

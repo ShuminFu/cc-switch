@@ -349,6 +349,7 @@ permissions = [
 identifier = "app-high-risk"
 description = "Commands that run external programs, open links or send requests to arbitrary hosts."
 permissions = [
+  "allow-check-mcp-server-health",
   "allow-install-update-and-restart",
   "allow-launch-hermes-dashboard",
   "allow-launch-session-terminal",

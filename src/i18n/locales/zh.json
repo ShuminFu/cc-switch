@@ -2059,6 +2059,17 @@
       "useLive": "改用应用中的定义",
       "usedLive": "已改用",
       "done": "完成"
+    },
+    "health": {
+      "check": "检查服务器健康状态",
+      "ok": "正常",
+      "error": "错误",
+      "timeout": "超时",
+      "latency": "{{ms}} 毫秒",
+      "toolCount": "{{count}} 个工具",
+      "transport": "传输",
+      "tools": "工具",
+      "truncated": "列表已截断"
     }
   },
   "prompts": {

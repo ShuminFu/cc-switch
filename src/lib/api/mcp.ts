@@ -1,4 +1,4 @@
-import { commands as mcpCommands } from "./bindings/mcp";
+import { commands as mcpCommands, type McpHealthReport } from "./bindings/mcp";
 import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
 import type {
   McpConfigResponse,
@@ -143,6 +143,16 @@ export const mcpApi = {
    */
   async importFromApps(): Promise<number> {
     return await unwrap(mcpCommands.importMcpFromApps());
+  },
+
+  /** 健康检查：initialize + tools/list，返回状态、延迟与工具列表（MCP-F1） */
+  async checkHealth(
+    id: string,
+    timeoutSecs?: number,
+  ): Promise<McpHealthReport> {
+    return await unwrap(
+      mcpCommands.checkMcpServerHealth(id, timeoutSecs ?? null),
+    );
   },
 
   /** 最近一次导入发现的规格冲突（MCP-11） */

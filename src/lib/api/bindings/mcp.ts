@@ -168,6 +168,18 @@ async getMcpImportConflicts() : Promise<Result<McpImportConflict[], CommandError
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * MCP 健康检查（MCP-F1）：对已保存的服务器执行 initialize + tools/list。
+ * stdio 服务器在超时内运行后会被终止（含子进程），远程服务器只发有界请求。
+ */
+async checkMcpServerHealth(id: string, timeoutSecs: number | null) : Promise<Result<McpHealthReport, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_mcp_server_health", { id, timeoutSecs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -191,6 +203,24 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | Partial
  */
 export type McpApps = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; hermes: boolean }
 export type McpConfigResponse = { configPath: string; servers: Partial<{ [key in string]: JsonValue }> }
+export type McpHealthReport = { status: McpHealthStatus; 
+/**
+ * `stdio` | `http` | `sse`
+ */
+transport: string; 
+/**
+ * Time until the `initialize` response arrived (includes process start).
+ */
+latencyMs?: number | null; serverName?: string | null; serverVersion?: string | null; protocolVersion?: string | null; tools: McpToolInfo[]; toolsTruncated: boolean; 
+/**
+ * Redacted error message.
+ */
+error?: string | null; 
+/**
+ * Redacted tail of the stdio server's stderr, when the check failed.
+ */
+stderrTail?: string | null }
+export type McpHealthStatus = "ok" | "error" | "timeout"
 /**
  * 导入时发现的规格冲突（MCP-11）：同 id 的服务器在 live 与库中定义不同。
  */
@@ -207,6 +237,7 @@ server: McpServerSpec; apps: McpApps; description?: string | null; homepage?: st
  */
 export type McpServerSpec = { type?: McpTransportShape | null; command?: string | null; args?: string[] | null; env?: Partial<{ [key in string]: string }> | null; cwd?: string | null; url?: string | null; headers?: Partial<{ [key in string]: string }> | null }
 export type McpStatus = { userConfigPath: string; userConfigExists: boolean; serverCount: number }
+export type McpToolInfo = { name: string; description?: string | null }
 export type McpTransportShape = "stdio" | "http" | "sse"
 
 /** tauri-specta globals **/

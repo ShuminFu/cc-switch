@@ -2059,6 +2059,17 @@
       "useLive": "Use app definition",
       "usedLive": "Switched",
       "done": "Done"
+    },
+    "health": {
+      "check": "Check server health",
+      "ok": "OK",
+      "error": "Error",
+      "timeout": "Timed out",
+      "latency": "{{ms}} ms",
+      "toolCount": "{{count}} tools",
+      "transport": "Transport",
+      "tools": "Tools",
+      "truncated": "List truncated"
     }
   },
   "prompts": {

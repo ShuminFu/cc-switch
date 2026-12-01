@@ -10,6 +10,7 @@ pub(crate) mod http_retry;
 pub mod live_config;
 pub mod live_diff;
 pub mod mcp;
+pub mod mcp_health;
 pub(crate) mod mcp_target;
 pub mod model_fetch;
 pub mod omo;

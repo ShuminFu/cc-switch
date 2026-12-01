@@ -243,3 +243,27 @@ pub async fn get_mcp_import_conflicts(
 ) -> Result<Vec<crate::services::mcp::McpImportConflict>, AppError> {
     Ok(crate::services::mcp::last_import_conflicts())
 }
+
+/// MCP 健康检查（MCP-F1）：对已保存的服务器执行 initialize + tools/list。
+/// stdio 服务器在超时内运行后会被终止（含子进程），远程服务器只发有界请求。
+#[tauri::command]
+#[specta::specta]
+pub async fn check_mcp_server_health(
+    state: State<'_, AppState>,
+    id: String,
+    timeout_secs: Option<u32>,
+) -> Result<crate::services::mcp_health::McpHealthReport, AppError> {
+    let server = state
+        .db
+        .get_all_mcp_servers()?
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| AppError::Message(format!("MCP server not found: {id}")))?;
+    let timeout = std::time::Duration::from_secs(
+        timeout_secs
+            .map(u64::from)
+            .unwrap_or(crate::services::mcp_health::DEFAULT_TIMEOUT_SECS),
+    );
+    let client = crate::proxy::http_client::get();
+    crate::services::mcp_health::check_spec(&server.server, timeout, &client).await
+}
