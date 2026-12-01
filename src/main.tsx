@@ -85,15 +85,17 @@ async function bootstrap() {
     new URLSearchParams(window.location.search).get("window") ===
     "mini-switcher"
   ) {
-    const { MiniSwitcher } = await import(
-      "@/components/miniSwitcher/MiniSwitcher"
-    );
+    const [{ MiniSwitcherRoot }, { loadFeatureLocale }] = await Promise.all([
+      import("@/components/miniSwitcher/MiniSwitcherRoot"),
+      import("@/i18n/featureLocales"),
+    ]);
+    await loadFeatureLocale("miniSwitcher");
     document.body.classList.add("mini-switcher");
     ReactDOM.createRoot(document.getElementById("root")!).render(
       <React.StrictMode>
         <QueryClientProvider client={queryClient}>
           <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
-            <MiniSwitcher />
+            <MiniSwitcherRoot />
           </ThemeProvider>
         </QueryClientProvider>
       </React.StrictMode>,

@@ -3,11 +3,15 @@
  * the global hotkey. A subset of the command palette: switch provider
  * (pinned and recent first, health dots), apply a profile to all apps,
  * toggle the local proxy. Enter runs, Escape (or losing focus) hides it.
+ *
+ * A failed action keeps the window open with an inline alert (CCS-1032).
+ * Options contain no nested controls: Ctrl/Cmd+P pins or unpins the
+ * highlighted provider and the pinned state is shown as text (CCS-1321).
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Pin, PinOff } from "lucide-react";
+import { Check } from "lucide-react";
 import {
   Command,
   CommandEmpty,
@@ -19,6 +23,8 @@ import {
 import { cn } from "@/lib/utils";
 import { logError } from "@/lib/log";
 import { queryKeys } from "@/lib/query/keys";
+import { formatShortcut } from "@/lib/shortcuts";
+import { backendErrorText } from "@/utils/errorUtils";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useProxyEvents } from "@/hooks/useProxyEvents";
 import {
@@ -35,16 +41,25 @@ const DOT_CLASS: Record<HealthDot, string> = {
   down: "bg-red-500",
 };
 
+const PIN_SHORTCUT = "mod+p";
+
 function matches(query: string, ...texts: string[]): boolean {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const haystack = texts.join(" ").toLowerCase();
   return tokens.every((token) => haystack.includes(token));
 }
 
+const entryValue = (entry: QuickSwitchEntry) =>
+  `provider:${entry.appType}:${entry.providerId}`;
+
 export function MiniSwitcher() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
+  // The highlighted option (cmdk's selection), for keyboard pinning.
+  const [highlighted, setHighlighted] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   useProxyEvents();
 
   const entries = useQuery({
@@ -70,13 +85,14 @@ export function MiniSwitcher() {
 
   const hide = () => {
     setQuery("");
+    setError(null);
     void quickSwitchApi
       .hideWindow()
       .catch((e) => logError("[MiniSwitcher] hide failed", e));
   };
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         hide();
@@ -86,16 +102,39 @@ export function MiniSwitcher() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const run = (label: string, action: () => Promise<unknown>) => {
-    hide();
-    void action().catch((e) => logError(`[MiniSwitcher] ${label} failed`, e));
+  // The window hides only once the action succeeded; a failure stays
+  // visible in the alert below the input.
+  const run = async (label: string, action: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      hide();
+    } catch (e) {
+      logError(`[MiniSwitcher] ${label} failed`, e);
+      setError(
+        t("miniSwitcher.actionFailed", { error: backendErrorText(e, t) }),
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const togglePin = (entry: QuickSwitchEntry) =>
-    void quickSwitchApi
-      .setPinned(entry.appType, entry.providerId, !entry.pinned)
-      .then(refresh)
-      .catch((e) => logError("[MiniSwitcher] pin failed", e));
+  const togglePin = async (entry: QuickSwitchEntry) => {
+    setError(null);
+    try {
+      await quickSwitchApi.setPinned(
+        entry.appType,
+        entry.providerId,
+        !entry.pinned,
+      );
+      refresh();
+    } catch (e) {
+      logError("[MiniSwitcher] pin failed", e);
+      setError(t("miniSwitcher.pinFailed", { error: backendErrorText(e, t) }));
+    }
+  };
 
   const apps = useMemo(
     () =>
@@ -109,6 +148,19 @@ export function MiniSwitcher() {
         .filter((app) => app.entries.length > 0),
     [entries.data, query, t],
   );
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const key = event.key.toLowerCase();
+    if (key !== "p" || !(event.ctrlKey || event.metaKey)) return;
+    if (event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    const target = highlighted.toLowerCase();
+    const entry = apps
+      .flatMap((app) => app.entries)
+      .find((e) => entryValue(e).toLowerCase() === target);
+    if (entry) void togglePin(entry);
+  };
+
   const profileList = (profiles.data?.profiles ?? []).filter((p) =>
     matches(query, p.name, t("miniSwitcher.applyProfile", { name: p.name })),
   );
@@ -122,6 +174,9 @@ export function MiniSwitcher() {
         shouldFilter={false}
         label={t("miniSwitcher.title")}
         className="flex h-full flex-col"
+        value={highlighted}
+        onValueChange={setHighlighted}
+        onKeyDown={onKeyDown}
       >
         <CommandInput
           autoFocus
@@ -130,6 +185,14 @@ export function MiniSwitcher() {
           placeholder={t("miniSwitcher.placeholder")}
           aria-label={t("miniSwitcher.placeholder")}
         />
+        {error && (
+          <p
+            role="alert"
+            className="border-b border-border bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {error}
+          </p>
+        )}
         <CommandList className="max-h-none flex-1">
           <CommandEmpty>{t("palette.empty")}</CommandEmpty>
           {apps.map((app) => (
@@ -137,11 +200,12 @@ export function MiniSwitcher() {
               {app.entries.map((entry) => (
                 <CommandItem
                   key={`${entry.appType}:${entry.providerId}`}
-                  value={`provider:${entry.appType}:${entry.providerId}`}
+                  value={entryValue(entry)}
                   data-testid={`mini-entry-${entry.appType}-${entry.providerId}`}
                   data-section={entry.section}
+                  data-pinned={entry.pinned}
                   onSelect={() =>
-                    run("switch", () =>
+                    void run("switch", () =>
                       quickSwitchApi.switchProvider(
                         entry.appType,
                         entry.providerId,
@@ -163,10 +227,16 @@ export function MiniSwitcher() {
                     <span className="h-2 w-2 shrink-0" />
                   )}
                   <span className="flex-1 truncate">{entry.name}</span>
-                  {entry.section !== "other" && (
+                  {entry.pinned ? (
                     <span className="text-[10px] text-muted-foreground">
-                      {t(`miniSwitcher.section.${entry.section}`)}
+                      {t("miniSwitcher.pinned")}
                     </span>
+                  ) : (
+                    entry.section === "recent" && (
+                      <span className="text-[10px] text-muted-foreground">
+                        {t("miniSwitcher.section.recent")}
+                      </span>
+                    )
                   )}
                   {entry.isCurrent && (
                     <Check
@@ -174,26 +244,6 @@ export function MiniSwitcher() {
                       aria-label={t("palette.current")}
                     />
                   )}
-                  <button
-                    type="button"
-                    className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                    aria-label={
-                      entry.pinned
-                        ? t("miniSwitcher.unpin", { name: entry.name })
-                        : t("miniSwitcher.pin", { name: entry.name })
-                    }
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      togglePin(entry);
-                    }}
-                    onPointerDown={(event) => event.stopPropagation()}
-                  >
-                    {entry.pinned ? (
-                      <PinOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <Pin className="h-3.5 w-3.5" />
-                    )}
-                  </button>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -205,7 +255,7 @@ export function MiniSwitcher() {
                   key={profile.id}
                   value={`profile:${profile.id}`}
                   onSelect={() =>
-                    run("apply profile", () =>
+                    void run("apply profile", () =>
                       quickSwitchApi.applyProfileToAllApps(profile.id),
                     )
                   }
@@ -222,7 +272,7 @@ export function MiniSwitcher() {
               <CommandItem
                 value="proxy:toggle"
                 onSelect={() =>
-                  run("proxy toggle", () =>
+                  void run("proxy toggle", () =>
                     running
                       ? proxyApi.stopProxyWithRestore()
                       : proxyApi.startProxyServer(),
@@ -240,6 +290,11 @@ export function MiniSwitcher() {
             </CommandGroup>
           )}
         </CommandList>
+        <p className="border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+          {t("miniSwitcher.pinHint", {
+            shortcut: formatShortcut(PIN_SHORTCUT),
+          })}
+        </p>
       </Command>
     </div>
   );

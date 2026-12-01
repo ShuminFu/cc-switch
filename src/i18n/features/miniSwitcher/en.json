@@ -1,0 +1,8 @@
+{
+  "miniSwitcher": {
+    "actionFailed": "That did not work: {{error}}",
+    "pinFailed": "Could not change the pin: {{error}}",
+    "pinned": "Pinned",
+    "pinHint": "{{shortcut}} pins or unpins the highlighted provider"
+  }
+}
