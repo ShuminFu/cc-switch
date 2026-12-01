@@ -27,17 +27,56 @@ pub(crate) const ALL_CATEGORIES: &[&str] = &[
     CATEGORY_PROXY,
 ];
 
-/// Tables owned by a category. Unknown ids own nothing.
+/// Entries of the form `settings:<key prefix>` in a skip / preserve list stand
+/// for the rows of the `settings` table whose key starts with that prefix,
+/// rather than a whole table.
+pub(crate) const SETTINGS_ROWS: &str = "settings:";
+
+/// Tables (and `settings:` key prefixes) owned by a category. Unknown ids own
+/// nothing.
+///
+/// Settings rows that belong to a category follow it, so turning a category off
+/// also stops its settings from being uploaded or overwritten: universal
+/// providers and the per-app common config snippets (providers), the shared
+/// MCP secret names (mcp), the skill auto-update switch (skills) and the
+/// routing strategies and proxy feature configs (proxy).
 pub(crate) fn category_tables(category: &str) -> &'static [&'static str] {
     match category {
-        CATEGORY_PROVIDERS => &["providers", "provider_endpoints"],
-        CATEGORY_MCP => &["mcp_servers"],
+        CATEGORY_PROVIDERS => &[
+            "providers",
+            "provider_endpoints",
+            "settings:universal_providers",
+            "settings:common_config_",
+        ],
+        CATEGORY_MCP => &["mcp_servers", "settings:mcp_shared_secret_names"],
         CATEGORY_PROMPTS => &["prompts"],
-        CATEGORY_SKILLS => &["skills", "skill_repos"],
+        CATEGORY_SKILLS => &["skills", "skill_repos", "settings:skill_auto_check_updates"],
         CATEGORY_PROFILES => &["profiles"],
-        CATEGORY_PROXY => &["proxy_config"],
+        CATEGORY_PROXY => &[
+            "proxy_config",
+            "settings:routing_strategy_",
+            "settings:rectifier_config",
+            "settings:optimizer_config",
+            "settings:copilot_optimizer_config",
+            "settings:health_probe_config",
+        ],
         _ => &[],
     }
+}
+
+/// Split a skip / preserve list into whole tables and `settings` key prefixes.
+pub(crate) fn split_tables_and_setting_prefixes<'a>(
+    entries: &[&'a str],
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let mut tables = Vec::new();
+    let mut prefixes = Vec::new();
+    for entry in entries {
+        match entry.strip_prefix(SETTINGS_ROWS) {
+            Some(prefix) => prefixes.push(prefix),
+            None => tables.push(*entry),
+        }
+    }
+    (tables, prefixes)
 }
 
 fn yes() -> bool {
@@ -168,7 +207,10 @@ mod tests {
             proxy: false,
             ..SyncCategories::default()
         };
-        assert_eq!(c.export_skip_tables(), vec!["mcp_servers", "proxy_config"]);
+        let (tables, prefixes) = split_tables_and_setting_prefixes(&c.export_skip_tables());
+        assert_eq!(tables, vec!["mcp_servers", "proxy_config"]);
+        assert!(prefixes.contains(&"mcp_shared_secret_names"));
+        assert!(prefixes.contains(&"routing_strategy_"));
         assert_eq!(
             c.manifest_value().unwrap(),
             vec!["providers", "prompts", "skills", "profiles"]
@@ -193,7 +235,7 @@ mod tests {
         assert_eq!(applied, vec!["providers", "skills", "profiles", "proxy"]);
         assert_eq!(
             import_preserve_tables(&applied),
-            vec!["mcp_servers", "prompts"]
+            vec!["mcp_servers", "settings:mcp_shared_secret_names", "prompts"]
         );
         // Full remote snapshot: only our own exclusions are preserved
         let applied_full = applied_categories(&local, None);

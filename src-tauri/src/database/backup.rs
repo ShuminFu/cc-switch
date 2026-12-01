@@ -365,9 +365,15 @@ impl Database {
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
-            Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
+            let (tables, setting_prefixes) =
+                crate::services::sync_categories::split_tables_and_setting_prefixes(
+                    preserve_tables,
+                );
+            Self::restore_tables(local_snapshot, &temp_conn, &tables)?;
             // 仅同步导入（携带保留表）时恢复设备本地 settings / proxy_config 运行时状态
             Self::restore_device_local_state(local_snapshot, &temp_conn)?;
+            // 未应用类别所属的 settings 键保留本机值（SYNC-F2）
+            Self::restore_setting_prefixes(local_snapshot, &temp_conn, &setting_prefixes)?;
             // 未加密上传时密钥被替换为占位符：按同一行回填本机密钥，没有则清空（FEAT-12）
             crate::services::sync_secrets::restore_secrets(&temp_conn, local_snapshot)
                 .map_err(|e| AppError::Database(format!("回填同步密钥失败: {e}")))?;
@@ -423,6 +429,47 @@ impl Database {
             "仅支持导入由 CC Switch 导出的 SQL 备份文件。",
             "Only SQL backups exported by CC Switch are supported.",
         ))
+    }
+
+    /// 把本机 settings 中键以 `prefixes` 开头的行写回导入后的数据库（先删远端同名键）
+    fn restore_setting_prefixes(
+        source_conn: &Connection,
+        target_conn: &Connection,
+        prefixes: &[&str],
+    ) -> Result<(), AppError> {
+        if prefixes.is_empty()
+            || !Self::table_exists(source_conn, "settings")?
+            || !Self::table_exists(target_conn, "settings")?
+        {
+            return Ok(());
+        }
+        for prefix in prefixes {
+            let pattern = format!("{}%", prefix.replace('_', "\\_"));
+            target_conn
+                .execute(
+                    "DELETE FROM settings WHERE key LIKE ?1 ESCAPE '\\'",
+                    [&pattern],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let mut stmt = source_conn
+                .prepare("SELECT key, value FROM settings WHERE key LIKE ?1 ESCAPE '\\'")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map([&pattern], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for row in rows {
+                let (key, value) = row.map_err(|e| AppError::Database(e.to_string()))?;
+                target_conn
+                    .execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                        rusqlite::params![key, value],
+                    )
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        Ok(())
     }
 
     /// 将本机的设备本地 settings 键与 proxy_config 运行时列写回导入后的数据库
@@ -954,6 +1001,10 @@ impl Database {
             }
         }
 
+        // `settings:<前缀>` 表示只跳过 settings 表中键以该前缀开头的行（SYNC-F2）
+        let (skip_tables, skip_setting_prefixes) =
+            crate::services::sync_categories::split_tables_and_setting_prefixes(skip_tables);
+
         // 导出数据
         for table in tables {
             if skip_tables.iter().any(|t| *t == table) {
@@ -963,6 +1014,9 @@ impl Database {
             if columns.is_empty() {
                 continue;
             }
+            let key_idx = (table == "settings" && !skip_setting_prefixes.is_empty())
+                .then(|| columns.iter().position(|c| c == "key"))
+                .flatten();
 
             let mut stmt = conn
                 .prepare(&format!("SELECT * FROM \"{table}\""))
@@ -972,6 +1026,12 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
 
             while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                if let Some(idx) = key_idx {
+                    let key: Option<String> = row.get(idx).ok();
+                    if key.is_some_and(|k| skip_setting_prefixes.iter().any(|p| k.starts_with(p))) {
+                        continue;
+                    }
+                }
                 let mut values = Vec::with_capacity(columns.len());
                 for idx in 0..columns.len() {
                     let value = row
@@ -1474,6 +1534,69 @@ mod tests {
 
     /// SYNC-F2: a category left out on export is not uploaded, and on import the
     /// local rows of a preserved category survive while the others come from remote.
+    #[test]
+    fn selective_sync_covers_settings_owned_by_a_category() -> Result<(), AppError> {
+        use crate::services::sync_categories::{
+            applied_categories, import_preserve_tables, SyncCategories,
+        };
+        let remote_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(remote_db.conn);
+            conn.execute_batch(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES
+                 ('remote-p', 'claude', 'Remote', '{}', '{}');",
+            )?;
+        }
+        remote_db.set_setting("routing_strategy_claude", "\"round_robin\"")?;
+        remote_db.set_setting("mcp_shared_secret_names", "[\"REMOTE\"]")?;
+        remote_db.set_setting("universal_providers", "{\"remote\":{}}")?;
+        remote_db.set_setting("unrelated_flag", "remote")?;
+        let no_mcp = SyncCategories {
+            mcp: false,
+            ..SyncCategories::default()
+        };
+        let sql = remote_db.export_sql_string_for_sync_with(&no_mcp.export_skip_tables())?;
+        assert!(
+            !sql.contains("mcp_shared_secret_names"),
+            "MCP settings not uploaded"
+        );
+        assert!(sql.contains("routing_strategy_claude"));
+        assert!(sql.contains("unrelated_flag"));
+
+        let local_db = Database::memory()?;
+        local_db.set_setting("routing_strategy_claude", "\"priority\"")?;
+        local_db.set_setting("mcp_shared_secret_names", "[\"LOCAL\"]")?;
+        local_db.set_setting("universal_providers", "{\"local\":{}}")?;
+        // This device does not sync proxy settings; the snapshot has no MCP.
+        let local_categories = SyncCategories {
+            proxy: false,
+            ..SyncCategories::default()
+        };
+        let applied = applied_categories(&local_categories, no_mcp.manifest_value().as_deref());
+        local_db.import_sql_string_for_sync_with(&sql, &import_preserve_tables(&applied))?;
+
+        assert_eq!(
+            local_db.get_setting("routing_strategy_claude")?.as_deref(),
+            Some("\"priority\""),
+            "proxy-owned setting kept locally"
+        );
+        assert_eq!(
+            local_db.get_setting("mcp_shared_secret_names")?.as_deref(),
+            Some("[\"LOCAL\"]"),
+            "MCP-owned setting kept locally"
+        );
+        assert_eq!(
+            local_db.get_setting("universal_providers")?.as_deref(),
+            Some("{\"remote\":{}}"),
+            "providers are applied, so their settings come from remote"
+        );
+        assert_eq!(
+            local_db.get_setting("unrelated_flag")?.as_deref(),
+            Some("remote")
+        );
+        Ok(())
+    }
+
     #[test]
     fn selective_sync_skips_and_preserves_categories() -> Result<(), AppError> {
         use crate::services::sync_categories::{import_preserve_tables, SyncCategories};
