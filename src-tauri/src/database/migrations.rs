@@ -184,6 +184,11 @@ impl Database {
                         Self::migrate_v28_to_v29(conn)?;
                         Self::set_user_version(conn, 29)?;
                     }
+                    29 => {
+                        log::info!("Migrating database -> v30 (provider uptime history, OB-07)");
+                        Self::create_provider_uptime_table(conn)?;
+                        Self::set_user_version(conn, 30)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1468,18 +1473,7 @@ impl Database {
     }
 }
 
-impl Database {
-    /// v26 -> v27 (RT-04): `proxy_request_logs.routing_reason`, why the
-    /// serving provider was chosen (context window, overflow fallback, …).
-    /// Idempotent.
-    pub(crate) fn migrate_v26_to_v27(conn: &Connection) -> Result<(), AppError> {
-        if Self::table_exists(conn, "proxy_request_logs")? {
-            Self::add_column_if_missing(conn, "proxy_request_logs", "routing_reason", "TEXT")?;
-        }
-        Ok(())
-    }
-}
-
+mod v27;
 mod v29;
 
 /// Columns `proxy_request_logs` gains in v20: the matched routing rule

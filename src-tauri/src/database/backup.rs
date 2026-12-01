@@ -22,6 +22,8 @@ const SYNC_SKIP_TABLES: &[&str] = &[
     "provider_health",
     "proxy_live_backup",
     "usage_daily_rollups",
+    // OB-07: derived from proxy_request_logs.
+    "provider_uptime_hourly",
     "session_index",
     // AG-11: annotations of this device's session files.
     "session_annotations",
@@ -36,6 +38,8 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "stream_check_logs",
     "proxy_live_backup",
     "usage_daily_rollups",
+    // OB-07: derived from proxy_request_logs.
+    "provider_uptime_hourly",
     "session_index",
     // AG-11: annotations of this device's session files.
     "session_annotations",

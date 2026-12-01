@@ -24,6 +24,7 @@ use crate::services::ProxyService;
 mod codex_body;
 mod harness;
 mod observability_ob;
+mod otel;
 mod passthrough;
 mod routing_rt;
 mod soak;

@@ -188,7 +188,12 @@
         "apiKeyPlaceholder": "Gemini API Key を入力"
       }
     },
-    "duplicateLiveIdsLoadFailed": "設定からプロバイダー識別子を読み込めませんでした。設定を修正してから再試行してください"
+    "duplicateLiveIdsLoadFailed": "設定からプロバイダー識別子を読み込めませんでした。設定を修正してから再試行してください",
+    "uptime": {
+      "label": "稼働率（30 日間）：{{pct}}%",
+      "day": "{{date}}：{{total}} 件中 {{pct}}% 成功（エラー {{errors}} 件、レート制限 {{rateLimited}} 件）",
+      "noData": "{{date}}：プロキシ経由のリクエストなし"
+    }
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -1888,7 +1893,7 @@
       "subtitle": "Webhook、使用量ダイジェスト、異常検知",
       "webhook": {
         "title": "Webhook",
-        "description": "署名付き JSON（X-CC-Switch-Signature ヘッダーに HMAC-SHA256）を指定 URL に POST します。失敗した配信は再試行され、最終的な失敗はアクティビティセンターに表示されます。",
+        "description": "アクティビティイベントを Webhook に送信します：署名付き JSON（X-CC-Switch-Signature の HMAC-SHA256）、または Slack・Discord・Telegram・ntfy 向けの短いメッセージ。失敗した配信は再試行され、最終的に失敗するとアクティビティセンターに記録されます。",
         "enabled": "Webhook を送信",
         "url": "Webhook URL",
         "secret": "署名シークレット",
@@ -1897,8 +1902,31 @@
         "saveSecret": "シークレットを保存",
         "removeSecret": "シークレットを削除",
         "test": "テストイベントを送信",
-        "testOk": "テストイベントを配信しました",
-        "testFailed": "テストイベントに失敗しました: {{error}}"
+        "testOk": "テストイベントを配信しました（HTTP {{status}}）",
+        "testFailed": "テストイベントに失敗しました: {{error}}",
+        "format": "形式",
+        "formats": {
+          "generic": "汎用 JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "独自のサービス向けの署名付き JSON ドキュメント。",
+          "slack": "Slack の Incoming Webhook URL。メッセージはアプリの言語で送信されます。",
+          "discord": "Discord チャンネルの Webhook URL（チャンネル設定 → 連携サービス → ウェブフック）。",
+          "telegram": "@BotFather で取得したボットトークンと、ボットが投稿できるチャット ID。",
+          "ntfy": "ntfy.sh または自前サーバーのトピック URL。保護されたトピックにはアクセストークンを追加してください。"
+        },
+        "urlSet": "システムのキーチェーンに保存済み：{{preview}}",
+        "botToken": "ボットトークン",
+        "accessToken": "アクセストークン",
+        "accessTokenPlaceholder": "アクセストークン（任意）",
+        "chatId": "チャット ID",
+        "saveToken": "トークンを保存",
+        "removeToken": "トークンを削除",
+        "testStatus": "テストイベントが拒否されました：HTTP {{status}}"
       },
       "digest": {
         "title": "使用量ダイジェスト",
@@ -2331,6 +2359,15 @@
       "handWritten": "手動で追加（変更しません）：{{names}}",
       "requiredEnv": "このプロジェクトで CLI を起動する前に、次の環境変数を設定してください：",
       "saveFailed": "プロジェクトファイルを更新できませんでした"
+    },
+    "contextCost": {
+      "title": "コンテキストコスト",
+      "app": "アプリ",
+      "total": "リクエストごとにツール定義で約 {{tokens}} トークン",
+      "none": "{{app}} で有効な MCP サーバーはありません",
+      "serverTokens": "約 {{tokens}} トークン",
+      "hint": "各サーバーの直近のテストで取得したツール名・説明・入力スキーマから推定しています。",
+      "unmeasured": "未計測（「テスト」を実行すると含まれます）：{{names}}"
     }
   },
   "prompts": {
@@ -3676,7 +3713,8 @@
       "skill_updates_available": "スキルの更新",
       "secret_detected": "プロンプト内のシークレット"
     },
-    "openInspector": "リクエストログで表示"
+    "openInspector": "リクエストログで表示",
+    "digestUptime": "{{name}}（{{app}}）：稼働率 {{pct}}%、{{requests}} 件のリクエスト"
   },
   "ux": {
     "bulk": {
@@ -3950,6 +3988,18 @@
         "redact": "送信前にシークレットを [REDACTED] に置き換えます。",
         "block": "シークレットを含むリクエストはエラーで拒否され、送信されません。"
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry トレースのエクスポート",
+      "description": "プロキシを通る各リクエストを 1 つのトレースとして、上流への各試行を子スパンにして OTLP/HTTP コレクター（Jaeger、Tempo、Honeycomb、OpenTelemetry Collector など）に送信します。既定ではオフです。",
+      "enabled": "トレースをエクスポート",
+      "endpoint": "コレクターのエンドポイント",
+      "serviceName": "サービス名",
+      "token": "コレクターのトークン",
+      "tokenPlaceholder": "Bearer トークン（任意）",
+      "tokenSet": "トークンはシステムのキーチェーンに保存済み",
+      "removeToken": "トークンを削除",
+      "privacy": "スパンに含まれるのはプロバイダー、モデル、ステータス、トークン数、コストのみで、プロンプト、レスポンス、ヘッダー、エラーテキストは含まれません。"
     }
   },
   "teamSync": {

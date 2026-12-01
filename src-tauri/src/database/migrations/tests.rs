@@ -548,3 +548,28 @@ fn migrate_to_v28_creates_annotation_and_library_tables_idempotently() -> Result
     assert!(Database::table_exists(&conn, "session_annotations")?);
     Ok(())
 }
+
+#[test]
+fn migrate_v27_to_v30_creates_provider_uptime_idempotently() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch("DROP TABLE provider_uptime_hourly;")?;
+    conn.execute_batch(
+        "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+            latency_ms, status_code, created_at)
+         VALUES ('r1', 'p1', 'claude', 'm', 5, 200, 1800000000);",
+    )?;
+    Database::set_user_version(&conn, 27)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::table_exists(&conn, "provider_uptime_hourly")?);
+    // Idempotent, and the rollup is rebuilt from the existing logs.
+    Database::create_provider_uptime_table(&conn)?;
+    assert_eq!(Database::rebuild_uptime_on_conn(&conn, None)?, 1);
+    assert_eq!(Database::rebuild_uptime_on_conn(&conn, None)?, 1);
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM provider_uptime_hourly", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(rows, 1);
+    Ok(())
+}

@@ -5,12 +5,69 @@ use super::*;
 use std::borrow::Cow;
 
 impl RequestForwarder {
+    /// One upstream attempt; while trace export is on (OB-08) its provider,
+    /// model, timing and status are recorded as a child span of the request.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn forward(
+        &self,
+        app_type: &AppType,
+        method: &http::Method,
+        provider: &Provider,
+        endpoint: &str,
+        body: &Value,
+        headers: &axum::http::HeaderMap,
+        extensions: &Extensions,
+        adapter: &dyn ProviderAdapter,
+    ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
+        let meta = self
+            .meta
+            .as_ref()
+            .filter(|_| crate::proxy::otel::is_enabled());
+        let start_ns = meta.map(|_| crate::proxy::otel::now_ns()).unwrap_or(0);
+        let result = self
+            .forward_once(
+                app_type, method, provider, endpoint, body, headers, extensions, adapter,
+            )
+            .await;
+        if let Some(meta) = meta {
+            let (status, error_type, model) = match &result {
+                Ok((response, _, outbound_model)) => (
+                    Some(response.status().as_u16()),
+                    None,
+                    outbound_model.clone(),
+                ),
+                Err(e) => (
+                    match e {
+                        ProxyError::UpstreamError { status, .. } => Some(*status),
+                        _ => None,
+                    },
+                    Some(crate::proxy::otel::error_type(e)),
+                    None,
+                ),
+            };
+            meta.record_attempt(crate::proxy::otel::AttemptSpan {
+                provider_id: provider.id.clone(),
+                provider_name: provider.name.clone(),
+                model: model.or_else(|| {
+                    body.get("model")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                }),
+                start_ns,
+                end_ns: crate::proxy::otel::now_ns(),
+                status,
+                error_type,
+            });
+        }
+        result
+    }
+
     /// 转发单个请求（使用适配器）
     ///
     /// 成功时返回 `(response, claude_api_format, outbound_model)`，其中
     /// `outbound_model` 是最终发往上游的模型名（所有映射/改写之后）。
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn forward(
+    async fn forward_once(
         &self,
         app_type: &AppType,
         method: &http::Method,

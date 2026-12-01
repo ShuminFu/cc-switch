@@ -59,6 +59,8 @@ pub struct RequestLogExtras {
     pub routing_reason: Option<String>,
     /// OB-05: cost a response-cache hit avoided (set by the logger).
     pub saved_cost_usd: Option<String>,
+    /// OB-08: upstream attempts, while trace export is on.
+    pub trace: Option<crate::proxy::otel::TraceRecord>,
 }
 
 /// Outcome of a side request once it has been logged.
@@ -78,6 +80,7 @@ struct MetaInner {
     side_summary: Option<SideLogSummary>,
     client: Option<(bool, Option<String>)>,
     routing_notes: Vec<String>,
+    attempts: Vec<crate::proxy::otel::AttemptSpan>,
 }
 
 #[derive(Debug)]
@@ -86,6 +89,8 @@ pub struct RequestMeta {
     pub capture_id: String,
     pub side: Option<SideRequest>,
     inner: Mutex<MetaInner>,
+    /// OB-08: when the request arrived (unix nanoseconds).
+    pub started_ns: u64,
     /// Signalled once a side request has been logged.
     pub logged: tokio::sync::Notify,
 }
@@ -102,6 +107,7 @@ impl RequestMeta {
             capture_id: uuid::Uuid::new_v4().simple().to_string(),
             side,
             inner: Mutex::new(MetaInner::default()),
+            started_ns: crate::proxy::otel::now_ns(),
             logged: tokio::sync::Notify::new(),
         }
     }
@@ -130,6 +136,14 @@ impl RequestMeta {
         let mut inner = self.lock();
         if !inner.routing_notes.contains(&note) && inner.routing_notes.len() < 16 {
             inner.routing_notes.push(note);
+        }
+    }
+
+    /// OB-08: one upstream attempt (kept only while trace export is on).
+    pub fn record_attempt(&self, attempt: crate::proxy::otel::AttemptSpan) {
+        let mut inner = self.lock();
+        if inner.attempts.len() < 64 {
+            inner.attempts.push(attempt);
         }
     }
 
@@ -171,6 +185,13 @@ impl RequestMeta {
             routing_reason: (!inner.routing_notes.is_empty())
                 .then(|| inner.routing_notes.join("; ")),
             saved_cost_usd: None,
+            // Side requests (replay / shadow) are not traced.
+            trace: (self.side.is_none() && crate::proxy::otel::is_enabled()).then(|| {
+                crate::proxy::otel::TraceRecord {
+                    start_ns: self.started_ns,
+                    attempts: inner.attempts.clone(),
+                }
+            }),
         }
     }
 }

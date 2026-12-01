@@ -26,7 +26,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabi
 read l
 read l
 printf '{"jsonrpc":"2.0","method":"notifications/message","params":{}}\n'
-printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo"},{"name":"add"}]}}\n'
+printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"Echo the text back","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"add"}]}}\n'
 sleep 30
 "#;
 
@@ -44,6 +44,19 @@ async fn stdio_server_reports_its_tools_with_only_its_own_env() {
     assert_eq!(r.server_name.as_deref(), Some("fake-hello"));
     assert_eq!(r.tools, ["echo", "add"]);
     assert!(r.duration_ms < 10_000);
+    // OB-11: definitions are kept and their tokens estimated.
+    assert_eq!(r.tool_defs.len(), 2);
+    assert_eq!(
+        r.tool_defs[0].description.as_deref(),
+        Some("Echo the text back")
+    );
+    assert_eq!(
+        r.tool_defs[0].input_schema["properties"]["text"]["type"],
+        "string"
+    );
+    let total: u64 = r.tool_defs.iter().map(|t| t.tokens).sum();
+    assert!(total > 10, "{total}");
+    assert_eq!(r.context_tokens, Some(total));
 }
 
 #[cfg(unix)]
@@ -199,6 +212,8 @@ fn results_are_cached_per_existing_server() {
         duration_ms: 5,
         checked_at: 1,
         signed_in: false,
+        tool_defs: vec![],
+        context_tokens: None,
     };
     store(&db, &result("a")).unwrap();
     store(&db, &result("gone")).unwrap();

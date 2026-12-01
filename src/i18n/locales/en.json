@@ -188,7 +188,12 @@
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Failed to read provider identifiers from the config; fix the config and try again"
+    "duplicateLiveIdsLoadFailed": "Failed to read provider identifiers from the config; fix the config and try again",
+    "uptime": {
+      "label": "Uptime (30 days): {{pct}}%",
+      "day": "{{date}}: {{pct}}% of {{total}} requests ({{errors}} errors, {{rateLimited}} rate limited)",
+      "noData": "{{date}}: no proxied requests"
+    }
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -1888,7 +1893,7 @@
       "subtitle": "Webhooks, usage digest and anomaly detection",
       "webhook": {
         "title": "Webhook",
-        "description": "POST signed JSON (HMAC-SHA256 in X-CC-Switch-Signature) to your URL. Failed deliveries are retried and then reported in the activity center.",
+        "description": "Send activity events to a webhook: signed JSON (HMAC-SHA256 in X-CC-Switch-Signature) or a short message for Slack, Discord, Telegram or ntfy. Failed deliveries are retried and then reported in the activity center.",
         "enabled": "Send webhooks",
         "url": "Webhook URL",
         "secret": "Signing secret",
@@ -1897,8 +1902,31 @@
         "saveSecret": "Save secret",
         "removeSecret": "Remove secret",
         "test": "Send test event",
-        "testOk": "Test event delivered",
-        "testFailed": "Test event failed: {{error}}"
+        "testOk": "Test event delivered (HTTP {{status}})",
+        "testFailed": "Test event failed: {{error}}",
+        "format": "Format",
+        "formats": {
+          "generic": "Generic JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "Signed JSON document for your own service.",
+          "slack": "Slack incoming webhook URL. Messages use the app language.",
+          "discord": "Discord channel webhook URL (Channel settings → Integrations → Webhooks).",
+          "telegram": "Bot token from @BotFather and the chat ID the bot may post to.",
+          "ntfy": "Topic URL on ntfy.sh or your own server; add an access token for protected topics."
+        },
+        "urlSet": "Stored in the system keychain: {{preview}}",
+        "botToken": "Bot token",
+        "accessToken": "Access token",
+        "accessTokenPlaceholder": "Access token (optional)",
+        "chatId": "Chat ID",
+        "saveToken": "Save token",
+        "removeToken": "Remove token",
+        "testStatus": "Test event rejected: HTTP {{status}}"
       },
       "digest": {
         "title": "Usage digest",
@@ -2331,6 +2359,15 @@
       "handWritten": "Added by hand (not changed): {{names}}",
       "requiredEnv": "Set these environment variables before starting the CLI in this project:",
       "saveFailed": "Could not update the project file"
+    },
+    "contextCost": {
+      "title": "Context cost",
+      "app": "App",
+      "total": "≈ {{tokens}} tokens of tool definitions in every request",
+      "none": "No MCP servers are enabled for {{app}}",
+      "serverTokens": "≈ {{tokens}} tokens",
+      "hint": "Estimated from the tool names, descriptions and input schemas of the last test of each server.",
+      "unmeasured": "Not measured yet (run Test to include them): {{names}}"
     }
   },
   "prompts": {
@@ -3676,7 +3713,8 @@
       "skill_updates_available": "Skill updates",
       "secret_detected": "Secrets in prompts"
     },
-    "openInspector": "Open in inspector"
+    "openInspector": "Open in inspector",
+    "digestUptime": "{{name}} ({{app}}): {{pct}}% uptime, {{requests}} requests"
   },
   "ux": {
     "bulk": {
@@ -3950,6 +3988,18 @@
         "redact": "Secrets are replaced with [REDACTED] before the request is sent.",
         "block": "Requests that contain a secret are rejected with an error and never sent."
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry trace export",
+      "description": "Send one trace per proxied request, with each upstream attempt as a child span, to an OTLP/HTTP collector (Jaeger, Tempo, Honeycomb, OpenTelemetry Collector…). Off by default.",
+      "enabled": "Export traces",
+      "endpoint": "Collector endpoint",
+      "serviceName": "Service name",
+      "token": "Collector token",
+      "tokenPlaceholder": "Bearer token (optional)",
+      "tokenSet": "Token stored in the system keychain",
+      "removeToken": "Remove token",
+      "privacy": "Spans carry provider, model, status, tokens and cost only — never prompts, responses, headers or error texts."
     }
   },
   "teamSync": {

@@ -1,0 +1,25 @@
+{
+  "generatedBy": "js-tiktoken 1.0.21 getEncoding('cl100k_base') and @anthropic-ai/tokenizer 0.0.4 countTokens, summed over JSON.stringify({name, description, input_schema: inputSchema}) of each tool",
+  "fixtures": {
+    "browser.json": {
+      "cl100k_base": 984,
+      "anthropic": 1047
+    },
+    "database.json": {
+      "cl100k_base": 369,
+      "anthropic": 385
+    },
+    "filesystem.json": {
+      "cl100k_base": 1552,
+      "anthropic": 1651
+    },
+    "github.json": {
+      "cl100k_base": 1062,
+      "anthropic": 1133
+    },
+    "memory_cjk.json": {
+      "cl100k_base": 539,
+      "anthropic": 562
+    }
+  }
+}

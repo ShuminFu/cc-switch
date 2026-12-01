@@ -188,7 +188,12 @@
         "apiKeyPlaceholder": "Gemini-API-Schlüssel eingeben"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Anbieterkennungen konnten nicht aus der Konfiguration gelesen werden; beheben Sie die Konfiguration und versuchen Sie es erneut"
+    "duplicateLiveIdsLoadFailed": "Anbieterkennungen konnten nicht aus der Konfiguration gelesen werden; beheben Sie die Konfiguration und versuchen Sie es erneut",
+    "uptime": {
+      "label": "Verfügbarkeit (30 Tage): {{pct}} %",
+      "day": "{{date}}: {{pct}} % von {{total}} Anfragen erfolgreich ({{errors}} Fehler, {{rateLimited}} ratenbegrenzt)",
+      "noData": "{{date}}: keine Anfragen über den Proxy"
+    }
   },
   "claudeCode": {
     "needsRouting": "Routing erforderlich",
@@ -1888,7 +1893,7 @@
       "subtitle": "Webhooks, Nutzungsübersicht und Auffälligkeitserkennung",
       "webhook": {
         "title": "Webhook",
-        "description": "Sendet signiertes JSON (HMAC-SHA256 in X-CC-Switch-Signature) per POST an Ihre URL. Fehlgeschlagene Zustellungen werden wiederholt und danach im Aktivitätscenter gemeldet.",
+        "description": "Aktivitätsereignisse an einen Webhook senden: signiertes JSON (HMAC-SHA256 in X-CC-Switch-Signature) oder eine kurze Nachricht für Slack, Discord, Telegram oder ntfy. Fehlgeschlagene Zustellungen werden wiederholt und danach im Aktivitätszentrum gemeldet.",
         "enabled": "Webhooks senden",
         "url": "Webhook-URL",
         "secret": "Signaturgeheimnis",
@@ -1897,8 +1902,31 @@
         "saveSecret": "Geheimnis speichern",
         "removeSecret": "Geheimnis entfernen",
         "test": "Testereignis senden",
-        "testOk": "Testereignis zugestellt",
-        "testFailed": "Testereignis fehlgeschlagen: {{error}}"
+        "testOk": "Testereignis zugestellt (HTTP {{status}})",
+        "testFailed": "Testereignis fehlgeschlagen: {{error}}",
+        "format": "Format",
+        "formats": {
+          "generic": "Generisches JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "Signiertes JSON-Dokument für deinen eigenen Dienst.",
+          "slack": "URL eines eingehenden Slack-Webhooks. Nachrichten verwenden die App-Sprache.",
+          "discord": "Webhook-URL eines Discord-Kanals (Kanaleinstellungen → Integrationen → Webhooks).",
+          "telegram": "Bot-Token von @BotFather und die Chat-ID, in die der Bot schreiben darf.",
+          "ntfy": "Topic-URL auf ntfy.sh oder deinem eigenen Server; für geschützte Topics ein Zugriffstoken angeben."
+        },
+        "urlSet": "Im Schlüsselbund des Systems gespeichert: {{preview}}",
+        "botToken": "Bot-Token",
+        "accessToken": "Zugriffstoken",
+        "accessTokenPlaceholder": "Zugriffstoken (optional)",
+        "chatId": "Chat-ID",
+        "saveToken": "Token speichern",
+        "removeToken": "Token entfernen",
+        "testStatus": "Testereignis abgelehnt: HTTP {{status}}"
       },
       "digest": {
         "title": "Nutzungsübersicht",
@@ -2331,6 +2359,15 @@
       "handWritten": "Von Hand hinzugefügt (wird nicht geändert): {{names}}",
       "requiredEnv": "Setzen Sie diese Umgebungsvariablen, bevor Sie die CLI in diesem Projekt starten:",
       "saveFailed": "Die Projektdatei konnte nicht aktualisiert werden"
+    },
+    "contextCost": {
+      "title": "Kontextkosten",
+      "app": "App",
+      "total": "≈ {{tokens}} Tokens Tool-Definitionen in jeder Anfrage",
+      "none": "Für {{app}} ist kein MCP-Server aktiviert",
+      "serverTokens": "≈ {{tokens}} Tokens",
+      "hint": "Geschätzt aus Namen, Beschreibungen und Eingabeschemas der Tools beim letzten Test jedes Servers.",
+      "unmeasured": "Noch nicht gemessen (mit „Testen“ einbeziehen): {{names}}"
     }
   },
   "prompts": {
@@ -3676,7 +3713,8 @@
       "skill_updates_available": "Skill-Updates",
       "secret_detected": "Geheimnisse in Prompts"
     },
-    "openInspector": "Im Anfrageprotokoll öffnen"
+    "openInspector": "Im Anfrageprotokoll öffnen",
+    "digestUptime": "{{name}} ({{app}}): {{pct}} % Verfügbarkeit, {{requests}} Anfragen"
   },
   "ux": {
     "bulk": {
@@ -3950,6 +3988,18 @@
         "redact": "Geheimnisse werden vor dem Senden durch [REDACTED] ersetzt.",
         "block": "Anfragen mit einem Geheimnis werden mit einem Fehler abgelehnt und nie gesendet."
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry-Trace-Export",
+      "description": "Sendet pro Proxy-Anfrage einen Trace, jeden Upstream-Versuch als Kind-Span, an einen OTLP/HTTP-Collector (Jaeger, Tempo, Honeycomb, OpenTelemetry Collector …). Standardmäßig aus.",
+      "enabled": "Traces exportieren",
+      "endpoint": "Collector-Endpunkt",
+      "serviceName": "Dienstname",
+      "token": "Collector-Token",
+      "tokenPlaceholder": "Bearer-Token (optional)",
+      "tokenSet": "Token im Schlüsselbund des Systems gespeichert",
+      "removeToken": "Token entfernen",
+      "privacy": "Spans enthalten nur Anbieter, Modell, Status, Tokens und Kosten – niemals Prompts, Antworten, Header oder Fehlertexte."
     }
   },
   "teamSync": {

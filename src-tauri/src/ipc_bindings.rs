@@ -54,7 +54,7 @@ mod generate {
         projects::ProjectStats,
         quota::{ProviderQuota, ProviderQuotaStatus},
         retention::{RetentionSettings, StorageInfo},
-        webhook::{WebhookSettings, WebhookUpdate},
+        webhook::{WebhookSettings, WebhookTestResult, WebhookUpdate},
     };
     use crate::services::usage_stats::insights::{
         CacheSavingsReport, LatencyReport, UnpricedUsage,
@@ -335,8 +335,8 @@ mod generate {
             Cmd {
                 name: "test_usage_webhook",
                 args: vec![],
-                ret: void(),
-                imports: vec![],
+                ret: ty::<WebhookTestResult>(),
+                imports: vec![ty::<WebhookTestResult>()],
                 generic: false,
             },
             Cmd {

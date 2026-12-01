@@ -62,6 +62,8 @@ import type { ManagedHook } from "./ManagedHook";
 import type { McpHealthResult } from "./McpHealthResult";
 import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
+import type { OtelSettings } from "./OtelSettings";
+import type { OtelUpdate } from "./OtelUpdate";
 import type { PassthroughEntry } from "./PassthroughEntry";
 import type { PassthroughSettings } from "./PassthroughSettings";
 import type { PinOutcome } from "./PinOutcome";
@@ -79,6 +81,7 @@ import type { ProviderLimitStatus } from "./ProviderLimitStatus";
 import type { ProviderQuota } from "./ProviderQuota";
 import type { ProviderQuotaStatus } from "./ProviderQuotaStatus";
 import type { ProviderRuntimeStatus } from "./ProviderRuntimeStatus";
+import type { ProviderUptime } from "./ProviderUptime";
 import type { ProxyConfig } from "./ProxyConfig";
 import type { ProxyServerInfo } from "./ProxyServerInfo";
 import type { ProxyStatus } from "./ProxyStatus";
@@ -110,6 +113,7 @@ import type { SyncPreferences } from "./SyncPreferences";
 import type { TeamSubscription } from "./TeamSubscription";
 import type { UnpricedUsage } from "./UnpricedUsage";
 import type { WebhookSettings } from "./WebhookSettings";
+import type { WebhookTestResult } from "./WebhookTestResult";
 import type { WebhookUpdate } from "./WebhookUpdate";
 
 /** Typed wrappers for backend commands. */
@@ -145,7 +149,7 @@ export const commands = {
   getQuotaStatus: () => invoke<ProviderQuotaStatus[]>("get_quota_status"),
   getUsageWebhook: () => invoke<WebhookSettings>("get_usage_webhook"),
   saveUsageWebhook: (update: WebhookUpdate) => invoke<WebhookSettings>("save_usage_webhook", { update }),
-  testUsageWebhook: () => invoke<void>("test_usage_webhook"),
+  testUsageWebhook: () => invoke<WebhookTestResult>("test_usage_webhook"),
   getUsageDigest: () => invoke<DigestSettings>("get_usage_digest"),
   saveUsageDigest: (settings: DigestSettings) => invoke<void>("save_usage_digest", { settings }),
   getAnomalySettings: () => invoke<AnomalySettings>("get_anomaly_settings"),
@@ -543,6 +547,9 @@ export const commands = {
   emptyTrash: () => invoke<number>("empty_trash"),
   listTrash: <R = unknown>() => invoke<R>("list_trash"),
   restoreTrashItem: (args: { id: string }) => invoke<void>("restore_trash_item", args),
+  getOtelSettings: () => invoke<OtelSettings>("get_otel_settings"),
+  saveOtelSettings: (args: { update: OtelUpdate }) => invoke<OtelSettings>("save_otel_settings", args),
+  getProviderUptime: (args: { appType: string; days: number }) => invoke<ProviderUptime[]>("get_provider_uptime", args),
   checkProviderLimits: (args: { providerId: string; appType: string }) => invoke<ProviderLimitStatus>("check_provider_limits", args),
   deleteModelPricing: (args: { modelId: string }) => invoke<void>("delete_model_pricing", args),
   getModelPricing: <R = unknown>() => invoke<R>("get_model_pricing"),

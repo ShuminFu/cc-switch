@@ -1245,7 +1245,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Rollups are covered by retention (CO-10) and rebuilt idempotently from logs.
+- [x] Rollups are covered by retention (CO-10) and rebuilt idempotently from logs.
 
 **Depends on:** —
 
@@ -1266,7 +1266,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e against a fake collector receives a 3-attempt failover as one trace with 3 children; with export off no exporter task runs.
+- [x] e2e against a fake collector receives a 3-attempt failover as one trace with 3 children; with export off no exporter task runs.
 
 **Depends on:** —
 
@@ -1287,7 +1287,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] CI validates that every query references a metric `metrics.rs` emits.
+- [x] CI validates that every query references a metric `metrics.rs` emits.
 
 **Depends on:** —
 
@@ -1308,7 +1308,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Golden tests per format; a test-send button reports the HTTP status.
+- [x] Golden tests per format; a test-send button reports the HTTP status.
 
 **Depends on:** —
 
@@ -1329,7 +1329,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Estimates are within 10% of a reference tokenizer on fixture tool lists; the total updates when a server is toggled.
+- [x] Estimates are within 10% of a reference tokenizer on fixture tool lists; the total updates when a server is toggled.
 
 **Depends on:** —
 

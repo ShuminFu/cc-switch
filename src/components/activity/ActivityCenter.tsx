@@ -35,6 +35,7 @@ import { activityApi, type ActivityEvent } from "@/lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { cn } from "@/lib/utils";
 import { ActivityNotificationSettings } from "./ActivityNotificationSettings";
+import { DigestUptime } from "./DigestUptime";
 import { requestUsageFocus } from "@/lib/usageFocus";
 
 export const activityKeys = {
@@ -95,6 +96,14 @@ export function ActivityMessage({ event }: { event: ActivityEvent }) {
     to: str(payload.to),
     defaultValue: event.kind,
   });
+  if (event.kind === "usage_digest") {
+    return (
+      <span data-testid={`activity-${event.kind}`}>
+        {message}
+        <DigestUptime payload={event.payload} />
+      </span>
+    );
+  }
   return <span data-testid={`activity-${event.kind}`}>{message}</span>;
 }
 

@@ -139,6 +139,8 @@ impl<'a> UsageLogger<'a> {
         drop(conn);
         // PX-12: in-process counters for the /metrics endpoint.
         crate::proxy::metrics::observe_request_log(log);
+        // OB-08: queue the request's trace (no-op while export is off).
+        crate::proxy::otel::observe_request_log(log);
 
         // 通知前端使用统计有更新（200ms 防抖合并，不阻塞写入路径）
         crate::usage_events::notify_log_recorded();

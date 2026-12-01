@@ -668,6 +668,7 @@ pub fn run() {
             commands::get_usage_webhook,
             commands::save_usage_webhook,
             commands::test_usage_webhook,
+            commands::get_provider_uptime,
             commands::get_usage_digest,
             commands::save_usage_digest,
             commands::get_anomaly_settings,
@@ -697,6 +698,8 @@ pub fn run() {
             commands::test_provider_hook,
             commands::get_metrics_settings,
             commands::save_metrics_settings,
+            commands::get_otel_settings,
+            commands::save_otel_settings,
             // Session usage sync
             commands::sync_session_usage,
             commands::get_usage_data_sources,

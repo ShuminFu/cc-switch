@@ -19,6 +19,7 @@ import {
 import type { AppId } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { SecretScanSettings } from "./SecretScanSettings";
+import { OtelSettingsSection } from "./OtelSettings";
 
 const selectClass =
   "h-9 rounded-md border border-input bg-background px-2 text-sm";
@@ -328,6 +329,7 @@ export function ProxyToolsPanel() {
     <div className="space-y-4">
       <CaptureSettingsSection />
       <MetricsSettingsSection />
+      <OtelSettingsSection />
       <Tabs defaultValue="claude" className="w-full">
         <TabsList className="grid w-full grid-cols-3">
           {PROXY_TOOL_APPS.map((app) => (

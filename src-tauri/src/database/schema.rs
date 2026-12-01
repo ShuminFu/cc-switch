@@ -436,6 +436,8 @@ impl Database {
         // AG-11 / AG-06 / AG-07 (v28): session annotations, agent + command libraries.
         Self::create_session_annotations_table(conn)?;
         Self::create_library_tables(conn)?;
+        // OB-07: hourly provider uptime rollup.
+        Self::create_provider_uptime_table(conn)?;
 
         Ok(())
     }

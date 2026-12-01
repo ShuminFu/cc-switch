@@ -435,20 +435,31 @@ describe("CO-06: quota panel", () => {
   });
 });
 
+const hook = (patch: Record<string, unknown>) => ({
+  enabled: false,
+  format: "generic",
+  urlPreview: "https://example.com/…hook",
+  hasUrl: true,
+  events: ["budget_threshold"],
+  hasSecret: false,
+  hasToken: false,
+  chatId: "",
+  ...patch,
+});
+
 describe("CO-07/08/09: alerts panel", () => {
   beforeEach(() => {
-    api.getWebhook.mockResolvedValue({
-      enabled: false,
-      url: "https://example.com/hook",
-      events: ["budget_threshold"],
-      hasSecret: false,
-    });
-    api.saveWebhook.mockImplementation(async (u) => ({
-      enabled: u.enabled,
-      url: u.url,
-      events: u.events,
-      hasSecret: !!u.secret,
-    }));
+    api.getWebhook.mockResolvedValue(hook({}));
+    api.saveWebhook.mockImplementation(async (u) =>
+      hook({
+        enabled: u.enabled,
+        format: u.format,
+        events: u.events,
+        hasSecret: !!u.secret,
+        hasToken: !!u.token,
+        chatId: u.chatId ?? "",
+      }),
+    );
     api.getDigest.mockResolvedValue({
       enabled: false,
       frequency: "daily",
@@ -462,12 +473,15 @@ describe("CO-07/08/09: alerts panel", () => {
   it("saves the webhook secret, events and enablement", async () => {
     renderWithClient(<AlertsPanel />);
     const secret = await screen.findByLabelText("Signing secret");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Format")).not.toBeDisabled(),
+    );
     fireEvent.change(secret, { target: { value: "s3cret" } });
     fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
     await waitFor(() =>
       expect(api.saveWebhook).toHaveBeenCalledWith({
         enabled: false,
-        url: "https://example.com/hook",
+        format: "generic",
         events: ["budget_threshold"],
         secret: "s3cret",
       }),
@@ -487,23 +501,70 @@ describe("CO-07/08/09: alerts panel", () => {
     );
   });
 
-  it("sends a test event", async () => {
-    api.getWebhook.mockResolvedValue({
-      enabled: true,
-      url: "https://example.com/hook",
-      events: [],
-      hasSecret: true,
-    });
-    api.testWebhook.mockResolvedValue(undefined);
+  it("sends a test event and reports the HTTP status (OB-10)", async () => {
+    api.getWebhook.mockResolvedValue(
+      hook({ enabled: true, events: [], hasSecret: true }),
+    );
+    api.testWebhook.mockResolvedValueOnce({ status: 204, ok: true });
+    api.testWebhook.mockResolvedValueOnce({ status: 404, ok: false });
     renderWithClient(<AlertsPanel />);
     expect(
       await screen.findByPlaceholderText(
         "Secret stored in the system keychain",
       ),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Send test event" }));
+    expect(
+      screen.getByPlaceholderText(
+        "Stored in the system keychain: https://example.com/…hook",
+      ),
+    ).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Send test event" });
+    fireEvent.click(button);
     await waitFor(() =>
-      expect(toastSuccess).toHaveBeenCalledWith("Test event delivered"),
+      expect(toastSuccess).toHaveBeenCalledWith(
+        "Test event delivered (HTTP 204)",
+      ),
+    );
+    await waitFor(() => expect(button).not.toBeDisabled());
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Test event rejected: HTTP 404"),
+    );
+  });
+
+  it("switches to a chat format and stores the Telegram token (OB-10)", async () => {
+    api.getWebhook.mockResolvedValue(hook({ enabled: true }));
+    renderWithClient(<AlertsPanel />);
+    const format = await screen.findByLabelText("Format");
+    await waitFor(() => expect(format).not.toBeDisabled());
+    fireEvent.change(format, { target: { value: "telegram" } });
+    // Telegram is not configured yet, so switching turns the webhook off.
+    await waitFor(() =>
+      expect(api.saveWebhook).toHaveBeenCalledWith({
+        enabled: false,
+        format: "telegram",
+        events: ["budget_threshold"],
+      }),
+    );
+    expect(await screen.findByLabelText("Chat ID")).toBeTruthy();
+    expect(screen.queryByLabelText("Webhook URL")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Bot token"), {
+      target: { value: "123:abc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save token" }));
+    await waitFor(() =>
+      expect(api.saveWebhook.mock.calls.at(-1)?.[0]).toMatchObject({
+        format: "telegram",
+        token: "123:abc",
+      }),
+    );
+    const chat = screen.getByLabelText("Chat ID");
+    fireEvent.change(chat, { target: { value: "-1001" } });
+    fireEvent.blur(chat);
+    await waitFor(() =>
+      expect(api.saveWebhook.mock.calls.at(-1)?.[0]).toMatchObject({
+        chatId: "-1001",
+      }),
     );
   });
 

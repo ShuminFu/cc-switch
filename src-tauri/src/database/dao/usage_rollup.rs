@@ -98,7 +98,10 @@ impl Database {
         conn.execute("SAVEPOINT rollup_prune;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
 
-        let result = Self::do_rollup_and_prune(&conn, cutoff);
+        // OB-07: bring the hourly uptime rollup up to date and freeze the
+        // hours whose raw logs are about to go.
+        let result = Self::freeze_uptime_before_prune(&conn, cutoff, now.timestamp())
+            .and_then(|_| Self::do_rollup_and_prune(&conn, cutoff));
 
         match result {
             Ok(deleted) => {

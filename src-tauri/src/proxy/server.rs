@@ -144,6 +144,9 @@ impl ProxyServer {
                 .parse()
                 .map_err(|e| ProxyError::BindFailed(format!("无效的地址: {e}")))?;
 
+        // OB-08: start the trace exporter only when export is enabled.
+        super::otel::apply_settings(&self.state.db);
+
         // 创建关闭通道
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
 

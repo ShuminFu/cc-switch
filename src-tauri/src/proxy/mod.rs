@@ -33,6 +33,7 @@ pub mod log_codes;
 pub mod media_sanitizer;
 pub mod metrics;
 pub mod model_mapper;
+pub mod otel;
 pub(crate) mod outbound_body;
 pub mod outbound_route;
 pub mod passthrough;

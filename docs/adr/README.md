@@ -22,4 +22,5 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0016](0016-route-planning-and-provider-transport.md) | One route planner, per-provider transport, and scanned prompts |
 | [0017](0017-project-pins-and-agent-libraries.md) | Per-project provider pins (recorded keys, proxy rules) and file-based agent libraries |
 | [0018](0018-request-scoped-budgets-and-status-line.md) | Request-scoped budgets, rolling windows and the Claude Code status line |
+| [0019](0019-otlp-trace-export.md) | Hand-written OTLP/HTTP JSON trace export, recorded per attempt |
 | [0020](0020-passthrough-routes.md) | Passthrough routes (per provider) for additive and declarative apps |

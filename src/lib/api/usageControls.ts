@@ -29,12 +29,16 @@ export type { ExportFilter } from "@/types/generated/ExportFilter";
 export type { ExportFormat } from "@/types/generated/ExportFormat";
 export type { ProjectStats } from "@/types/generated/ProjectStats";
 export type { ProviderQuota } from "@/types/generated/ProviderQuota";
+export type { ProviderUptime } from "@/types/generated/ProviderUptime";
 export type { ProviderQuotaStatus } from "@/types/generated/ProviderQuotaStatus";
 export type { QuotaWindow } from "@/types/generated/QuotaWindow";
 export type { QuotaWindowKind } from "@/types/generated/QuotaWindowKind";
 export type { RetentionSettings } from "@/types/generated/RetentionSettings";
 export type { StorageInfo } from "@/types/generated/StorageInfo";
+export type { UptimeDay } from "@/types/generated/UptimeDay";
+export type { WebhookFormat } from "@/types/generated/WebhookFormat";
 export type { WebhookSettings } from "@/types/generated/WebhookSettings";
+export type { WebhookTestResult } from "@/types/generated/WebhookTestResult";
 export type { WebhookUpdate } from "@/types/generated/WebhookUpdate";
 
 /** Cost controls and observability (CO-01..CO-10). */
@@ -64,6 +68,9 @@ export const usageControlsApi = {
   getWebhook: () => commands.getUsageWebhook(),
   saveWebhook: (update: WebhookUpdate) => commands.saveUsageWebhook(update),
   testWebhook: () => commands.testUsageWebhook(),
+  /** OB-07: daily uptime of every provider of an app (last `days` days). */
+  getProviderUptime: (appType: string, days: number) =>
+    commands.getProviderUptime({ appType, days }),
   getDigest: () => commands.getUsageDigest(),
   saveDigest: (settings: DigestSettings) => commands.saveUsageDigest(settings),
   getAnomaly: () => commands.getAnomalySettings(),

@@ -278,6 +278,20 @@ fn field(payload: &Value, key: &str) -> String {
     }
 }
 
+/// Text of the webhook test message (OB-10).
+pub(crate) fn webhook_test_message(lang: &str) -> &'static str {
+    match NotifyLang::from_code(lang) {
+        NotifyLang::En => "Test message from CC Switch: the webhook works.",
+        NotifyLang::Zh => "来自 CC Switch 的测试消息：Webhook 工作正常。",
+        NotifyLang::Ja => "CC Switch からのテストメッセージ: Webhook は正常に動作しています。",
+        NotifyLang::De => "Testnachricht von CC Switch: Der Webhook funktioniert.",
+        NotifyLang::Fr => "Message de test de CC Switch : le webhook fonctionne.",
+        NotifyLang::Es => "Mensaje de prueba de CC Switch: el webhook funciona.",
+        NotifyLang::Ko => "CC Switch 테스트 메시지: 웹훅이 정상적으로 작동합니다.",
+        NotifyLang::PtBr => "Mensagem de teste do CC Switch: o webhook funciona.",
+    }
+}
+
 /// Builds the notification body for an activity event.
 pub(crate) fn notification_body(
     lang: &str,

@@ -24,6 +24,7 @@ pub mod projects;
 pub mod quota;
 pub mod retention;
 pub mod webhook;
+pub mod webhook_format;
 
 use crate::database::Database;
 use crate::error::AppError;
@@ -69,6 +70,10 @@ pub fn run_periodic(db: &Database, now: DateTime<Local>) {
     }
     if let Err(e) = retention::run_daily_if_due(db, now) {
         log::warn!("[usage-controls] daily retention failed: {e}");
+    }
+    // OB-07: hourly uptime rollup of the last two hours.
+    if let Err(e) = db.rebuild_provider_uptime(Some(now.timestamp() - 2 * 3600)) {
+        log::warn!("[usage-controls] provider uptime rollup failed: {e}");
     }
     // PX-03: captured bodies expire after 24 h; PX-04/05 tagged logs after 30 days.
     let ts = now.timestamp();

@@ -188,7 +188,12 @@
         "apiKeyPlaceholder": "Informe a chave de API do Gemini"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Falha ao ler os identificadores de provedor da configuração; corrija a configuração e tente novamente"
+    "duplicateLiveIdsLoadFailed": "Falha ao ler os identificadores de provedor da configuração; corrija a configuração e tente novamente",
+    "uptime": {
+      "label": "Disponibilidade (30 dias): {{pct}}%",
+      "day": "{{date}}: {{pct}}% de {{total}} requisições bem-sucedidas ({{errors}} erros, {{rateLimited}} limitadas)",
+      "noData": "{{date}}: nenhuma requisição pelo proxy"
+    }
   },
   "claudeCode": {
     "needsRouting": "Requer roteamento",
@@ -1888,7 +1893,7 @@
       "subtitle": "Webhooks, resumo de uso e detecção de anomalias",
       "webhook": {
         "title": "Webhook",
-        "description": "Envia via POST um JSON assinado (HMAC-SHA256 em X-CC-Switch-Signature) para a sua URL. Envios com falha são repetidos e depois informados na central de atividades.",
+        "description": "Envia eventos de atividade para um webhook: JSON assinado (HMAC-SHA256 em X-CC-Switch-Signature) ou uma mensagem curta para Slack, Discord, Telegram ou ntfy. Entregas com falha são repetidas e depois informadas na central de atividades.",
         "enabled": "Enviar webhooks",
         "url": "URL do webhook",
         "secret": "Segredo de assinatura",
@@ -1897,8 +1902,31 @@
         "saveSecret": "Salvar segredo",
         "removeSecret": "Remover segredo",
         "test": "Enviar evento de teste",
-        "testOk": "Evento de teste entregue",
-        "testFailed": "Falha no evento de teste: {{error}}"
+        "testOk": "Evento de teste entregue (HTTP {{status}})",
+        "testFailed": "Falha no evento de teste: {{error}}",
+        "format": "Formato",
+        "formats": {
+          "generic": "JSON genérico",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "Documento JSON assinado para o seu próprio serviço.",
+          "slack": "URL de um webhook de entrada do Slack. As mensagens usam o idioma do app.",
+          "discord": "URL do webhook de um canal do Discord (Configurações do canal → Integrações → Webhooks).",
+          "telegram": "Token do bot obtido no @BotFather e o ID do chat em que o bot pode postar.",
+          "ntfy": "URL do tópico no ntfy.sh ou no seu próprio servidor; adicione um token de acesso para tópicos protegidos."
+        },
+        "urlSet": "Armazenada no chaveiro do sistema: {{preview}}",
+        "botToken": "Token do bot",
+        "accessToken": "Token de acesso",
+        "accessTokenPlaceholder": "Token de acesso (opcional)",
+        "chatId": "ID do chat",
+        "saveToken": "Salvar token",
+        "removeToken": "Remover token",
+        "testStatus": "Evento de teste rejeitado: HTTP {{status}}"
       },
       "digest": {
         "title": "Resumo de uso",
@@ -2331,6 +2359,15 @@
       "handWritten": "Adicionados manualmente (não alterados): {{names}}",
       "requiredEnv": "Defina estas variáveis de ambiente antes de iniciar a CLI neste projeto:",
       "saveFailed": "Não foi possível atualizar o arquivo do projeto"
+    },
+    "contextCost": {
+      "title": "Custo de contexto",
+      "app": "App",
+      "total": "≈ {{tokens}} tokens de definições de ferramentas em cada requisição",
+      "none": "Nenhum servidor MCP está ativado para {{app}}",
+      "serverTokens": "≈ {{tokens}} tokens",
+      "hint": "Estimado a partir dos nomes, descrições e esquemas de entrada das ferramentas no último teste de cada servidor.",
+      "unmeasured": "Ainda não medidos (execute Testar para incluí-los): {{names}}"
     }
   },
   "prompts": {
@@ -3676,7 +3713,8 @@
       "skill_updates_available": "Atualizações de skills",
       "secret_detected": "Segredos em prompts"
     },
-    "openInspector": "Abrir no inspetor"
+    "openInspector": "Abrir no inspetor",
+    "digestUptime": "{{name}} ({{app}}): {{pct}}% de disponibilidade, {{requests}} requisições"
   },
   "ux": {
     "bulk": {
@@ -3950,6 +3988,18 @@
         "redact": "Os segredos são substituídos por [REDACTED] antes do envio.",
         "block": "Requisições que contêm um segredo são rejeitadas com erro e nunca enviadas."
       }
+    },
+    "otel": {
+      "title": "Exportação de traces OpenTelemetry",
+      "description": "Envia um trace por requisição que passa pelo proxy, com cada tentativa no upstream como span filho, para um coletor OTLP/HTTP (Jaeger, Tempo, Honeycomb, OpenTelemetry Collector…). Desativado por padrão.",
+      "enabled": "Exportar traces",
+      "endpoint": "Endpoint do coletor",
+      "serviceName": "Nome do serviço",
+      "token": "Token do coletor",
+      "tokenPlaceholder": "Token Bearer (opcional)",
+      "tokenSet": "Token armazenado no chaveiro do sistema",
+      "removeToken": "Remover token",
+      "privacy": "Os spans trazem apenas provedor, modelo, status, tokens e custo — nunca prompts, respostas, cabeçalhos ou textos de erro."
     }
   },
   "teamSync": {
