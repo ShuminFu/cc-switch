@@ -4,6 +4,9 @@ import { matchesShortcut } from "@/lib/shortcuts";
 
 type ShortcutTarget = "settings" | "skills" | "providers";
 
+const isDialogOpen = () =>
+  document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+
 export interface AppShortcutHandlers {
   /** Cmd/Ctrl+K (CCS-725). */
   onOpenPalette?: () => void;
@@ -21,6 +24,7 @@ export interface AppShortcutHandlers {
  * - `?` opens the shortcut cheat sheet
  * - Escape returns to the provider list (or from skills discovery to
  *   skills) unless a dialog/panel or a text field handles it.
+ * None of them fires while a dialog or panel is open (CCS-1038).
  */
 export function useAppShortcuts(
   currentView: string,
@@ -39,6 +43,16 @@ export function useAppShortcuts(
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // CCS-1038: with a dialog or panel open, navigation shortcuts would
+      // act behind it (and stack the palette on its focus trap).
+      if (
+        isDialogOpen() &&
+        (matchesShortcut(event, "settings.open") ||
+          matchesShortcut(event, "palette.open") ||
+          matchesShortcut(event, "search.open"))
+      ) {
+        return;
+      }
       if (matchesShortcut(event, "settings.open")) {
         event.preventDefault();
         setCurrentViewRef.current("settings");
@@ -61,7 +75,7 @@ export function useAppShortcuts(
         onOpenCheatSheet &&
         matchesShortcut(event, "cheatSheet.open") &&
         !isTextEditableTarget(event.target) &&
-        document.querySelector('[role="dialog"], [role="alertdialog"]') === null
+        !isDialogOpen()
       ) {
         event.preventDefault();
         onOpenCheatSheet();
@@ -72,11 +86,7 @@ export function useAppShortcuts(
         return;
 
       // 有对话框/全屏面板打开时，由其自身（Radix 对话框栈）处理 ESC
-      if (
-        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
-      ) {
-        return;
-      }
+      if (isDialogOpen()) return;
 
       const view = currentViewRef.current;
       if (view === "providers") return;
