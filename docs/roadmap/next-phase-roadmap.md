@@ -108,8 +108,6 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | REF-16 ✅ | `AdditiveProviderStore` trait (Hermes/OpenClaw/OpenCode) | refactor | P2 | M | 2 |
 | REF-17 ✅ | Async-first service layer (remove `futures::executor::block_on`) | refactor | P2 | L | 2 |
 | REF-18 🟡 | Vendor registry + per-app preset projection — registry is JSON, Desktop and 40 OpenCode presets are projections, ~3,340 lines removed; one-entry-per-vendor open (per-app models/endpoints) | refactor | P1 | L | 2 |
-| REF-19 🟡 | `ProviderForm` per-app adapter registry | refactor | P1 | L | 2 |
-| REF-18 🟡 | Vendor registry + per-app preset projection | refactor | P1 | L | 2 |
 | REF-19 🟡 | `ProviderForm` per-app adapter registry (registry + payload snapshots done; per-app state still in the form: 1,820 lines, 22 `appId ===`) | refactor | P1 | L | 2 |
 | REF-20 ✅ | Decompose `App.tsx` | refactor | P2 | M | 2 |
 | REF-21 ✅ | `WebdavSyncSection` state machine + split | refactor | P2 | M | 2 |
