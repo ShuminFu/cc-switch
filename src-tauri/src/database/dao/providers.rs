@@ -220,7 +220,37 @@ impl Database {
         let tx = conn
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
+        Self::save_provider_on_conn(&tx, app_type, provider, &stored_settings)?;
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
 
+    /// The stored `settings_config` of a provider, exactly as in the database
+    /// (keychain references are not resolved).
+    pub(crate) fn stored_provider_settings_on_conn(
+        conn: &rusqlite::Connection,
+        app_type: &str,
+        id: &str,
+    ) -> Option<serde_json::Value> {
+        conn.query_row(
+            "SELECT settings_config FROM providers WHERE id = ?1 AND app_type = ?2",
+            params![id, app_type],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    }
+
+    /// Writes `provider` with the already prepared `stored_settings` on a
+    /// connection the caller holds, normally inside its transaction (shared
+    /// by [`Self::save_provider`] and the team-bundle import, CCS-906). The
+    /// current flag and failover membership of an existing row are kept.
+    pub(crate) fn save_provider_on_conn(
+        tx: &rusqlite::Connection,
+        app_type: &str,
+        provider: &Provider,
+        stored_settings: &serde_json::Value,
+    ) -> Result<(), AppError> {
         let mut meta_clone = provider.meta.clone().unwrap_or_default();
         let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
 
@@ -273,7 +303,7 @@ impl Database {
                 WHERE id = ?13 AND app_type = ?14",
                 params![
                     provider.name,
-                    serde_json::to_string(&stored_settings).map_err(|e| {
+                    serde_json::to_string(stored_settings).map_err(|e| {
                         AppError::Database(format!("Failed to serialize settings_config: {e}"))
                     })?,
                     provider.website_url,
@@ -303,7 +333,7 @@ impl Database {
                     provider.id,
                     app_type,
                     provider.name,
-                    serde_json::to_string(&stored_settings)
+                    serde_json::to_string(stored_settings)
                         .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?,
                     provider.website_url,
                     provider.category,
@@ -329,8 +359,6 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
             }
         }
-
-        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
     }
 

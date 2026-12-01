@@ -29,7 +29,15 @@ impl McpService {
             .unwrap_or_default();
 
         state.db.save_mcp_server(&server)?;
+        Self::project_saved_server(&server, &prev_apps)
+    }
 
+    /// Brings the live configs in line with a server just saved, whose apps
+    /// were `prev_apps` before.
+    pub(crate) fn project_saved_server(
+        server: &McpServer,
+        prev_apps: &crate::app_config::McpApps,
+    ) -> Result<(), AppError> {
         // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
         for app in AppType::all() {
             if prev_apps.is_enabled_for(&app) && !server.apps.is_enabled_for(&app) {
@@ -38,9 +46,7 @@ impl McpService {
         }
 
         // 同步到各个启用的应用
-        Self::sync_server_to_apps(&server)?;
-
-        Ok(())
+        Self::sync_server_to_apps(server)
     }
 
     /// 删除 MCP 服务器
