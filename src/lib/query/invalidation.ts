@@ -20,6 +20,7 @@ export const DATA_REPLACE_ROOTS: readonly string[] = [
   "profiles",
   "providers",
   "switchPreview",
+  "operationPreview",
   "switchHistory",
   "projectBindings",
   "teamBundles",

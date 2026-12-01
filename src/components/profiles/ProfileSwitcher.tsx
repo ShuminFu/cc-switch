@@ -31,6 +31,12 @@ import type { CurrentProfileIds, ProfileScope } from "@/lib/api/profiles";
 // The searchable list (cmdk) loads when the popover first opens (CCS-1104).
 const loadMenu = () => import("./ProfileSwitcherMenu");
 const ProfileSwitcherMenu = lazy(loadMenu);
+// CCS-1303: applying a profile is reviewed with its dry run first.
+const ProfileApplyReview = lazy(() =>
+  import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
+    withFeatureLocale("lifecycle", () => import("./ProfileApplyReview"))(),
+  ),
+);
 
 const CURRENT_ID_KEY: Record<ProfileScope, keyof CurrentProfileIds> = {
   claude: "claude",
@@ -56,6 +62,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isManageOpen, setIsManageOpen] = useState(false);
   const [newName, setNewName] = useState("");
+  const [reviewId, setReviewId] = useState<string | null>(null);
 
   const { data } = useProfilesQuery();
   const applyMutation = useApplyProfileMutation();
@@ -75,9 +82,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
 
   const handleApply = (id: string) => {
     setOpen(false);
-    if (id !== currentId) {
-      applyMutation.mutate({ id, scope });
-    }
+    if (id !== currentId) setReviewId(id);
   };
 
   const closeCreateDialog = () => {
@@ -181,6 +186,24 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {reviewId && (
+        <Suspense fallback={null}>
+          <ProfileApplyReview
+            profileId={reviewId}
+            profileName={profiles.find((p) => p.id === reviewId)?.name ?? ""}
+            scope={scope}
+            busy={applyMutation.isPending}
+            onConfirm={() =>
+              applyMutation.mutate(
+                { id: reviewId, scope },
+                { onSettled: () => setReviewId(null) },
+              )
+            }
+            onCancel={() => setReviewId(null)}
+          />
+        </Suspense>
+      )}
 
       <ProfileManageDialog
         isOpen={isManageOpen}

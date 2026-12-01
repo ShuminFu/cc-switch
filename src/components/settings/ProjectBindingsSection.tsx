@@ -25,6 +25,7 @@ import type { ProjectBindingMode } from "@/lib/api/providers";
 import { queryKeys } from "@/lib/query/keys";
 import { providersListOptions } from "@/lib/query/queries";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ProjectBindReviewDialog } from "./ProjectBindReviewDialog";
 import { extractErrorCode, extractErrorMessage } from "@/utils/errorUtils";
 
 const LOCAL_APPS: AppId[] = ["claude", "codex", "gemini"];
@@ -57,6 +58,8 @@ export function ProjectBindingsSection() {
 
   // CCS-908: the target file is in a git work tree and not ignored.
   const [gitConsent, setGitConsent] = useState(false);
+  // CCS-1303: the binding is reviewed with its dry run before it is made.
+  const [reviewing, setReviewing] = useState(false);
   const bind = useAppMutation({
     mutationFn: (excludeFromGit: boolean) =>
       providersApi.bindProjectProvider(
@@ -67,11 +70,13 @@ export function ProjectBindingsSection() {
         excludeFromGit,
       ),
     onSuccess: async () => {
+      setReviewing(false);
       toast.success(t("projectBindings.bound"));
       setPath("");
       await refresh();
     },
     onError: (error) => {
+      setReviewing(false);
       if (extractErrorCode(error) === "project_local.not_git_ignored") {
         setGitConsent(true);
         return;
@@ -197,7 +202,7 @@ export function ProjectBindingsSection() {
       <Button
         size="sm"
         disabled={!providerId || !path.trim() || bind.isPending}
-        onClick={() => bind.mutate(false)}
+        onClick={() => setReviewing(true)}
       >
         {t("projectBindings.bind")}
       </Button>
@@ -247,6 +252,15 @@ export function ProjectBindingsSection() {
           );
         })}
       </ul>
+
+      <ProjectBindReviewDialog
+        binding={
+          reviewing ? { path: path.trim(), app, providerId, mode } : null
+        }
+        busy={bind.isPending}
+        onConfirm={() => bind.mutate(false)}
+        onCancel={() => setReviewing(false)}
+      />
 
       <ConfirmDialog
         isOpen={gitConsent}

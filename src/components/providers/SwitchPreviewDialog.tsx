@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { UnifiedDiffView } from "@/components/common/UnifiedDiffView";
+import { PreviewFileList } from "@/components/preview/PreviewFileList";
 import { RevealSecretsToggle } from "@/components/common/RevealSecretsToggle";
 import { providersApi, type AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
@@ -92,30 +92,7 @@ export default function SwitchPreviewDialog({
               {t("switchPreview.noChanges")}
             </p>
           )}
-          {changed.map((file) => (
-            <section key={file.path} className="space-y-1">
-              <h4 className="break-all font-mono text-xs font-medium">
-                {file.path}
-                {!file.existed && (
-                  <span className="ml-2 text-emerald-600">
-                    {t("switchPreview.newFile")}
-                  </span>
-                )}
-                {file.deleted && (
-                  <span className="ml-2 text-destructive">
-                    {t("switchPreview.deletedFile")}
-                  </span>
-                )}
-              </h4>
-              {file.diff ? (
-                <UnifiedDiffView diff={file.diff} />
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  {t("switchPreview.binary")}
-                </p>
-              )}
-            </section>
-          ))}
+          <PreviewFileList files={changed} />
           {data && data.preservedUserKeys.length > 0 && (
             <section className="space-y-1">
               <h4 className="flex items-center gap-1 text-sm font-medium">

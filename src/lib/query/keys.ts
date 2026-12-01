@@ -25,6 +25,9 @@ export const queryKeys = {
   },
   switchPreview: (appId: string, providerId: string, reveal = false) =>
     ["switchPreview", appId, providerId, reveal] as const,
+  /** Dry run of any writer (CCS-1303); `op` is the PreviewOp. */
+  operationPreview: (op: unknown, reveal = false) =>
+    ["operationPreview", op, reveal] as const,
   switchHistory: {
     all: ["switchHistory"] as const,
     list: (appId: string) => ["switchHistory", "list", appId] as const,

@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { McpConfirmation } from "@/components/deeplink/McpConfirmation";
+import { LazyOperationPreview } from "@/components/preview/LazyOperationPreview";
 import { UnusualEnvConsent } from "@/components/deeplink/UnusualEnvConsent";
 import {
   teamBundlesApi,
@@ -330,6 +331,18 @@ export function BundleImportReview({
             keys={preview.unusualEnvKeys}
             checked={allowUnusual}
             onCheckedChange={setAllowUnusual}
+          />
+
+          {/* CCS-1303: the exact files and rows the import writes. */}
+          <LazyOperationPreview
+            op={{
+              kind: "teamBundleImport",
+              path,
+              selection,
+              trustSigner,
+              allowUnusualEnv: allowUnusual,
+            }}
+            enabled={!blocked}
           />
         </div>
         <DialogFooter>

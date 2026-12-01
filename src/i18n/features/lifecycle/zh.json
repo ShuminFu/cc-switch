@@ -117,5 +117,26 @@
     "confirmTitle": "以明文显示 API 密钥？",
     "confirmMessage": "这些文件中的 API 密钥和令牌已被遮盖。显示后会在屏幕上完整呈现，可能出现在截图或屏幕共享中。",
     "confirm": "显示"
+  },
+  "operationPreview": {
+    "title": "将要进行的更改",
+    "rowsTitle": "数据库记录（{{count}}）",
+    "change": {
+      "added": "新增",
+      "removed": "删除",
+      "changed": "修改"
+    },
+    "failed": "无法预览更改：{{error}}",
+    "stopsProxy": "此操作会停止本地代理对相关应用的接管。",
+    "noChanges": "不会有任何更改。",
+    "profileApply": {
+      "title": "应用配置方案「{{name}}」？",
+      "description": "应用前先查看配置方案将写入的内容。",
+      "confirm": "应用"
+    },
+    "projectBind": {
+      "title": "绑定 {{path}}？",
+      "description": "绑定前先查看此目录将写入的内容。"
+    }
   }
 }

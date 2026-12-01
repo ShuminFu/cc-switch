@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { useBackupManager } from "@/hooks/useBackupManager";
 import { BackupScheduleSection } from "./BackupScheduleSection";
 import { BackupPolicyFields } from "./BackupPolicyFields";
+import { LazyOperationPreview } from "@/components/preview/LazyOperationPreview";
 import {
   BackupDeleteDialog,
   BackupRestoreDialog,
@@ -316,6 +317,15 @@ export function BackupListSection({
         isRestoring={isRestoring}
         onConfirm={handleRestore}
         onCancel={() => setConfirmFilename(null)}
+        preview={
+          confirmFilename ? (
+            <div className="px-6">
+              <LazyOperationPreview
+                op={{ kind: "backupRestore", filename: confirmFilename }}
+              />
+            </div>
+          ) : undefined
+        }
       />
       <BackupDeleteDialog
         filename={deleteFilename}

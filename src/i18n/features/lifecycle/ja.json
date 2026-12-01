@@ -117,5 +117,26 @@
     "confirmTitle": "API キーを平文で表示しますか？",
     "confirmMessage": "これらのファイル内の API キーとトークンはマスクされています。表示すると画面に完全に表示され、スクリーンショットや画面共有に写り込む可能性があります。",
     "confirm": "表示"
+  },
+  "operationPreview": {
+    "title": "この操作による変更",
+    "rowsTitle": "データベースの行（{{count}}）",
+    "change": {
+      "added": "追加",
+      "removed": "削除",
+      "changed": "変更"
+    },
+    "failed": "変更をプレビューできませんでした：{{error}}",
+    "stopsProxy": "この操作は、対象アプリに対するローカルプロキシの引き継ぎを停止します。",
+    "noChanges": "変更はありません。",
+    "profileApply": {
+      "title": "プロファイル「{{name}}」を適用しますか？",
+      "description": "適用する前に、プロファイルが書き込む内容を確認してください。",
+      "confirm": "適用"
+    },
+    "projectBind": {
+      "title": "{{path}} をバインドしますか？",
+      "description": "バインドする前に、このディレクトリに書き込まれる内容を確認してください。"
+    }
   }
 }

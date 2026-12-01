@@ -452,6 +452,11 @@ export const handlers = [
       ["list_trusted_bundle_keys", []],
       ["list_switch_history", []],
       ["list_project_bindings", []],
+      // CCS-1303: an operation dry run that changes nothing.
+      [
+        "preview_operation",
+        { files: [], rows: [], warnings: [], stopsProxy: false },
+      ],
       ["list_packs", []],
       ["list_pack_vendor_keys", []],
       ["list_inbound_keys", []],

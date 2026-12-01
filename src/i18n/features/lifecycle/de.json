@@ -117,5 +117,26 @@
     "confirmTitle": "API-Schlüssel im Klartext anzeigen?",
     "confirmMessage": "API-Schlüssel und Tokens in diesen Dateien sind maskiert. Beim Anzeigen erscheinen sie vollständig auf dem Bildschirm und können in Screenshots oder Bildschirmfreigaben landen.",
     "confirm": "Anzeigen"
+  },
+  "operationPreview": {
+    "title": "Diese Änderungen werden vorgenommen",
+    "rowsTitle": "Datenbankzeilen ({{count}})",
+    "change": {
+      "added": "hinzugefügt",
+      "removed": "entfernt",
+      "changed": "geändert"
+    },
+    "failed": "Vorschau der Änderungen fehlgeschlagen: {{error}}",
+    "stopsProxy": "Dadurch endet die Übernahme der betroffenen Apps durch den lokalen Proxy.",
+    "noChanges": "Es würde sich nichts ändern.",
+    "profileApply": {
+      "title": "Profil „{{name}}“ anwenden?",
+      "description": "Prüfen Sie vor dem Anwenden, was das Profil schreibt.",
+      "confirm": "Anwenden"
+    },
+    "projectBind": {
+      "title": "{{path}} binden?",
+      "description": "Prüfen Sie vor dem Binden, was für dieses Verzeichnis geschrieben wird."
+    }
   }
 }
