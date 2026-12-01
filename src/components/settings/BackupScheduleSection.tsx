@@ -3,7 +3,8 @@
  * status, "back up now" and import of a downloaded encrypted remote copy.
  * Rendered inside the backup accordion (settings chunk, not startup).
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { CloudUpload, FileLock2, PlayCircle } from "lucide-react";
@@ -43,7 +44,7 @@ export function BackupScheduleSection({
     await queryClient.invalidateQueries({ queryKey: queryKeys.dbBackups });
   };
 
-  const runNow = useMutation({
+  const runNow = useAppMutation({
     mutationFn: () => backupScheduleApi.runNow(),
     onSuccess: async (next) => {
       await refresh();
@@ -58,7 +59,7 @@ export function BackupScheduleSection({
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
 
-  const importEncrypted = useMutation({
+  const importEncrypted = useAppMutation({
     mutationFn: () => backupScheduleApi.importEncrypted(),
     onSuccess: async (name) => {
       if (!name) return;

@@ -6,7 +6,7 @@ import { settingsApi, type AppId } from "@/lib/api";
 import type { SettingsFormState } from "./useSettingsForm";
 
 export type DirectoryAppId = Exclude<AppId, "claude-desktop">;
-type AppDirectoryKey =
+export type AppDirectoryKey =
   | "claude"
   | "codex"
   | "gemini"
@@ -41,10 +41,12 @@ const APP_DIRECTORY_META: Record<
   hermes: { key: "hermes", defaultFolder: ".hermes" },
 };
 
-const DIRECTORY_KEY_TO_SETTINGS_FIELD: Record<
-  AppDirectoryKey,
-  keyof SettingsFormState
-> = {
+/**
+ * The settings field of every app directory override. Sanitizing, change
+ * detection and reset in useSettings iterate this map (CCS-1027), so a new
+ * app directory is handled everywhere once it is listed here.
+ */
+export const DIRECTORY_KEY_TO_SETTINGS_FIELD = {
   claude: "claudeConfigDir",
   codex: "codexConfigDir",
   gemini: "geminiConfigDir",
@@ -52,7 +54,10 @@ const DIRECTORY_KEY_TO_SETTINGS_FIELD: Record<
   opencode: "opencodeConfigDir",
   openclaw: "openclawConfigDir",
   hermes: "hermesConfigDir",
-};
+} as const satisfies Record<AppDirectoryKey, keyof SettingsFormState>;
+
+export type DirectorySettingsField =
+  (typeof DIRECTORY_KEY_TO_SETTINGS_FIELD)[AppDirectoryKey];
 
 const sanitizeDir = (value?: string | null): string | undefined => {
   if (!value) return undefined;

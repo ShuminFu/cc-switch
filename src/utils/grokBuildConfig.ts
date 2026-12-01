@@ -76,18 +76,36 @@ export function buildGrokBuildConfig(values: GrokBuildConfigValues): string {
   return updateGrokBuildConfig(undefined, values);
 }
 
+/** Whether `config.toml` parses (an empty config does). */
+export function isGrokBuildConfigParseable(
+  configToml: string | undefined,
+): boolean {
+  if (!configToml?.trim()) return true;
+  try {
+    parseToml(configToml);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Writes the structured values into `config.toml`, keeping every other
+ * table. A config that does not parse is returned unchanged: rewriting it
+ * would drop the user's hand-written sections (CCS-1029).
+ */
 export function updateGrokBuildConfig(
   configToml: string | undefined,
   values: GrokBuildConfigValues,
 ): string {
   const profile = values.model.trim() || GROK_BUILD_DEFAULT_MODEL;
   const upstreamModel = values.upstreamModel?.trim() || profile;
-  let config: Record<string, unknown> = {};
+  let config: Record<string, unknown>;
 
   try {
     config = asRecord(configToml?.trim() ? parseToml(configToml) : {}) ?? {};
   } catch {
-    config = {};
+    return configToml ?? "";
   }
 
   const existingModels = asRecord(config.models) ?? {};

@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { routingApi } from "@/lib/api/routing";
@@ -23,7 +24,45 @@ export function appPolicy(policy: RoutingPolicy, appType: string): AppPolicy {
   };
 }
 
-/** The stored routing policy and a saver that applies an update to it. */
+type PolicyWrite =
+  | {
+      appType: string;
+      update: (current: AppPolicy) => AppPolicy;
+    }
+  | {
+      appType?: undefined;
+      update: (current: RoutingPolicy) => RoutingPolicy;
+    };
+
+// CCS-1026: saves run one at a time, and each applies its update to the
+// policy as stored right before it writes, so two panels saving close
+// together both persist instead of the later one replaying a stale
+// snapshot over the earlier.
+let writeQueue: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(task, task);
+  writeQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function writePolicy(write: PolicyWrite): Promise<void> {
+  const stored = await routingApi.getPolicy();
+  if (write.appType !== undefined) {
+    await routingApi.setAppPolicy(
+      write.appType,
+      write.update(appPolicy(stored, write.appType)),
+    );
+  } else {
+    await routingApi.setPolicy(write.update(stored));
+  }
+}
+
+/**
+ * The stored routing policy and savers that apply an update to it. The
+ * savers resolve to whether the save succeeded; a failure is reported once
+ * by the mutation, never as an unhandled rejection (CCS-1025).
+ */
 export function useRoutingPolicy() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -31,29 +70,30 @@ export function useRoutingPolicy() {
     queryKey: queryKeys.routing.policy,
     queryFn: () => routingApi.getPolicy(),
   });
-  const mutation = useMutation({
-    mutationFn: (policy: RoutingPolicy) => routingApi.setPolicy(policy),
+  const mutation = useAppMutation({
+    mutationFn: (write: PolicyWrite) => enqueue(() => writePolicy(write)),
     onSuccess: async () => {
       toast.success(t("routing.saved"));
       await queryClient.invalidateQueries({ queryKey: queryKeys.routing.all });
     },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
+  const run = (write: PolicyWrite) =>
+    mutation.mutateAsync(write).then(
+      () => true,
+      () => false,
+    );
   const policy = query.data ?? EMPTY_POLICY;
   return {
     policy,
     isLoading: query.isLoading,
     isSaving: mutation.isPending,
-    /** Saves the policy with `app`'s entry replaced by `update(current)`. */
+    /** Saves `app`'s entry as `update(stored entry)`. */
     saveApp: (appType: string, update: (current: AppPolicy) => AppPolicy) =>
-      mutation.mutateAsync({
-        ...policy,
-        apps: {
-          ...policy.apps,
-          [appType]: update(appPolicy(policy, appType)),
-        },
-      }),
-    save: (next: RoutingPolicy) => mutation.mutateAsync(next),
+      run({ appType, update }),
+    /** Saves the whole policy as `update(stored policy)`. */
+    savePolicy: (update: (current: RoutingPolicy) => RoutingPolicy) =>
+      run({ update }),
   };
 }
 

@@ -79,7 +79,9 @@
       "import": "JSON importieren",
       "applyImport": "Importieren und speichern",
       "cancel": "Abbrechen",
-      "copied": "Regeln in die Zwischenablage kopiert"
+      "copied": "Regeln in die Zwischenablage kopiert",
+      "changedElsewhere": "Die gespeicherten Regeln wurden an anderer Stelle geändert. Neu laden? Ungespeicherte Änderungen hier gehen verloren.",
+      "reload": "Neu laden"
     },
     "preview": {
       "title": "Anfrage testen",

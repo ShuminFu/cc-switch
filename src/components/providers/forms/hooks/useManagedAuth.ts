@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { authApi, settingsApi } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
@@ -61,7 +62,7 @@ export function useManagedAuth(
     };
   }, [stopPolling]);
 
-  const startLoginMutation = useMutation({
+  const startLoginMutation = useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: () => authApi.authStartLogin(authProvider, githubDomain),
     onSuccess: async (response) => {
@@ -154,7 +155,7 @@ export function useManagedAuth(
     },
   });
 
-  const logoutMutation = useMutation({
+  const logoutMutation = useAppMutation({
     mutationFn: () => authApi.authLogout(authProvider),
     onSuccess: async () => {
       setPollingState("idle");
@@ -175,7 +176,7 @@ export function useManagedAuth(
     },
   });
 
-  const removeAccountMutation = useMutation({
+  const removeAccountMutation = useAppMutation({
     mutationFn: (accountId: string) =>
       authApi.authRemoveAccount(authProvider, accountId),
     onSuccess: async () => {
@@ -191,7 +192,7 @@ export function useManagedAuth(
     },
   });
 
-  const setDefaultAccountMutation = useMutation({
+  const setDefaultAccountMutation = useAppMutation({
     mutationFn: (accountId: string) =>
       authApi.authSetDefaultAccount(authProvider, accountId),
     onSuccess: async () => {

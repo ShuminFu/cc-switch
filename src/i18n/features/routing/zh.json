@@ -79,7 +79,9 @@
       "import": "导入 JSON",
       "applyImport": "导入并保存",
       "cancel": "取消",
-      "copied": "规则已复制到剪贴板"
+      "copied": "规则已复制到剪贴板",
+      "changedElsewhere": "已保存的规则在别处被修改。是否重新加载？此处未保存的修改将被丢弃。",
+      "reload": "重新加载"
     },
     "preview": {
       "title": "测试请求",

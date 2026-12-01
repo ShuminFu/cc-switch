@@ -155,7 +155,8 @@ describe("SettingsPage integration", () => {
     const appInput = await screen.findByPlaceholderText(
       "settings.browsePlaceholderApp",
     );
-    expect((appInput as HTMLInputElement).value).toBe("/home/mock/.cc-switch");
+    // The input renders with "" while the settings IPC calls are in flight.
+    await waitFor(() => expect(appInput).toHaveValue("/home/mock/.cc-switch"));
   });
 
   it("imports configuration and triggers success callback", async () => {

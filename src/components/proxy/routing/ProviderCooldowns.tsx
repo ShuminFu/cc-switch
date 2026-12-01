@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { Timer, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,7 +42,7 @@ export function ProviderCooldowns({
     return () => clearInterval(timer);
   }, [cooldowns.length]);
 
-  const clear = useMutation({
+  const clear = useAppMutation({
     mutationFn: (providerId: string) =>
       routingApi.clearCooldown(appType, providerId),
     onSuccess: () =>

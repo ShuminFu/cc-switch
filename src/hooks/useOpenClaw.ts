@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { openclawApi } from "@/lib/api/openclaw";
 import { providersApi } from "@/lib/api/providers";
 import type {
@@ -102,7 +103,7 @@ export function useOpenClawHealth(enabled: boolean) {
  */
 export function useSaveOpenClawEnv() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (env: OpenClawEnvConfig) => openclawApi.setEnv(env),
     onSuccess: () => {
@@ -118,7 +119,7 @@ export function useSaveOpenClawEnv() {
  */
 export function useSaveOpenClawTools() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (tools: OpenClawToolsConfig) => openclawApi.setTools(tools),
     onSuccess: () => {
@@ -135,7 +136,7 @@ export function useSaveOpenClawTools() {
  */
 export function useSaveOpenClawAgentsDefaults() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (defaults: OpenClawAgentsDefaults) =>
       openclawApi.setAgentsDefaults(defaults),
