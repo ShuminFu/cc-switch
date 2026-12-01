@@ -55,7 +55,10 @@
     "autoSwitchHint": "Wechselt den globalen Anbieter der App, sobald eine neue Sitzung in diesem Verzeichnis im Sitzungsindex erscheint. Die CLI liest ihre Konfiguration beim Start, daher gilt das für danach gestartete Sitzungen.",
     "bind": "Binden",
     "bound": "Verzeichnis gebunden",
-    "unbind": "Bindung entfernen"
+    "unbind": "Bindung entfernen",
+    "gitExcludeTitle": "API-Schlüssel aus git heraushalten?",
+    "gitExcludeMessage": "Dieses Projekt ist ein git-Repository, und die Datei, die cc-switch schreibt (sie enthält den API-Schlüssel), wird nicht ignoriert. cc-switch kann sie in .git/info/exclude eintragen (betrifft nur diesen Klon). Andernfalls wird die Bindung nicht angelegt.",
+    "gitExcludeConfirm": "Ausschließen und binden"
   },
   "teamBundles": {
     "hint": "Anbieter, MCP-Server und Prompts als signierte Datei teilen; Importe werden geprüft und überprüft.",
@@ -88,5 +91,12 @@
     "routingSummary": "{{rules}} Regel(n), {{aliases}} Alias(se)",
     "routingReplaces": "Der Import ersetzt die Routing-Regeln und Aliasse dieser App; Budgets und Limits bleiben unverändert. Standardmäßig nicht ausgewählt.",
     "routingAnyProvider": "übliche Anbieter"
+  },
+  "secretReveal": {
+    "reveal": "Geheimnisse anzeigen",
+    "hide": "Geheimnisse ausblenden",
+    "confirmTitle": "API-Schlüssel im Klartext anzeigen?",
+    "confirmMessage": "API-Schlüssel und Tokens in diesen Dateien sind maskiert. Beim Anzeigen erscheinen sie vollständig auf dem Bildschirm und können in Screenshots oder Bildschirmfreigaben landen.",
+    "confirm": "Anzeigen"
   }
 }

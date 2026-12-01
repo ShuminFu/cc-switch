@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UnifiedDiffView } from "@/components/common/UnifiedDiffView";
+import { RevealSecretsToggle } from "@/components/common/RevealSecretsToggle";
 import { providersApi, type AppId } from "@/lib/api";
 import type {
   SwitchHistoryEntry,
@@ -43,9 +44,11 @@ interface SwitchHistoryTimelineProps {
 
 function EntryDiff({ id }: { id: string }) {
   const { t } = useTranslation();
+  // CCS-907: keys are masked unless the user reveals them.
+  const [reveal, setReveal] = useState(false);
   const diff = useQuery({
-    queryKey: queryKeys.switchHistory.diff(id),
-    queryFn: () => providersApi.getSwitchHistoryDiff(id),
+    queryKey: queryKeys.switchHistory.diff(id, reveal),
+    queryFn: () => providersApi.getSwitchHistoryDiff(id, reveal),
   });
   if (diff.isLoading) {
     return (
@@ -63,6 +66,9 @@ function EntryDiff({ id }: { id: string }) {
   }
   return (
     <div className="space-y-2">
+      <div className="flex justify-end">
+        <RevealSecretsToggle revealed={reveal} onChange={setReveal} />
+      </div>
       {(diff.data ?? []).map((file) => (
         <div key={file.path} className="space-y-1">
           <p className="break-all font-mono text-xs">{file.path}</p>
