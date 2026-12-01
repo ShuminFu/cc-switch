@@ -383,7 +383,8 @@ mod tests;
 #[tauri::command]
 #[specta::specta]
 pub async fn take_last_crash() -> Result<Option<String>, AppError> {
-    Ok(crate::panic_hook::take_last_crash())
+    // 摘要可能含 panic 消息中的密钥：脱敏后再交给前端（PLAT-F4）
+    Ok(crate::panic_hook::take_last_crash().map(|s| crate::services::doctor::redact_text(&s)))
 }
 
 #[cfg(all(test, unix))]

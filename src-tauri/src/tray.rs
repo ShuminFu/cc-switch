@@ -45,6 +45,63 @@ static TRAY_SECTION_SUBMENUS: Lazy<
     std::sync::Mutex<std::collections::HashMap<AppType, Submenu<tauri::Wry>>>,
 > = Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
+/// Overall health mirrored on the tray (PLAT-F3 / PLAT-F5): severity and a
+/// short, already translated summary pushed by the UI. `None` = nothing to show.
+static TRAY_HEALTH: std::sync::Mutex<Option<(crate::services::doctor::DoctorSeverity, String)>> =
+    std::sync::Mutex::new(None);
+
+/// Menu id of the health item; clicking it opens the Doctor panel.
+pub const TRAY_HEALTH_ITEM_ID: &str = "open_doctor";
+
+/// Badge prefix for a health level (tray icons can't carry a coloured dot on
+/// every platform, so the menu item and tooltip carry it instead).
+pub fn health_badge(level: crate::services::doctor::DoctorSeverity) -> &'static str {
+    use crate::services::doctor::DoctorSeverity;
+    match level {
+        DoctorSeverity::Error => "\u{1F534}",   // 🔴
+        DoctorSeverity::Warning => "\u{1F7E0}", // 🟠
+        DoctorSeverity::Info => "\u{1F535}",    // 🔵
+        DoctorSeverity::Ok => "\u{1F7E2}",      // 🟢
+    }
+}
+
+/// Tooltip text for the given health state.
+pub fn health_tooltip(
+    health: Option<&(crate::services::doctor::DoctorSeverity, String)>,
+) -> String {
+    match health {
+        Some((level, summary)) => format!("CC Switch \u{2014} {} {summary}", health_badge(*level)),
+        None => "CC Switch".to_string(),
+    }
+}
+
+/// Store the health state, update the tooltip and rebuild the menu when it changed.
+pub fn set_tray_health(
+    app: &tauri::AppHandle,
+    level: crate::services::doctor::DoctorSeverity,
+    summary: Option<String>,
+) {
+    let next = summary
+        .map(|s| s.trim().chars().take(80).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .map(|s| (level, s));
+    let changed = {
+        let mut guard = TRAY_HEALTH.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = *guard != next;
+        guard.clone_from(&next);
+        changed
+    };
+    if !changed {
+        return;
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Err(e) = tray.set_tooltip(Some(health_tooltip(next.as_ref()))) {
+            log::debug!("[Tray] 更新托盘提示失败: {e}");
+        }
+    }
+    request_tray_rebuild(app);
+}
+
 /// 托盘菜单文本（国际化）
 #[derive(Clone, Copy)]
 pub struct TrayTexts {
@@ -733,10 +790,18 @@ pub fn create_tray_menu(
         None::<&str>,
     )
     .map_err(|e| AppError::Message(format!("创建打开官方网站菜单失败: {e}")))?;
-    menu_builder = menu_builder
-        .item(&show_main_item)
-        .item(&open_website_item)
-        .separator();
+    menu_builder = menu_builder.item(&show_main_item).item(&open_website_item);
+    let health = TRAY_HEALTH
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some((level, summary)) = health {
+        let label = format!("{} {summary}", health_badge(level));
+        let health_item = MenuItem::with_id(app, TRAY_HEALTH_ITEM_ID, &label, true, None::<&str>)
+            .map_err(|e| AppError::Message(format!("创建健康状态菜单失败: {e}")))?;
+        menu_builder = menu_builder.item(&health_item);
+    }
+    menu_builder = menu_builder.separator();
 
     // Pre-compute proxy running state (used to disable official providers in tray menu)
     // 非阻塞读取（REF-17）：服务器正处于启动/停止（写锁）时先按"运行中"保守构建
@@ -1080,6 +1145,14 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
                 }
             }
         }
+        TRAY_HEALTH_ITEM_ID => {
+            if !show_main_window(app) && crate::lightweight::is_lightweight_mode() {
+                if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
+                    log::error!("退出轻量模式重建窗口失败: {e}");
+                }
+            }
+            let _ = app.emit("open-doctor", ());
+        }
         "open_website" => {
             if let Err(e) = app.opener().open_url("https://ccswitch.io", None::<String>) {
                 log::error!("打开官方网站失败: {e}");
@@ -1278,6 +1351,21 @@ mod tests {
         assert!(TRAY_SECTIONS
             .iter()
             .any(|s| s.app_type == AppType::ClaudeDesktop));
+    }
+
+    #[test]
+    fn health_tooltip_carries_badge_and_summary() {
+        use super::{health_badge, health_tooltip};
+        use crate::services::doctor::DoctorSeverity;
+        assert_eq!(health_tooltip(None), "CC Switch");
+        let t = health_tooltip(Some(&(DoctorSeverity::Error, "2 problems".to_string())));
+        assert!(t.starts_with("CC Switch"));
+        assert!(t.contains("\u{1F534}"));
+        assert!(t.ends_with("2 problems"));
+        assert_ne!(
+            health_badge(DoctorSeverity::Warning),
+            health_badge(DoctorSeverity::Info)
+        );
     }
 
     #[test]

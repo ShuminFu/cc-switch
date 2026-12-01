@@ -444,6 +444,21 @@ mod tests {
     }
 
     #[test]
+    fn doctor_bindings_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new().commands(collect_commands![
+                crate::commands::doctor::run_doctor,
+                crate::commands::doctor::apply_doctor_fix,
+                crate::commands::doctor::read_app_log,
+                crate::commands::doctor::export_diagnostics_bundle,
+                crate::commands::doctor::get_crash_report,
+                crate::commands::doctor::set_tray_health,
+            ]),
+            "doctor.ts",
+        );
+    }
+
+    #[test]
     fn misc_bindings_are_up_to_date() {
         check(
             Builder::<tauri::Wry>::new().commands(collect_commands![
