@@ -146,11 +146,11 @@ pub struct HermesModelConfig {
 /// 如果文件不存在，返回空 Mapping
 pub fn read_hermes_config() -> Result<serde_yaml::Value, AppError> {
     let path = get_hermes_config_path();
-    if !path.exists() {
+    if !crate::live_write::exists(&path) {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content = crate::live_write::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
     if content.trim().is_empty() {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     }
@@ -181,7 +181,7 @@ pub(crate) fn write_hermes_config_text(text: &str) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    atomic_write_secret(&path, text.as_bytes())
+    crate::config::write_live_file(&path, text.as_bytes())
 }
 
 /// 解析 Hermes 配置原文（与 [`read_hermes_config`] 相同的重复键修复）
@@ -427,6 +427,10 @@ fn replace_yaml_section(
 
 fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
     let backup_dir = get_app_config_dir().join("backups").join("hermes");
+    if crate::live_write::is_capturing() {
+        // 预演（LIVE-F1）不创建、不轮转备份
+        return Ok(backup_dir.join("dry-run.yaml"));
+    }
     fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
 
     let base_id = format!("hermes_{}", Local::now().format("%Y%m%d_%H%M%S"));
@@ -499,8 +503,9 @@ fn write_yaml_section_to_config_locked(
     value: &serde_yaml::Value,
 ) -> Result<HermesWriteOutcome, AppError> {
     let config_path = get_hermes_config_path();
-    let raw = if config_path.exists() {
-        fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?
+    let raw = if crate::live_write::exists(&config_path) {
+        crate::live_write::read_to_string(&config_path)
+            .map_err(|e| AppError::io(&config_path, e))?
     } else {
         String::new()
     };
@@ -534,7 +539,7 @@ fn write_yaml_section_to_config_locked(
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
-    atomic_write_secret(&config_path, new_raw.as_bytes())?;
+    crate::config::write_live_file(&config_path, new_raw.as_bytes())?;
 
     log::debug!(
         "Hermes config section '{}' written to {:?}",

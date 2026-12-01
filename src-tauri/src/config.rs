@@ -325,46 +325,10 @@ fn sort_json_keys(value: &Value) -> Value {
 }
 
 /// 每个 live 文件保留的覆盖前快照数量
-const LIVE_SNAPSHOT_RETAIN: usize = 5;
+const LIVE_SNAPSHOT_RETAIN: usize = 10;
 
-/// 覆盖 CLI 的 live 配置前保存一份快照（LIVE-08 / LIVE-07）。
-///
-/// - 快照位于 `<app config dir>/backups/live/<路径标识>/<时间戳>.bak`，0600
-/// - 与最近一份快照内容相同则跳过；每个文件保留最近 [`LIVE_SNAPSHOT_RETAIN`] 份
-/// - 新内容与当前文件相同（无实际变更）时不保存
-/// - 任何失败只记录警告，不阻断写入
-pub fn snapshot_live_file_before_write(path: &Path, next: &[u8]) {
-    let Ok(current) = fs::read(path) else {
-        return;
-    };
-    if current == next || current.is_empty() {
-        return;
-    }
-    let key: String = path
-        .to_string_lossy()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('_')
-        .chars()
-        .rev()
-        .take(120)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let dir = get_app_config_dir().join("backups").join("live").join(key);
-    if let Err(e) = fs::create_dir_all(&dir) {
-        log::warn!("创建 live 配置快照目录失败: {e}");
-        return;
-    }
-    let mut existing: Vec<PathBuf> = fs::read_dir(&dir)
+fn list_live_snapshots(dir: &Path) -> Vec<PathBuf> {
+    let mut existing: Vec<PathBuf> = fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("bak"))
@@ -372,9 +336,35 @@ pub fn snapshot_live_file_before_write(path: &Path, next: &[u8]) {
         })
         .unwrap_or_default();
     existing.sort();
+    existing
+}
+
+/// 覆盖 CLI 的 live 配置前保存一份快照（LIVE-08 / LIVE-07）。
+///
+/// - 快照位于 `<app config dir>/backups/live/<路径标识>/<时间戳>.bak`，0600
+/// - 与最近一份快照内容相同则跳过；每个文件保留最近 [`LIVE_SNAPSHOT_RETAIN`] 份
+/// - 新内容与当前文件相同（无实际变更）时不保存
+/// - 任何失败只记录警告，不阻断写入
+///
+/// 返回保存当前内容的快照路径（新建的或与之相同的最近一份），供活动日志
+/// （UX-F7）"恢复到此操作之前"使用；当前文件不存在、为空或无变更时返回 `None`。
+pub fn snapshot_live_file_before_write(path: &Path, next: &[u8]) -> Option<PathBuf> {
+    if crate::live_write::is_capturing() {
+        return None;
+    }
+    let current = fs::read(path).ok()?;
+    if current == next || current.is_empty() {
+        return None;
+    }
+    let dir = crate::live_write::backup_dir_for(path);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        log::warn!("创建 live 配置快照目录失败: {e}");
+        return None;
+    }
+    let existing = list_live_snapshots(&dir);
     if let Some(latest) = existing.last() {
         if fs::read(latest).ok().as_deref() == Some(current.as_slice()) {
-            return;
+            return Some(latest.clone());
         }
     }
     // Names sort chronologically: two snapshots in the same millisecond are
@@ -387,23 +377,41 @@ pub fn snapshot_live_file_before_write(path: &Path, next: &[u8]) {
         chrono::Utc::now().format("%Y%m%dT%H%M%S%3f"),
         &uuid::Uuid::new_v4().simple().to_string()[..6]
     );
-    if let Err(e) = atomic_write_secret(&dir.join(name), &current) {
+    let snapshot = dir.join(name);
+    if let Err(e) = atomic_write_secret(&snapshot, &current) {
         log::warn!("保存 live 配置快照失败 ({}): {e}", path.display());
-        return;
+        return None;
     }
-    existing = fs::read_dir(&dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("bak"))
-                .collect()
-        })
-        .unwrap_or_default();
-    existing.sort();
+    let existing = list_live_snapshots(&dir);
     if existing.len() > LIVE_SNAPSHOT_RETAIN {
         for old in &existing[..existing.len() - LIVE_SNAPSHOT_RETAIN] {
             let _ = fs::remove_file(old);
         }
     }
+    Some(snapshot)
+}
+
+/// 写入一个 CLI live 配置文件的统一入口（LIVE-08 / LIVE-F2 / LIVE-F5 / UX-F7）：
+///
+/// 1. 预演（[`crate::live_write::dry_run`]）中只记录、不落盘；
+/// 2. 原文件可解析而新内容不可解析时拒绝写入；
+/// 3. 覆盖前保存快照，原子写入（新文件 0600）；
+/// 4. 读回校验，不一致则回滚并报错；
+/// 5. 记录本次写入内容（用于检测外部修改）与写入日志（用于活动日志撤销）。
+pub fn write_live_file(path: &Path, data: &[u8]) -> Result<(), AppError> {
+    if crate::live_write::capture_write(path, data) {
+        return Ok(());
+    }
+    let previous = fs::read(path).ok();
+    crate::live_write::precheck_format(path, previous.as_deref(), data)?;
+    let backup = snapshot_live_file_before_write(path, data);
+    atomic_write_secret(path, data)?;
+    crate::live_write::verify_written(path, data, previous.as_deref())?;
+    if previous.as_deref() != Some(data) {
+        crate::live_write::journal_push(path, backup, previous.is_some(), data);
+    }
+    crate::live_write::record_written(path, data);
+    Ok(())
 }
 
 /// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
@@ -423,7 +431,7 @@ pub fn write_json_file_sorted<T: Serialize>(path: &Path, data: &T) -> Result<(),
 
 fn write_json_file_impl<T: Serialize>(path: &Path, data: &T, sort: bool) -> Result<(), AppError> {
     // 确保目录存在
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|_| !crate::live_write::is_capturing()) {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
@@ -431,27 +439,39 @@ fn write_json_file_impl<T: Serialize>(path: &Path, data: &T, sort: bool) -> Resu
     let value = if sort { sort_json_keys(&value) } else { value };
     let json =
         serde_json::to_string_pretty(&value).map_err(|e| AppError::JsonSerialize { source: e })?;
+    // LIVE-F5：序列化结果必须能解析回同一个值，否则是序列化 bug，拒绝写入
+    match serde_json::from_str::<Value>(&json) {
+        Ok(reparsed) if reparsed == value => {}
+        _ => {
+            return Err(AppError::localized(
+                "live.verify_failed",
+                format!("拒绝写入 {}：序列化结果与预期不一致", path.display()),
+                format!(
+                    "Refusing to write {}: the serialized JSON does not match the intended value",
+                    path.display()
+                ),
+            ))
+        }
+    }
     let json = apply_existing_text_style(path, json);
 
     // 这些辅助函数主要写入 CLI 的 live 配置（常含 API Key），新建文件默认 0600
-    snapshot_live_file_before_write(path, json.as_bytes());
-    atomic_write_secret(path, json.as_bytes())
+    write_live_file(path, json.as_bytes())
 }
 
 /// 原子写入文本文件（用于 TOML/纯文本）；新建文件默认 0600
 pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|_| !crate::live_write::is_capturing()) {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
     let data = apply_existing_text_style(path, data.to_string());
-    snapshot_live_file_before_write(path, data.as_bytes());
-    atomic_write_secret(path, data.as_bytes())
+    write_live_file(path, data.as_bytes())
 }
 
 /// 沿用目标文件现有的文本风格（LIVE-15）：原文件用 CRLF 换行则新内容也用 CRLF，
 /// 原文件带 UTF-8 BOM 则保留 BOM。避免 Windows 用户的 dotfile 每次切换都整篇换行抖动。
 fn apply_existing_text_style(path: &Path, text: String) -> String {
-    let Ok(existing) = fs::read(path) else {
+    let Ok(existing) = crate::live_write::read(path) else {
         return text;
     };
     let had_bom = existing.starts_with(&[0xEF, 0xBB, 0xBF]);
@@ -490,7 +510,7 @@ pub fn update_json_file_cas(
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
 
     for _attempt in 0..2 {
-        let original = fs::read(path).ok();
+        let original = crate::live_write::read(path).ok();
         let mut value = match &original {
             Some(bytes) => {
                 let text = String::from_utf8_lossy(bytes);
@@ -505,15 +525,14 @@ pub fn update_json_file_cas(
         let json = apply_existing_text_style(path, json);
 
         // 比较并交换：基于的内容仍是磁盘上的最新内容才写入
-        if fs::read(path).ok() != original {
+        if crate::live_write::read(path).ok() != original {
             log::warn!("{} 在修改期间被外部改写，基于最新内容重试", path.display());
             continue;
         }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
-        snapshot_live_file_before_write(path, json.as_bytes());
-        return atomic_write_secret(path, json.as_bytes());
+        return write_live_file(path, json.as_bytes());
     }
 
     Err(AppError::localized(
@@ -539,7 +558,7 @@ pub fn update_text_file_cas(
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
 
     for _attempt in 0..2 {
-        let original = fs::read(path).ok();
+        let original = crate::live_write::read(path).ok();
         let text = original.as_ref().map(|bytes| {
             String::from_utf8_lossy(bytes)
                 .trim_start_matches('\u{feff}')
@@ -550,15 +569,14 @@ pub fn update_text_file_cas(
         };
         let new_text = apply_existing_text_style(path, new_text);
 
-        if fs::read(path).ok() != original {
+        if crate::live_write::read(path).ok() != original {
             log::warn!("{} 在修改期间被外部改写，基于最新内容重试", path.display());
             continue;
         }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
-        snapshot_live_file_before_write(path, new_text.as_bytes());
-        atomic_write_secret(path, new_text.as_bytes())?;
+        write_live_file(path, new_text.as_bytes())?;
         return Ok(true);
     }
 
@@ -679,6 +697,10 @@ fn resolve_write_target(path: &Path) -> PathBuf {
 }
 
 fn atomic_write_impl(path: &Path, data: &[u8], secret: bool) -> Result<(), AppError> {
+    // 预演（LIVE-F1）：只记录不落盘
+    if crate::live_write::capture_write(path, data) {
+        return Ok(());
+    }
     let target = resolve_write_target(path);
     let parent = target
         .parent()
@@ -829,7 +851,7 @@ mod tests {
         let old = std::env::var_os("CC_SWITCH_TEST_HOME");
         std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
         let target = dir.path().join(".claude").join("settings.json");
-        for i in 0..8 {
+        for i in 0..(LIVE_SNAPSHOT_RETAIN + 3) {
             write_text_file(&target, &format!("v{i}")).unwrap();
             // 相同内容重写不应产生新快照
             write_text_file(&target, &format!("v{i}")).unwrap();
@@ -1117,6 +1139,9 @@ pub fn copy_file(from: &Path, to: &Path) -> Result<(), AppError> {
 
 /// 删除文件
 pub fn delete_file(path: &Path) -> Result<(), AppError> {
+    if crate::live_write::capture_delete(path) {
+        return Ok(());
+    }
     if path.exists() {
         fs::remove_file(path).map_err(|e| AppError::io(path, e))?;
     }

@@ -17,10 +17,10 @@ fn should_sync_grokbuild_mcp() -> bool {
 
 fn read_config_text() -> Result<String, AppError> {
     let path = crate::grok_config::get_grok_config_path();
-    if !path.exists() {
+    if !crate::live_write::exists(&path) {
         return Ok(String::new());
     }
-    std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))
+    crate::live_write::read_to_string(&path).map_err(|e| AppError::io(&path, e))
 }
 
 fn json_server_to_grokbuild_toml_table(server_spec: &Value) -> Result<toml_edit::Table, AppError> {

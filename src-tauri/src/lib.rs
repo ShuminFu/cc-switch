@@ -27,6 +27,7 @@ mod init_status;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
+mod live_write;
 mod mcp;
 mod model_capabilities;
 mod openclaw_config;

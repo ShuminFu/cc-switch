@@ -221,7 +221,7 @@ pub(crate) fn read_openclaw_config_text() -> Result<Option<String>, AppError> {
 /// 按原文写回 OpenClaw 配置文件（持有写锁，不做任何格式处理）
 pub(crate) fn write_openclaw_config_text(text: &str) -> Result<(), AppError> {
     let _guard = openclaw_write_lock().lock()?;
-    atomic_write_secret(&get_openclaw_config_path(), text.as_bytes())
+    crate::config::write_live_file(&get_openclaw_config_path(), text.as_bytes())
 }
 
 /// 对现有 OpenClaw 配置做健康检查。
@@ -469,7 +469,7 @@ impl OpenClawConfigDocument {
             ))
         })?;
 
-        atomic_write_secret(&self.path, next_source.as_bytes())?;
+        crate::config::write_live_file(&self.path, next_source.as_bytes())?;
 
         let warnings = scan_openclaw_health_from_value(&parsed_next);
 
@@ -489,6 +489,10 @@ fn write_root_section(section: &str, value: &Value) -> Result<OpenClawWriteOutco
 
 fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
     let backup_dir = get_app_config_dir().join("backups").join("openclaw");
+    if crate::live_write::is_capturing() {
+        // 预演（LIVE-F1）不创建、不轮转备份
+        return Ok(backup_dir.join("dry-run.json5"));
+    }
     fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
 
     let base_id = format!("openclaw_{}", Local::now().format("%Y%m%d_%H%M%S"));

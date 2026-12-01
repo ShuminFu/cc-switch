@@ -166,7 +166,7 @@ pub(crate) fn read_opencode_config_text() -> Result<Option<String>, AppError> {
 
 /// 按原文写回 OpenCode 配置文件（不做任何格式处理）
 pub(crate) fn write_opencode_config_text(text: &str) -> Result<(), AppError> {
-    crate::config::atomic_write_secret(&get_opencode_config_path(), text.as_bytes())
+    crate::config::write_live_file(&get_opencode_config_path(), text.as_bytes())
 }
 
 pub fn get_providers() -> Result<Map<String, Value>, AppError> {

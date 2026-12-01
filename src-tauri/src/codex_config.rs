@@ -249,7 +249,7 @@ pub fn merge_cli_owned_codex_tables(live_text: &str, new_text: &str) -> String {
 
 /// 读取当前 live config.toml 并合并 CLI 自有条目（文件不存在时原样返回）。
 fn with_live_cli_tables(config_path: &std::path::Path, new_text: &str) -> String {
-    match fs::read_to_string(config_path) {
+    match crate::live_write::read_to_string(config_path) {
         Ok(live) => merge_cli_owned_codex_tables(&live, new_text),
         Err(_) => new_text.to_string(),
     }
