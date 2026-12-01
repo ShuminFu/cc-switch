@@ -19,8 +19,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { packsApi, type PackSummary } from "@/lib/api/packs";
-import { providersApi, type AppId } from "@/lib/api";
+import type { AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { providersListOptions } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { PackPreviewCard } from "./PackPreviewCard";
 
@@ -40,10 +41,8 @@ function AttachScript({ pack }: { pack: PackSummary }) {
     (Object.keys(pack.presets)[0] as AppId | undefined) ?? "claude",
   );
   const [providerId, setProviderId] = useState("");
-  const { data: providers } = useQuery({
-    queryKey: queryKeys.providers.list(app),
-    queryFn: () => providersApi.getAll(app),
-  });
+  const { data: providersData } = useQuery(providersListOptions(app));
+  const providers = providersData?.providers;
   const apply = useMutation({
     mutationFn: () =>
       packsApi.applyUsageScript({

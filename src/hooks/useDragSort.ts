@@ -13,7 +13,7 @@ import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
-import type { ProvidersQueryData } from "@/lib/query/queries";
+import { providersListOptions } from "@/lib/query/queries";
 import { intlLocale } from "@/i18n/languages";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
@@ -89,13 +89,13 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         sortIndex: index,
       }));
 
-      const listKey = queryKeys.providers.list(appId);
+      const listKey = providersListOptions(appId).queryKey;
       await queryClient.cancelQueries({ queryKey: listKey });
-      const previous = queryClient.getQueryData<ProvidersQueryData>(listKey);
+      const previous = queryClient.getQueryData(listKey);
       setOptimisticOrder(reordered.map((provider) => provider.id));
       if (previous) {
         const sortIndexById = new Map(updates.map((u) => [u.id, u.sortIndex]));
-        queryClient.setQueryData<ProvidersQueryData>(listKey, {
+        queryClient.setQueryData(listKey, {
           ...previous,
           providers: Object.fromEntries(
             Object.entries(previous.providers).map(([id, provider]) => [

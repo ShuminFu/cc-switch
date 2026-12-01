@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/dialog";
 import { McpConfirmation } from "@/components/deeplink/McpConfirmation";
 import { UnusualEnvConsent } from "@/components/deeplink/UnusualEnvConsent";
-import { providersApi, settingsApi, type AppId } from "@/lib/api";
+import { settingsApi, type AppId } from "@/lib/api";
 import { mcpApi } from "@/lib/api/mcp";
 import { promptsApi } from "@/lib/api/prompts";
 import {
@@ -40,6 +40,7 @@ import {
 } from "@/lib/api/teamBundles";
 import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
 import { queryKeys } from "@/lib/query/keys";
+import { providersListOptions } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 const APPS: AppId[] = ["claude", "codex", "gemini", "opencode"];
@@ -387,10 +388,7 @@ export function TeamBundlesSection() {
     queryKey: queryKeys.teamBundles.trustedKeys,
     queryFn: () => teamBundlesApi.listTrustedKeys(),
   });
-  const providers = useQuery({
-    queryKey: queryKeys.providers.list(app),
-    queryFn: () => providersApi.getAll(app),
-  });
+  const providers = useQuery(providersListOptions(app));
   const prompts = useQuery({
     queryKey: queryKeys.teamBundles.prompts(app),
     queryFn: () => promptsApi.getPrompts(app),
@@ -520,33 +518,35 @@ export function TeamBundlesSection() {
               <p className="text-xs font-medium">
                 {t("teamBundles.providers")}
               </p>
-              {Object.values(providers.data ?? {}).map((provider) => {
-                const ref = { app, id: provider.id };
-                return (
-                  <label
-                    key={provider.id}
-                    className="flex items-center gap-2 text-xs"
-                  >
-                    <Checkbox
-                      checked={selection.providers.some(
-                        (r) => refKey(r) === refKey(ref),
-                      )}
-                      onCheckedChange={(v) =>
-                        setSelection((s) => ({
-                          ...s,
-                          providers: toggle(
-                            s.providers,
-                            ref,
-                            v === true,
-                            (r) => refKey(r) === refKey(ref),
-                          ),
-                        }))
-                      }
-                    />
-                    {provider.name}
-                  </label>
-                );
-              })}
+              {Object.values(providers.data?.providers ?? {}).map(
+                (provider) => {
+                  const ref = { app, id: provider.id };
+                  return (
+                    <label
+                      key={provider.id}
+                      className="flex items-center gap-2 text-xs"
+                    >
+                      <Checkbox
+                        checked={selection.providers.some(
+                          (r) => refKey(r) === refKey(ref),
+                        )}
+                        onCheckedChange={(v) =>
+                          setSelection((s) => ({
+                            ...s,
+                            providers: toggle(
+                              s.providers,
+                              ref,
+                              v === true,
+                              (r) => refKey(r) === refKey(ref),
+                            ),
+                          }))
+                        }
+                      />
+                      {provider.name}
+                    </label>
+                  );
+                },
+              )}
             </div>
             <div className="space-y-1">
               <p className="text-xs font-medium">{t("teamBundles.prompts")}</p>

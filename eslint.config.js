@@ -41,6 +41,82 @@ const RESTRICTED_SYNTAX = [
     message:
       "Do not spread a settings object into settingsApi.save(); use settingsApi.patch({ key: value }) or useAcknowledgeFlag(key).",
   },
+  // CCS-904: the provider list key has exactly one definition
+  // (providersListOptions); this holds even in the legacy files below.
+  {
+    selector:
+      "CallExpression[callee.name=/^use(Suspense)?(Infinite)?Quer(y|ies)$/] Property[key.name='queryKey'] > CallExpression[callee.object.object.name='queryKeys'][callee.object.property.name='providers']",
+    message:
+      "Use providersListOptions(app) / useProvidersQuery(app) from src/lib/query/queries.ts for the provider list.",
+  },
+];
+
+// CCS-904: a query key is bound to its query function (and so to one
+// result shape) by a queryOptions() factory in src/lib/query. Components
+// call useQuery(fooOptions(...)) instead of defining the key inline.
+const QUERY_DEFINITION_MESSAGE =
+  "Define queries in src/lib/query with queryOptions() and call useQuery(fooOptions(...)); an inline queryKey can cache a second shape under the same key.";
+const QUERY_DEFINITION_SYNTAX = [
+  {
+    selector:
+      "CallExpression[callee.name=/^use(Suspense)?(Infinite)?Quer(y|ies)$/] Property[key.name='queryKey']",
+    message: QUERY_DEFINITION_MESSAGE,
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(fetchQuery|prefetchQuery|ensureQueryData|fetchInfiniteQuery|prefetchInfiniteQuery)$/] Property[key.name='queryKey']",
+    message: QUERY_DEFINITION_MESSAGE,
+  },
+];
+// Files that still define queries inline. Remove a file once its queries
+// move to src/lib/query. Do not add files.
+const LEGACY_INLINE_QUERY_FILES = [
+  "src/components/mcp/McpHealth.tsx",
+  "src/components/miniSwitcher/MiniSwitcher.tsx",
+  "src/components/onboarding/OnboardingWizard.tsx",
+  "src/components/packs/PackGallerySection.tsx",
+  "src/components/packs/PackImportPanel.tsx",
+  "src/components/palette/useGlobalSearch.ts",
+  "src/components/providers/ManagedSettingsBadge.tsx",
+  "src/components/providers/SwitchPreviewDialog.tsx",
+  "src/components/providers/forms/ClaudeDesktopProviderForm.tsx",
+  "src/components/providers/forms/hooks/useManagedAuth.ts",
+  "src/components/proxy/InboundKeysPanel.tsx",
+  "src/components/proxy/ProxyMetricsCard.tsx",
+  "src/components/proxy/ProxyPanel.tsx",
+  "src/components/proxy/RequestInspector.tsx",
+  "src/components/proxy/routing/BudgetPanel.tsx",
+  "src/components/proxy/routing/BudgetProgress.tsx",
+  "src/components/proxy/routing/LimitsPanel.tsx",
+  "src/components/proxy/routing/ProviderCooldowns.tsx",
+  "src/components/proxy/routing/RateLimitHeaders.tsx",
+  "src/components/proxy/routing/RoutingJournal.tsx",
+  "src/components/proxy/routing/ShadowPanel.tsx",
+  "src/components/proxy/routing/usePolicy.ts",
+  "src/components/sessions/SessionManagerPage.tsx",
+  "src/components/sessions/SessionSettingsDialog.tsx",
+  "src/components/sessions/SessionTrashButton.tsx",
+  "src/components/sessions/useSessionFilter.ts",
+  "src/components/settings/BackupScheduleSection.tsx",
+  "src/components/settings/ProjectBindingsSection.tsx",
+  "src/components/settings/ProviderKeyStorageToggle.tsx",
+  "src/components/settings/SecretStorageNotice.tsx",
+  "src/components/settings/SwitchHistoryTimeline.tsx",
+  "src/components/settings/SyncSecurityPanels.tsx",
+  "src/components/settings/TeamBundlesSection.tsx",
+  "src/components/settings/about/useToolVersions.ts",
+  "src/components/usage/DataSourceBar.tsx",
+  "src/components/usage/ModelsDevPickerDialog.tsx",
+  "src/config/packPresets.ts",
+  "src/hooks/useBackupManager.ts",
+  "src/hooks/useGlobalProxy.ts",
+  "src/hooks/useHermes.ts",
+  "src/hooks/useMcp.ts",
+  "src/hooks/useOpenClaw.ts",
+  "src/hooks/useProviderListHandlers.ts",
+  "src/hooks/useProxyConfig.ts",
+  "src/hooks/useProxyStatus.ts",
+  "src/hooks/useSkills.ts",
 ];
 
 // CCS-812: raw palette colours (gray-*, white, black) ignore the theme; use
@@ -139,6 +215,7 @@ export default tseslint.config(
       "no-restricted-syntax": [
         "error",
         ...RESTRICTED_SYNTAX,
+        ...QUERY_DEFINITION_SYNTAX,
         ...RAW_COLOR_SYNTAX,
       ],
       // autoFocus is only used on inputs revealed by an explicit user action
@@ -199,7 +276,22 @@ export default tseslint.config(
       "src/components/ui/tabs.tsx",
     ],
     rules: {
-      "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX],
+      "no-restricted-syntax": [
+        "error",
+        ...RESTRICTED_SYNTAX,
+        ...QUERY_DEFINITION_SYNTAX,
+      ],
+    },
+  },
+  // CCS-904: query definitions live in src/lib/query (plus the legacy list).
+  {
+    files: ["src/lib/query/**/*.{ts,tsx}", ...LEGACY_INLINE_QUERY_FILES],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...RESTRICTED_SYNTAX,
+        ...RAW_COLOR_SYNTAX,
+      ],
     },
   },
   // CCS-615: components show failures to the user (toast, inline error or

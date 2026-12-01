@@ -22,6 +22,7 @@ import {
 import { providersApi, settingsApi, type AppId } from "@/lib/api";
 import type { ProjectBindingMode } from "@/lib/api/providers";
 import { queryKeys } from "@/lib/query/keys";
+import { providersListOptions } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 const LOCAL_APPS: AppId[] = ["claude", "codex", "gemini"];
@@ -47,10 +48,7 @@ export function ProjectBindingsSection() {
     queryKey: queryKeys.projectBindings,
     queryFn: () => providersApi.listProjectBindings(),
   });
-  const providers = useQuery({
-    queryKey: queryKeys.providers.list(app),
-    queryFn: () => providersApi.getAll(app),
-  });
+  const providers = useQuery(providersListOptions(app));
 
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.projectBindings });
@@ -73,7 +71,7 @@ export function ProjectBindingsSection() {
   });
 
   const apps = mode === "projectLocal" ? LOCAL_APPS : AUTO_APPS;
-  const providerList = Object.values(providers.data ?? {});
+  const providerList = Object.values(providers.data?.providers ?? {});
 
   return (
     <div className="space-y-3" data-settings-anchor="projectBindings">

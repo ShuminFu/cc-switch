@@ -50,6 +50,10 @@ import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { queryKeys } from "@/lib/query/keys";
+import {
+  claudeDesktopStatusOptions,
+  opencodeLiveProviderIdsOptions,
+} from "@/lib/query/queries";
 import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 interface ProviderListProps {
@@ -103,8 +107,7 @@ export function ProviderList({
   );
 
   const { data: opencodeLiveIds } = useQuery({
-    queryKey: queryKeys.opencodeLiveProviderIds,
-    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
+    ...opencodeLiveProviderIdsOptions(),
     enabled: appId === "opencode",
   });
 
@@ -212,8 +215,7 @@ export function ProviderList({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { data: claudeDesktopStatus } = useQuery({
-    queryKey: queryKeys.claudeDesktopStatus,
-    queryFn: () => providersApi.getClaudeDesktopStatus(),
+    ...claudeDesktopStatusOptions(),
     enabled: appId === "claude-desktop",
     refetchInterval: appId === "claude-desktop" ? 5000 : false,
   });

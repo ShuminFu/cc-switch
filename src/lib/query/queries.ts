@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import {
+  queryOptions,
   useInfiniteQuery,
   useQuery,
   type UseQueryResult,
@@ -56,19 +57,15 @@ export interface UseProvidersQueryOptions {
   isProxyRunning?: boolean; // 代理服务是否运行中
 }
 
-export const useProvidersQuery = (
-  appId: AppId,
-  options?: UseProvidersQueryOptions,
-): UseQueryResult<ProvidersQueryData> => {
-  const { isProxyRunning = false } = options || {};
-
-  return useQuery({
+/**
+ * The only definition of `queryKeys.providers.list(app)` (CCS-904): every
+ * reader gets the `{ providers, currentProviderId }` shape, and the key is
+ * typed with it for `getQueryData` / `setQueryData`.
+ */
+export const providersListOptions = (appId: AppId) =>
+  queryOptions({
     queryKey: queryKeys.providers.list(appId),
-    placeholderData: keepPreviousData,
-    // 当代理服务运行时，每 10 秒刷新一次供应商列表
-    // 这样可以自动反映后端熔断器自动禁用代理目标的变更
-    refetchInterval: isProxyRunning ? 10000 : false,
-    queryFn: async () => {
+    queryFn: async (): Promise<ProvidersQueryData> => {
       let providers: Record<string, Provider> = {};
       let currentProviderId = "";
 
@@ -89,6 +86,34 @@ export const useProvidersQuery = (
         currentProviderId,
       };
     },
+  });
+
+/** OpenCode providers present in the live config. */
+export const opencodeLiveProviderIdsOptions = () =>
+  queryOptions({
+    queryKey: queryKeys.opencodeLiveProviderIds,
+    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
+  });
+
+/** Claude Desktop integration status. */
+export const claudeDesktopStatusOptions = () =>
+  queryOptions({
+    queryKey: queryKeys.claudeDesktopStatus,
+    queryFn: () => providersApi.getClaudeDesktopStatus(),
+  });
+
+export const useProvidersQuery = (
+  appId: AppId,
+  options?: UseProvidersQueryOptions,
+): UseQueryResult<ProvidersQueryData> => {
+  const { isProxyRunning = false } = options || {};
+
+  return useQuery({
+    ...providersListOptions(appId),
+    placeholderData: keepPreviousData,
+    // 当代理服务运行时，每 10 秒刷新一次供应商列表
+    // 这样可以自动反映后端熔断器自动禁用代理目标的变更
+    refetchInterval: isProxyRunning ? 10000 : false,
   });
 };
 
