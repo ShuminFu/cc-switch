@@ -868,27 +868,9 @@ impl Database {
     }
 
     // PERF-04: the DAO is synchronous; async callers go through
-    // `crate::commands::run_blocking` / `Database::run_blocking`. The three
-    // async wrappers below stay for callers in files another batch is
-    // editing (services/proxy/recovery.rs, services/provider/switch.rs);
-    // they run the sync body through `run_blocking` too.
+    // `crate::commands::run_blocking` / `Database::run_blocking`.
 
-    /// 获取 Live 配置备份（async wrapper of [`Self::get_live_backup_sync`]）
-    pub async fn get_live_backup(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
-        crate::commands::run_blocking(|| self.get_live_backup_sync(app_type))
-    }
-
-    /// Async wrapper of [`Self::set_live_takeover_active_sync`].
-    pub async fn set_live_takeover_active(&self, active: bool) -> Result<(), AppError> {
-        self.set_live_takeover_active_sync(active)
-    }
-
-    /// Async wrapper of [`Self::delete_all_live_backups_sync`].
-    pub async fn delete_all_live_backups(&self) -> Result<(), AppError> {
-        crate::commands::run_blocking(|| self.delete_all_live_backups_sync())
-    }
-
-    /// Synchronous [`Database::get_live_backup`] for sync callers (FIX-05).
+    /// 获取 Live 配置备份（同步；async callers wrap it in `run_blocking`）
     pub fn get_live_backup_sync(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
         let conn = lock_conn!(self.conn);
 

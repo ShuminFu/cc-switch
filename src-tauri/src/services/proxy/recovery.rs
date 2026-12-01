@@ -81,10 +81,7 @@ impl ProxyService {
         let app_type_str = app_type.as_str();
 
         // 1) 优先从 Live 备份恢复（这是"原始 Live"的唯一可靠来源）
-        let backup = self
-            .db
-            .get_live_backup(app_type_str)
-            .await
+        let backup = crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type_str))
             .map_err(|e| crate::tr!("takeover.getLiveBackupFailed", app_type_str, e))?;
         if let Some(backup) = backup {
             let config: Value = serde_json::from_str(&backup.original_config)
@@ -257,15 +254,11 @@ impl ProxyService {
         self.restore_live_configs().await?;
 
         // 2. 清除接管标志
-        self.db
-            .set_live_takeover_active(false)
-            .await
+        crate::commands::run_blocking(|| self.db.set_live_takeover_active_sync(false))
             .map_err(|e| crate::tr!("proxy.clearTakeoverStateFailed", e))?;
 
         // 3. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
+        crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync())
             .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         log::info!("已从异常退出中恢复 Live 配置");

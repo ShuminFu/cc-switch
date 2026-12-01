@@ -1584,7 +1584,9 @@ fn sync_current_provider_for_app_keeps_live_takeover_and_updates_restore_backup(
         "sync should not overwrite live config while takeover is active"
     );
 
-    let backup = futures::executor::block_on(state.db.get_live_backup("claude"))
+    let backup = state
+        .db
+        .get_live_backup_sync("claude")
         .expect("get live backup")
         .expect("backup exists");
     let backup_value: serde_json::Value =
@@ -1737,7 +1739,9 @@ wire_api = "responses"
         "normal provider base_url must not overwrite taken-over live config"
     );
 
-    let backup = futures::executor::block_on(state.db.get_live_backup("codex"))
+    let backup = state
+        .db
+        .get_live_backup_sync("codex")
         .expect("get Codex backup")
         .expect("backup exists");
     let backup_value: serde_json::Value =

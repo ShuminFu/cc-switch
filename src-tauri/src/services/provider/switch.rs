@@ -142,7 +142,9 @@ impl ProviderService {
         // activation window before enabled=true is committed. FIX-25: a DB error
         // here aborts the switch; reading it as "not taken over" would write over
         // a taken-over live file.
-        let is_app_taken_over = state.db.get_live_backup(app_type.as_str()).await?.is_some();
+        let is_app_taken_over =
+            crate::commands::run_blocking(|| state.db.get_live_backup_sync(app_type.as_str()))?
+                .is_some();
         let live_taken_over = state
             .proxy_service
             .detect_takeover_in_live_config_for_app(&app_type);
@@ -364,7 +366,9 @@ impl ProviderService {
         };
 
         // FIX-25: a DB error is not "no backup".
-        let has_live_backup = state.db.get_live_backup(app_type.as_str()).await?.is_some();
+        let has_live_backup =
+            crate::commands::run_blocking(|| state.db.get_live_backup_sync(app_type.as_str()))?
+                .is_some();
 
         let live_taken_over = state
             .proxy_service
