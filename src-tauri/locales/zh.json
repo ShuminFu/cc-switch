@@ -171,6 +171,7 @@
   "gemini.envFileMissing": "Gemini .env 文件不存在",
   "gemini.envNotObject": "Gemini 配置格式错误: env 必须是对象",
   "gemini.liveMissing": "Gemini 配置文件不存在",
+  "gemini.settingsUnparseable": "无法解析 {path}：{e}。请手动修复该文件；CC Switch 未对其做任何修改。",
   "grok.configFieldMissing": "Grok Build 配置缺少 config 字段",
   "grok.configFileMissing": "Grok Build 配置文件不存在",
   "grok.contextWindowInvalid": "Grok Build context_window 必须是正整数",

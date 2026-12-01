@@ -491,11 +491,7 @@ impl AppLive for GeminiApp {
 
         // Read settings.json file (MCP config etc.)
         let settings_path = get_gemini_settings_path();
-        let config_obj = if settings_path.exists() {
-            read_json_file(&settings_path)?
-        } else {
-            json!({})
-        };
+        let config_obj = crate::gemini_config::read_gemini_settings_value(&settings_path)?;
 
         // Return complete structure: { "env": {...}, "config": {...} }
         Ok(json!({
@@ -524,11 +520,7 @@ impl AppLive for GeminiApp {
 
         // Read settings.json file (MCP config etc.)
         let settings_path = get_gemini_settings_path();
-        let config_obj = if settings_path.exists() {
-            read_json_file(&settings_path)?
-        } else {
-            json!({})
-        };
+        let config_obj = crate::gemini_config::read_gemini_settings_value(&settings_path)?;
 
         // Return complete structure: { "env": {...}, "config": {...} }
         Ok(json!({
