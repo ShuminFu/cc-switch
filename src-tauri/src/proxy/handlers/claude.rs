@@ -64,15 +64,9 @@ pub(super) async fn handle_messages_for_app(
     let uri = parts.uri;
     let headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
-    // PRX-11: the raw bytes are not needed once parsed.
-    drop(body_bytes);
+    // NX-01: large bodies are parsed from the received frames, which are
+    // released as they are read (never raw body + parsed value at once).
+    let body: Value = crate::proxy::inbound_json::read_required_json_body(body).await?;
 
     let mut ctx = RequestContext::new(
         &state,

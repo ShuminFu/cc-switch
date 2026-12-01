@@ -115,8 +115,8 @@ Prefixes: **NX** carry-over/hygiene · **PX** proxy · **CO** cost/usage · **TS
 - On a stale pooled connection, re-run the streaming serializer instead of keeping a byte buffer.
 
 **Acceptance criteria**
-- [ ] The e2e benchmark asserts peak < 2x the body for 1 and 3 attempts.
-- [ ] No regression in the existing 12 proxy e2e scenarios.
+- [x] The e2e benchmark asserts peak < 2x the body for 1 and 3 attempts.
+- [x] No regression in the existing 12 proxy e2e scenarios.
 
 **Depends on:** —
 

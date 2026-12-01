@@ -44,6 +44,8 @@ struct MockUpstream {
     hits: Arc<AtomicUsize>,
     last_headers: Arc<Mutex<Option<HeaderMap>>>,
     last_body: Arc<Mutex<Option<Value>>>,
+    /// Raw bytes of every request body received, in order.
+    raw_bodies: Arc<Mutex<Vec<Bytes>>>,
     /// Reply used once the script is empty.
     fallback: Arc<Mutex<Option<MockResponse>>>,
 }
@@ -81,6 +83,7 @@ impl MockUpstream {
                 state.hits.fetch_add(1, Ordering::SeqCst);
                 *state.last_headers.lock().unwrap() = Some(headers);
                 *state.last_body.lock().unwrap() = serde_json::from_slice(&body).ok();
+                state.raw_bodies.lock().unwrap().push(body);
                 let next = state
                     .script
                     .lock()
@@ -137,7 +140,8 @@ impl MockUpstream {
                 }
             }
         },
-        );
+        )
+        .layer(axum::extract::DefaultBodyLimit::disable());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -911,13 +915,13 @@ async fn peak_for(h: &Harness, body: &str) -> (usize, u16) {
     (crate::test_alloc::stop(), status)
 }
 
-/// PRX-11: two extra failover attempts on a 50 MB request add no memory (the
-/// body is borrowed across attempts, the outbound JSON is freed before the
-/// write and serialized into an exactly-sized buffer, and the request head and
-/// body are written separately). The proxy's own peak is ~3x the body: the
-/// parsed request kept for retries, the per-attempt transformed copy and the
-/// serialized bytes. Getting under 2x needs streaming serialization into the
-/// socket (tracked in docs/roadmap/STATUS.md). Before this work it was ~7x.
+/// PRX-11 / NX-01: a 50 MB request stays under 2x the body in proxy heap, and
+/// two extra failover attempts add no memory. The request frames are parsed
+/// without a contiguous copy (`inbound_json`), the parsed request is borrowed
+/// by every attempt (no model mapping or rewrite here, so no per-attempt
+/// copy), and the outbound JSON is serialized in 256 KB chunks straight into
+/// the upstream connection (`outbound_body`). Measured ~1.1x; it was ~3x
+/// after PRX-11 and ~7x before it.
 #[tokio::test]
 #[serial]
 async fn failover_attempts_do_not_copy_a_large_request_body() {
@@ -946,19 +950,172 @@ async fn failover_attempts_do_not_copy_a_large_request_body() {
 
     let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
     eprintln!(
-        "PRX-11 proxy peak heap: 1 attempt {:.1} MB, 3 attempts {:.1} MB (body {:.1} MB)",
+        "NX-01 proxy peak heap: 1 attempt {:.1} MB, 3 attempts {:.1} MB (body {:.1} MB)",
         mb(one_attempt),
         mb(three_attempts),
         mb(BODY)
     );
-    assert!(
-        three_attempts < 3 * BODY + BODY / 5,
-        "3 attempts peaked at {three_attempts} bytes"
-    );
+    // NX-01 acceptance: peak < 2x the body for 1 and 3 attempts.
+    for (attempts, peak) in [(1, one_attempt), (3, three_attempts)] {
+        assert!(
+            peak < 2 * BODY,
+            "{attempts} attempt(s) peaked at {peak} bytes (>= 2x the body)"
+        );
+        // Regression guard with headroom over the measured ~1.1x.
+        assert!(
+            peak < BODY + BODY / 2,
+            "{attempts} attempt(s) peaked at {peak} bytes (>= 1.5x the body)"
+        );
+    }
     assert!(
         three_attempts < one_attempt + BODY / 10,
         "extra attempts must not copy the body: {three_attempts} vs {one_attempt}"
     );
+}
+
+/// A multi-megabyte Claude request with escapes, non-ASCII text, nested
+/// objects in non-canonical key order and a schema property named `_…`.
+fn large_wire_request() -> Value {
+    json!({
+        "model": "claude-test",
+        "max_tokens": 16,
+        "stream": false,
+        "system": [{"type": "text", "text": "sys"}],
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "text",
+                "text": "line\n\t\"quoted\" \\ / é 中文 🎉 \u{1}\u{7f} ".repeat(100_000),
+            }],
+        }],
+        "tools": [{
+            "name": "t",
+            "input_schema": {"type": "object", "properties": {"_name": {"type": "string"}}},
+        }],
+        "temperature": 0.25,
+    })
+}
+
+/// What the forwarder sent before NX-01: the filtered, canonicalized body
+/// serialized into one buffer.
+fn buffered_wire_bytes(request: &Value) -> Vec<u8> {
+    let prepared = crate::proxy::json_canonical::canonicalize_value(
+        crate::proxy::body_filter::filter_private_params_with_whitelist(request.clone(), &[]),
+    );
+    serde_json::to_vec(&prepared).unwrap()
+}
+
+/// NX-01: a large request is parsed from its frames, borrowed by each attempt
+/// and serialized in chunks into the upstream socket, yet every upstream sees
+/// exactly the bytes the buffered serializer produced (same canonical key
+/// order, escapes and Content-Length), and failover still works. A body with
+/// a private `_…` field takes the copy-and-filter path and matches too.
+#[tokio::test]
+#[serial]
+async fn large_request_bytes_on_the_wire_are_unchanged_across_failover() {
+    let failing = MockUpstream::default();
+    failing.always(MockResponse::Json(
+        503,
+        json!({"error": {"message": "down"}}),
+    ));
+    let good = MockUpstream::default();
+    good.always(MockResponse::Json(200, anthropic_message("ok")));
+    let failing_url = failing.clone().serve().await;
+    let good_url = good.clone().serve().await;
+    let h = Harness::claude(&[("p1", &failing_url), ("p2", &good_url)], true).await;
+
+    let request = large_wire_request();
+    let client_bytes = serde_json::to_string(&request).unwrap();
+    assert!(client_bytes.len() > 3 * 1024 * 1024);
+    let expected = buffered_wire_bytes(&request);
+    assert_ne!(
+        client_bytes.as_bytes(),
+        expected.as_slice(),
+        "keys get reordered"
+    );
+
+    let resp = h.post_messages(&client_bytes).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "ok");
+    for upstream in [&failing, &good] {
+        let bodies = upstream.raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            bodies[0].as_ref() == expected.as_slice(),
+            "wire bytes differ"
+        );
+    }
+    let headers = good.last_headers.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        headers["content-length"].to_str().unwrap(),
+        expected.len().to_string()
+    );
+
+    let mut with_private = request.clone();
+    with_private["_internal_trace"] = json!("not for upstream");
+    let resp = h.post_messages(&with_private.to_string()).await;
+    assert_eq!(resp.status(), 200);
+    let last = good.raw_bodies.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        last.as_ref() == expected.as_slice(),
+        "private field filtered"
+    );
+    h.shutdown().await;
+}
+
+/// NX-01: a large request converted for an `openai_responses` provider goes
+/// through the pooled reqwest client as a streamed body with an exact
+/// Content-Length; the upstream receives complete, canonical JSON.
+#[tokio::test]
+#[serial]
+async fn large_converted_request_streams_through_pooled_client() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Json(
+        200,
+        json!({
+            "id": "resp_1",
+            "object": "response",
+            "status": "completed",
+            "model": "gpt-test",
+            "output": [{
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": "big ok", "annotations": []}]
+            }],
+            "usage": {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
+        }),
+    ));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude_custom(&[("p1", &url)], false, responses_provider).await;
+
+    let request = large_wire_request();
+    let resp = h.post_messages(&request.to_string()).await;
+    let status = resp.status();
+    let raw = resp.text().await.unwrap();
+    assert_eq!(status, 200, "{raw}");
+
+    let sent = upstream.raw_bodies.lock().unwrap()[0].clone();
+    let headers = upstream.last_headers.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        headers["content-length"].to_str().unwrap(),
+        sent.len().to_string()
+    );
+    assert!(headers.get("transfer-encoding").is_none());
+    let parsed: Value = serde_json::from_slice(&sent).unwrap();
+    assert!(
+        serde_json::to_vec(&parsed).unwrap() == sent.as_ref(),
+        "the converted body is sent in canonical form"
+    );
+    let text = request["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(parsed
+        .to_string()
+        .contains(&serde_json::to_string(text).unwrap()[1..100]));
+    h.shutdown().await;
 }
 
 // ---------------------------------------------------------------------------

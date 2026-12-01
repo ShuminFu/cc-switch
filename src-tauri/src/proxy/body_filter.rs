@@ -117,6 +117,24 @@ fn filter_recursive_with_whitelist(
     }
 }
 
+/// Whether `filter_private_params_with_whitelist(body, &[])` would remove
+/// anything, checked without copying the body (NX-01).
+pub fn has_private_params(body: &Value) -> bool {
+    fn walk(value: &Value, parent_key: Option<&str>) -> bool {
+        match value {
+            Value::Object(map) => {
+                let is_schema_name_map = parent_key.is_some_and(matches_schema_name_map);
+                map.iter().any(|(key, val)| {
+                    (key.starts_with('_') && !is_schema_name_map) || walk(val, Some(key))
+                })
+            }
+            Value::Array(items) => items.iter().any(|item| walk(item, parent_key)),
+            _ => false,
+        }
+    }
+    walk(body, None)
+}
+
 fn matches_schema_name_map(key: &str) -> bool {
     matches!(
         key,
@@ -128,6 +146,24 @@ fn matches_schema_name_map(key: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn has_private_params_agrees_with_the_filter() {
+        let cases = [
+            json!({"model": "m", "max_tokens": 1}),
+            json!({"model": "m", "_internal": 1}),
+            json!({"messages": [{"content": [{"_x": 1}]}]}),
+            json!({"tools": [{"input_schema": {"properties": {"_p": {"type": "string"}}}}]}),
+            json!({"tools": [{"input_schema": {"properties": {"_p": {"_meta": 1}}}}]}),
+            json!({"$defs": {"_a": {}}, "definitions": [{"_b": 1}]}),
+            json!([{"a": [{"b": {"_c": null}}]}]),
+            json!("_not_a_key"),
+        ];
+        for case in cases {
+            let changed = filter_private_params_with_whitelist(case.clone(), &[]) != case;
+            assert_eq!(has_private_params(&case), changed, "{case}");
+        }
+    }
 
     #[test]
     fn test_filter_top_level_private_params() {

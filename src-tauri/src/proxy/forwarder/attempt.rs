@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::proxy::outbound_body::OutboundBody;
+use std::borrow::Cow;
 
 impl RequestForwarder {
     /// 转发单个请求（使用适配器）
@@ -57,39 +59,43 @@ impl RequestForwarder {
         // 应用模型映射（独立于格式转换）
         // Claude Desktop proxy 模式必须先把 Desktop 可见的 claude-* route
         // 映射成真实上游模型名，并且未知 route 要直接报错，不能使用默认模型兜底。
-        let mapped_body = if matches!(app_type, AppType::ClaudeDesktop) {
-            crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
-                .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
+        //
+        // NX-01: the outbound body is borrow-or-clone. A provider that needs no
+        // change (no model mapping, no rectification, no format transform)
+        // sends the caller's parsed request as-is, serialized straight into the
+        // upstream connection; anything that edits it copies it first.
+        let mut mapped_body: Cow<'_, Value> = if matches!(app_type, AppType::ClaudeDesktop) {
+            Cow::Owned(
+                crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
+                    .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?,
+            )
         } else {
-            let (mapped_body, _original_model, _mapped_model) =
-                crate::proxy::model_mapper::apply_model_mapping(body.clone(), provider);
+            let mut mapped_body = Cow::Borrowed(body);
+            crate::proxy::model_mapper::apply_model_mapping_cow(&mut mapped_body, provider);
             mapped_body
         };
-
-        // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
-        let mut mapped_body = normalize_thinking_type(mapped_body);
 
         // Grok Build exposes a stable client-side model profile in config.toml.
         // Route requests to the provider's real upstream model before applying
         // the optional Responses -> Chat/Anthropic bridge.
         if matches!(app_type, AppType::GrokBuild) {
-            crate::proxy::providers::apply_codex_upstream_model(provider, &mut mapped_body);
+            crate::proxy::providers::apply_codex_upstream_model(provider, mapped_body.to_mut());
         }
 
         if is_copilot {
-            mapped_body =
+            let mut owned =
                 crate::proxy::providers::copilot_model_map::apply_copilot_model_normalization(
-                    mapped_body,
+                    mapped_body.into_owned(),
                 );
-            self.apply_copilot_live_model_resolution(provider, &mut mapped_body)
+            self.apply_copilot_live_model_resolution(provider, &mut owned)
                 .await;
+            mapped_body = Cow::Owned(owned);
         } else if !codex_responses_to_anthropic {
             // Skip on the Codex→Anthropic path: stripping [1m] here would break both the
             // model-catalog match (apply_codex_upstream_model) and the transform's own
             // strip+`context-1m` beta detection. The marker is stripped later, on the
             // final anthropic_body.
-            mapped_body =
-                crate::proxy::model_mapper::strip_one_m_suffix_for_upstream_from_body(mapped_body);
+            crate::proxy::model_mapper::strip_one_m_suffix_for_upstream_cow(&mut mapped_body);
         }
 
         // --- Copilot 优化器：分类 + 请求体优化（在格式转换之前执行） ---
@@ -120,18 +126,19 @@ impl RequestForwarder {
 
             // 2. 孤立 tool_result 清理 — 分类完成后再清洗
             //    防止上游 API 因不匹配的 tool_result 报错导致重试/重复计费
-            mapped_body =
-                crate::proxy::copilot_optimizer::sanitize_orphan_tool_results(mapped_body);
+            let mut owned = crate::proxy::copilot_optimizer::sanitize_orphan_tool_results(
+                mapped_body.into_owned(),
+            );
 
             // 3. Tool result 合并 — 将 [tool_result, text] 变为 [tool_result(含text)]
             if self.copilot_optimizer_config.tool_result_merging {
-                mapped_body = crate::proxy::copilot_optimizer::merge_tool_results(mapped_body);
+                owned = crate::proxy::copilot_optimizer::merge_tool_results(owned);
             }
 
             // 3.5. 主动剥离 thinking block — Copilot 走 OpenAI 兼容端点不识别该块
             //      避免上游拒绝后由 rectifier 反应式重试（首次请求已消耗 quota）
             if self.copilot_optimizer_config.strip_thinking {
-                mapped_body = crate::proxy::copilot_optimizer::strip_thinking_blocks(mapped_body);
+                owned = crate::proxy::copilot_optimizer::strip_thinking_blocks(owned);
             }
 
             // 4. Warmup 小模型降级
@@ -140,9 +147,9 @@ impl RequestForwarder {
                     "[Copilot] Warmup 请求降级到模型: {}",
                     self.copilot_optimizer_config.warmup_model
                 );
-                mapped_body["model"] =
-                    serde_json::json!(&self.copilot_optimizer_config.warmup_model);
+                owned["model"] = serde_json::json!(&self.copilot_optimizer_config.warmup_model);
             }
+            mapped_body = Cow::Owned(owned);
 
             // 预计算确定性 Request ID（在 body 被 move 之前）
             // Session 提取优先级（与 session.rs extract_from_metadata 对齐）：
@@ -234,12 +241,18 @@ impl RequestForwarder {
         };
         if adapter.name() == "Claude" {
             if let Some(api_format) = resolved_claude_api_format.as_deref() {
-                crate::proxy::providers::normalize_anthropic_messages_for_provider(
-                    &mut mapped_body,
+                if crate::proxy::providers::anthropic_messages_may_need_normalization(
+                    &mapped_body,
                     provider,
                     api_format,
-                );
-                self.apply_media_prevention(&mut mapped_body, provider);
+                ) {
+                    crate::proxy::providers::normalize_anthropic_messages_for_provider(
+                        mapped_body.to_mut(),
+                        provider,
+                        api_format,
+                    );
+                }
+                self.apply_media_prevention_cow(&mut mapped_body, provider);
             }
         }
         let needs_transform = match resolved_claude_api_format.as_deref() {
@@ -319,7 +332,7 @@ impl RequestForwarder {
 
         // 转换请求体（如果需要）
         let mut request_body = if codex_responses_to_chat {
-            let mut mapped_body = mapped_body;
+            let mut mapped_body = mapped_body.into_owned();
             let explicit_prompt_cache_key = mapped_body
                 .get("prompt_cache_key")
                 .and_then(|value| value.as_str())
@@ -349,9 +362,9 @@ impl RequestForwarder {
                 self.session_client_provided
                     .then_some(self.session_id.as_str()),
             );
-            chat_body
+            Cow::Owned(chat_body)
         } else if codex_responses_to_anthropic {
-            let mut mapped_body = mapped_body;
+            let mut mapped_body = mapped_body.into_owned();
             crate::proxy::providers::apply_codex_upstream_model(provider, &mut mapped_body);
             // Per-provider output ceiling override. Codex does not forward its
             // `model_max_output_tokens` in the request body, so honor the value
@@ -405,43 +418,70 @@ impl RequestForwarder {
                 &mut anthropic_body,
                 &codex_anthropic_cache_config(&self.optimizer_config),
             );
-            anthropic_body
+            Cow::Owned(anthropic_body)
         } else if needs_transform {
             if adapter.name() == "Claude" {
                 let api_format = resolved_claude_api_format
                     .as_deref()
                     .unwrap_or_else(|| crate::proxy::providers::get_claude_api_format(provider));
-                crate::proxy::providers::transform_claude_request_for_api_format(
-                    mapped_body,
-                    provider,
-                    api_format,
-                    self.session_client_provided
-                        .then_some(self.session_id.as_str()),
-                    Some(self.gemini_shadow.as_ref()),
-                )?
+                Cow::Owned(
+                    crate::proxy::providers::transform_claude_request_for_api_format(
+                        mapped_body.into_owned(),
+                        provider,
+                        api_format,
+                        self.session_client_provided
+                            .then_some(self.session_id.as_str()),
+                        Some(self.gemini_shadow.as_ref()),
+                    )?,
+                )
             } else {
-                adapter.transform_request(mapped_body, provider)?
+                Cow::Owned(adapter.transform_request(mapped_body.into_owned(), provider)?)
             }
         } else {
             mapped_body
         };
 
         if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
-            self.apply_media_prevention(&mut request_body, provider);
+            self.apply_media_prevention_cow(&mut request_body, provider);
         }
 
         // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
         // 默认使用空白名单，过滤所有 _ 前缀字段
-        let mut filtered_body = prepare_upstream_request_body(request_body);
+        //
+        // NX-01: a borrowed body without private fields is not copied; the
+        // canonical key order `prepare_upstream_request_body` would give it is
+        // applied while serializing instead (`sort_keys` below).
+        let mut filtered_body: Cow<'_, Value> = match request_body {
+            Cow::Owned(owned) => Cow::Owned(prepare_upstream_request_body(owned)),
+            Cow::Borrowed(borrowed) if crate::proxy::body_filter::has_private_params(borrowed) => {
+                Cow::Owned(prepare_upstream_request_body(borrowed.clone()))
+            }
+            Cow::Borrowed(borrowed) => Cow::Borrowed(borrowed),
+        };
+        // Whether `filtered_body` still awaits canonical key order (only ever
+        // true for the borrowed request). Anything below that edits the body
+        // first takes a prepared copy via `owned_prepared`, so it sees exactly
+        // what it saw before NX-01.
+        let mut sort_keys_on_wire = matches!(filtered_body, Cow::Borrowed(_));
+        fn owned_prepared(body: Cow<'_, Value>, sort_keys_on_wire: &mut bool) -> Value {
+            if std::mem::take(sort_keys_on_wire) {
+                prepare_upstream_request_body(body.into_owned())
+            } else {
+                body.into_owned()
+            }
+        }
         if !is_copilot {
             if let Some(overrides) = provider
                 .meta
                 .as_ref()
                 .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
+                .filter(|overrides| overrides.body.is_some())
             {
-                if apply_local_proxy_body_overrides(&mut filtered_body, overrides) {
-                    filtered_body = prepare_upstream_request_body(filtered_body);
+                let mut owned = owned_prepared(filtered_body, &mut sort_keys_on_wire);
+                if apply_local_proxy_body_overrides(&mut owned, overrides) {
+                    owned = prepare_upstream_request_body(owned);
                 }
+                filtered_body = Cow::Owned(owned);
             }
         }
         // 出站 body 定稿后刷新真值（覆盖 Codex chat 上游模型覆写、转换层模型改写）
@@ -961,15 +1001,17 @@ impl RequestForwarder {
         });
         if let Some((db, hook)) = &active_hook {
             if !matches!(method, &http::Method::GET | &http::Method::HEAD) {
+                let mut owned = owned_prepared(filtered_body, &mut sort_keys_on_wire);
                 crate::proxy::hooks::run_request_hook(
                     db,
                     hook.clone(),
                     &url,
                     method,
                     &mut ordered_headers,
-                    &mut filtered_body,
+                    &mut owned,
                 )
                 .await;
+                filtered_body = Cow::Owned(owned);
                 if let Some(m) = filtered_body
                     .get("model")
                     .and_then(|m| m.as_str())
@@ -982,12 +1024,12 @@ impl RequestForwarder {
 
         // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
         // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
-        let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
-            Vec::new()
+        // NX-01: nothing is serialized here; the body is written in chunks
+        // straight into the upstream connection (Content-Length is counted).
+        let outbound_body = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
+            OutboundBody::Empty
         } else {
-            crate::proxy::forwarder::to_vec_exact(&filtered_body).map_err(|e| {
-                ProxyError::Internal(format!("Failed to serialize request body: {e}"))
-            })?
+            OutboundBody::json(&filtered_body, sort_keys_on_wire)
         };
 
         // 确保 content-type 存在
@@ -1025,10 +1067,6 @@ impl RequestForwarder {
                 crate::proxy::redact::loggable_json(&filtered_body)
             );
         }
-        // PRX-11: only the serialized bytes are sent; free the outbound copy of
-        // the JSON before the (possibly slow) network write.
-        drop(filtered_body);
-
         // 确定超时
         let timeout = if self.non_streaming_timeout.is_zero() {
             std::time::Duration::from_secs(600) // 默认 600 秒
@@ -1071,7 +1109,21 @@ impl RequestForwarder {
             for (key, value) in &ordered_headers {
                 request = request.header(key, value);
             }
-            let send = request.body(body_bytes).send();
+            // NX-01: large bodies stream through a bounded channel; small ones
+            // stay a buffered (replayable) body as before.
+            let (request, feed) = if outbound_body.is_small() {
+                (request.body(outbound_body.to_vec()), None)
+            } else {
+                let (streamed, feed) = outbound_body.channel();
+                (request.body(reqwest::Body::wrap(streamed)), Some(feed))
+            };
+            let send = request.send();
+            let send = async move {
+                match feed {
+                    Some(feed) => crate::proxy::outbound_body::drive(send, feed).await,
+                    None => send.await,
+                }
+            };
             let send_result = if request_is_streaming {
                 let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
                     timeout
@@ -1111,12 +1163,15 @@ impl RequestForwarder {
                 method.clone(),
                 ordered_headers,
                 extensions.clone(),
-                body_bytes,
+                outbound_body,
                 header_timeout,
                 upstream_proxy_url.as_deref(),
             )
             .await?
         };
+        // The request is out; free an outbound copy (if one was made) before
+        // the response is validated or streamed.
+        drop(filtered_body);
 
         // 检查响应状态
         let status = response.status();

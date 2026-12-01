@@ -17,19 +17,12 @@ pub async fn handle_gemini(
     let method = parts.method.clone();
     let headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
-    let body: Value = if body_bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?
-    };
+    // NX-01: large bodies are parsed from the frames without a second copy.
+    let body: Value = crate::proxy::inbound_json::read_json_body(req_body)
+        .await?
+        .unwrap_or(Value::Null);
 
     // Gemini 的模型名称在 URI 中
     let mut ctx = RequestContext::new(

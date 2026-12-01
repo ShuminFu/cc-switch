@@ -4,6 +4,7 @@
 //! Supports HTTP CONNECT tunneling through upstream proxies.
 //! Falls back to hyper-util Client (title-case headers) when raw write is not feasible.
 
+use super::outbound_body::OutboundBody;
 use super::ProxyError;
 use bytes::Bytes;
 use futures::{stream::Stream, StreamExt};
@@ -53,9 +54,13 @@ impl OriginalHeaderCases {
     }
 }
 
+/// Request body of the fallback client: a buffered body or one streamed
+/// from the outbound JSON serializer (NX-01).
+type FallbackBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+
 type HyperClient = Client<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
-    http_body_util::Full<Bytes>,
+    FallbackBody,
 >;
 
 /// Lazily-initialized hyper client with header-case preservation enabled.
@@ -282,7 +287,7 @@ pub async fn send_request(
     method: http::Method,
     headers: http::HeaderMap,
     original_extensions: http::Extensions,
-    body: Vec<u8>,
+    body: OutboundBody<'_>,
     timeout: std::time::Duration,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
@@ -308,7 +313,7 @@ pub async fn send_request(
         // Primary path: use raw write + hyper handshake for exact header casing
         let result = tokio::time::timeout(
             timeout,
-            send_raw_request(&uri, &method, &headers, original_cases, &body, proxy_url),
+            send_raw_request(&uri, &method, &headers, original_cases, body, proxy_url),
         )
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
@@ -333,17 +338,33 @@ pub async fn send_request(
     }
 
     // Fallback: hyper-util Client (title-case headers, no proxy support)
+    let (fallback_body, feed) = if body.is_small() {
+        let full = http_body_util::Full::new(Bytes::from(body.to_vec()))
+            .map_err(|never| match never {})
+            .boxed();
+        (full, None)
+    } else {
+        let (streamed, feed) = body.channel();
+        (streamed.boxed(), Some(feed))
+    };
     let mut req = http::Request::builder()
         .method(method)
         .uri(&uri)
-        .body(http_body_util::Full::new(Bytes::from(body)))
+        .body(fallback_body)
         .map_err(|e| ProxyError::ForwardFailed(format!("Failed to build request: {e}")))?;
 
     *req.headers_mut() = headers;
     *req.extensions_mut() = original_extensions;
 
     let client = global_hyper_client();
-    let resp = tokio::time::timeout(timeout, client.request(req))
+    let send = client.request(req);
+    let send = async move {
+        match feed {
+            Some(feed) => super::outbound_body::drive(send, feed).await,
+            None => send.await,
+        }
+    };
+    let resp = tokio::time::timeout(timeout, send)
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
         .map_err(|e| ProxyError::ForwardFailed(format!("上游请求失败: {e}")))?;
@@ -590,7 +611,7 @@ async fn send_raw_request(
     method: &http::Method,
     headers: &http::HeaderMap,
     original_cases: &OriginalHeaderCases,
-    body: &[u8],
+    body: OutboundBody<'_>,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, RawSendError> {
     use tokio::io::AsyncWriteExt;
@@ -608,15 +629,15 @@ async fn send_raw_request(
     // Build raw HTTP request bytes
     let mut head = build_raw_head(method, path_and_query, headers, original_cases, body.len());
     // Small bodies go out in the same write as the head (one segment, as
-    // before); large ones are written separately so they are never copied
-    // into a second buffer (PRX-11).
-    const INLINE_BODY_LIMIT: usize = 256 * 1024;
-    let separate_body: &[u8] = if body.len() <= INLINE_BODY_LIMIT {
-        head.extend_from_slice(body);
-        &[]
-    } else {
-        body
-    };
+    // before); large ones are serialized chunk by chunk straight into the
+    // connection, so no full copy of the body is ever buffered (NX-01).
+    let stream_body = !body.is_small();
+    if !stream_body {
+        if let Some(mut chunks) = body.chunks() {
+            head.reserve_exact(body.len());
+            chunks.finish_into(&mut head);
+        }
+    }
 
     // At most one retry, and only when a *pooled* connection turns out to be
     // stale; a fresh connection's failure is final.
@@ -629,7 +650,8 @@ async fn send_raw_request(
         };
 
         let written = match conn.writer.write_all(&head).await {
-            Ok(()) if !separate_body.is_empty() => conn.writer.write_all(separate_body).await,
+            // A resend after a stale pooled connection re-runs the serializer.
+            Ok(()) if stream_body => write_streamed_body(&mut conn.writer, body).await,
             Ok(()) => Ok(()),
             Err(e) => Err(e),
         };
@@ -669,6 +691,29 @@ async fn send_raw_request(
             }
         }
     }
+}
+
+/// Serialize `body` into `writer` one [`CHUNK_SIZE`] buffer at a time, reusing
+/// the buffer.
+///
+/// [`CHUNK_SIZE`]: super::outbound_body::CHUNK_SIZE
+async fn write_streamed_body<W>(writer: &mut W, body: OutboundBody<'_>) -> std::io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use super::outbound_body::CHUNK_SIZE;
+    use tokio::io::AsyncWriteExt;
+
+    let Some(mut chunks) = body.chunks() else {
+        return Ok(());
+    };
+    let mut buf = Vec::with_capacity(CHUNK_SIZE + 64);
+    while !chunks.is_done() {
+        buf.clear();
+        chunks.fill(&mut buf, CHUNK_SIZE);
+        writer.write_all(&buf).await?;
+    }
+    Ok(())
 }
 
 /// Establish a connection through an HTTP CONNECT proxy tunnel.
@@ -998,7 +1043,7 @@ mod tests {
                 http::Method::POST,
                 headers,
                 ext,
-                b"{}".to_vec(),
+                OutboundBody::json(&serde_json::json!({}), false),
                 std::time::Duration::from_secs(5),
                 None,
             )
@@ -1064,7 +1109,7 @@ mod tests {
                 http::Method::POST,
                 headers,
                 ext,
-                b"{}".to_vec(),
+                OutboundBody::json(&serde_json::json!({}), false),
                 std::time::Duration::from_secs(5),
                 None,
             )
@@ -1073,6 +1118,98 @@ mod tests {
             assert_eq!(&resp.bytes().await.unwrap()[..], b"ok");
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+    }
+
+    /// NX-01: a large body is serialized straight into the raw connection; when
+    /// the pooled connection turns out to be stale the serializer runs again,
+    /// and every copy the upstream sees is exactly `serde_json::to_vec`.
+    #[tokio::test]
+    async fn streamed_body_is_reserialized_after_a_stale_pooled_connection() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let value = serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "line\n\"q\" é ".repeat(60_000)}],
+        });
+        let expected = serde_json::to_vec(&value).unwrap();
+        assert!(expected.len() > crate::proxy::outbound_body::STREAM_THRESHOLD * 2);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let seen_bodies = Arc::clone(&bodies);
+        // Each connection answers exactly one request, then closes.
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_bodies = Arc::clone(&seen_bodies);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let mut seen = Vec::new();
+                    let (head_end, len) = loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        seen.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&seen[..pos]).to_lowercase();
+                            let len: usize = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length: "))
+                                .and_then(|v| v.trim().parse().ok())
+                                .expect("content-length");
+                            break (pos + 4, len);
+                        }
+                    };
+                    while seen.len() < head_end + len {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        seen.extend_from_slice(&buf[..n]);
+                    }
+                    seen_bodies
+                        .lock()
+                        .unwrap()
+                        .push(seen[head_end..head_end + len].to_vec());
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        for _ in 0..3 {
+            let uri: http::Uri = format!("http://{addr}/x").parse().unwrap();
+            let mut headers = http::HeaderMap::new();
+            headers.insert(http::header::HOST, addr.to_string().parse().unwrap());
+            let mut ext = http::Extensions::new();
+            ext.insert(OriginalHeaderCases {
+                cases: vec![("host".into(), b"Host".to_vec())],
+            });
+            let resp = send_request(
+                uri,
+                http::Method::POST,
+                headers,
+                ext,
+                OutboundBody::json(&value, false),
+                std::time::Duration::from_secs(5),
+                None,
+            )
+            .await
+            .expect("request must succeed even if the pooled conn was closed");
+            assert_eq!(&resp.bytes().await.unwrap()[..], b"ok");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let bodies = bodies.lock().unwrap();
+        assert!(bodies.len() >= 3);
+        assert!(bodies.iter().all(|b| *b == expected));
     }
 
     /// PRX-01: when the upstream accepts the full request and then replies with
@@ -1126,7 +1263,7 @@ mod tests {
             http::Method::POST,
             headers,
             ext,
-            b"{}".to_vec(),
+            OutboundBody::json(&serde_json::json!({}), false),
             std::time::Duration::from_secs(5),
             None,
         )
