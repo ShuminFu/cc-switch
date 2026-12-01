@@ -27,6 +27,7 @@ use super::openai_responses_upstream as upstream;
 use super::openai_responses_upstream::{
     sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER,
 };
+use super::str_of;
 use super::{
     BlockDelta, BlockStart, CodexUpstream, ContentPart, DocumentSource, ImageSource, Message,
     MessageContent, ProtocolCodec, Request, Response, Role, StopReason, StreamEvent, Tool,
@@ -409,10 +410,6 @@ fn decode_tool_choice(choice: &Value, tool_context: &CodexToolContext) -> ToolCh
         }
         _ => ToolChoice::Other(choice.clone()),
     }
-}
-
-fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 fn custom_tool_input(item: &Value) -> Value {

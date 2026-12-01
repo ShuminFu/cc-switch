@@ -415,6 +415,11 @@ pub(crate) enum StreamEvent {
     },
 }
 
+/// `value[key]` as a string, `""` when missing or not a string
+pub(crate) fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
 fn unsupported<T>(codec: &str, what: &str) -> Result<T, ProxyError> {
     Err(ProxyError::TransformError(format!(
         "{codec} codec does not {what} yet"

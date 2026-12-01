@@ -5,6 +5,7 @@
 //! `anthropic_upstream.rs`。
 
 use super::anthropic_upstream;
+use super::str_of;
 use super::{
     BlockDelta, BlockStart, ContentPart, DocumentSource, ImageSource, Message, MessageContent,
     ProtocolCodec, ReasoningEffort, Request, Response, Role, StreamEvent, Tool, ToolChoice,
@@ -259,12 +260,8 @@ fn decode_message(msg: &Value) -> Message {
     Message::new(Role::parse(role), content)
 }
 
-fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
 fn decode_block(block: &Value) -> Option<ContentPart> {
-    match str_field(block, "type") {
+    match str_of(block, "type") {
         "text" => block
             .get("text")
             .and_then(Value::as_str)
@@ -275,13 +272,13 @@ fn decode_block(block: &Value) -> Option<ContentPart> {
             source: decode_image_source(source),
         }),
         "tool_use" => Some(ContentPart::ToolUse {
-            id: str_field(block, "id").to_string(),
-            name: str_field(block, "name").to_string(),
+            id: str_of(block, "id").to_string(),
+            name: str_of(block, "name").to_string(),
             input: block.get("input").cloned().unwrap_or(json!({})),
             arguments: None,
         }),
         "tool_result" => Some(ContentPart::ToolResult {
-            tool_use_id: str_field(block, "tool_use_id").to_string(),
+            tool_use_id: str_of(block, "tool_use_id").to_string(),
             content: match block.get("content") {
                 None => ToolResultContent::Missing,
                 Some(Value::String(text)) => ToolResultContent::Text(text.clone()),
@@ -303,7 +300,7 @@ fn decode_block(block: &Value) -> Option<ContentPart> {
             },
         }),
         "redacted_thinking" => Some(ContentPart::RedactedReasoning {
-            data: str_field(block, "data").to_string(),
+            data: str_of(block, "data").to_string(),
         }),
         // 服务端工具等 Anthropic 原生块：原样保留，非 Anthropic 编码器忽略
         _ => Some(ContentPart::Opaque {
@@ -331,7 +328,7 @@ fn decode_image_source(source: &Value) -> ImageSource {
             .and_then(Value::as_str)
             .unwrap_or("image/png")
             .to_string(),
-        data: str_field(source, "data").to_string(),
+        data: str_of(source, "data").to_string(),
     }
 }
 
@@ -348,7 +345,7 @@ fn decode_tool_choice(tool_choice: &Value) -> ToolChoice {
         "auto" => ToolChoice::Auto,
         "none" => ToolChoice::None,
         "tool" if tool_choice.is_object() => ToolChoice::Tool {
-            name: str_field(tool_choice, "name").to_string(),
+            name: str_of(tool_choice, "name").to_string(),
         },
         _ => ToolChoice::Other(tool_choice.clone()),
     }

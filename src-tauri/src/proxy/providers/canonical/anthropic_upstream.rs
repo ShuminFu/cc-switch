@@ -12,6 +12,7 @@ use super::codex_tools::encode_anthropic_thinking_block;
 use super::openai_responses_upstream::{
     sanitize_anthropic_tool_use_input, sanitize_anthropic_tool_use_input_json,
 };
+use super::str_of;
 use super::{
     BlockDelta, BlockStart, ContentPart, Message, MessageContent, Request, Response, StopReason,
     StreamEvent, ToolChoice, Usage,
@@ -247,10 +248,6 @@ fn decode_usage(usage: Option<&Value>) -> Usage {
         reasoning_tokens: u64_at("/output_tokens_details/thinking_tokens"),
         anthropic: None,
     }
-}
-
-fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 fn is_error_envelope(body: &Value) -> bool {

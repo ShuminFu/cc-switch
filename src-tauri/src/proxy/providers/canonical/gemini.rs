@@ -10,6 +10,7 @@
 //! - 合成的工具调用 id：Gemini 并行调用常不带 id，对客户端合成 `gemini_synth_*`，
 //!   回发上游前剥掉。
 
+use super::str_of;
 use super::{
     BlockDelta, BlockStart, ContentPart, ImageSource, Message, MessageContent, ProtocolCodec,
     Request, Response, Role, StopReason, StreamEvent, ToolChoice, ToolResultContent, Usage,
@@ -131,8 +132,8 @@ impl ProtocolCodec for GeminiCodec<'_> {
     }
 
     fn decode_response(&self, body: Value) -> Result<Response, ProxyError> {
-        let id = Some(str_field(&body, "responseId").to_string());
-        let model = str_field(&body, "modelVersion").to_string();
+        let id = Some(str_of(&body, "responseId").to_string());
+        let model = str_of(&body, "modelVersion").to_string();
         let usage = usage_from_gemini(body.get("usageMetadata"));
 
         if let Some(block_reason) = body
@@ -210,7 +211,7 @@ impl ProtocolCodec for GeminiCodec<'_> {
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(synthesize_tool_call_id),
-                    name: str_field(function_call, "name").to_string(),
+                    name: str_of(function_call, "name").to_string(),
                     input: function_call.get("args").cloned().unwrap_or(json!({})),
                     arguments: None,
                 });
@@ -258,10 +259,6 @@ impl ProtocolCodec for GeminiCodec<'_> {
     fn propagate_transport_error(&self) -> bool {
         true
     }
-}
-
-fn str_field<'v>(value: &'v Value, key: &str) -> &'v str {
-    value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 /// Gemini `usageMetadata` → 规范化用量。
@@ -555,7 +552,7 @@ fn encode_message_parts(
                 ImageSource::OpenAi(_) => base64_inline_data("image", "image_url", "", "")?,
             }),
             // Anthropic 解码器把 document 块原样保留为 Opaque
-            ContentPart::Opaque { block } if str_field(block, "type") == "document" => {
+            ContentPart::Opaque { block } if str_of(block, "type") == "document" => {
                 let source = block
                     .get("source")
                     .ok_or_else(|| transform_error("Gemini document block missing source"))?;
@@ -565,9 +562,9 @@ fn encode_message_parts(
                     .unwrap_or("application/pdf");
                 parts.push(base64_inline_data(
                     "document",
-                    str_field(source, "type"),
+                    str_of(source, "type"),
                     media_type,
-                    str_field(source, "data"),
+                    str_of(source, "data"),
                 )?);
             }
             ContentPart::ToolUse {
@@ -637,7 +634,7 @@ fn encode_tool_result_response(content: &ToolResultContent) -> Value {
         ToolResultContent::Structured(Value::Array(blocks)) => {
             let texts: Vec<&str> = blocks
                 .iter()
-                .filter(|block| str_field(block, "type") == "text")
+                .filter(|block| str_of(block, "type") == "text")
                 .filter_map(|block| block.get("text").and_then(Value::as_str))
                 .collect();
             if texts.is_empty() {
@@ -762,7 +759,7 @@ fn tool_call_meta(parts: &[Value]) -> Vec<GeminiToolCallMeta> {
                 .unwrap_or_else(synthesize_tool_call_id);
             Some(GeminiToolCallMeta::new(
                 Some(id),
-                str_field(function_call, "name"),
+                str_of(function_call, "name"),
                 function_call.get("args").cloned().unwrap_or(json!({})),
                 part_thought_signature(part),
             ))
@@ -1024,7 +1021,7 @@ fn stream_tool_calls(
                 .map(ToString::to_string);
             Some(GeminiToolCallMeta::new(
                 id,
-                str_field(function_call, "name"),
+                str_of(function_call, "name"),
                 function_call.get("args").cloned().unwrap_or(json!({})),
                 part_thought_signature(part),
             ))
