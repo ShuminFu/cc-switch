@@ -82,6 +82,7 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
       <output data-testid="settings-config">
         {JSON.stringify(initialData.settingsConfig ?? {})}
       </output>
+      <output data-testid="form-name">{initialData.name}</output>
       <output data-testid="is-proxy-takeover">
         {isProxyTakeover ? "true" : "false"}
       </output>
@@ -201,5 +202,52 @@ describe("EditProviderDialog", () => {
     expect(
       JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
     ).toEqual(provider.settingsConfig);
+  });
+
+  it("seeds the form once per open / id / meta, not per provider object (DEP-04)", async () => {
+    apiMocks.getCurrent.mockResolvedValue("someone-else");
+    const meta = { custom: true } as unknown as Provider["meta"];
+    const provider: Provider = {
+      id: "p1",
+      name: "First",
+      settingsConfig: {},
+      meta,
+    };
+    const props = {
+      onOpenChange: vi.fn(),
+      onSubmit: vi.fn(),
+      appId: "claude" as const,
+    };
+    const { rerender } = render(
+      <EditProviderDialog open provider={provider} {...props} />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("form-name").textContent).toBe("First"),
+    );
+
+    // A refetch hands a new object for the same id and meta: the form keeps
+    // what it was seeded with instead of resetting the user's edits.
+    const renamed = { ...provider, name: "Renamed elsewhere" };
+    rerender(<EditProviderDialog open provider={renamed} {...props} />);
+    expect(screen.getByTestId("form-name").textContent).toBe("First");
+
+    // Reopening re-reads the latest provider.
+    rerender(<EditProviderDialog open={false} provider={renamed} {...props} />);
+    rerender(<EditProviderDialog open provider={renamed} {...props} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("form-name").textContent).toBe(
+        "Renamed elsewhere",
+      ),
+    );
+
+    // A meta change while open reseeds too.
+    rerender(
+      <EditProviderDialog
+        open
+        provider={{ ...provider, name: "With new meta", meta: { ...meta } }}
+        {...props}
+      />,
+    );
+    expect(screen.getByTestId("form-name").textContent).toBe("With new meta");
   });
 });

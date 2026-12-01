@@ -43,10 +43,15 @@ export function EditProviderDialog({
   // 使用 ref 标记是否已经加载过，防止重复读取覆盖用户编辑
   const [hasLoadedLive, setHasLoadedLive] = useState(false);
 
+  // The live-config load is keyed by provider id only: a new provider object
+  // for the same id (e.g. after a list refetch) must not reload and overwrite
+  // what the user is editing.
+  const providerId = provider?.id;
+
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      if (!open || !provider) {
+      if (!open || providerId === undefined) {
         setLiveSettings(null);
         setHasLoadedLive(false);
         return;
@@ -80,7 +85,7 @@ export function EditProviderDialog({
 
       if (appId === "openclaw") {
         try {
-          const live = await openclawApi.getLiveProvider(provider.id);
+          const live = await openclawApi.getLiveProvider(providerId);
           if (!cancelled && live && typeof live === "object") {
             setLiveSettings(live);
           } else if (!cancelled) {
@@ -100,7 +105,7 @@ export function EditProviderDialog({
 
       try {
         const currentId = await providersApi.getCurrent(appId);
-        if (currentId && provider.id === currentId) {
+        if (currentId && providerId === currentId) {
           try {
             const live = (await vscodeApi.getLiveProviderSettings(
               appId,
@@ -130,7 +135,7 @@ export function EditProviderDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]); // 只依赖 provider.id，不依赖整个 provider 对象
+  }, [open, providerId, appId, hasLoadedLive, isProxyTakeover]);
 
   const initialSettingsConfig = useMemo(() => {
     const dbSettings = provider?.settingsConfig;
@@ -151,25 +156,40 @@ export function EditProviderDialog({
     return base;
   }, [liveSettings, provider?.settingsConfig, appId]); // 只依赖 settingsConfig，不依赖整个 provider
 
-  // 固定 initialData，防止 provider 对象更新时重置表单
+  // 固定 initialData，防止 provider 对象更新时重置表单. The form is seeded from a
+  // snapshot of `provider` that is retaken only when the dialog opens or
+  // closes (修复：编辑保存后再次打开显示旧数据), the provider id changes, or its
+  // meta changes (供应商元数据变化时重新初始化表单) — not on every new object
+  // identity. Derived during render, so no extra commit happens.
+  const providerMeta = provider?.meta;
+  const [formSeed, setFormSeed] = useState({
+    open,
+    providerId,
+    providerMeta,
+    provider,
+  });
+  const seedIsCurrent =
+    formSeed.open === open &&
+    formSeed.providerId === providerId &&
+    formSeed.providerMeta === providerMeta;
+  if (!seedIsCurrent) {
+    setFormSeed({ open, providerId, providerMeta, provider });
+  }
+  const seedProvider = seedIsCurrent ? formSeed.provider : provider;
+
   const initialData = useMemo(() => {
-    if (!provider) return null;
+    if (!seedProvider) return null;
     return {
-      name: provider.name,
-      notes: provider.notes ?? undefined,
-      websiteUrl: provider.websiteUrl ?? undefined,
+      name: seedProvider.name,
+      notes: seedProvider.notes ?? undefined,
+      websiteUrl: seedProvider.websiteUrl ?? undefined,
       settingsConfig: initialSettingsConfig,
-      category: provider.category ?? undefined,
-      meta: provider.meta ?? undefined,
-      icon: provider.icon ?? undefined,
-      iconColor: provider.iconColor ?? undefined,
+      category: seedProvider.category ?? undefined,
+      meta: seedProvider.meta ?? undefined,
+      icon: seedProvider.icon ?? undefined,
+      iconColor: seedProvider.iconColor ?? undefined,
     };
-  }, [
-    open, // 修复：编辑保存后再次打开显示旧数据，依赖 open 确保每次打开时重新读取最新 provider 数据
-    provider?.id, // 只依赖 ID，provider 对象更新不会触发重新计算
-    provider?.meta, // 供应商元数据变化时重新初始化表单
-    initialSettingsConfig,
-  ]);
+  }, [seedProvider, initialSettingsConfig]);
 
   const handleSubmit = useCallback(
     async (values: ProviderFormValues) => {

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { McpServerSpec } from "@/types";
 import { isModKey } from "@/lib/platform";
+import { useLatestRef } from "@/hooks/useLatestRef";
 
 interface McpWizardModalProps {
   isOpen: boolean;
@@ -173,9 +174,14 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     }
   };
 
+  // Reset the form from the initial props each time the wizard opens. The props
+  // are read through a ref so edits to them while it is open don't wipe input.
+  const initialRef = useLatestRef({ initialTitle, initialServer });
+
   useEffect(() => {
     if (!isOpen) return;
 
+    const { initialTitle, initialServer } = initialRef.current;
     const title = initialTitle ?? "";
     setWizardTitle(title);
 
@@ -221,7 +227,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     );
     setWizardUrl("");
     setWizardHeaders("");
-  }, [isOpen]);
+  }, [isOpen, initialRef]);
 
   const preview = generatePreview();
 

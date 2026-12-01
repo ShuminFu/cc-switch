@@ -4,6 +4,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorState } from "@codemirror/state";
 import { placeholder as placeholderExt } from "@codemirror/view";
+import { useLatestRef } from "@/hooks/useLatestRef";
 
 interface MarkdownEditorProps {
   value: string;
@@ -28,6 +29,11 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // The editor is rebuilt only when its configuration changes; the initial
+  // document and change handler are read from refs so a new value or callback
+  // identity does not destroy and recreate the view.
+  const valueRef = useLatestRef(value);
+  const onChangeRef = useLatestRef(onChange);
 
   useEffect(() => {
     if (!editorRef.current) return;
@@ -68,8 +74,8 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       extensions.push(
         placeholderExt(placeholderText),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged && onChange) {
-            onChange(update.state.doc.toString());
+          if (update.docChanged && onChangeRef.current) {
+            onChangeRef.current(update.state.doc.toString());
           }
         }),
       );
@@ -114,7 +120,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
     // 创建初始状态
     const state = EditorState.create({
-      doc: value,
+      doc: valueRef.current,
       extensions,
     });
 
@@ -130,7 +136,15 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [darkMode, readOnly, minHeight, maxHeight, placeholderText]); // 添加 placeholderText 依赖以支持国际化切换
+  }, [
+    darkMode,
+    readOnly,
+    minHeight,
+    maxHeight,
+    placeholderText, // rebuild so the placeholder follows language switches
+    valueRef,
+    onChangeRef,
+  ]);
 
   // 当 value 从外部改变时更新编辑器内容
   useEffect(() => {
