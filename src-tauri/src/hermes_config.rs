@@ -71,7 +71,7 @@ pub fn get_hermes_dir() -> PathBuf {
 #[cfg(target_os = "windows")]
 fn default_hermes_dir() -> PathBuf {
     windows_local_hermes_dir(
-        std::env::var_os("LOCALAPPDATA").as_deref(),
+        crate::config::user_folder_from_env("LOCALAPPDATA").as_deref(),
         &crate::config::get_home_dir(),
     )
 }

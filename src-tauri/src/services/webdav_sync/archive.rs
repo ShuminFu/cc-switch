@@ -76,7 +76,8 @@ pub(crate) fn write_empty_zip(dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-#[cfg(test)]
+// Only the unix exec-bit round-trip test uses it.
+#[cfg(all(test, unix))]
 pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     let file = tempfile::NamedTempFile::new().map_err(|e| AppError::Message(e.to_string()))?;
     fs::write(file.path(), raw).map_err(|e| AppError::io(file.path(), e))?;

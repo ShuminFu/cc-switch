@@ -23,6 +23,8 @@ struct TempHome {
     original_home: Option<String>,
     #[cfg(windows)]
     original_local_app_data: Option<String>,
+    #[cfg(windows)]
+    original_app_data: Option<String>,
     original_userprofile: Option<String>,
     original_test_home: Option<String>,
 }
@@ -33,12 +35,17 @@ impl TempHome {
         let original_home = env::var("HOME").ok();
         #[cfg(windows)]
         let original_local_app_data = env::var("LOCALAPPDATA").ok();
+        #[cfg(windows)]
+        let original_app_data = env::var("APPDATA").ok();
         let original_userprofile = env::var("USERPROFILE").ok();
         let original_test_home = env::var("CC_SWITCH_TEST_HOME").ok();
 
         env::set_var("HOME", dir.path());
         #[cfg(windows)]
         env::set_var("LOCALAPPDATA", dir.path().join("AppData").join("Local"));
+        // Claude Desktop defaults to Roaming (LIVE-22): keep it inside the temp home too.
+        #[cfg(windows)]
+        env::set_var("APPDATA", dir.path().join("AppData").join("Roaming"));
         env::set_var("USERPROFILE", dir.path());
         env::set_var("CC_SWITCH_TEST_HOME", dir.path());
 
@@ -47,6 +54,8 @@ impl TempHome {
             original_home,
             #[cfg(windows)]
             original_local_app_data,
+            #[cfg(windows)]
+            original_app_data,
             original_userprofile,
             original_test_home,
         }
@@ -66,6 +75,10 @@ impl Drop for TempHome {
                 Some(value) => env::set_var("LOCALAPPDATA", value),
                 None => env::remove_var("LOCALAPPDATA"),
             }
+            match &self.original_app_data {
+                Some(value) => env::set_var("APPDATA", value),
+                None => env::remove_var("APPDATA"),
+            }
         }
 
         match &self.original_userprofile {
@@ -82,8 +95,9 @@ impl Drop for TempHome {
 
 #[cfg(windows)]
 fn claude_desktop_profile_path(home: &Path) -> PathBuf {
+    // With no existing install the default is %APPDATA%\Claude-3p (LIVE-22).
     home.join("AppData")
-        .join("Local")
+        .join("Roaming")
         .join("Claude-3p")
         .join("configLibrary")
         .join(format!("{PROFILE_ID}.json"))
@@ -112,10 +126,28 @@ fn with_test_home<T>(test: impl FnOnce(&AppState, &Path) -> T) -> T {
     let old_home = std::env::var_os("HOME");
     std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
     std::env::set_var("HOME", temp.path());
+    // Hermes (HERMES_HOME, or %LOCALAPPDATA%\hermes on Windows) and Claude
+    // Desktop (%APPDATA% / %LOCALAPPDATA%) read these before the home dir.
+    // Without clearing them, tests on Windows wrote the developer's real
+    // Hermes config (found running the Windows test binary under wine).
+    let neutralized: Vec<_> = ["HERMES_HOME", "LOCALAPPDATA", "APPDATA"]
+        .into_iter()
+        .map(|key| (key, std::env::var_os(key)))
+        .collect();
+    for (key, _) in &neutralized {
+        std::env::remove_var(key);
+    }
 
     let db = Arc::new(Database::memory().expect("in-memory database"));
     let state = AppState::new(db);
     let result = test(&state, temp.path());
+
+    for (key, value) in neutralized {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
 
     match old_test_home {
         Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
@@ -1159,16 +1191,13 @@ async fn update_current_claude_desktop_provider_syncs_profile_when_proxy_takeove
     // Claude Desktop keeps backup state from takeover startup; this sentinel only
     // marks takeover as active so provider updates rewrite the 3P profile.
     db.save_live_backup("claude-desktop", "{}")
-        .await
         .expect("seed live backup");
     {
         let mut config = db
             .get_proxy_config_for_app("claude-desktop")
-            .await
             .expect("get app proxy config");
         config.enabled = true;
         db.update_proxy_config_for_app(config)
-            .await
             .expect("update app proxy config");
     }
 
@@ -1204,11 +1233,11 @@ async fn update_current_claude_desktop_provider_syncs_profile_when_proxy_takeove
     });
 
     ProviderService::update(&state, AppType::ClaudeDesktop, None, updated.clone())
+        .await
         .expect("update current provider");
 
     let backup = db
         .get_live_backup("claude-desktop")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     assert_eq!(

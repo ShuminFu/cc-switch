@@ -55,6 +55,20 @@ pub fn cli_dir_from_env(var: &str) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+/// A per-user folder from the environment (`LOCALAPPDATA`, `APPDATA`).
+///
+/// Like [`cli_dir_from_env`], test isolation (`CC_SWITCH_TEST_HOME`) ignores
+/// it, so callers fall back to the folder under the test home. Otherwise
+/// tests on Windows wrote the developer's real `%LOCALAPPDATA%\hermes` and
+/// `%APPDATA%\Claude-3p` (found running the Windows tests under wine, LIVE-22).
+#[cfg(any(windows, test))]
+pub fn user_folder_from_env(var: &str) -> Option<std::ffi::OsString> {
+    if std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
+        return None;
+    }
+    std::env::var_os(var)
+}
+
 fn claude_dir_override_or_env() -> Option<PathBuf> {
     crate::settings::get_claude_override_dir().or_else(|| cli_dir_from_env("CLAUDE_CONFIG_DIR"))
 }
@@ -829,16 +843,33 @@ mod tests {
     fn cli_dir_env_is_ignored_in_test_isolation_and_requires_absolute_paths() {
         let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
         std::env::set_var("CC_SWITCH_TEST_HOME", "/tmp/cc-switch-test-home");
-        std::env::set_var("CC_SWITCH_DEMO_DIR", "/opt/custom");
+        // An absolute path on every platform ("/opt/custom" is relative on Windows).
+        let custom = std::env::temp_dir().join("cc-switch-custom");
+        std::env::set_var("CC_SWITCH_DEMO_DIR", &custom);
         assert_eq!(cli_dir_from_env("CC_SWITCH_DEMO_DIR"), None);
         std::env::remove_var("CC_SWITCH_TEST_HOME");
-        assert_eq!(
-            cli_dir_from_env("CC_SWITCH_DEMO_DIR"),
-            Some(PathBuf::from("/opt/custom"))
-        );
+        assert_eq!(cli_dir_from_env("CC_SWITCH_DEMO_DIR"), Some(custom));
         std::env::set_var("CC_SWITCH_DEMO_DIR", "relative/dir");
         assert_eq!(cli_dir_from_env("CC_SWITCH_DEMO_DIR"), None);
         std::env::remove_var("CC_SWITCH_DEMO_DIR");
+        if let Some(v) = old_home {
+            std::env::set_var("CC_SWITCH_TEST_HOME", v);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn user_folder_env_is_ignored_in_test_isolation() {
+        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_DEMO_FOLDER", "C:\\Users\\dev\\AppData\\Local");
+        std::env::set_var("CC_SWITCH_TEST_HOME", "/tmp/cc-switch-test-home");
+        assert_eq!(user_folder_from_env("CC_SWITCH_DEMO_FOLDER"), None);
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+        assert_eq!(
+            user_folder_from_env("CC_SWITCH_DEMO_FOLDER"),
+            Some("C:\\Users\\dev\\AppData\\Local".into())
+        );
+        std::env::remove_var("CC_SWITCH_DEMO_FOLDER");
         if let Some(v) = old_home {
             std::env::set_var("CC_SWITCH_TEST_HOME", v);
         }

@@ -1206,14 +1206,14 @@ fn macos_paths_from_home(home: &Path) -> ClaudeDesktopPaths {
 
 #[cfg(windows)]
 fn windows_local_app_data_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
+    crate::config::user_folder_from_env("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| get_home_dir().join("AppData").join("Local"))
 }
 
 #[cfg(windows)]
 fn windows_roaming_app_data_dir() -> PathBuf {
-    std::env::var_os("APPDATA")
+    crate::config::user_folder_from_env("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| get_home_dir().join("AppData").join("Roaming"))
 }
@@ -1414,10 +1414,17 @@ mod tests {
         std::fs::create_dir_all(roaming.path().join("Claude")).unwrap();
         let prev_local = std::env::var_os("LOCALAPPDATA");
         let prev_roaming = std::env::var_os("APPDATA");
+        // Test isolation ignores these variables; this test is about them.
+        let prev_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
         std::env::set_var("LOCALAPPDATA", local.path());
         std::env::set_var("APPDATA", roaming.path());
         let paths = super::current_platform_paths().unwrap();
-        for (key, value) in [("LOCALAPPDATA", prev_local), ("APPDATA", prev_roaming)] {
+        for (key, value) in [
+            ("LOCALAPPDATA", prev_local),
+            ("APPDATA", prev_roaming),
+            ("CC_SWITCH_TEST_HOME", prev_test_home),
+        ] {
             match value {
                 Some(v) => std::env::set_var(key, v),
                 None => std::env::remove_var(key),
