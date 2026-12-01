@@ -2,6 +2,8 @@ import { createRef } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { act } from "react";
+import { toast } from "sonner";
 
 import {
   SkillsPage,
@@ -19,6 +21,9 @@ const installMutateAsyncMock = vi.fn();
 let discoverableSkillsMock: DiscoverableSkill[] = [];
 let skillReposMock: SkillRepo[] = [];
 const refetchDiscoverableMock = vi.fn();
+const refetchReposMock = vi.fn();
+const addRepoMock = vi.fn();
+const removeRepoMock = vi.fn();
 
 // Stable cache so repeated renders see referentially-equal data.
 // SkillsPage has `useEffect([skillsShResult, ...])` that calls setState — a
@@ -75,13 +80,13 @@ vi.mock("@/hooks/useSkills", () => ({
   }),
   useSkillRepos: () => ({
     data: skillReposMock,
-    refetch: vi.fn(),
+    refetch: refetchReposMock,
   }),
   useAddSkillRepo: () => ({
-    mutateAsync: vi.fn(),
+    mutateAsync: addRepoMock,
   }),
   useRemoveSkillRepo: () => ({
-    mutateAsync: vi.fn(),
+    mutateAsync: removeRepoMock,
   }),
   useSearchSkillsSh: (query: string, _limit: number, offset: number) => {
     const cached = searchCache.get(`${query}:${offset}`);
@@ -335,5 +340,156 @@ describe("SkillsPage - skills.sh install (regression)", () => {
     expect(
       getSkillsPageHeaderActions("skillssh").map((action) => action.key),
     ).toEqual(["manage-repos"]);
+  });
+});
+
+// REF-26: repository-mode behaviour pinned before SkillsPage was split into a
+// state hook and presentational parts.
+describe("SkillsPage - repository mode", () => {
+  beforeEach(() => {
+    installMutateAsyncMock.mockReset();
+    installMutateAsyncMock.mockResolvedValue({});
+    refetchDiscoverableMock.mockReset();
+    refetchReposMock.mockReset();
+    addRepoMock.mockReset();
+    removeRepoMock.mockReset();
+    vi.mocked(toast.success).mockReset();
+    vi.mocked(toast.error).mockReset();
+    searchCache.clear();
+    skillReposMock = [makeSkillRepo()];
+    discoverableSkillsMock = [
+      makeDiscoverableSkill(),
+      makeDiscoverableSkill({
+        key: "other-skill:owner-b:repo-b",
+        name: "Other Skill",
+        directory: "other-skill",
+        repoOwner: "owner-b",
+        repoName: "repo-b",
+      }),
+    ];
+  });
+
+  const installButtonOf = (name: string) =>
+    screen
+      .getByText(name)
+      .closest("div.glass-card")!
+      .querySelector("button:last-of-type") as HTMLButtonElement;
+
+  it("filters repository skills by the search text", async () => {
+    const user = userEvent.setup();
+    render(<SkillsPage initialApp="claude" />);
+    expect(screen.getByText("Repo Skill")).toBeInTheDocument();
+    expect(screen.getByText("Other Skill")).toBeInTheDocument();
+
+    await user.type(
+      screen.getByPlaceholderText("skills.searchPlaceholder"),
+      "owner-b",
+    );
+
+    expect(screen.queryByText("Repo Skill")).not.toBeInTheDocument();
+    expect(screen.getByText("Other Skill")).toBeInTheDocument();
+  });
+
+  it("installs a repository skill and reports success", async () => {
+    const user = userEvent.setup();
+    render(<SkillsPage initialApp="codex" />);
+
+    await user.click(installButtonOf("Repo Skill"));
+
+    await waitFor(() =>
+      expect(installMutateAsyncMock).toHaveBeenCalledWith({
+        skill: discoverableSkillsMock[0],
+        currentApp: "codex",
+      }),
+    );
+    expect(toast.success).toHaveBeenCalledWith(
+      "skills.installSuccess",
+      expect.objectContaining({ closeButton: true }),
+    );
+  });
+
+  it("reports a failed install", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    installMutateAsyncMock.mockRejectedValue(new Error("network down"));
+    const user = userEvent.setup();
+    render(<SkillsPage initialApp="claude" />);
+
+    await user.click(installButtonOf("Repo Skill"));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(toast.success).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it("refreshes and opens the repository manager through its handle", async () => {
+    const ref = createRef<SkillsPageHandle>();
+    render(<SkillsPage ref={ref} initialApp="claude" />);
+
+    act(() => ref.current!.refresh());
+    expect(refetchDiscoverableMock).toHaveBeenCalledTimes(1);
+    expect(refetchReposMock).toHaveBeenCalledTimes(1);
+
+    act(() => ref.current!.openRepoManager());
+    expect(await screen.findByText("skills.repo.title")).toBeInTheDocument();
+  });
+
+  it("adds a repository and reports how many skills it brought", async () => {
+    addRepoMock.mockResolvedValue(undefined);
+    refetchDiscoverableMock.mockResolvedValue({
+      data: [
+        makeDiscoverableSkill({ repoOwner: "acme", repoName: "tools" }),
+        makeDiscoverableSkill({
+          key: "b:acme:tools",
+          repoOwner: "acme",
+          repoName: "tools",
+        }),
+      ],
+    });
+    const ref = createRef<SkillsPageHandle>();
+    const user = userEvent.setup();
+    render(<SkillsPage ref={ref} initialApp="claude" />);
+    act(() => ref.current!.openRepoManager());
+
+    await user.type(
+      await screen.findByPlaceholderText("skills.repo.urlPlaceholder"),
+      "acme/tools",
+    );
+    await user.click(screen.getByRole("button", { name: "skills.repo.add" }));
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("skills.repo.addSuccess", {
+        closeButton: true,
+      }),
+    );
+    expect(addRepoMock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: "acme", name: "tools" }),
+    );
+  });
+
+  it("removes a repository and reports a failed removal", async () => {
+    removeRepoMock.mockRejectedValueOnce("locked").mockResolvedValue(undefined);
+    const ref = createRef<SkillsPageHandle>();
+    const user = userEvent.setup();
+    render(<SkillsPage ref={ref} initialApp="claude" />);
+    act(() => ref.current!.openRepoManager());
+
+    const removeButton = await screen.findByTitle("common.delete");
+    await user.click(removeButton);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("common.error", {
+        description: "locked",
+      }),
+    );
+
+    await user.click(removeButton);
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("skills.repo.removeSuccess", {
+        closeButton: true,
+      }),
+    );
+    expect(removeRepoMock).toHaveBeenCalledWith({
+      owner: "owner-a",
+      name: "repo-a",
+    });
   });
 });
