@@ -758,17 +758,17 @@ mod tests {
         assert_eq!(db.conn.calls(), before);
     }
 
-    /// CCS-1013 AC: with the connection held under load, the queue stays
-    /// within its capacity (writers wait instead of buffering), health
-    /// updates are dropped first, the depth is visible, and everything
-    /// queued is written once the connection is free. (The ticket's 10 s
-    /// hold is shortened to keep the suite fast; the bound does not depend
-    /// on the duration.)
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn full_queue_applies_backpressure_and_drops_health_first() {
-        const CAPACITY: usize = 8;
+    /// Runtime threads of the backpressure tests.
+    const WORKER_THREADS: usize = 4;
+
+    /// Holds the database connection for `hold` while `writes` usage rows
+    /// arrive at an even pace over the hold, sampling the queue depth every
+    /// 10 ms; then checks the bound, the dropped health update, the gauge,
+    /// and that every row is written once the connection is free. Returns
+    /// the deepest queue seen.
+    async fn backpressure_under_load(capacity: usize, hold: Duration, writes: usize) -> usize {
         let db = Arc::new(Database::memory().unwrap());
-        let writer = DbWriter::spawn_with_capacity(db.clone(), CAPACITY);
+        let writer = DbWriter::spawn_with_capacity(db.clone(), capacity);
         let dropped_before = dropped_health_writes();
 
         // Something else holds the connection (a restore, a migration).
@@ -784,22 +784,41 @@ mod tests {
         };
         held_rx.recv().unwrap();
 
-        let mut tasks = Vec::new();
-        for i in 0..200 {
+        // The load: writers keep arriving during the whole hold.
+        let producer = {
             let writer = writer.clone();
-            tasks.push(tokio::spawn(async move {
-                writer.usage(row(&format!("bp-{i}")), None).await.unwrap();
-            }));
-        }
+            tokio::spawn(async move {
+                let pace = hold / (writes as u32 * 2).max(1);
+                let mut tasks = Vec::with_capacity(writes);
+                for i in 0..writes {
+                    let writer = writer.clone();
+                    tasks.push(tokio::spawn(async move {
+                        writer.usage(row(&format!("bp-{i}")), None).await.unwrap();
+                    }));
+                    if !pace.is_zero() {
+                        tokio::time::sleep(pace).await;
+                    }
+                }
+                tasks
+            })
+        };
+        let started = std::time::Instant::now();
         let mut max_depth = 0;
-        for _ in 0..40 {
+        while started.elapsed() < hold {
             max_depth = max_depth.max(writer.depth());
             assert!(queue_depth() >= writer.depth().min(1));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // One batch is in the writer's hands, the rest wait in the queue.
-        assert!(max_depth <= CAPACITY, "depth {max_depth} > {CAPACITY}");
-        assert!(max_depth >= CAPACITY - 1, "the queue filled up");
+        // A writer counts itself before `try_send` and uncounts itself when
+        // the queue is full, so the gauge can briefly read one over the
+        // capacity per runtime thread trying at that instant.
+        let slack = WORKER_THREADS;
+        assert!(
+            max_depth <= capacity + slack,
+            "depth {max_depth} > {capacity} + {slack}"
+        );
+        assert!(max_depth >= capacity - 1, "the queue filled up");
         // A health update is dropped (and acknowledged) instead of queued.
         writer
             .health(HealthWrite {
@@ -817,7 +836,7 @@ mod tests {
 
         hold_tx.send(()).unwrap();
         holder.join().unwrap();
-        for task in tasks {
+        for task in producer.await.unwrap() {
             task.await.unwrap();
         }
         writer.flush().await;
@@ -827,8 +846,32 @@ mod tests {
             .unwrap()
             .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 200);
+        assert_eq!(count, writes as i64);
         assert_eq!(writer.depth(), 0);
+        max_depth
+    }
+
+    /// CCS-1013 AC: with the connection held under load, the queue stays
+    /// within its capacity (writers wait instead of buffering), health
+    /// updates are dropped first, the depth is visible, and everything
+    /// queued is written once the connection is free. A short hold with a
+    /// small queue keeps the default suite fast; the bound does not depend
+    /// on the duration (see the ignored 10 s variant below).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn full_queue_applies_backpressure_and_drops_health_first() {
+        backpressure_under_load(8, Duration::from_millis(400), 200).await;
+    }
+
+    /// CCS-1013 AC as written: the connection held for 10 s while 10,000
+    /// usage rows arrive, with the production queue capacity. Too slow for
+    /// the default suite; run with
+    /// `cargo test --lib ten_second_hold -- --ignored`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "holds the connection for 10 s"]
+    async fn ten_second_hold_under_load_stays_bounded() {
+        let max_depth =
+            backpressure_under_load(QUEUE_CAPACITY, Duration::from_secs(10), 10_000).await;
+        eprintln!("deepest queue over the 10 s hold: {max_depth} / {QUEUE_CAPACITY}");
     }
 
     /// CCS-1010: shadow rows carry their data source.
