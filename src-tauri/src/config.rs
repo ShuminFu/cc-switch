@@ -339,6 +339,10 @@ pub fn fault_point(_point: FaultPoint) {}
 /// 4. rename 覆盖（Windows 上 std::fs::rename 使用 MOVEFILE_REPLACE_EXISTING，无需先删除）
 /// 5. Unix 下 fsync 父目录，确保 rename 持久化
 pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<(), AppError> {
+    // FIX-23: dotfile managers (stow, chezmoi) symlink config files; write through the
+    // link to its target so the link itself survives.
+    let resolved = resolve_symlink_target(path);
+    let path = resolved.as_path();
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -424,7 +428,7 @@ pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<
     let _ = mode;
 
     fault_point(FaultPoint::BeforeRename);
-    if let Err(e) = fs::rename(&tmp, path) {
+    if let Err(e) = rename_with_retry(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(AppError::IoContext {
             context: crate::tr!(
@@ -444,6 +448,128 @@ pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<
     }
 
     Ok(())
+}
+
+/// Follow a chain of symlinks at `path` (FIX-23) and return the final path to write to.
+/// A dangling link resolves to its (not yet existing) target. Relative link targets
+/// resolve against the link's directory. Loops stop after 40 hops and fall back to `path`.
+pub fn resolve_symlink_target(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => match fs::read_link(&current) {
+                Ok(target) => {
+                    current = if target.is_absolute() {
+                        target
+                    } else {
+                        current.parent().map(|p| p.join(&target)).unwrap_or(target)
+                    };
+                }
+                Err(_) => return current,
+            },
+            _ => return current,
+        }
+    }
+    log::warn!("symlink chain too long or looping: {}", path.display());
+    path.to_path_buf()
+}
+
+/// `fs::rename` with a short retry for transient Windows sharing violations (an editor or
+/// antivirus holding the target open). Other platforms try once.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last = None;
+        for attempt in 0..5u64 {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    last = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
+/// Is `name` an `atomic_write` temp file (`.{file}.tmp.{pid}.{nanos}`)?
+fn is_atomic_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(3, '.');
+    let (Some(ts), Some(pid), Some(head)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !ts.is_empty()
+        && ts.bytes().all(|b| b.is_ascii_digit())
+        && !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && head.len() > ".tmp".len()
+        && head.ends_with(".tmp")
+}
+
+/// Remove `atomic_write` temp files older than `max_age` left behind in `dir` by a crash
+/// (FIX-23). Only `dir` itself is scanned. Returns how many files were removed.
+pub fn sweep_stale_temp_files(dir: &Path, max_age: std::time::Duration) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !is_atomic_temp_name(name) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= max_age);
+        if old_enough && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Sweep stale `atomic_write` temp files (older than 1 h) from every directory CC Switch
+/// writes configs into (FIX-23). Called once at startup.
+pub fn sweep_stale_temp_files_at_startup() {
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+    let home = get_home_dir();
+    let mut dirs = vec![
+        get_app_config_dir(),
+        get_claude_config_dir(),
+        crate::codex_config::get_codex_config_dir(),
+        crate::gemini_config::get_gemini_dir(),
+    ];
+    if let Some(parent) = get_claude_settings_path().parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    dirs.push(home.clone());
+    dirs.sort();
+    dirs.dedup();
+    let removed: usize = dirs
+        .iter()
+        .map(|d| sweep_stale_temp_files(d, MAX_AGE))
+        .sum();
+    if removed > 0 {
+        log::info!("removed {removed} stale temp file(s) left by interrupted writes");
+    }
 }
 
 /// 复制文件
@@ -470,6 +596,87 @@ pub fn delete_file(path: &Path) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn fix23_atomic_write_through_symlink_keeps_link_and_updates_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let dotfiles = dir.path().join("dotfiles");
+        fs::create_dir_all(&dotfiles).unwrap();
+        let target = dotfiles.join("settings.json");
+        fs::write(&target, b"old").unwrap();
+        let cfg = dir.path().join("cfg");
+        fs::create_dir_all(&cfg).unwrap();
+        let link = cfg.join("settings.json");
+        // relative link, like stow creates
+        std::os::unix::fs::symlink("../dotfiles/settings.json", &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&link).unwrap(), b"new");
+        // no temp files left next to the link or the target
+        for d in [&cfg, &dotfiles] {
+            let names: Vec<_> = fs::read_dir(d).unwrap().flatten().collect();
+            assert_eq!(names.len(), 1, "{names:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fix23_dangling_and_looping_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("a.json");
+        let target = dir.path().join("real.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        atomic_write(&link, b"x").unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"x");
+
+        let l1 = dir.path().join("l1");
+        let l2 = dir.path().join("l2");
+        std::os::unix::fs::symlink(&l2, &l1).unwrap();
+        std::os::unix::fs::symlink(&l1, &l2).unwrap();
+        assert_eq!(resolve_symlink_target(&l1), l1);
+    }
+
+    #[test]
+    fn fix23_sweep_removes_only_stale_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir
+            .path()
+            .join(".settings.json.tmp.1234.1700000000000000000");
+        let fresh = dir.path().join(".config.toml.tmp.99.1800000000000000000");
+        let unrelated = dir.path().join(".settings.json.tmp.bak");
+        let user = dir.path().join("settings.json");
+        for p in [&stale, &fresh, &unrelated, &user] {
+            fs::write(p, b"x").unwrap();
+        }
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for p in [&stale, &unrelated, &user] {
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+        }
+
+        let removed = sweep_stale_temp_files(dir.path(), std::time::Duration::from_secs(3600));
+
+        assert_eq!(removed, 1);
+        assert!(!stale.exists());
+        assert!(fresh.exists(), "younger than 1 h");
+        assert!(unrelated.exists());
+        assert!(user.exists());
+    }
 
     #[cfg(unix)]
     #[test]
