@@ -127,6 +127,17 @@ impl ProxyService {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
         let outcome = self.hot_switch_provider_inner(app_type, provider_id).await;
         crate::usage_events::notify_proxy_state_changed();
+        if outcome.is_ok() {
+            // EX-05: failover switches reach API subscribers too.
+            crate::local_api::events::publish(
+                "provider-switched",
+                serde_json::json!({
+                    "appType": app_type,
+                    "providerId": provider_id,
+                    "source": "failover",
+                }),
+            );
+        }
         outcome
     }
 

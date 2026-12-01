@@ -92,6 +92,19 @@ fn now_ms() -> i64 {
 /// Persist an event, notify the UI (debounced `activity-recorded`) and raise
 /// an OS notification when the user enabled one for this kind.
 pub fn record(db: &Database, kind: ActivityKind, app: Option<&str>, payload: Value) {
+    // EX-05: budget events for local API subscribers.
+    let api_event = match kind {
+        ActivityKind::BudgetThreshold => Some("budget-threshold"),
+        ActivityKind::LimitReached => Some("limit-reached"),
+        _ => None,
+    };
+    if let Some(name) = api_event {
+        let mut data = payload.clone();
+        if let Some(obj) = data.as_object_mut() {
+            obj.entry("app").or_insert_with(|| serde_json::json!(app));
+        }
+        crate::local_api::events::publish(name, data);
+    }
     match db.insert_activity(kind.as_str(), app, &payload, now_ms()) {
         Ok(_) => crate::usage_events::notify_activity_recorded(),
         Err(e) => log::warn!("[activity] failed to record {}: {e}", kind.as_str()),

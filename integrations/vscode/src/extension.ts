@@ -1,18 +1,23 @@
 /**
- * CC Switch for VS Code (PL-03): status bar with the current provider per
- * app and a quick pick to switch, talking to the running app over its
- * local API (PL-02), or through cc-switch-cli. The extension never stores
- * or logs the API token and never sees provider API keys.
+ * CC Switch for VS Code (PL-03, EX-06): status bar with the current
+ * provider per app, today's spend and the nearest budget (live through the
+ * local API's `events.subscribe`), provider switching, a per-workspace
+ * provider pin (AG-01) and an MCP tree with toggles. It talks to the
+ * running app over its local API (PL-02), or through cc-switch-cli. The
+ * extension never stores or logs the API token and never sees provider API
+ * keys or MCP server specs.
  */
 import * as vscode from "vscode";
-import { createBackend, type Backend, type ProviderList } from "./core/backend";
+import { createBackend, type Backend, type McpServerEntry } from "./core/backend";
 import {
-  appLabel,
-  providerItems,
-  statusText,
-  tooltipText,
-  type PickItem,
-} from "./core/format";
+  pinProvider,
+  StatusController,
+  switchProvider,
+  toggleMcp,
+  unpinProvider,
+  type Ui,
+} from "./core/commands";
+import { appLabel, mcpChildren, mcpServerDescription, type McpNode } from "./core/format";
 
 interface Settings {
   apps: string[];
@@ -36,11 +41,60 @@ function backend(): Backend {
   return createBackend({ dataDir: s.dataDir, cliPath: s.cliPath });
 }
 
-async function loadAll(b: Backend, apps: string[]): Promise<ProviderList[]> {
-  const results = await Promise.allSettled(apps.map((a) => b.listProviders(a)));
-  return results
-    .filter((r): r is PromiseFulfilledResult<ProviderList> => r.status === "fulfilled")
-    .map((r) => r.value);
+const ui: Ui = {
+  pick: (items, placeHolder) => Promise.resolve(vscode.window.showQuickPick(items, { placeHolder })),
+  info: (m) => void vscode.window.showInformationMessage(m),
+  error: (m) => void vscode.window.showErrorMessage(m),
+};
+
+function workspaceDir(): string | undefined {
+  const active = vscode.window.activeTextEditor?.document.uri;
+  const folder =
+    (active && vscode.workspace.getWorkspaceFolder(active)) ?? vscode.workspace.workspaceFolders?.[0];
+  return folder?.uri.scheme === "file" ? folder.uri.fsPath : undefined;
+}
+
+/** MCP servers, each with one checkbox row per configured app. */
+class McpTree implements vscode.TreeDataProvider<McpNode> {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  /** Shows a message above the tree (servers cannot be read). */
+  onMessage: (message: string | undefined) => void = () => {};
+
+  refresh(): void {
+    this.changed.fire();
+  }
+
+  async getChildren(node?: McpNode): Promise<McpNode[]> {
+    if (node) return mcpChildren(node.server, settings().apps);
+    try {
+      const servers: McpServerEntry[] = await backend().listMcp();
+      this.onMessage(undefined);
+      return servers.map((server) => ({ server }));
+    } catch (e) {
+      this.onMessage(`CC Switch is not reachable (${String((e as Error).message ?? e)})`);
+      return [];
+    }
+  }
+
+  getTreeItem(node: McpNode): vscode.TreeItem {
+    if (!node.app) {
+      const item = new vscode.TreeItem(
+        node.server.name,
+        vscode.TreeItemCollapsibleState.Collapsed,
+      );
+      item.description = mcpServerDescription(node.server);
+      item.tooltip = node.server.description ?? node.server.id;
+      item.contextValue = "mcpServer";
+      return item;
+    }
+    const item = new vscode.TreeItem(appLabel(node.app), vscode.TreeItemCollapsibleState.None);
+    item.checkboxState = node.enabled
+      ? vscode.TreeItemCheckboxState.Checked
+      : vscode.TreeItemCheckboxState.Unchecked;
+    item.contextValue = node.enabled ? "mcpAppOn" : "mcpAppOff";
+    return item;
+  }
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -50,75 +104,99 @@ export function activate(context: vscode.ExtensionContext): void {
   item.show();
   context.subscriptions.push(item);
 
-  let refreshing = false;
-  const refresh = async () => {
-    if (refreshing) return;
-    refreshing = true;
-    try {
-      const b = backend();
-      const lists = await loadAll(b, settings().apps);
-      if (lists.length === 0) {
-        item.text = "$(arrow-swap) CC Switch";
-        item.tooltip = "CC Switch is not reachable. Start the app or install cc-switch-cli.";
-      } else {
-        item.text = `$(arrow-swap) ${statusText(lists)}`;
-        item.tooltip = tooltipText(lists, b.kind);
-      }
-    } finally {
-      refreshing = false;
-    }
-  };
+  const tree = new McpTree();
+  const view = vscode.window.createTreeView("ccSwitch.mcp", {
+    treeDataProvider: tree,
+    manageCheckboxStateManually: true,
+  });
+  tree.onMessage = (message) => (view.message = message);
+  context.subscriptions.push(view);
 
-  const switchProvider = async () => {
-    const b = backend();
-    const apps = settings().apps;
-    let app = apps[0];
-    if (apps.length > 1) {
-      const pickedApp = await vscode.window.showQuickPick(
-        apps.map((a): PickItem => ({ label: appLabel(a), value: a })),
-        { placeHolder: "Which app?" },
-      );
-      if (!pickedApp) return;
-      app = pickedApp.value;
-    }
-    if (!app) return;
-    let list: ProviderList;
-    try {
-      list = await b.listProviders(app);
-    } catch (e) {
-      void vscode.window.showErrorMessage(`CC Switch: ${String((e as Error).message ?? e)}`);
-      return;
-    }
-    const picked = await vscode.window.showQuickPick(providerItems(list), {
-      placeHolder: `Switch ${appLabel(app)} to…`,
-    });
-    if (!picked || picked.picked) return;
-    try {
-      const result = await b.switchProvider(app, picked.value);
-      const warn = result.warnings?.length ? ` (${result.warnings.join("; ")})` : "";
-      void vscode.window.showInformationMessage(
-        `CC Switch: ${appLabel(app)} now uses ${result.providerName}${warn}`,
-      );
-    } catch (e) {
-      void vscode.window.showErrorMessage(`CC Switch: ${String((e as Error).message ?? e)}`);
-    }
-    await refresh();
+  const status = new StatusController(
+    backend,
+    () => settings().apps,
+    {
+      set: (text, tooltip) => {
+        item.text = text;
+        item.tooltip = tooltip;
+      },
+    },
+    () => tree.refresh(),
+  );
+  context.subscriptions.push({ dispose: () => status.dispose() });
+
+  // Live updates through the local API; polling covers the CLI fallback
+  // and reconnects when the app restarts.
+  let resubscribe: NodeJS.Timeout | undefined;
+  const connect = async () => {
+    if (await status.subscribe(() => scheduleResubscribe())) void status.refresh();
+  };
+  const scheduleResubscribe = () => {
+    if (resubscribe) return;
+    resubscribe = setTimeout(() => {
+      resubscribe = undefined;
+      void connect();
+    }, 10_000);
+  };
+  context.subscriptions.push({ dispose: () => resubscribe && clearTimeout(resubscribe) });
+
+  const refresh = async () => {
+    await status.refresh();
+    tree.refresh();
   };
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("ccSwitch.switchProvider", switchProvider),
+    vscode.commands.registerCommand("ccSwitch.switchProvider", async () => {
+      if (await switchProvider(backend(), ui, settings().apps)) await status.refresh();
+    }),
     vscode.commands.registerCommand("ccSwitch.refresh", refresh),
+    vscode.commands.registerCommand("ccSwitch.pinProvider", () =>
+      pinProvider(backend(), ui, workspaceDir()),
+    ),
+    vscode.commands.registerCommand("ccSwitch.unpinProvider", () =>
+      unpinProvider(backend(), ui, workspaceDir()),
+    ),
+    vscode.commands.registerCommand("ccSwitch.mcp.refresh", () => tree.refresh()),
+    vscode.commands.registerCommand("ccSwitch.mcp.enable", async (node?: McpNode) => {
+      if (node?.app && (await toggleMcp(backend(), ui, node.server.id, node.app, true))) {
+        tree.refresh();
+      }
+    }),
+    vscode.commands.registerCommand("ccSwitch.mcp.disable", async (node?: McpNode) => {
+      if (node?.app && (await toggleMcp(backend(), ui, node.server.id, node.app, false))) {
+        tree.refresh();
+      }
+    }),
+    view.onDidChangeCheckboxState(async (e) => {
+      for (const [node, state] of e.items) {
+        if (!node.app) continue;
+        await toggleMcp(
+          backend(),
+          ui,
+          node.server.id,
+          node.app,
+          state === vscode.TreeItemCheckboxState.Checked,
+        );
+      }
+      tree.refresh();
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("ccSwitch")) void refresh();
+      if (e.affectsConfiguration("ccSwitch")) {
+        void connect();
+        void refresh();
+      }
     }),
   );
 
-  const timer = setInterval(
-    () => void refresh(),
-    settings().refreshIntervalSeconds * 1000,
-  );
+  const timer = setInterval(() => {
+    if (!status.live) {
+      void status.refresh();
+      scheduleResubscribe();
+    }
+  }, settings().refreshIntervalSeconds * 1000);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
-  void refresh();
+  void status.refresh();
+  void connect();
 }
 
 export function deactivate(): void {}

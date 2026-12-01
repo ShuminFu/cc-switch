@@ -462,7 +462,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A test fails when `dispatch` gains a method missing from the reference.
+- [x] A test fails when `dispatch` gains a method missing from the reference.
 
 **Depends on:** —
 
@@ -1437,8 +1437,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Every method has a CLI command and a test in `local_api/tests.rs`; a subscriber receives a switch made in the UI within 1 s.
-- [ ] Old clients that send v1 methods keep working.
+- [x] Every method has a CLI command and a test in `local_api/tests.rs`; a subscriber receives a switch made in the UI within 1 s.
+- [x] Old clients that send v1 methods keep working.
 
 **Depends on:** QA-05 (reference generation)
 
@@ -1459,7 +1459,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] `npm test` covers each command against the fake API server; the status bar updates on a pushed event.
+- [x] `npm test` covers each command against the fake API server; the status bar updates on a pushed event.
 
 **Depends on:** EX-05, AG-01
 

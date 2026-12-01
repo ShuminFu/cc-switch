@@ -75,6 +75,16 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `library.invalid_name` / `library.name_exists` | the item name is not a safe file name / another item has that name |
 | `project_pin.unsupported_app` / `project_pin.project_missing` | pins exist for Claude Code, Codex and Gemini CLI only / the project folder does not exist (AG-01) |
 
+### Local API (phase 3, M4)
+
+Local API clients get these in `error.data.code` ([reference](../reference/local-api.md)).
+
+| Code | Meaning |
+|---|---|
+| `switch.official_blocked_by_proxy` | switching to an official provider while the app is taken over by the proxy |
+| `local_api.events_need_app` | `events.subscribe` / `events.unsubscribe` outside a socket connection (the CLI's database mode) (EX-05) |
+| `local_api.proxy_takeover_active` | `proxy.stop` while an app is still taken over; stop with `restore` or turn takeover off first (EX-05) |
+
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
 ## In the UI (DX-09)

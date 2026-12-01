@@ -17,6 +17,22 @@ impl ProviderService {
     ///    d. Write target provider config to live files
     ///    e. Sync MCP configuration
     pub fn switch(state: &AppState, app_type: AppType, id: &str) -> Result<SwitchResult, AppError> {
+        let app = app_type.as_str().to_string();
+        let result = Self::switch_unpublished(state, app_type, id)?;
+        // EX-05: every switch (window, tray, local API, project activation)
+        // reaches `events.subscribe` subscribers.
+        crate::local_api::events::publish(
+            "provider-switched",
+            serde_json::json!({ "appType": app, "providerId": id, "source": "app" }),
+        );
+        Ok(result)
+    }
+
+    fn switch_unpublished(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+    ) -> Result<SwitchResult, AppError> {
         // Check if provider exists
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers

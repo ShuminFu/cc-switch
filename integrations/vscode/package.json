@@ -1,8 +1,8 @@
 {
   "name": "cc-switch-vscode",
   "displayName": "CC Switch",
-  "description": "Shows the current CC Switch provider of each app in the status bar and switches providers from a quick pick.",
-  "version": "0.1.0",
+  "description": "Shows the current CC Switch provider, today's spend and budget in the status bar, switches providers, pins a provider per workspace and toggles MCP servers.",
+  "version": "0.2.0",
   "publisher": "cc-switch",
   "license": "MIT",
   "private": true,
@@ -21,7 +21,9 @@
     "claude code",
     "codex",
     "gemini cli",
-    "provider"
+    "provider",
+    "mcp",
+    "usage"
   ],
   "main": "./out/extension.js",
   "activationEvents": [
@@ -37,6 +39,32 @@
       {
         "command": "ccSwitch.refresh",
         "title": "Refresh Status",
+        "category": "CC Switch"
+      },
+      {
+        "command": "ccSwitch.pinProvider",
+        "title": "Pin Provider for This Workspace",
+        "category": "CC Switch"
+      },
+      {
+        "command": "ccSwitch.unpinProvider",
+        "title": "Remove Workspace Provider Pin",
+        "category": "CC Switch"
+      },
+      {
+        "command": "ccSwitch.mcp.refresh",
+        "title": "Refresh MCP Servers",
+        "category": "CC Switch",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ccSwitch.mcp.enable",
+        "title": "Enable MCP Server for This App",
+        "category": "CC Switch"
+      },
+      {
+        "command": "ccSwitch.mcp.disable",
+        "title": "Disable MCP Server for This App",
         "category": "CC Switch"
       }
     ],
@@ -69,14 +97,51 @@
           "type": "number",
           "default": 30,
           "minimum": 5,
-          "description": "How often the status bar is refreshed."
+          "description": "How often the status bar is refreshed when live updates are not available (cc-switch-cli fallback, or an older CC Switch)."
         }
       }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "ccSwitch.mcp",
+          "name": "CC Switch MCP Servers"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "ccSwitch.mcp.refresh",
+          "when": "view == ccSwitch.mcp",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ccSwitch.mcp.enable",
+          "when": "view == ccSwitch.mcp && viewItem == mcpAppOff"
+        },
+        {
+          "command": "ccSwitch.mcp.disable",
+          "when": "view == ccSwitch.mcp && viewItem == mcpAppOn"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ccSwitch.mcp.enable",
+          "when": "false"
+        },
+        {
+          "command": "ccSwitch.mcp.disable",
+          "when": "false"
+        }
+      ]
     }
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p tsconfig.test.json && node --test out-test/test/core.test.js",
+    "test": "tsc -p tsconfig.test.json && node --test out-test/test/core.test.js out-test/test/commands.test.js",
     "package": "npm run build && npx --yes @vscode/vsce package --no-dependencies"
   },
   "devDependencies": {

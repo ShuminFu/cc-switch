@@ -75,10 +75,9 @@ pub fn emit_profile_apply_events(
     for app_type in scope.apps().iter() {
         emit_provider_switched(events, state, app_type);
     }
-    events.emit(
-        "profile-applied",
-        serde_json::json!({ "profileId": profile_id, "scope": scope.as_str() }),
-    );
+    let payload = serde_json::json!({ "profileId": profile_id, "scope": scope.as_str() });
+    crate::local_api::events::publish("profile-applied", payload.clone());
+    events.emit("profile-applied", payload);
     events.refresh_tray();
 }
 
