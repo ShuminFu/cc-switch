@@ -40,12 +40,25 @@ impl McpTarget {
     }
 }
 
-static TARGETS: [McpTarget; 6] = [
+static TARGETS: [McpTarget; 8] = [
     McpTarget {
         app: AppType::Claude,
         sync: super::sync_single_server_to_claude,
         remove: super::remove_server_from_claude,
         import: super::import_from_claude,
+    },
+    // EX-03: stdio only, and only CC Switch-managed entries are removed.
+    McpTarget {
+        app: AppType::ClaudeDesktop,
+        sync: super::claude_desktop::sync_single_server_to_claude_desktop,
+        remove: super::claude_desktop::remove_server_from_claude_desktop,
+        import: super::claude_desktop::import_from_claude_desktop,
+    },
+    McpTarget {
+        app: AppType::OpenClaw,
+        sync: super::openclaw::sync_single_server_to_openclaw,
+        remove: super::openclaw::remove_server_from_openclaw,
+        import: super::openclaw::import_from_openclaw,
     },
     McpTarget {
         app: AppType::Codex,
@@ -80,7 +93,7 @@ static TARGETS: [McpTarget; 6] = [
 ];
 
 /// The MCP target for `app`, or `None` when its CLI has no MCP support that
-/// CC Switch manages (Claude Desktop 3P profiles, OpenClaw).
+/// CC Switch manages.
 pub fn mcp_target(app: &AppType) -> Option<&'static McpTarget> {
     TARGETS.iter().find(|t| &t.app == app)
 }
@@ -122,7 +135,11 @@ mod tests {
             AppType::GrokBuild => crate::grok_config::get_grok_config_dir(),
             AppType::OpenCode => crate::opencode_config::get_opencode_dir(),
             AppType::Hermes => crate::hermes_config::get_hermes_dir(),
-            other => panic!("no MCP target expected for {other:?}"),
+            AppType::ClaudeDesktop => super::super::claude_desktop_config_path()
+                .parent()
+                .unwrap()
+                .to_path_buf(),
+            AppType::OpenClaw => crate::openclaw_config::get_openclaw_dir(),
         }
     }
 
@@ -163,11 +180,18 @@ mod tests {
                 let app = target.app.as_str();
                 std::fs::create_dir_all(app_dir(&target.app)).unwrap();
 
+                // EX-03: Claude Desktop runs local (stdio) servers only.
+                let remote = target.app != AppType::ClaudeDesktop;
                 target.sync_server("rt-stdio", &stdio).unwrap();
                 target.sync_server("rt-http", &http).unwrap();
+                let both = if remote {
+                    vec!["rt-http".to_string(), "rt-stdio".to_string()]
+                } else {
+                    vec!["rt-stdio".to_string()]
+                };
                 assert_eq!(
                     imported_ids(target),
-                    vec!["rt-http".to_string(), "rt-stdio".to_string()],
+                    both,
                     "{app}: servers should read back"
                 );
 
@@ -177,12 +201,24 @@ mod tests {
                 let spec = &servers["rt-stdio"].server;
                 assert_eq!(spec["command"], "npx", "{app}: command");
                 assert_eq!(spec["args"], stdio["args"], "{app}: args");
-                assert_eq!(servers["rt-http"].server["url"], http["url"], "{app}: url");
+                assert_eq!(spec["env"], stdio["env"], "{app}: env");
+                assert!(
+                    servers["rt-stdio"].apps.is_enabled_for(&target.app),
+                    "{app}: imported server is enabled for the app"
+                );
+                if remote {
+                    assert_eq!(servers["rt-http"].server["url"], http["url"], "{app}: url");
+                }
 
                 target.remove_server("rt-stdio").unwrap();
+                let rest = if remote {
+                    vec!["rt-http".to_string()]
+                } else {
+                    Vec::new()
+                };
                 assert_eq!(
                     imported_ids(target),
-                    vec!["rt-http".to_string()],
+                    rest,
                     "{app}: removed server should be gone"
                 );
                 target.remove_server("rt-http").unwrap();
@@ -197,6 +233,80 @@ mod tests {
         match old_home {
             Some(v) => std::env::set_var("HOME", v),
             None => std::env::remove_var("HOME"),
+        }
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// EX-03: enabling writes the server; disabling removes only entries CC
+    /// Switch manages, and every other key of the file survives.
+    #[test]
+    #[serial_test::serial]
+    fn claude_desktop_and_openclaw_remove_only_managed_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let old_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+        let stdio = serde_json::json!({"type": "stdio", "command": "uvx", "args": ["mcp-time"]});
+
+        let result = std::panic::catch_unwind(|| {
+            // Claude Desktop: a hand-written server and unrelated preferences.
+            let desktop = super::super::claude_desktop_config_path();
+            std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+            std::fs::write(
+                &desktop,
+                r#"{"globalShortcut": "Alt+Space",
+                    "mcpServers": {"mine": {"command": "node", "args": ["mine.js"]}}}"#,
+            )
+            .unwrap();
+            let target = mcp_target(&AppType::ClaudeDesktop).unwrap();
+            target.remove_server("mine").unwrap();
+            target.sync_server("time", &stdio).unwrap();
+            let doc: Value =
+                serde_json::from_str(&std::fs::read_to_string(&desktop).unwrap()).unwrap();
+            assert_eq!(doc["globalShortcut"], "Alt+Space");
+            assert_eq!(doc["mcpServers"]["mine"]["command"], "node");
+            assert_eq!(doc["mcpServers"]["time"]["args"][0], "mcp-time");
+            assert!(doc["mcpServers"]["time"].get("type").is_none());
+            target.remove_server("time").unwrap();
+            let doc: Value =
+                serde_json::from_str(&std::fs::read_to_string(&desktop).unwrap()).unwrap();
+            assert!(doc["mcpServers"].get("time").is_none());
+            assert_eq!(doc["mcpServers"]["mine"]["command"], "node");
+            // A remote server is never written.
+            let http = serde_json::json!({"type": "http", "url": "https://x"});
+            target.sync_server("remote", &http).unwrap();
+            assert!(!std::fs::read_to_string(&desktop)
+                .unwrap()
+                .contains("remote"));
+
+            // OpenClaw: JSON5 comments and other sections are kept.
+            let oc = crate::openclaw_config::get_openclaw_config_path();
+            std::fs::create_dir_all(oc.parent().unwrap()).unwrap();
+            std::fs::write(
+                &oc,
+                "// my openclaw\n{\n  models: { mode: 'merge', providers: {} },\n  mcp: { servers: { mine: { command: 'node' } } },\n}\n",
+            )
+            .unwrap();
+            let target = mcp_target(&AppType::OpenClaw).unwrap();
+            target.remove_server("mine").unwrap();
+            target.sync_server("time", &stdio).unwrap();
+            target.sync_server("remote", &http).unwrap();
+            let text = std::fs::read_to_string(&oc).unwrap();
+            assert!(text.contains("// my openclaw"), "{text}");
+            let servers = crate::openclaw_config::get_mcp_servers().unwrap();
+            assert_eq!(servers["mine"]["command"], "node");
+            assert_eq!(servers["time"]["command"], "uvx");
+            assert_eq!(servers["remote"]["transport"], "streamable-http");
+            target.remove_server("time").unwrap();
+            target.remove_server("remote").unwrap();
+            let servers = crate::openclaw_config::get_mcp_servers().unwrap();
+            assert_eq!(servers.keys().collect::<Vec<_>>(), vec!["mine"]);
+        });
+
+        match old_test_home {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
         if let Err(e) = result {
             std::panic::resume_unwind(e);

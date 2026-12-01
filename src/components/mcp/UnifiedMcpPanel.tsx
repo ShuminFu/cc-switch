@@ -229,6 +229,7 @@ const UnifiedMcpPanel = React.forwardRef<
           }
           existingIds={serversMap ? Object.keys(serversMap) : []}
           defaultFormat="json"
+          mcpAppIds={mcpAppIds}
           onSave={async () => {
             handleCloseForm();
           }}

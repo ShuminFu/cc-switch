@@ -94,8 +94,8 @@ static ADAPTERS: [StaticAdapter; 8] = [
         app: AppType::ClaudeDesktop,
         id: "claude-desktop",
         aliases: &["claude_desktop", "claudedesktop"],
-        // FEAT-10: providers can be imported via deeplink.
-        caps: caps(false, false, false, false, true, false),
+        // FEAT-10: providers can be imported via deeplink. EX-03: MCP (stdio).
+        caps: caps(false, true, false, false, true, false),
     },
     StaticAdapter {
         app: AppType::Codex,
@@ -125,7 +125,7 @@ static ADAPTERS: [StaticAdapter; 8] = [
         app: AppType::OpenClaw,
         id: "openclaw",
         aliases: &[],
-        caps: caps(true, false, true, false, true, true),
+        caps: caps(true, true, true, false, true, true),
     },
     StaticAdapter {
         app: AppType::Hermes,

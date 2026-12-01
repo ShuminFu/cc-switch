@@ -392,6 +392,10 @@ type = "stdio"
       codex: false,
       gemini: false,
       grokbuild: false,
+      opencode: false,
+      openclaw: false,
+      hermes: false,
+      "claude-desktop": false,
     });
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledWith();
@@ -444,6 +448,7 @@ type = "stdio"
       opencode: false,
       openclaw: false,
       hermes: false,
+      "claude-desktop": false,
     });
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).not.toHaveBeenCalled();

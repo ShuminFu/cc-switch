@@ -40,6 +40,12 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `backup.passphrase_required` / `backup.passphrase_wrong` / `backup.passphrase_too_short` / `backup.archive_invalid` / `backup.folder_required` | scheduled backup errors (TS-06) |
 | `key_rotation.key_not_found` / `key_rotation.same_key` / `key_rotation.new_key_required` | key rotation errors (TS-07) |
 
+### Extensions (M4)
+
+| Code | Meaning |
+|---|---|
+| `mcp.claude_desktop_stdio_only` | a remote (http/sse) MCP server was enabled for Claude Desktop, which runs local stdio servers only (EX-03) |
+
 ### Updates (N4)
 
 | Code | Meaning |

@@ -1352,8 +1352,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] After migration the database contains no MCP secret values (test greps the DB file).
-- [ ] Live configs still receive plaintext; git export and bundles contain references or nothing.
+- [x] After migration the database contains no MCP secret values (test greps the DB file).
+- [x] Live configs still receive plaintext; git export and bundles contain references or nothing.
 
 **Depends on:** —
 
@@ -1395,7 +1395,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Capabilities flip to `mcp: true`; enabling a server writes it, disabling removes only CC Switch-managed entries.
+- [x] Capabilities flip to `mcp: true`; enabling a server writes it, disabling removes only CC Switch-managed entries.
 
 **Depends on:** —
 

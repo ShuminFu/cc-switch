@@ -27,5 +27,5 @@ export const SESSIONS_APP_IDS: AppId[] = APP_IDS.filter(
   (id) => id !== "claude-desktop",
 );
 
-/** App IDs shown in MCP panels (excludes OpenClaw) */
-export const MCP_APP_IDS: AppId[] = [...SKILLS_APP_IDS];
+/** App IDs shown in MCP panels (every app since EX-03; Claude Desktop is stdio only) */
+export const MCP_APP_IDS: AppId[] = [...APP_IDS];

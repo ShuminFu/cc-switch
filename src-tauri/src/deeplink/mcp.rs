@@ -157,14 +157,7 @@ pub fn import_mcp_from_deeplink(
 
 /// Parse apps string into McpApps struct
 pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
-    let mut apps = McpApps {
-        claude: false,
-        codex: false,
-        gemini: false,
-        grokbuild: false,
-        opencode: false,
-        hermes: false,
-    };
+    let mut apps = McpApps::default();
 
     for app in apps_str.split(',') {
         let name = app.trim();
@@ -174,19 +167,11 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
             )));
         };
         if !crate::app_adapter::adapter(&app_type).capabilities().mcp {
-            // e.g. OpenClaw: no MCP support, ignore silently
+            // An app without MCP support: ignore silently.
             log::debug!("{name} doesn't support MCP, ignoring in apps parameter");
             continue;
         }
-        match app_type {
-            crate::app_config::AppType::Claude => apps.claude = true,
-            crate::app_config::AppType::Codex => apps.codex = true,
-            crate::app_config::AppType::Gemini => apps.gemini = true,
-            crate::app_config::AppType::GrokBuild => apps.grokbuild = true,
-            crate::app_config::AppType::OpenCode => apps.opencode = true,
-            crate::app_config::AppType::Hermes => apps.hermes = true,
-            crate::app_config::AppType::ClaudeDesktop | crate::app_config::AppType::OpenClaw => {}
-        }
+        apps.set_enabled_for(&app_type, true);
     }
 
     if apps.is_empty() {

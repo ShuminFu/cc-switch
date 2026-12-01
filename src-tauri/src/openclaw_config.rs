@@ -883,6 +883,32 @@ pub fn set_env_config(env: &OpenClawEnvConfig) -> Result<OpenClawWriteOutcome, A
 }
 
 // ============================================================================
+// MCP servers (EX-03)
+// ============================================================================
+
+/// `mcp.servers` of `openclaw.json` (empty when absent).
+pub fn get_mcp_servers() -> Result<Map<String, Value>, AppError> {
+    Ok(read_openclaw_config()?
+        .get("mcp")
+        .and_then(|m| m.get("servers"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// Replace `mcp.servers`, keeping the other keys of the `mcp` section.
+pub fn set_mcp_servers(servers: Map<String, Value>) -> Result<OpenClawWriteOutcome, AppError> {
+    let config = read_openclaw_config()?;
+    let mut mcp = config
+        .get("mcp")
+        .cloned()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    ensure_object(&mut mcp).insert("servers".into(), Value::Object(servers));
+    write_root_section("mcp", &mcp)
+}
+
+// ============================================================================
 // Tools Configuration
 // ============================================================================
 

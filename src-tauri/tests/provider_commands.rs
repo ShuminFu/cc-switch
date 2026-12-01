@@ -379,6 +379,8 @@ command = "say"
                 grokbuild: false,
                 opencode: false,
                 hermes: false,
+                claude_desktop: false,
+                openclaw: false,
             },
             description: None,
             homepage: None,

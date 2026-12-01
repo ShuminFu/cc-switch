@@ -20,6 +20,9 @@ impl McpService {
         // Validate every server spec before it is persisted or synced into any
         // live config, regardless of entry point (UI, deeplink, import).
         crate::mcp::validate_server_spec(&server.server)?;
+        if server.apps.claude_desktop {
+            Self::check_app_supports(&server.server, &AppType::ClaudeDesktop)?;
+        }
 
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）
         let prev_apps = state
@@ -32,23 +35,10 @@ impl McpService {
         state.db.save_mcp_server(&server)?;
 
         // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
-        if prev_apps.claude && !server.apps.claude {
-            Self::remove_server_from_app(state, &server.id, &AppType::Claude)?;
-        }
-        if prev_apps.codex && !server.apps.codex {
-            Self::remove_server_from_app(state, &server.id, &AppType::Codex)?;
-        }
-        if prev_apps.gemini && !server.apps.gemini {
-            Self::remove_server_from_app(state, &server.id, &AppType::Gemini)?;
-        }
-        if prev_apps.grokbuild && !server.apps.grokbuild {
-            Self::remove_server_from_app(state, &server.id, &AppType::GrokBuild)?;
-        }
-        if prev_apps.opencode && !server.apps.opencode {
-            Self::remove_server_from_app(state, &server.id, &AppType::OpenCode)?;
-        }
-        if prev_apps.hermes && !server.apps.hermes {
-            Self::remove_server_from_app(state, &server.id, &AppType::Hermes)?;
+        for app in AppType::all() {
+            if prev_apps.is_enabled_for(&app) && !server.apps.is_enabled_for(&app) {
+                Self::remove_server_from_app(state, &server.id, &app)?;
+            }
         }
 
         // 同步到各个启用的应用
@@ -84,6 +74,9 @@ impl McpService {
         let mut servers = state.db.get_all_mcp_servers()?;
 
         if let Some(server) = servers.get_mut(server_id) {
+            if enabled {
+                Self::check_app_supports(&server.server, &app)?;
+            }
             server.apps.set_enabled_for(&app, enabled);
             state.db.save_mcp_server(server)?;
 
@@ -95,6 +88,18 @@ impl McpService {
             }
         }
 
+        Ok(())
+    }
+
+    /// EX-03: Claude Desktop only runs local (stdio) servers.
+    fn check_app_supports(spec: &serde_json::Value, app: &AppType) -> Result<(), AppError> {
+        if *app == AppType::ClaudeDesktop && !crate::mcp::claude_desktop_supports(spec) {
+            return Err(AppError::localized(
+                "mcp.claude_desktop_stdio_only",
+                "Claude Desktop 仅支持本地（stdio）MCP 服务器，远程服务器请在 Claude Desktop 中添加为连接器。",
+                "Claude Desktop only runs local (stdio) MCP servers; add remote servers as connectors inside Claude Desktop.",
+            ));
+        }
         Ok(())
     }
 
