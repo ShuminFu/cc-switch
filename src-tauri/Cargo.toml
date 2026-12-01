@@ -98,6 +98,8 @@ notify = { version = "6", default-features = false, features = ["macos_fsevent"]
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
+# AX-03: optional system-wide shortcut for the command palette.
+tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -171,5 +173,10 @@ required-features = ["bench"]
 # OB-03 / OB-04 budgets: status line and latency percentiles.
 [[bench]]
 name = "usage_queries"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "startup"
 harness = false
 required-features = ["bench"]

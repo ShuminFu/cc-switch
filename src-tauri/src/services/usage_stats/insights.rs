@@ -13,6 +13,7 @@
 //!
 //! Percentiles use the nearest-rank method on the exact values.
 
+use super::latency_cache;
 use super::*;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -124,8 +125,11 @@ impl LatencyAcc {
     }
 }
 
-/// Nearest-rank p50 and p95 of unsorted values in O(n) (selection instead
-/// of a full sort); same results as `percentile` on the sorted values.
+/// Nearest-rank p50 and p95 of unsorted values in O(n); same results as
+/// `percentile` on the sorted values. Small inputs use selection; larger
+/// ones (QA-07) a counting pass over the top 16 significant bits, then
+/// selection inside the one bucket that holds each rank (latencies below
+/// 65 s are counted exactly in the first pass).
 pub fn select_percentiles(values: &mut [u32]) -> (Option<u64>, Option<u64>) {
     let n = values.len() as u64;
     if n == 0 {
@@ -133,15 +137,54 @@ pub fn select_percentiles(values: &mut [u32]) -> (Option<u64>, Option<u64>) {
     }
     let rank = |p: u64| ((p * n).div_ceil(100).max(1) - 1) as usize;
     let (k50, k95) = (rank(50), rank(95));
-    let (left, p95, _) = values.select_nth_unstable(k95);
-    let p95 = u64::from(*p95);
-    let p50 = if k50 == k95 {
-        p95
-    } else {
-        u64::from(*left.select_nth_unstable(k50).1)
+    if values.len() < COUNTING_MIN_LEN {
+        let (left, p95, _) = values.select_nth_unstable(k95);
+        let p95 = u64::from(*p95);
+        let p50 = if k50 == k95 {
+            p95
+        } else {
+            u64::from(*left.select_nth_unstable(k50).1)
+        };
+        return (Some(p50), Some(p95));
+    }
+    let max = values.iter().copied().max().unwrap_or(0);
+    let shift = (32 - max.leading_zeros()).saturating_sub(16);
+    let mut counts = vec![0u32; (max >> shift) as usize + 1];
+    for &v in values.iter() {
+        counts[(v >> shift) as usize] += 1;
+    }
+    // Bucket and rank inside it of both targets, in one cumulative pass.
+    let mut targets = [(k50, 0usize, 0usize), (k95, 0, 0)];
+    let mut seen = 0usize;
+    let mut next = 0;
+    for (bucket, &count) in counts.iter().enumerate() {
+        let count = count as usize;
+        while next < targets.len() && targets[next].0 < seen + count {
+            targets[next].1 = bucket;
+            targets[next].2 = targets[next].0 - seen;
+            next += 1;
+        }
+        if next == targets.len() {
+            break;
+        }
+        seen += count;
+    }
+    let value_at = |(_, bucket, within): (usize, usize, usize)| -> u64 {
+        if shift == 0 {
+            return bucket as u64;
+        }
+        let mut inside: Vec<u32> = values
+            .iter()
+            .copied()
+            .filter(|v| (v >> shift) as usize == bucket)
+            .collect();
+        u64::from(*inside.select_nth_unstable(within).1)
     };
-    (Some(p50), Some(p95))
+    (Some(value_at(targets[0])), Some(value_at(targets[1])))
 }
+
+/// Below this many values plain selection is cheaper than counting.
+const COUNTING_MIN_LEN: usize = 4096;
 
 /// Groups keyed by string without allocating for known keys.
 struct Groups {
@@ -157,8 +200,8 @@ impl Groups {
         }
     }
 
-    fn get(&mut self, key: &str, app_type: Option<&str>) -> &mut LatencyAcc {
-        let i = match self.index.get(key) {
+    fn index(&mut self, key: &str, app_type: Option<&str>) -> usize {
+        match self.index.get(key) {
             Some(i) => *i,
             None => {
                 self.items.push(LatencyAcc::new(
@@ -168,8 +211,7 @@ impl Groups {
                 self.index.insert(key.to_string(), self.items.len() - 1);
                 self.items.len() - 1
             }
-        };
-        &mut self.items[i]
+        }
     }
 }
 
@@ -258,27 +300,135 @@ impl Database {
     }
 }
 
-pub(crate) fn latency_report_on_conn(
+/// Rows the latency report reads (alias `l`): successful proxied requests
+/// with a latency, response-cache hits excluded. The unary `+` keeps
+/// SQLite on the `created_at` index: with the status index it would walk
+/// every successful row of the table for a range of a few hours (QA-07).
+fn latency_eligible_conds() -> Vec<String> {
+    vec![
+        "COALESCE(l.data_source, 'proxy') = 'proxy'".into(),
+        "+l.status_code >= 200 AND +l.status_code < 300".into(),
+        "+l.latency_ms > 0".into(),
+        "COALESCE(l.request_tag, '') <> 'cache_hit'".into(),
+    ]
+}
+
+/// Provider and model groups of the report.
+struct LatencyGroups {
+    providers: Groups,
+    models: Groups,
+    key: String,
+}
+
+impl LatencyGroups {
+    fn new() -> Self {
+        Self {
+            providers: Groups::new(),
+            models: Groups::new(),
+            key: String::new(),
+        }
+    }
+
+    /// `(provider index, model index)` of a row's keys.
+    fn indices(&mut self, provider: &str, app: &str, model: &str) -> (usize, usize) {
+        let mut key = std::mem::take(&mut self.key);
+        key.clear();
+        key.push_str(provider);
+        key.push('\u{1f}');
+        key.push_str(app);
+        let p = self.providers.index(&key, Some(app));
+        self.key = key;
+        (p, self.models.index(model, None))
+    }
+
+    fn add(
+        &mut self,
+        (p, m): (usize, usize),
+        latency: u32,
+        first_token: Option<u32>,
+        bucket: usize,
+    ) {
+        self.providers.items[p].add(latency, first_token, bucket);
+        self.models.items[m].add(latency, first_token, bucket);
+    }
+}
+
+/// Feed the log rows of `[lo, hi]` (inclusive, open ends allowed).
+fn scan_log_rows(
     conn: &Connection,
-    start: Option<i64>,
-    end: Option<i64>,
+    groups: &mut LatencyGroups,
+    (lo, hi): (Option<i64>, Option<i64>),
     app_type: Option<&str>,
-) -> Result<LatencyReport, AppError> {
-    let (mut conds, params) = range_filter("l", start, end, app_type);
-    conds.push("COALESCE(l.data_source, 'proxy') = 'proxy'".into());
-    conds.push("l.status_code >= 200 AND l.status_code < 300".into());
-    conds.push("l.latency_ms > 0".into());
-    conds.push("COALESCE(l.request_tag, '') <> 'cache_hit'".into());
+    bucket_of: &dyn Fn(i64) -> usize,
+) -> Result<(), AppError> {
+    let (mut conds, params) = range_filter("l", lo, hi, app_type);
+    conds.extend(latency_eligible_conds());
     let sql = format!(
         "SELECT l.provider_id, l.app_type, {}, l.latency_ms, l.first_token_ms, l.created_at
            FROM proxy_request_logs l WHERE {}",
         effective_model_sql("l"),
         conds.join(" AND ")
     );
+    let mut stmt = conn.prepare(&sql)?;
+    let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+    let mut rows = stmt.query(refs.as_slice())?;
+    while let Some(row) = rows.next()? {
+        let idx = groups.indices(
+            row.get_ref(0)?.as_str().unwrap_or_default(),
+            row.get_ref(1)?.as_str().unwrap_or_default(),
+            row.get_ref(2)?.as_str().unwrap_or_default(),
+        );
+        let latency = row.get::<_, i64>(3)?.clamp(0, i64::from(u32::MAX)) as u32;
+        let first_token = row
+            .get::<_, Option<i64>>(4)?
+            .filter(|t| *t > 0)
+            .map(|t| t.min(i64::from(u32::MAX)) as u32);
+        groups.add(idx, latency, first_token, bucket_of(row.get::<_, i64>(5)?));
+    }
+    Ok(())
+}
+
+/// QA-07: the closed whole days `[first, last]` from `latency_day_cache`
+/// (filled on first use, ADR-0025).
+fn read_cached_days(
+    conn: &Connection,
+    groups: &mut LatencyGroups,
+    (first, last): (i64, i64),
+    app_type: Option<&str>,
+    bucket_of: &dyn Fn(i64) -> usize,
+) -> Result<(), AppError> {
+    let eligible = latency_eligible_conds().join(" AND ");
+    latency_cache::ensure_filled(conn, first, last, &eligible, &effective_model_sql("l"))?;
+    let folded = folded_app_type_sql("c.app_type");
+    latency_cache::for_each_group(
+        conn,
+        first,
+        last,
+        app_type.map(|app| (folded.as_str(), app)),
+        |day, provider, app, model, data| {
+            let idx = groups.indices(provider, app, model);
+            let day_start = day * latency_cache::DAY_SECS;
+            for e in latency_cache::decode(data) {
+                let first_token = (e.first_token > 0).then_some(e.first_token);
+                let bucket = bucket_of(day_start + i64::from(e.offset));
+                groups.add(idx, e.latency, first_token, bucket);
+            }
+        },
+    )
+}
+
+pub(crate) fn latency_report_on_conn(
+    conn: &Connection,
+    start: Option<i64>,
+    end: Option<i64>,
+    app_type: Option<&str>,
+) -> Result<LatencyReport, AppError> {
     // Bucket bounds: the requested range, or the data's own span.
     let (lo, hi) = match (start, end) {
         (Some(s), Some(e)) if e > s => (s, e),
         _ => {
+            let (mut conds, params) = range_filter("l", start, end, app_type);
+            conds.extend(latency_eligible_conds());
             let span_sql = format!(
                 "SELECT MIN(l.created_at), MAX(l.created_at) FROM proxy_request_logs l WHERE {}",
                 conds.join(" AND ")
@@ -294,37 +444,56 @@ pub(crate) fn latency_report_on_conn(
     };
     let width = (hi - lo).max(0) + 1;
     let bucket_of = |ts: i64| -> usize {
-        let i = ((ts - lo).max(0) as i128 * SPARK_BUCKETS as i128 / width as i128) as usize;
+        let offset = (ts - lo).max(0);
+        // i64 arithmetic unless the range is absurdly wide (i128 is slow
+        // per row, QA-07).
+        let i = match offset.checked_mul(SPARK_BUCKETS as i64) {
+            Some(scaled) => (scaled / width) as usize,
+            None => (offset as i128 * SPARK_BUCKETS as i128 / width as i128) as usize,
+        };
         i.min(SPARK_BUCKETS - 1)
     };
 
-    let mut providers = Groups::new();
-    let mut models = Groups::new();
-    let mut key = String::new();
-    let mut stmt = conn.prepare(&sql)?;
-    let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    let mut rows = stmt.query(refs.as_slice())?;
-    while let Some(row) = rows.next()? {
-        let provider = row.get_ref(0)?.as_str().unwrap_or_default();
-        let app = row.get_ref(1)?.as_str().unwrap_or_default();
-        let model = row.get_ref(2)?.as_str().unwrap_or_default();
-        let latency = row.get::<_, i64>(3)?.clamp(0, i64::from(u32::MAX)) as u32;
-        let first_token = row
-            .get::<_, Option<i64>>(4)?
-            .filter(|t| *t > 0)
-            .map(|t| t.min(i64::from(u32::MAX)) as u32);
-        let bucket = bucket_of(row.get::<_, i64>(5)?);
-        key.clear();
-        key.push_str(provider);
-        key.push('\u{1f}');
-        key.push_str(app);
-        providers
-            .get(&key, Some(app))
-            .add(latency, first_token, bucket);
-        models.get(model, None).add(latency, first_token, bucket);
+    // QA-07: whole closed UTC days inside the range come from the day
+    // cache, the partial days at the edges from the log. With an open end
+    // the data's span stands in for it (no rows exist beyond it).
+    let mut groups = LatencyGroups::new();
+    let today = latency_cache::day_of(chrono::Utc::now().timestamp());
+    let days = latency_cache::full_days(start.unwrap_or(lo), end.unwrap_or(hi), today)
+        .filter(|_| latency_cache::table_exists(conn));
+    let mut cached = None;
+    if let Some(days) = days {
+        match read_cached_days(conn, &mut groups, days, app_type, &bucket_of) {
+            Ok(()) => cached = Some(days),
+            Err(e) => {
+                log::warn!("latency day cache unavailable, reading the log: {e}");
+                groups = LatencyGroups::new();
+            }
+        }
     }
-    drop(rows);
-    drop(stmt);
+    match cached {
+        Some((first, last)) => {
+            let day = latency_cache::DAY_SECS;
+            scan_log_rows(
+                conn,
+                &mut groups,
+                (start, Some(first * day - 1)),
+                app_type,
+                &bucket_of,
+            )?;
+            scan_log_rows(
+                conn,
+                &mut groups,
+                (Some((last + 1) * day), end),
+                app_type,
+                &bucket_of,
+            )?;
+        }
+        None => scan_log_rows(conn, &mut groups, (start, end), app_type, &bucket_of)?,
+    }
+    let LatencyGroups {
+        providers, models, ..
+    } = groups;
 
     let names = provider_names(conn);
     let mut report = LatencyReport {

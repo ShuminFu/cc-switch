@@ -3,17 +3,22 @@ name: Benchmarks
 # DX-05: criterion benches for the proxy transforms, the SSE parser/stream
 # converter and the session scan. main stores the results as the baseline;
 # a PR that is more than 10% slower on any bench gets a comment.
+# QA-07: usage queries on 1M log rows and start-up too; a bench more than
+# 20% slower than main, or over its absolute budget
+# (src-tauri/benches/budgets.json, docs/dev/performance.md), fails the job.
 on:
   push:
     branches: [main]
     paths:
       - "src-tauri/**"
       - ".github/workflows/bench.yml"
+      - "scripts/check-bench-budgets.mjs"
   pull_request:
     branches: [main]
     paths:
       - "src-tauri/**"
       - ".github/workflows/bench.yml"
+      - "scripts/check-bench-budgets.mjs"
   workflow_dispatch:
 
 concurrency:
@@ -52,7 +57,9 @@ jobs:
       - name: Run benches
         working-directory: src-tauri
         shell: bash
-        run: cargo bench --features bench --bench proxy_transforms --bench sse_overhead --bench session_scan -- --output-format bencher | tee ../bench-output.txt
+        run: |
+          set -o pipefail
+          cargo bench --features bench --bench proxy_transforms --bench sse_overhead --bench session_scan --bench usage_queries --bench startup -- --output-format bencher | tee ../bench-output.txt
 
       # Baseline from the latest main run (caches written on main are
       # readable by PRs).
@@ -76,12 +83,17 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           alert-threshold: "110%"
           comment-on-alert: ${{ github.event_name == 'pull_request' }}
-          fail-on-alert: false
+          fail-on-alert: true
+          fail-threshold: "120%"
           summary-always: true
           save-data-file: ${{ github.event_name != 'pull_request' }}
 
+      - name: Check absolute budgets
+        if: always()
+        run: node scripts/check-bench-budgets.mjs bench-output.txt
+
       - name: Store main baseline
-        if: github.event_name != 'pull_request'
+        if: always() && github.event_name != 'pull_request'
         uses: actions/cache/save@v5
         with:
           path: bench-baseline

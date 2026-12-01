@@ -438,6 +438,8 @@ impl Database {
         Self::create_library_tables(conn)?;
         // OB-07: hourly provider uptime rollup.
         Self::create_provider_uptime_table(conn)?;
+        // QA-07: per-day cache of the latency report's input.
+        Self::create_latency_day_cache(conn)?;
 
         Ok(())
     }

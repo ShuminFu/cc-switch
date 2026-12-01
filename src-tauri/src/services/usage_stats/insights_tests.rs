@@ -37,11 +37,27 @@ fn reference(values: &[i64], p: f64) -> u64 {
 #[test]
 fn selection_matches_sorted_percentiles() {
     let mut seed: u64 = 9;
-    for n in [1usize, 2, 3, 19, 20, 21, 100, 1001] {
+    // Small inputs (selection) and large ones (QA-07 counting path), with
+    // values below and above 2^16 (exact buckets vs. a second pass).
+    let cases = [
+        (1usize, 5000u32),
+        (2, 5000),
+        (3, 5000),
+        (19, 5000),
+        (20, 5000),
+        (21, 5000),
+        (100, 5000),
+        (1001, 5000),
+        (4096, 5000),
+        (5000, 3),
+        (100_001, 70_000),
+        (50_000, u32::MAX),
+    ];
+    for (n, modulus) in cases {
         let mut v: Vec<u32> = (0..n)
             .map(|_| {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                (seed >> 40) as u32 % 5000
+                ((seed >> 32) as u32) % modulus.max(1)
             })
             .collect();
         let mut sorted = v.clone();
@@ -49,7 +65,7 @@ fn selection_matches_sorted_percentiles() {
         assert_eq!(
             select_percentiles(&mut v),
             (percentile(&sorted, 50), percentile(&sorted, 95)),
-            "n={n}"
+            "n={n} modulus={modulus}"
         );
     }
     assert_eq!(select_percentiles(&mut []), (None, None));
@@ -327,4 +343,148 @@ fn unpriced_model_shows_until_a_price_is_added() {
         )
         .unwrap();
     assert!(cost.parse::<f64>().unwrap() > 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// QA-07: latency day cache
+// ---------------------------------------------------------------------------
+
+/// The report straight from the log (cache table dropped inside a savepoint).
+fn report_without_cache(
+    db: &Database,
+    start: Option<i64>,
+    end: Option<i64>,
+    app: Option<&str>,
+) -> LatencyReport {
+    let conn = db.conn.lock().unwrap();
+    conn.execute_batch("SAVEPOINT nocache; DROP TABLE latency_day_cache;")
+        .unwrap();
+    let report = latency_report_on_conn(&conn, start, end, app).unwrap();
+    conn.execute_batch("ROLLBACK TO nocache; RELEASE nocache;")
+        .unwrap();
+    report
+}
+
+fn cached_day_count(db: &Database) -> i64 {
+    db.conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM latency_day_cache WHERE row_count = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn day_cache_gives_the_same_report_as_the_log() {
+    let db = Database::memory().unwrap();
+    let day = super::latency_cache::DAY_SECS;
+    let now = chrono::Utc::now().timestamp();
+    let today_start = now - now.rem_euclid(day);
+    let mut seed: u64 = 3;
+    // Ten days back to now, two providers, three models, some failures,
+    // cache hits and rows without a first token.
+    for i in 0..3000i64 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let r = (seed >> 33) as i64;
+        let ts = (today_start - 10 * day + (i * 11 * day) / 3000).min(now);
+        let status = if r % 17 == 0 { 500 } else { 200 };
+        let first_token = (r % 3 != 0).then_some(50 + r % 900);
+        row(
+            &db,
+            &format!("r{i}"),
+            &format!("p{}", r % 2),
+            &format!("m{}", (r >> 4) % 3),
+            100 + r % 5000,
+            first_token,
+            status,
+            ts,
+        );
+    }
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE proxy_request_logs SET request_tag = 'cache_hit'
+              WHERE request_id IN ('r5', 'r6')",
+            [],
+        )
+        .unwrap();
+
+    let ranges = [
+        (Some(today_start - 7 * day), Some(now)),
+        (
+            Some(today_start - 7 * day + 3600),
+            Some(today_start - 2 * day - 7200),
+        ),
+        (None, None),
+        (Some(today_start - 9 * day), None),
+    ];
+    for (start, end) in ranges {
+        for app in [None, Some("claude"), Some("codex")] {
+            let expected = report_without_cache(&db, start, end, app);
+            let actual = db.get_latency_report(start, end, app).unwrap();
+            assert_eq!(actual, expected, "range {start:?}..{end:?} app {app:?}");
+        }
+    }
+    assert!(cached_day_count(&db) >= 9, "closed days are cached");
+
+    // A new row in a cached day, a deleted row and a changed latency drop
+    // the affected days; the next report reads them from the log again.
+    let range = (Some(today_start - 7 * day), Some(now));
+    row(
+        &db,
+        "late",
+        "p0",
+        "m0",
+        99_999,
+        Some(10),
+        200,
+        today_start - 3 * day + 5,
+    );
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM proxy_request_logs WHERE request_id = 'r1500'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE proxy_request_logs SET latency_ms = 77777 WHERE request_id = 'r1000'",
+            [],
+        )
+        .unwrap();
+    }
+    let expected = report_without_cache(&db, range.0, range.1, None);
+    assert_eq!(
+        db.get_latency_report(range.0, range.1, None).unwrap(),
+        expected
+    );
+    assert!(expected.providers.iter().any(|p| p.p95_latency_ms > 0));
+}
+
+#[test]
+fn todays_rows_are_never_cached() {
+    let db = Database::memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    row(&db, "a", "p0", "m0", 100, None, 200, now);
+    db.get_latency_report(None, None, None).unwrap();
+    db.get_latency_report(Some(now - 40 * 86_400), Some(now), None)
+        .unwrap();
+    let today = super::latency_cache::day_of(now);
+    let cached_today: i64 = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM latency_day_cache WHERE day >= ?1",
+            [today],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cached_today, 0);
 }
