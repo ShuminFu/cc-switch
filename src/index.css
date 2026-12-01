@@ -184,6 +184,25 @@ html.high-contrast .glass-card-active {
   border-color: hsl(var(--primary));
 }
 
+/* AX-01: reduced motion (OS setting or the in-app override). The
+   DisplayPrefsProvider sets the class; framer-motion gets MotionConfig.
+   CSS animations and transitions finish at once instead of moving. */
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+html.reduce-motion [data-sonner-toast],
+html.reduce-motion [data-sonner-toast] > * {
+  transition: none !important;
+  animation: none !important;
+}
+
 @layer utilities {
   .scroll-overlay {
     scrollbar-gutter: stable both-edges;

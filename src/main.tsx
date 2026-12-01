@@ -9,6 +9,7 @@ import "./index.css";
 import i18n, { ensureLanguageLoaded } from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
+import { DisplayPrefsProvider } from "@/components/DisplayPrefsProvider";
 import { queryClient } from "@/lib/query";
 import { Toaster } from "@/components/ui/sonner";
 import { listen } from "@tauri-apps/api/event";
@@ -91,8 +92,10 @@ async function bootstrap() {
       ReactDOM.createRoot(document.getElementById("root")!).render(
         <React.StrictMode>
           <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
-            <DatabaseUpgrade payload={initError} />
-            <Toaster />
+            <DisplayPrefsProvider>
+              <DatabaseUpgrade payload={initError} />
+              <Toaster />
+            </DisplayPrefsProvider>
           </ThemeProvider>
         </React.StrictMode>,
       );
@@ -112,10 +115,12 @@ async function bootstrap() {
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
-          <UpdateProvider>
-            <App />
-            <Toaster />
-          </UpdateProvider>
+          <DisplayPrefsProvider>
+            <UpdateProvider>
+              <App />
+              <Toaster />
+            </UpdateProvider>
+          </DisplayPrefsProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </React.StrictMode>,

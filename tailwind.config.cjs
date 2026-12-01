@@ -168,6 +168,14 @@ module.exports = {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    // AX-01: `motion-reduce:` / `motion-safe:` follow the effective motion
+    // preference (OS setting or the in-app override), which the
+    // DisplayPrefsProvider writes as the `reduce-motion` class on <html>.
+    function ({ addVariant }) {
+      addVariant("motion-reduce", "html.reduce-motion &");
+      addVariant("motion-safe", "html:not(.reduce-motion) &");
+    },
+  ],
 };
 

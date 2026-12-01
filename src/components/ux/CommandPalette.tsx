@@ -43,6 +43,12 @@ export interface CommandPaletteProps {
   onToggleProxy: () => void;
   onOpenSearch: () => void;
   onRunOnboarding: () => void;
+  /**
+   * AX-03: called after a quick action (switch provider, toggle the proxy,
+   * activate a project) has run, so a palette opened by the global hotkey
+   * can hide the window again.
+   */
+  onQuickActionDone?: () => void;
 }
 
 const PROFILE_SCOPES: ProfileScope[] = ["claude", "claude-desktop", "codex"];
@@ -68,6 +74,7 @@ export function CommandPalette({
   onToggleProxy,
   onOpenSearch,
   onRunOnboarding,
+  onQuickActionDone,
 }: CommandPaletteProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -94,11 +101,14 @@ export function CommandPalette({
     [providers],
   );
 
-  const run = (action: () => void | Promise<void>) => {
+  const run = (action: () => void | Promise<void>, quick = false) => {
     onOpenChange(false);
     void Promise.resolve()
       .then(action)
-      .catch((error) => toast.error(extractErrorMessage(error)));
+      .catch((error) => toast.error(extractErrorMessage(error)))
+      .finally(() => {
+        if (quick) onQuickActionDone?.();
+      });
   };
 
   // UX-16: deep links to individual settings.
@@ -137,7 +147,7 @@ export function CommandPalette({
               <CommandItem onSelect={() => run(onOpenSearch)}>
                 {t("ux.palette.searchEverything")}
               </CommandItem>
-              <CommandItem onSelect={() => run(onToggleProxy)}>
+              <CommandItem onSelect={() => run(onToggleProxy, true)}>
                 {isProxyRunning
                   ? t("ux.palette.stopProxy")
                   : t("ux.palette.startProxy")}
@@ -203,7 +213,7 @@ export function CommandPalette({
                       run(() => {
                         onNavigate("providers");
                         onSwitchProvider(provider);
-                      })
+                      }, true)
                     }
                   >
                     {t("ux.palette.switchTo", { name: provider.name })}
@@ -246,7 +256,7 @@ export function CommandPalette({
                             name: profile.name,
                           }),
                         );
-                      })
+                      }, true)
                     }
                   >
                     {t("ux.palette.activateProject", { name: profile.name })}

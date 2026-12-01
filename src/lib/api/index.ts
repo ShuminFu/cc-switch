@@ -39,5 +39,7 @@ export type { ActivityEvent, ActivityKind } from "./activity";
 export { secureStorageApi } from "./secureStorage";
 export type { SecureStorageStatus } from "./secureStorage";
 export { uxApi, LIVE_CONFIG_DRIFT_EVENT } from "./ux";
+export { homeApi, paletteHotkeyApi, PALETTE_HOTKEY_EVENT } from "./home";
+export type * from "./home";
 export type * from "./ux";
 export { agentConfigApi } from "./agentConfig";

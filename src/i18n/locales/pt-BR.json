@@ -1003,6 +1003,29 @@
         "confirmMessage": "O CC Switch fecha, restaura a versão anterior e a inicia novamente. Seus dados continuam como estão.",
         "failed": "Falha ao reverter"
       }
+    },
+    "display": {
+      "motion": "Movimento",
+      "motionHint": "Reduzir movimento desativa transições entre telas, avisos deslizantes e outras animações. \"Sistema\" segue a configuração de acessibilidade do sistema operacional.",
+      "motionSystem": "Sistema",
+      "motionReduce": "Reduzir movimento",
+      "motionFull": "Movimento completo",
+      "zoom": "Tamanho da interface",
+      "zoomHint": "Ajusta texto e controles de 90% a 150% neste dispositivo. Atalhos: Ctrl/Cmd + e − para alterar, Ctrl/Cmd 0 para redefinir.",
+      "zoomIn": "Aumentar",
+      "zoomOut": "Diminuir",
+      "zoomReset": "Redefinir",
+      "startHome": "Abrir a visão geral ao iniciar",
+      "startHomeHint": "Começar pela visão geral (provedores de cada app, proxy, gastos de hoje e avisos) em vez da última tela aberta."
+    },
+    "paletteHotkey": {
+      "title": "Atalho global para a paleta de comandos",
+      "description": "Funciona em qualquer aplicativo: mostra o CC Switch com a paleta de comandos aberta (trocar de provedor, pausar o proxy) e o oculta novamente após a ação. Desativado por padrão.",
+      "saved": "Atalho global definido como {{shortcut}}",
+      "disabled": "Atalho global desativado",
+      "recordPrompt": "Pressione o novo atalho…",
+      "change": "Alterar atalho",
+      "conflict": "O atalho não está ativo: {{detail}}. Escolha outra combinação."
     }
   },
   "apps": {
@@ -4437,5 +4460,37 @@
       "openai": "OpenAI",
       "gemini": "Gemini"
     }
+  },
+  "home": {
+    "title": "Visão geral",
+    "loadFailed": "Não foi possível carregar a visão geral.",
+    "appsTitle": "Provedor atual por app",
+    "viaProxy": "via proxy",
+    "providerCount": "{{count}} provedores",
+    "noProvider": "Nenhum provedor selecionado",
+    "proxyTitle": "Proxy",
+    "openProxy": "Configurações do proxy",
+    "proxyRunning": "Em execução em {{address}}",
+    "proxyStopped": "Parado",
+    "proxyStats": "{{requests}} requisições, {{rate}}% com sucesso",
+    "breakerAlert": "{{provider}} ({{app}}): {{state}}",
+    "state": {
+      "unknown": "desconhecido",
+      "healthy": "saudável",
+      "degraded": "falhas recentes",
+      "open": "disjuntor aberto",
+      "halfOpen": "testando recuperação",
+      "rateLimited": "limitado por taxa"
+    },
+    "allHealthy": "Todos os provedores estão saudáveis.",
+    "spendTitle": "Gastos de hoje",
+    "openUsage": "Uso",
+    "noBudgets": "Nenhum orçamento definido.",
+    "driftTitle": "Configuração editada fora do CC Switch",
+    "openDrift": "Revisar",
+    "driftBody": "Configuração ativa alterada em: {{apps}}.",
+    "updateTitle": "Atualização disponível",
+    "openUpdate": "Detalhes",
+    "updateBody": "A versão {{version}} está pronta para instalar."
   }
 }

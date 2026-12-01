@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "@/lib/toast";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Provider, VisibleApps } from "@/types";
@@ -32,6 +31,7 @@ import type {
 } from "@/components/skills/SkillsPage";
 import { AppHeader, HEADER_HEIGHT } from "@/components/app/AppHeader";
 import { WindowDragBar } from "@/components/app/WindowDragBar";
+import { ViewTransition } from "@/components/app/ViewTransition";
 import {
   ProviderListView,
   type ProviderConfirmAction,
@@ -51,6 +51,7 @@ import {
   openOnboarding,
 } from "@/components/ux/OnboardingWizard";
 import { useCommandPaletteShortcut } from "@/hooks/useCommandPaletteShortcut";
+import { usePaletteHotkey } from "@/hooks/usePaletteHotkey";
 import type { SearchItem } from "@/lib/globalSearch";
 // FE-03: the provider forms (presets, zod schemas, editors) are only loaded
 // when a dialog is first opened, keeping them out of the startup chunk.
@@ -129,8 +130,12 @@ function App() {
   const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const paletteHotkey = usePaletteHotkey(() => setPaletteOpen(true));
   useCommandPaletteShortcut({
-    onPalette: () => setPaletteOpen((open) => !open),
+    onPalette: () => {
+      paletteHotkey.onOpenedInApp();
+      setPaletteOpen((open) => !open);
+    },
     onSearch: () => setSearchOpen(true),
   });
 
@@ -331,6 +336,10 @@ function App() {
     settingsDefaultTab,
     refs: panelRefs,
     goHome: () => navigate("providers"),
+    navigate,
+    openSettings,
+    switchApp: setActiveApp,
+    visibleApps,
     onImportSuccess: handleImportSuccess,
     onOpenSkillsDiscovery: handleOpenSkillsDiscovery,
     onSkillsDiscoverySourceChange: setSkillsDiscoverySource,
@@ -404,24 +413,13 @@ function App() {
         openSettings={openSettings}
       />
 
-      <main className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in">
+      <main className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in motion-reduce:animate-none">
         <LiveDriftBanner />
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
           <OpenClawHealthBanner warnings={openclawHealthWarnings} />
         )}
         <Suspense fallback={<ViewLoadingFallback />}>
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={currentView}
-              className="flex-1 min-h-0"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-            >
-              {content}
-            </motion.div>
-          </AnimatePresence>
+          <ViewTransition viewKey={currentView}>{content}</ViewTransition>
         </Suspense>
       </main>
 
@@ -542,6 +540,7 @@ function App() {
         }
         onOpenSearch={() => setSearchOpen(true)}
         onRunOnboarding={openOnboarding}
+        onQuickActionDone={paletteHotkey.onQuickActionDone}
       />
       <GlobalSearchDialog
         open={searchOpen}

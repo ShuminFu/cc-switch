@@ -614,3 +614,46 @@ fn migrate_v30_to_v31_gives_prompt_versions_stable_ids() -> Result<(), AppError>
     assert_eq!(again, uids);
     Ok(())
 }
+
+#[test]
+fn migrate_v30_to_v35_creates_latency_day_cache_idempotently() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch(
+        "DROP TRIGGER trg_latency_day_cache_insert;
+         DROP TRIGGER trg_latency_day_cache_delete;
+         DROP TRIGGER trg_latency_day_cache_update;
+         DROP TABLE latency_day_cache;",
+    )?;
+    Database::set_user_version(&conn, 30)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::table_exists(&conn, "latency_day_cache")?);
+    Database::create_latency_day_cache(&conn)?;
+
+    // The triggers drop a day's entries when one of its rows changes.
+    let cached = |conn: &Connection| -> Result<i64, AppError> {
+        Ok(conn.query_row("SELECT COUNT(*) FROM latency_day_cache", [], |r| r.get(0))?)
+    };
+    conn.execute_batch(
+        "INSERT INTO latency_day_cache VALUES (20000, '', '', '', 0, x'');
+         INSERT INTO latency_day_cache VALUES (20001, '', '', '', 0, x'');",
+    )?;
+    conn.execute_batch(
+        "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+            latency_ms, status_code, created_at)
+         VALUES ('r1', 'p1', 'claude', 'm', 5, 200, 20000 * 86400 + 60);",
+    )?;
+    assert_eq!(cached(&conn)?, 1, "insert drops day 20000 only");
+    conn.execute_batch("INSERT INTO latency_day_cache VALUES (20000, '', '', '', 0, x'');")?;
+    conn.execute_batch("UPDATE proxy_request_logs SET total_cost_usd = '1'")?;
+    assert_eq!(cached(&conn)?, 2, "columns the report ignores do not");
+    conn.execute_batch("UPDATE proxy_request_logs SET created_at = 20001 * 86400")?;
+    assert_eq!(cached(&conn)?, 0, "a moved row drops both days");
+    conn.execute_batch(
+        "INSERT INTO latency_day_cache VALUES (20001, '', '', '', 0, x'');
+         DELETE FROM proxy_request_logs;",
+    )?;
+    assert_eq!(cached(&conn)?, 0);
+    Ok(())
+}

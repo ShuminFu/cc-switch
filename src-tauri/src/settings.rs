@@ -453,6 +453,11 @@ pub struct AppSettings {
     /// providers. Opt-in: defaults to false.
     #[serde(default)]
     pub unify_codex_session_history: bool,
+    /// AX-03: system-wide shortcut that opens the command palette (`None` =
+    /// off). Changed only through `set_palette_hotkey`, which registers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub palette_hotkey: Option<String>,
     /// User opted in (via the enable dialog checkbox) to migrate existing
     /// official sessions ("openai" bucket) into the shared bucket. Persisted so
     /// a failed migration retries at startup; cleared when the toggle turns off.
@@ -691,6 +696,7 @@ impl Default for AppSettings {
             show_profile_switcher: true,
             preserve_codex_official_auth_on_switch: false,
             unify_codex_session_history: false,
+            palette_hotkey: None,
             unify_codex_migrate_existing: None,
             failover_confirmed: None,
             first_run_notice_confirmed: None,
@@ -941,14 +947,20 @@ pub fn get_settings_for_frontend() -> AppSettings {
 
 pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
     new_settings.normalize_paths();
-    save_settings_file(&new_settings)?;
-
     let mut guard = settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    // AX-03: the hotkey is registered with the OS; keep the registered one.
+    new_settings.palette_hotkey = guard.palette_hotkey.clone();
+    save_settings_file(&new_settings)?;
     *guard = new_settings;
     Ok(())
+}
+
+/// AX-03: store the palette hotkey (after it was registered).
+pub fn set_palette_hotkey(shortcut: Option<String>) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.palette_hotkey = shortcut)
 }
 
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>

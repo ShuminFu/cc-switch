@@ -8,6 +8,7 @@
 
 export const VIEW_IDS = [
   "providers",
+  "home",
   "settings",
   "prompts",
   "skills",
@@ -37,6 +38,7 @@ export interface ViewMeta {
 
 export const VIEW_META: Record<View, ViewMeta> = {
   providers: {},
+  home: { titleKey: "home.title" },
   settings: { titleKey: "settings.title" },
   prompts: { titleKey: "prompts.title" },
   skills: { titleKey: "skills.title" },

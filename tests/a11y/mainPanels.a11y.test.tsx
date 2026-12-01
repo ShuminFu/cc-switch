@@ -65,13 +65,13 @@ async function openViewFromPalette(view: string) {
 }
 
 describe("UX-03 axe-core: main panels", () => {
-  it("provider list, settings, MCP, prompts and skills have no serious violations", async () => {
+  it("provider list, home overview, settings, MCP, prompts and skills have no serious violations", async () => {
     await renderApp();
     // Provider list with real cards.
     await screen.findByText("Claude Default", {}, { timeout: 5000 });
     await expectNoSeriousA11yViolations();
 
-    for (const view of ["settings", "mcp", "prompts", "skills"]) {
+    for (const view of ["home", "settings", "mcp", "prompts", "skills"]) {
       await openViewFromPalette(view);
       await waitFor(() =>
         expect(localStorage.getItem("cc-switch-last-view")).toBe(view),

@@ -17,6 +17,7 @@
     "test:coverage": "vitest run --coverage",
     "i18n:check": "node scripts/check-i18n.mjs",
     "size:check": "node scripts/check-file-sizes.mjs",
+    "bench:lists": "node scripts/bench-virtual-lists.mjs",
     "gate:frontend": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm i18n:check && pnpm size:check && pnpm test:unit",
     "gate:rust": "cd src-tauri && cargo fmt --check && cargo clippy --tests -- -D warnings && cargo test",
     "gate": "pnpm gate:frontend && pnpm gate:rust",

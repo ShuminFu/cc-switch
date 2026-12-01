@@ -1,6 +1,6 @@
 import { useRef, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, BarChart2, Settings } from "lucide-react";
+import { ArrowLeft, BarChart2, LayoutDashboard, Settings } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import type { Settings as AppSettings } from "@/types";
 import { cn } from "@/lib/utils";
@@ -52,6 +52,7 @@ export function AppHeader(props: AppHeaderProps) {
     isProxyRunning,
     goBack,
     openSettings,
+    navigate,
   } = props;
   const isProviders = currentView === "providers";
   const titleKey = VIEW_META[currentView].titleKey;
@@ -117,6 +118,16 @@ export function AppHeader(props: AppHeaderProps) {
                 className="hover:bg-black/5 dark:hover:bg-white/5"
               >
                 <Settings className="w-4 h-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => navigate("home")}
+                aria-label={t("home.title")}
+                title={t("home.title")}
+                className="hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                <LayoutDashboard className="w-4 h-4" />
               </Button>
               <ActivityCenter />
               <UpdateBadge onClick={() => openSettings("about")} />

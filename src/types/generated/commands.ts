@@ -40,6 +40,7 @@ import type { GitExportResult } from "./GitExportResult";
 import type { GitExportSettings } from "./GitExportSettings";
 import type { GitImportResult } from "./GitImportResult";
 import type { GlobalProxyConfig } from "./GlobalProxyConfig";
+import type { HomeOverview } from "./HomeOverview";
 import type { HookRunResult } from "./HookRunResult";
 import type { HookTestResult } from "./HookTestResult";
 import type { HooksOverview } from "./HooksOverview";
@@ -66,6 +67,7 @@ import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
 import type { OtelSettings } from "./OtelSettings";
 import type { OtelUpdate } from "./OtelUpdate";
+import type { PaletteHotkeyStatus } from "./PaletteHotkeyStatus";
 import type { PassthroughEntry } from "./PassthroughEntry";
 import type { PassthroughSettings } from "./PassthroughSettings";
 import type { PinOutcome } from "./PinOutcome";
@@ -146,6 +148,9 @@ export const commands = {
   getUsageForecast: (appType?: string) => invoke<CostForecast | null>("get_usage_forecast", { appType }),
   exportUsage: (dataset: ExportDataset, format: ExportFormat, filter: ExportFilter) => invoke<string | null>("export_usage", { dataset, format, filter }),
   getProjectStats: (startDate?: number, endDate?: number, appType?: string) => invoke<ProjectStats[]>("get_project_stats", { startDate, endDate, appType }),
+  getHomeOverview: () => invoke<HomeOverview>("get_home_overview"),
+  getPaletteHotkeyStatus: () => invoke<PaletteHotkeyStatus>("get_palette_hotkey_status"),
+  setPaletteHotkey: (shortcut: string | null) => invoke<PaletteHotkeyStatus>("set_palette_hotkey", { shortcut }),
   getLatencyReport: (startDate?: number, endDate?: number, appType?: string) => invoke<LatencyReport>("get_latency_report", { startDate, endDate, appType }),
   getCacheSavings: (startDate?: number, endDate?: number, appType?: string) => invoke<CacheSavingsReport>("get_cache_savings", { startDate, endDate, appType }),
   getUnpricedUsage: (startDate?: number, endDate?: number, appType?: string) => invoke<UnpricedUsage>("get_unpriced_usage", { startDate, endDate, appType }),

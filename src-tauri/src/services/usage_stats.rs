@@ -1343,6 +1343,7 @@ mod breakdown;
 pub mod insights;
 #[cfg(test)]
 mod insights_tests;
+pub(crate) mod latency_cache;
 
 #[cfg(test)]
 mod tests;

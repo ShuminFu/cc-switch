@@ -1927,7 +1927,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] With reduced motion emulated, view transitions and toasts have no movement (component test with `matchMedia` mocked).
+- [x] With reduced motion emulated, view transitions and toasts have no movement (component test with `matchMedia` mocked).
 
 **Depends on:** —
 
@@ -1969,7 +1969,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] The shortcut is configurable, off by default, and a conflict with another app is reported instead of failing silently.
+- [x] The shortcut is configurable, off by default, and a conflict with another app is reported instead of failing silently.
 
 **Depends on:** —
 
@@ -1990,8 +1990,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] With 5,000 sessions and 500 providers, first render < 300 ms and scrolling stays above 50 fps in the profiler (bench recorded in `performance.md`).
-- [ ] axe checks and keyboard navigation still pass.
+- [x] With 5,000 sessions and 500 providers, first render < 300 ms and scrolling stays above 50 fps in the profiler (bench recorded in `performance.md`).
+- [x] axe checks and keyboard navigation still pass.
 
 **Depends on:** —
 
@@ -2012,7 +2012,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Every card links to the right view; axe passes; the view loads with one batched query.
+- [x] Every card links to the right view; axe passes; the view loads with one batched query.
 
 **Depends on:** —
 
@@ -2033,7 +2033,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Budgets recorded (e.g. dashboard < 200 ms on 1M rows); a regression above 20% fails the bench job.
+- [x] Budgets recorded (e.g. dashboard < 200 ms on 1M rows); a regression above 20% fails the bench job.
 
 **Depends on:** —
 

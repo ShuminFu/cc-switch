@@ -63,6 +63,30 @@ pub fn open_usage_database(path: &std::path::Path) -> Database {
     }
 }
 
+/// QA-07: empty the latency day cache, so the next report fills it (cold).
+pub fn clear_latency_day_cache(db: &Database) {
+    db.conn
+        .lock()
+        .expect("conn")
+        .execute("DELETE FROM latency_day_cache", [])
+        .expect("clear latency cache");
+}
+
+/// QA-07: the backend part of start-up that the first paint waits for:
+/// open (and if needed migrate) the database in the app's config dir, read
+/// the settings and every app's providers and current provider. Returns the
+/// number of providers read.
+pub fn startup_first_paint() -> usize {
+    let db = Database::init().expect("init database");
+    let _ = crate::settings::get_settings();
+    let mut providers = 0;
+    for app in crate::app_config::AppType::all() {
+        providers += db.get_all_providers(app.as_str()).expect("providers").len();
+        let _ = crate::settings::get_effective_current_provider(&db, &app);
+    }
+    providers
+}
+
 /// Write a usage database with `rows` proxied requests over the last 30
 /// days (8 providers, 6 models, 500 sessions, three budgets) to `path`.
 pub fn seed_usage_database(path: &std::path::Path, rows: usize) {

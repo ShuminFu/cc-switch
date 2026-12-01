@@ -6,6 +6,7 @@ import {
   type View,
 } from "@/components/app/views";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { readStartView } from "@/lib/startView";
 
 export const VIEW_STORAGE_KEY = "cc-switch-last-view";
 
@@ -15,6 +16,8 @@ export const VIEW_STORAGE_KEY = "cc-switch-last-view";
  * view instead of breaking the app shell.
  */
 export function readSavedView(): View {
+  // AX-05: "open the overview on start" wins over the last view.
+  if (readStartView() === "home") return "home";
   try {
     const saved = localStorage.getItem(VIEW_STORAGE_KEY);
     return isView(saved) ? saved : DEFAULT_VIEW;

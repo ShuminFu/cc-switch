@@ -94,6 +94,13 @@ Local API clients get these in `error.data.code` ([reference](../reference/local
 | `local_api.events_need_app` | `events.subscribe` / `events.unsubscribe` outside a socket connection (the CLI's database mode) (EX-05) |
 | `local_api.proxy_takeover_active` | `proxy.stop` while an app is still taken over; stop with `restore` or turn takeover off first (EX-05) |
 
+### Accessibility and navigation (M5)
+
+| Code | Meaning |
+|---|---|
+| `hotkey.invalid` | the palette shortcut could not be parsed, or has no Ctrl/Cmd/Alt modifier (AX-03) |
+| `hotkey.conflict` | the OS refused the palette shortcut (usually another application owns it); the previous shortcut stays active (AX-03) |
+
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
 ## In the UI (DX-09)

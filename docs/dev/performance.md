@@ -57,11 +57,49 @@ Bench: `src-tauri/benches/usage_queries.rs` (`cargo bench --features bench --ben
 | | budget | measured |
 |---|---|---|
 | `statusline/100k_rows`: open read-only + provider, session cost, today, nearest budget | < 50 ms | 2.4 ms |
-| `latency_percentiles/1m_rows`: p50 / p95 latency and first token per provider and model, 30 days | < 200 ms | 583 ms (over budget, see below) |
+| `latency_percentiles/1m_rows`: p50 / p95 latency and first token per provider and model, 30 days | < 200 ms | 583 ms before QA-07, **44 ms** after (day cache warm) |
 
-The latency query is over its budget: on this VM SQLite alone needs ~350 ms to scan 1M wide rows through the `created_at` index (~220 ms as a full table scan, ~155 ms with a narrow covering index), before grouping. Exact percentiles need every value in the range, so reaching < 200 ms needs either a dedicated covering index (write cost on every logged request) or per-day latency histograms (approximate). Neither is in place yet; ranges of a few days (the common case) are proportionally faster. Rust-side work uses O(n) selection (`select_percentiles`) instead of sorting.
+QA-07 brought the latency report under its budget without giving up exact percentiles ([ADR-0025](../adr/0025-latency-day-cache.md)): closed UTC days come from `latency_day_cache` (12 bytes per eligible request, filled on first use, dropped by triggers whenever a row of the day changes), only the partial days at the edges of the range are read from the log. Measured on this VM (criterion median, 10 samples):
 
-The status line never runs `Database::init` (no migrations, no keychain); it opens the file read-only and runs indexed queries. Percentiles are exact (nearest rank) over one scan of the range, grouped in Rust without allocating per row.
+| `latency_percentiles/…` | before | after |
+|---|---|---|
+| `1m_rows` (cache warm, the steady state) | 583 ms | **44 ms** |
+| `1m_rows_cold` (empty cache: first report after the upgrade fills 30 days) | — | 700 ms (once) |
+
+What else changed: the row filter keeps SQLite on the `created_at` index (`+l.status_code`, `+l.latency_ms`; with the status index a few hours of log took ~230 ms because the planner walked every successful row), `select_percentiles` counts the top 16 significant bits instead of selecting for inputs of 4,096 values or more (exact; latencies below 65 s are counted directly), and the sparkline bucket no longer uses i128 arithmetic per row. Equality with the log-only report is tested (`day_cache_gives_the_same_report_as_the_log`).
+
+The status line never runs `Database::init` (no migrations, no keychain); it opens the file read-only and runs indexed queries. Percentiles are exact (nearest rank).
+
+## Start-up and usage-query budgets (QA-07)
+
+Benches: `src-tauri/benches/startup.rs` and `src-tauri/benches/usage_queries.rs`, both run by `bench.yml`. The absolute budgets live in `src-tauri/benches/budgets.json` and are checked by `scripts/check-bench-budgets.mjs` after the benches; independently, `github-action-benchmark` fails the job when a bench is more than **20 %** slower than the latest `main` run (and comments from 10 %).
+
+| bench | budget | measured |
+|---|---|---|
+| `startup/first_paint_100k_rows`: what the first paint waits for in the backend — open the database (schema check, idempotent table setup), settings, every app's providers and current provider; 100k logged requests | < 50 ms | 2.2 ms |
+| `statusline/100k_rows` | < 50 ms | 2.8 ms |
+| `latency_percentiles/1m_rows` | < 200 ms | 44 ms |
+| `dashboard/today_1m_rows`: the usage dashboard's default range (today): summary, trends, providers and models together, 1M rows in the table | < 200 ms | 70 ms |
+| `dashboard/summary_1m_rows` (30 days) | regression only | 560 ms |
+| `dashboard/trends_1m_rows` (30 days) | regression only | 1,140 ms |
+| `dashboard/providers_1m_rows` (30 days) | regression only | 1,560 ms |
+| `dashboard/models_1m_rows` (30 days) | regression only | 930 ms |
+
+The 30-day dashboard aggregates over 1M raw rows are far above 200 ms: each is a full SQL aggregate (with the session-duplicate filter and provider join) over every row of the range. They are tracked for regressions only. Getting them under 200 ms needs pre-aggregated recent days (the way `usage_daily_rollups` already covers pruned days); that is a follow-up, not part of QA-07. The dashboard opens on "today", which is within budget.
+
+The start-up bench covers the backend's share of the first paint only; the WebView's share (script parse and first render) is kept small by the code splitting of FE-03 and is not benchmarked here.
+
+## Long lists (AX-04)
+
+The session list, the provider list and the live request inspector mount only the rows near the viewport once they are longer than 60 / 40 / 60 rows (`@tanstack/react-virtual`; the provider list keeps dnd-kit keyboard sorting by keeping the dragged card mounted). Bench: `pnpm bench:lists` (`scripts/bench-virtual-lists.mjs`) builds `tests/perf/virtual-lists` for production, opens it in headless Chrome over the DevTools protocol and measures the first render (render, layout and first frame) and 120 frames of scrolling (300 px per frame). Budget: first render < **300 ms**, scrolling > **50 fps**; the script exits 1 otherwise.
+
+| case | first render before | first render after | scrolling after |
+|---|---|---|---|
+| 5,000 sessions, flat | 2,485 ms | **120 ms** | 59 fps (p95 frame 16.8 ms) |
+| 5,000 sessions, grouped by provider and folder | 1,869 ms | **33 ms** | 60 fps |
+| 500 provider cards | 914 ms | **74 ms** | 58.5 fps |
+
+Headless Chrome 158 on the shared VM, software rendering. jsdom tests (`tests/components/VirtualLists.test.tsx`) check the mounted row count, keyboard access, dnd-kit keyboard sorting across the virtualized provider list and axe.
 
 ## Request memory (NX-01)
 

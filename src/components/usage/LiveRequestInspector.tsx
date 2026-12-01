@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Radio, RotateCcw, X } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -25,7 +26,10 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { cn } from "@/lib/utils";
 import { fmtInt, fmtUsd } from "./format";
 
-const LIVE_LIMIT = 100;
+// AX-04: the list is virtualized, so it can hold more rows.
+const LIVE_LIMIT = 500;
+const VIRTUALIZE_AFTER = 60;
+const ROW_HEIGHT = 37;
 export const liveRequestsKey = (appType?: string) =>
   ["proxyTools", "live", appType ?? "all"] as const;
 
@@ -240,6 +244,66 @@ export function LiveRequestInspector({ appType }: { appType?: string }) {
   const selectedRow = rows.find((r) => r.requestId === selected) ?? null;
   const locale = i18n.resolvedLanguage || i18n.language || "en";
 
+  // AX-04: past VIRTUALIZE_AFTER rows only the visible ones are mounted;
+  // spacer rows keep the table's scroll height.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const virtual = rows.length > VIRTUALIZE_AFTER;
+  const virtualizer = useVirtualizer({
+    count: virtual ? rows.length : 0,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    getItemKey: (index) => rows[index]?.requestId ?? index,
+    overscan: 10,
+    initialRect: { width: 800, height: 512 },
+  });
+  const items = virtualizer.getVirtualItems();
+  const visibleRows = virtual
+    ? items.map((item) => rows[item.index]).filter(Boolean)
+    : rows;
+  const padTop = virtual && items.length > 0 ? items[0].start : 0;
+  const padBottom =
+    virtual && items.length > 0
+      ? virtualizer.getTotalSize() - items[items.length - 1].end
+      : 0;
+
+  const renderRow = (row: LiveRequestLog) => (
+    <TableRow
+      key={row.requestId}
+      className={cn(
+        "cursor-pointer",
+        row.requestId === selected && "bg-muted/60",
+      )}
+      tabIndex={0}
+      aria-label={t("usage.live.openRow", { model: row.model })}
+      onClick={() => setSelected(row.requestId)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") setSelected(row.requestId);
+      }}
+    >
+      <TableCell className="text-xs">
+        {new Date(row.createdAt * 1000).toLocaleTimeString(locale)}
+      </TableCell>
+      <TableCell className="text-xs">{row.appType}</TableCell>
+      <TableCell className="text-xs">
+        {row.providerName ?? row.providerId}
+      </TableCell>
+      <TableCell className="text-xs font-mono">{row.model}</TableCell>
+      <TableCell className={cn("text-xs", statusClass(row.statusCode))}>
+        {row.statusCode}
+        {row.requestTag ? ` · ${row.requestTag}` : ""}
+      </TableCell>
+      <TableCell className="text-xs">{fmtInt(row.latencyMs)} ms</TableCell>
+      <TableCell className="text-xs">
+        {row.queueWaitMs != null ? `${fmtInt(row.queueWaitMs)} ms` : "—"}
+      </TableCell>
+      <TableCell className="text-xs">
+        {fmtInt(row.inputTokens)}/{fmtInt(row.outputTokens)}
+      </TableCell>
+      <TableCell className="text-xs">{fmtUsd(row.totalCostUsd, 4)}</TableCell>
+      <TableCell className="text-xs">{row.routingRuleName ?? "—"}</TableCell>
+    </TableRow>
+  );
+
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -249,7 +313,14 @@ export function LiveRequestInspector({ appType }: { appType?: string }) {
       {selectedRow && (
         <RequestDetail row={selectedRow} onClose={() => setSelected(null)} />
       )}
-      <div className="rounded-lg border border-border/50 overflow-x-auto">
+      <div
+        ref={scrollRef}
+        className={cn(
+          "rounded-lg border border-border/50 overflow-x-auto",
+          virtual && "max-h-[32rem] overflow-y-auto",
+        )}
+        data-virtualized={virtual ? "true" : undefined}
+      >
         <Table>
           <TableHeader>
             <TableRow>
@@ -276,55 +347,15 @@ export function LiveRequestInspector({ appType }: { appType?: string }) {
                 </TableCell>
               </TableRow>
             ) : (
-              rows.map((row) => (
-                <TableRow
-                  key={row.requestId}
-                  className={cn(
-                    "cursor-pointer",
-                    row.requestId === selected && "bg-muted/60",
-                  )}
-                  tabIndex={0}
-                  aria-label={t("usage.live.openRow", { model: row.model })}
-                  onClick={() => setSelected(row.requestId)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") setSelected(row.requestId);
-                  }}
-                >
-                  <TableCell className="text-xs">
-                    {new Date(row.createdAt * 1000).toLocaleTimeString(locale)}
-                  </TableCell>
-                  <TableCell className="text-xs">{row.appType}</TableCell>
-                  <TableCell className="text-xs">
-                    {row.providerName ?? row.providerId}
-                  </TableCell>
-                  <TableCell className="text-xs font-mono">
-                    {row.model}
-                  </TableCell>
-                  <TableCell
-                    className={cn("text-xs", statusClass(row.statusCode))}
-                  >
-                    {row.statusCode}
-                    {row.requestTag ? ` · ${row.requestTag}` : ""}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {fmtInt(row.latencyMs)} ms
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {row.queueWaitMs != null
-                      ? `${fmtInt(row.queueWaitMs)} ms`
-                      : "—"}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {fmtInt(row.inputTokens)}/{fmtInt(row.outputTokens)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {fmtUsd(row.totalCostUsd, 4)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {row.routingRuleName ?? "—"}
-                  </TableCell>
-                </TableRow>
-              ))
+              <>
+                {padTop > 0 && (
+                  <tr aria-hidden="true" style={{ height: padTop }} />
+                )}
+                {visibleRows.map(renderRow)}
+                {padBottom > 0 && (
+                  <tr aria-hidden="true" style={{ height: padBottom }} />
+                )}
+              </>
             )}
           </TableBody>
         </Table>

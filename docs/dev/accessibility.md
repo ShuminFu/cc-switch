@@ -68,6 +68,8 @@ Run with VoiceOver (macOS, Safari engine = the Tauri WebView) and NVDA (Windows,
 - [ ] 200 % zoom: no clipped controls or horizontal scrolling in the main views.
 - [ ] With "reduce motion" on, view transitions do not hinder use.
 
+Automated (M5): the in-app scale (Settings → General → *Interface size*, 90–150 %, Ctrl/Cmd +/−/0, AX-02) is checked at 150 % by `tests/e2e-desktop/specs/04-zoom.e2e.ts` (no horizontal overflow in the main views, screenshots uploaded by the Desktop E2E workflow). Reduced motion (AX-01) follows the OS setting or the *Motion* override in Settings → General: `DisplayPrefsProvider` sets framer-motion's `MotionConfig` and the `reduce-motion` class on `<html>` (CSS animations and transitions finish at once; Tailwind's `motion-reduce:` / `motion-safe:` variants follow the same class), view changes render without a transition and toasts do not slide (`tests/components/ReducedMotion.test.tsx`).
+
 ## Results
 
 | Date | Version | OS | Screen reader | Result / issues |

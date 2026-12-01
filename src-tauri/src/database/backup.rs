@@ -24,6 +24,8 @@ const SYNC_SKIP_TABLES: &[&str] = &[
     "usage_daily_rollups",
     // OB-07: derived from proxy_request_logs.
     "provider_uptime_hourly",
+    // QA-07: derived from proxy_request_logs.
+    "latency_day_cache",
     "session_index",
     // AG-11: annotations of this device's session files.
     "session_annotations",
@@ -40,6 +42,8 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "usage_daily_rollups",
     // OB-07: derived from proxy_request_logs.
     "provider_uptime_hourly",
+    // QA-07: derived from proxy_request_logs.
+    "latency_day_cache",
     "session_index",
     // AG-11: annotations of this device's session files.
     "session_annotations",

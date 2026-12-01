@@ -1003,6 +1003,29 @@
         "confirmMessage": "CC Switch wird beendet, stellt die frühere Version wieder her und startet sie. Ihre Daten bleiben unverändert.",
         "failed": "Zurücknehmen fehlgeschlagen"
       }
+    },
+    "display": {
+      "motion": "Bewegung",
+      "motionHint": "„Bewegung reduzieren“ schaltet Ansichtsübergänge, einfliegende Hinweise und andere Animationen ab. „System“ folgt der Bedienungshilfe-Einstellung des Betriebssystems.",
+      "motionSystem": "System",
+      "motionReduce": "Bewegung reduzieren",
+      "motionFull": "Alle Animationen",
+      "zoom": "Oberflächengröße",
+      "zoomHint": "Skaliert Text und Bedienelemente auf diesem Gerät von 90 % bis 150 %. Tastenkürzel: Strg/Cmd + und − zum Ändern, Strg/Cmd 0 zum Zurücksetzen.",
+      "zoomIn": "Größer",
+      "zoomOut": "Kleiner",
+      "zoomReset": "Zurücksetzen",
+      "startHome": "Beim Start die Übersicht öffnen",
+      "startHomeHint": "Mit der Übersicht starten (Anbieter aller Apps, Proxy, heutige Ausgaben und Hinweise) statt mit der zuletzt geöffneten Ansicht."
+    },
+    "paletteHotkey": {
+      "title": "Globales Tastenkürzel für die Befehlspalette",
+      "description": "Funktioniert in jeder Anwendung: zeigt CC Switch mit geöffneter Befehlspalette (Anbieter wechseln, Proxy pausieren) und blendet es nach der Aktion wieder aus. Standardmäßig aus.",
+      "saved": "Globales Tastenkürzel auf {{shortcut}} gesetzt",
+      "disabled": "Globales Tastenkürzel ausgeschaltet",
+      "recordPrompt": "Neues Tastenkürzel drücken …",
+      "change": "Tastenkürzel ändern",
+      "conflict": "Das Tastenkürzel ist nicht aktiv: {{detail}}. Bitte eine andere Kombination wählen."
     }
   },
   "apps": {
@@ -4437,5 +4460,37 @@
       "openai": "OpenAI",
       "gemini": "Gemini"
     }
+  },
+  "home": {
+    "title": "Übersicht",
+    "loadFailed": "Die Übersicht konnte nicht geladen werden.",
+    "appsTitle": "Aktueller Anbieter je App",
+    "viaProxy": "über Proxy",
+    "providerCount": "{{count}} Anbieter",
+    "noProvider": "Kein Anbieter gewählt",
+    "proxyTitle": "Proxy",
+    "openProxy": "Proxy-Einstellungen",
+    "proxyRunning": "Läuft auf {{address}}",
+    "proxyStopped": "Gestoppt",
+    "proxyStats": "{{requests}} Anfragen, {{rate}} % erfolgreich",
+    "breakerAlert": "{{provider}} ({{app}}): {{state}}",
+    "state": {
+      "unknown": "unbekannt",
+      "healthy": "in Ordnung",
+      "degraded": "kürzliche Fehler",
+      "open": "Sicherung ausgelöst",
+      "halfOpen": "Erholung wird geprüft",
+      "rateLimited": "Ratenlimit erreicht"
+    },
+    "allHealthy": "Alle Anbieter sind in Ordnung.",
+    "spendTitle": "Ausgaben heute",
+    "openUsage": "Nutzung",
+    "noBudgets": "Keine Budgets festgelegt.",
+    "driftTitle": "Konfiguration außerhalb von CC Switch geändert",
+    "openDrift": "Prüfen",
+    "driftBody": "Live-Konfiguration geändert für: {{apps}}.",
+    "updateTitle": "Update verfügbar",
+    "openUpdate": "Details",
+    "updateBody": "Version {{version}} kann installiert werden."
   }
 }

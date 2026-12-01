@@ -11,6 +11,7 @@ mod generate {
 
     use crate::database::integrity::{IntegrityReport, ReadableExport};
     use crate::database::PromptVersion;
+    use crate::palette_hotkey::PaletteHotkeyStatus;
     use crate::provider::Provider;
     use crate::proxy::hooks::{HookTestResult, ProviderHook};
     use crate::proxy::inspector::{CaptureSettings, CapturedBodies, LiveRequestLog};
@@ -30,6 +31,7 @@ mod generate {
         DeclarativeAppInfo, DeclarativeAppState, DeclarativeProvider,
     };
     use crate::services::git_export::{GitExportResult, GitExportSettings, GitImportResult};
+    use crate::services::home_overview::HomeOverview;
     use crate::services::importers::{DetectedCli, ImportApplyResult, ImportCandidate};
     use crate::services::key_rotation::{KeyRotationResult, KeyUsage};
     use crate::services::live_watch::LiveDrift;
@@ -273,6 +275,29 @@ mod generate {
                 ],
                 ret: format!("{}[]", ty::<ProjectStats>()),
                 imports: vec![ty::<ProjectStats>()],
+                generic: false,
+            },
+            // AX-05
+            Cmd {
+                name: "get_home_overview",
+                args: vec![],
+                ret: ty::<HomeOverview>(),
+                imports: vec![ty::<HomeOverview>()],
+                generic: false,
+            },
+            // AX-03
+            Cmd {
+                name: "get_palette_hotkey_status",
+                args: vec![],
+                ret: ty::<PaletteHotkeyStatus>(),
+                imports: vec![ty::<PaletteHotkeyStatus>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_palette_hotkey",
+                args: vec![("shortcut", format!("{} | null", ty::<String>()))],
+                ret: ty::<PaletteHotkeyStatus>(),
+                imports: vec![ty::<PaletteHotkeyStatus>()],
                 generic: false,
             },
             // OB-04 / OB-05 / OB-06

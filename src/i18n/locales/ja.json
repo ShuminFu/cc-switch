@@ -1003,6 +1003,29 @@
         "confirmMessage": "CC Switch を終了し、以前のバージョンを復元して再起動します。データはそのまま残ります。",
         "failed": "元に戻せませんでした"
       }
+    },
+    "display": {
+      "motion": "モーション",
+      "motionHint": "「動きを減らす」にすると、画面切り替えやスライドする通知などのアニメーションを止めます。「システム」は OS のアクセシビリティ設定に従います。",
+      "motionSystem": "システム",
+      "motionReduce": "動きを減らす",
+      "motionFull": "すべて表示",
+      "zoom": "表示サイズ",
+      "zoomHint": "このデバイスで文字とコントロールを 90%〜150% に拡大縮小します。ショートカット：Ctrl/Cmd + と − で変更、Ctrl/Cmd 0 でリセット。",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小",
+      "zoomReset": "リセット",
+      "startHome": "起動時に概要を開く",
+      "startHomeHint": "前回開いていた画面ではなく、ホームの概要（各アプリのプロバイダー、プロキシ、今日の支出、お知らせ）から始めます。"
+    },
+    "paletteHotkey": {
+      "title": "コマンドパレットのグローバルショートカット",
+      "description": "どのアプリからでも使えます。CC Switch をコマンドパレットを開いた状態で表示し（プロバイダー切り替え、プロキシの一時停止など）、操作後に再び隠します。既定ではオフです。",
+      "saved": "グローバルショートカットを {{shortcut}} に設定しました",
+      "disabled": "グローバルショートカットをオフにしました",
+      "recordPrompt": "新しいショートカットを押してください…",
+      "change": "ショートカットを変更",
+      "conflict": "ショートカットは有効になっていません：{{detail}}。別の組み合わせを選んでください。"
     }
   },
   "apps": {
@@ -4437,5 +4460,37 @@
       "openai": "OpenAI",
       "gemini": "Gemini"
     }
+  },
+  "home": {
+    "title": "概要",
+    "loadFailed": "概要を読み込めませんでした。",
+    "appsTitle": "アプリごとの現在のプロバイダー",
+    "viaProxy": "プロキシ経由",
+    "providerCount": "プロバイダー {{count}} 件",
+    "noProvider": "プロバイダー未選択",
+    "proxyTitle": "プロキシ",
+    "openProxy": "プロキシ設定",
+    "proxyRunning": "{{address}} で実行中",
+    "proxyStopped": "停止中",
+    "proxyStats": "{{requests}} 件のリクエスト、成功率 {{rate}}%",
+    "breakerAlert": "{{provider}}（{{app}}）：{{state}}",
+    "state": {
+      "unknown": "不明",
+      "healthy": "正常",
+      "degraded": "最近の失敗あり",
+      "open": "サーキットブレーカー作動中",
+      "halfOpen": "復旧を確認中",
+      "rateLimited": "レート制限中"
+    },
+    "allHealthy": "すべてのプロバイダーは正常です。",
+    "spendTitle": "今日の支出",
+    "openUsage": "使用状況",
+    "noBudgets": "予算は設定されていません。",
+    "driftTitle": "CC Switch 以外で設定が変更されました",
+    "openDrift": "確認",
+    "driftBody": "次のアプリのライブ設定が変更されました：{{apps}}。",
+    "updateTitle": "アップデートがあります",
+    "openUpdate": "詳細",
+    "updateBody": "バージョン {{version}} をインストールできます。"
   }
 }

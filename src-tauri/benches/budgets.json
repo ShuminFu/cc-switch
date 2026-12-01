@@ -1,0 +1,7 @@
+{
+  "$comment": "QA-07: absolute budgets in ms, checked by scripts/check-bench-budgets.mjs in bench.yml; see docs/dev/performance.md",
+  "startup/first_paint_100k_rows": 50,
+  "statusline/100k_rows": 50,
+  "latency_percentiles/1m_rows": 200,
+  "dashboard/today_1m_rows": 200
+}
