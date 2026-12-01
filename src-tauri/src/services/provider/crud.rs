@@ -340,13 +340,11 @@ impl ProviderService {
             // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
             // - 不直接走普通 Live 写入逻辑
             // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
-            let has_live_backup = state
-                .db
-                .get_live_backup(app_type.as_str())
-                .await
-                .ok()
-                .flatten()
-                .is_some();
+            let has_live_backup =
+                crate::commands::run_blocking(|| state.db.get_live_backup_sync(app_type.as_str()))
+                    .ok()
+                    .flatten()
+                    .is_some();
             let live_taken_over = state
                 .proxy_service
                 .detect_takeover_in_live_config_for_app(&app_type);

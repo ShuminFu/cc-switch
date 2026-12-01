@@ -5,7 +5,7 @@ use super::parser::TokenUsage;
 use crate::database::{Database, PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE};
 use crate::error::AppError;
 use crate::services::sql_helpers::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL};
-use crate::services::usage_stats::{find_model_pricing_row, is_placeholder_pricing_model};
+use crate::services::usage_stats::is_placeholder_pricing_model;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
@@ -63,12 +63,12 @@ impl<'a> UsageLogger<'a> {
                 None => (0, 0, 0, 0, 0),
             };
 
-        let input_token_semantics =
-            if matches!(log.app_type.as_str(), "codex" | "gemini" | "grokbuild") {
-                INPUT_TOKEN_SEMANTICS_TOTAL
-            } else {
-                INPUT_TOKEN_SEMANTICS_FRESH
-            };
+        // REF-21: per-app token semantics come from the app registry.
+        let input_token_semantics = if crate::apps::input_includes_cache_read(&log.app_type) {
+            INPUT_TOKEN_SEMANTICS_TOTAL
+        } else {
+            INPUT_TOKEN_SEMANTICS_FRESH
+        };
 
         // PERF-03: rows are queued to the batched writer (flushed every 250 ms or
         // 100 rows); the frontend is notified once the batch commits.
@@ -184,8 +184,8 @@ impl<'a> UsageLogger<'a> {
 
     /// 获取模型定价
     pub fn get_model_pricing(&self, model_id: &str) -> Result<Option<ModelPricing>, AppError> {
-        let conn = self.db.read_conn()?;
-        let row = find_model_pricing_row(&conn, model_id)?;
+        // PERF-10: in-memory price table (reloaded after model_pricing edits).
+        let row = self.db.cached_model_pricing_row(model_id)?;
         match row {
             Some((input, output, cache_read, cache_creation)) => {
                 ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation)
@@ -205,27 +205,25 @@ impl<'a> UsageLogger<'a> {
         // Claude Desktop 网关没有独立的全局计费配置（proxy_config 的 CHECK 仅
         // 允许 claude/codex/gemini，前端也只暴露三项），全局默认继承 claude；
         // 供应商级 meta 覆盖仍按 claude-desktop 查找（providers 表按该 app_type 存）。
-        let default_app_type = if app_type == "claude-desktop" {
-            "claude"
-        } else {
-            app_type
+        let default_app_type = crate::apps::pricing_defaults_app(app_type);
+        let default_multiplier_raw = match crate::commands::run_blocking(|| {
+            self.db.get_default_cost_multiplier(default_app_type)
+        }) {
+            Ok(value) => value,
+            Err(e) => {
+                log::warn!("[USG-003] 获取默认倍率失败 (app_type={app_type}): {e}");
+                "1".to_string()
+            }
         };
-        let default_multiplier_raw =
-            match self.db.get_default_cost_multiplier(default_app_type).await {
-                Ok(value) => value,
-                Err(e) => {
-                    log::warn!("[USG-003] 获取默认倍率失败 (app_type={app_type}): {e}");
-                    "1".to_string()
-                }
-            };
-        let default_pricing_source_raw =
-            match self.db.get_pricing_model_source(default_app_type).await {
-                Ok(value) => value,
-                Err(e) => {
-                    log::warn!("[USG-003] 获取默认计费模式失败 (app_type={app_type}): {e}");
-                    PRICING_SOURCE_RESPONSE.to_string()
-                }
-            };
+        let default_pricing_source_raw = match crate::commands::run_blocking(|| {
+            self.db.get_pricing_model_source(default_app_type)
+        }) {
+            Ok(value) => value,
+            Err(e) => {
+                log::warn!("[USG-003] 获取默认计费模式失败 (app_type={app_type}): {e}");
+                PRICING_SOURCE_RESPONSE.to_string()
+            }
+        };
 
         let provider = self
             .db

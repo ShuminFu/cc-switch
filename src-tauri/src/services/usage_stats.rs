@@ -176,11 +176,13 @@ pub struct RequestLogDetail {
 }
 
 mod backfill;
+mod hot_cache;
 mod limits;
 mod pricing;
 mod query_builder;
 mod reports;
 
+pub(crate) use hot_cache::{provider_limits, HotCaches, LimitReached};
 pub use limits::ProviderLimitStatus;
 pub(crate) use pricing::*;
 pub(crate) use query_builder::*;

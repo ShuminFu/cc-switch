@@ -271,6 +271,15 @@ pub(crate) struct ProxyProfile {
     pub pins_upstream_model: bool,
     /// App-specific request-model mapping replacing the generic model mapper.
     pub map_request_model: Option<RequestModelMapper>,
+    /// REF-21: the client reports `input_tokens` including cache reads
+    /// (cost and usage rows subtract them); otherwise input is fresh only.
+    pub input_includes_cache_read: bool,
+    /// REF-21: the app's own session logs omit cache-creation tokens, so a
+    /// proxy row may match a session row whose cache creation is zero.
+    pub session_logs_omit_cache_creation: bool,
+    /// REF-21: the app whose global pricing defaults (multiplier, pricing
+    /// source) apply, by app id; `None` = its own.
+    pub pricing_defaults_from: Option<&'static str>,
 }
 
 impl ProxyProfile {
@@ -281,8 +290,31 @@ impl ProxyProfile {
             official_auth_passthrough: false,
             pins_upstream_model: false,
             map_request_model: None,
+            input_includes_cache_read: false,
+            session_logs_omit_cache_creation: false,
+            pricing_defaults_from: None,
         }
     }
+}
+
+/// REF-21: the proxy / usage profile of the app with this exact id (`None`
+/// for an unknown id).
+pub(crate) fn proxy_profile(app_id: &str) -> Option<&'static ProxyProfile> {
+    AppType::all()
+        .find(|app| app.as_str() == app_id)
+        .map(|app| &app.entry().proxy)
+}
+
+/// REF-21: whether usage of `app_id` reports input tokens including cache reads.
+pub(crate) fn input_includes_cache_read(app_id: &str) -> bool {
+    proxy_profile(app_id).is_some_and(|p| p.input_includes_cache_read)
+}
+
+/// REF-21: the app id whose global pricing defaults apply to `app_id`.
+pub(crate) fn pricing_defaults_app(app_id: &str) -> &str {
+    proxy_profile(app_id)
+        .and_then(|p| p.pricing_defaults_from)
+        .unwrap_or(app_id)
 }
 
 /// Environment variables "open terminal" derives from a provider's settings.

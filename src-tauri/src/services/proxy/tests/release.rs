@@ -180,7 +180,6 @@ async fn fix19_release_without_snapshot_restores_backup() {
     let (_home, db, service) = setup().await;
     let original = json!({ "env": { "ANTHROPIC_BASE_URL": "https://real.example" } });
     db.save_live_backup("claude", &original.to_string())
-        .await
         .expect("backup");
     service
         .write_claude_live(&json!({ "env": {

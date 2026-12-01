@@ -163,9 +163,9 @@ pub(crate) async fn db_with_claude_providers(providers: &[Provider]) -> Arc<Data
     // upstream TLS client needs it even when talking plain HTTP.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let db = Arc::new(Database::memory().expect("memory db"));
-    let mut config = db.get_proxy_config().await.expect("proxy config");
+    let mut config = db.get_proxy_config().expect("proxy config");
     config.listen_port = 0;
-    db.update_proxy_config(config).await.expect("update config");
+    db.update_proxy_config(config).expect("update config");
     for p in providers {
         db.save_provider("claude", p).expect("save provider");
     }

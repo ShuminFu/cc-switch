@@ -616,12 +616,11 @@ wire_api = "responses"
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    let mut proxy_config = state.db.get_proxy_config().await.expect("get proxy config");
+    let mut proxy_config = state.db.get_proxy_config().expect("get proxy config");
     proxy_config.listen_port = 0;
     state
         .db
         .update_proxy_config(proxy_config)
-        .await
         .expect("use ephemeral proxy port");
 
     ProviderService::switch(&state, AppType::Codex, "deepseek-provider")
@@ -682,8 +681,7 @@ wire_api = "responses"
 
     let backup = state
         .db
-        .get_live_backup("codex")
-        .await
+        .get_live_backup_sync("codex")
         .expect("read Codex backup")
         .expect("backup exists after takeover");
     let backup_value: serde_json::Value =
@@ -1558,13 +1556,19 @@ fn sync_current_provider_for_app_keeps_live_takeover_and_updates_restore_backup(
     )
     .expect("write taken over live");
 
-    futures::executor::block_on(state.db.save_live_backup("claude", "{\"env\":{}}"))
+    state
+        .db
+        .save_live_backup("claude", "{\"env\":{}}")
         .expect("seed live backup");
 
-    let mut proxy_config = futures::executor::block_on(state.db.get_proxy_config_for_app("claude"))
+    let mut proxy_config = state
+        .db
+        .get_proxy_config_for_app("claude")
         .expect("get proxy config");
     proxy_config.enabled = true;
-    futures::executor::block_on(state.db.update_proxy_config_for_app(proxy_config))
+    state
+        .db
+        .update_proxy_config_for_app(proxy_config)
         .expect("enable takeover");
 
     tauri::async_runtime::block_on(ProviderService::sync_current_provider_for_app(
@@ -1682,17 +1686,17 @@ wire_api = "responses"
     }
 
     let state = create_test_state_with_config(&config).expect("create test state");
-    futures::executor::block_on(
-        state.db.save_live_backup(
+    state
+        .db
+        .save_live_backup(
             "codex",
             &serde_json::to_string(&json!({
                 "auth": oauth_auth,
                 "config": old_provider_config
             }))
             .expect("serialize backup"),
-        ),
-    )
-    .expect("seed Codex live backup");
+        )
+        .expect("seed Codex live backup");
 
     assert!(
         !futures::executor::block_on(state.proxy_service.is_running()),

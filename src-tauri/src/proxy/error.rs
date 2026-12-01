@@ -32,6 +32,11 @@ pub enum ProxyError {
     #[error("{}", crate::tr!("proxyError.allProvidersCircuitOpen"))]
     AllProvidersCircuitOpen,
 
+    /// FEAT-11: the provider (every provider, with failover) has reached a
+    /// configured spend limit; the message names the provider and limit.
+    #[error("{0}")]
+    SpendLimitReached(String),
+
     #[error("{}", crate::tr!("proxyError.noProvidersConfigured"))]
     NoProvidersConfigured,
 
@@ -118,6 +123,9 @@ impl IntoResponse for ProxyError {
                     }
                     ProxyError::AllProvidersCircuitOpen => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
+                    }
+                    ProxyError::SpendLimitReached(_) => {
+                        (StatusCode::TOO_MANY_REQUESTS, self.to_string())
                     }
                     ProxyError::NoProvidersConfigured => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())

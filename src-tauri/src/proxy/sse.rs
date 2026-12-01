@@ -110,8 +110,20 @@ pub(crate) struct SseFrame {
 impl SseFrame {
     /// Parse one block (as returned by [`Codec::next_block`]).
     pub(crate) fn parse(block: &str) -> Self {
+        Self::parse_with(block, false)
+    }
+
+    /// Like [`Self::parse`], but field names may be indented (`  data: …`).
+    /// The non-streaming SSE fallbacks accept such bodies (their sniffing
+    /// trims too), so they must not drop those lines (REF-20, C4).
+    pub(crate) fn parse_lenient(block: &str) -> Self {
+        Self::parse_with(block, true)
+    }
+
+    fn parse_with(block: &str, trim_indent: bool) -> Self {
         let mut frame = SseFrame::default();
         for line in block.lines() {
+            let line = if trim_indent { line.trim_start() } else { line };
             if let Some(event) = strip_sse_field(line, "event") {
                 frame.event = Some(event.trim().to_string());
             } else if let Some(data) = strip_sse_field(line, "data") {

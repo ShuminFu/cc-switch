@@ -51,6 +51,8 @@ pub enum GuardRejection {
     LanDisabled,
     /// SEC-09: another device presented too many bad tokens; it backs off
     Throttled,
+    /// SEC-09: another device used plain HTTP while the HTTPS listener runs
+    TlsRequired,
     /// SEC-09: body larger than the limit for other devices
     PayloadTooLarge,
 }
@@ -64,6 +66,7 @@ impl GuardRejection {
             GuardRejection::LanDisabled => StatusCode::FORBIDDEN,
             GuardRejection::Throttled => StatusCode::TOO_MANY_REQUESTS,
             GuardRejection::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            GuardRejection::TlsRequired => StatusCode::FORBIDDEN,
         }
     }
 
@@ -89,6 +92,9 @@ impl GuardRejection {
             }
             GuardRejection::PayloadTooLarge => {
                 "cc-switch proxy: request body too large for a request from another device"
+            }
+            GuardRejection::TlsRequired => {
+                "cc-switch proxy: requests from other devices must use the HTTPS port shown in CC Switch's proxy settings"
             }
         }
     }
@@ -205,6 +211,17 @@ pub async fn guard(
     let now = std::time::Instant::now();
 
     let mut verdict = check_request(&listen_address, req.method(), req.headers());
+    // SEC-09: while the HTTPS listener runs, other devices must use it.
+    if verdict.is_ok()
+        && peer_is_remote
+        && state
+            .lan_tls_port
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 0
+        && req.extensions().get::<super::server::ViaTls>().is_none()
+    {
+        verdict = Err(GuardRejection::TlsRequired);
+    }
     // SEC-09: a remote peer that keeps presenting bad tokens backs off.
     if verdict.is_ok() {
         if let Some(ip) = remote_peer {
@@ -608,7 +625,7 @@ mod tests {
     async fn harness() -> GuardHarness {
         let db = Arc::new(Database::memory().unwrap());
         access_token::set_lan_clients_enabled(&db, true).unwrap();
-        let config = db.get_proxy_config().await.unwrap();
+        let config = db.get_proxy_config().unwrap();
         let server = crate::proxy::server::ProxyServer::new(config, db.clone(), None);
         let state = server.state().clone();
         GuardHarness {
@@ -717,6 +734,45 @@ mod tests {
         let phone = listed.iter().find(|t| t.id == second.id).unwrap();
         assert_eq!(phone.last_peer.as_deref(), Some("192.168.1.60"));
         assert!(phone.last_used_at.is_some());
+    }
+
+    /// SEC-09: while the HTTPS listener runs, other devices are refused on
+    /// plain HTTP and accepted over TLS; this machine is not affected.
+    #[tokio::test]
+    async fn remote_peers_must_use_tls_while_the_https_listener_runs() {
+        let h = harness().await;
+        let client = access_token::create_client_token(&h.db, "Laptop").unwrap();
+        let peer = "192.168.1.80:1";
+        assert_eq!(
+            call(&h.state, peer, &client.token, None).await,
+            StatusCode::OK
+        );
+        h.state
+            .lan_tls_port
+            .store(15722, std::sync::atomic::Ordering::Release);
+        assert_eq!(
+            call(&h.state, peer, &client.token, None).await,
+            StatusCode::FORBIDDEN
+        );
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/messages")
+            .header(header::HOST, "127.0.0.1:15721")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-api-key", &client.token)
+            .body(Body::from("{}"))
+            .unwrap();
+        req.extensions_mut().insert(PeerAddr(peer.parse().unwrap()));
+        req.extensions_mut().insert(crate::proxy::server::ViaTls);
+        assert_eq!(
+            router(&h.state).call(req).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let install = access_token::get_or_create_install_token(&h.db).unwrap();
+        assert_eq!(
+            call(&h.state, "127.0.0.1:1", &install, None).await,
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]

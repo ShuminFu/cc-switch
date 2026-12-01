@@ -571,12 +571,12 @@ pub(super) fn headers_contain_proxy_placeholder(headers: &http::HeaderMap) -> bo
 }
 
 pub(super) fn should_preserve_exact_header_case(
-    adapter_name: &str,
+    anthropic_native: bool,
     provider: &Provider,
     resolved_claude_api_format: Option<&str>,
     is_copilot: bool,
 ) -> bool {
-    if matches!(adapter_name, "Codex" | "Gemini") {
+    if !anthropic_native {
         return false;
     }
 

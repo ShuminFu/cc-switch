@@ -37,6 +37,8 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         // Desktop-visible claude-* routes must map to the real upstream model;
         // unknown routes are an error rather than a default-model fallback.
         map_request_model: Some(crate::claude_desktop_config::map_proxy_request_model),
+        // No global pricing defaults of its own: Claude's apply.
+        pricing_defaults_from: Some("claude"),
         ..ProxyProfile::new(ApiFamily::Anthropic)
     },
     deeplink_settings: crate::deeplink::provider::build_claude_settings,

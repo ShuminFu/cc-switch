@@ -418,8 +418,7 @@ async fn codex_backup_rebuild_uses_live_auth_when_backup_is_missing() {
         .await
         .expect("rebuild backup");
     let backup = db
-        .get_live_backup("codex")
-        .await
+        .get_live_backup_sync("codex")
         .expect("read backup")
         .expect("backup exists");
     let value: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
@@ -648,8 +647,7 @@ wire_api = "responses"
     );
 
     let backup = db
-        .get_live_backup("codex")
-        .await
+        .get_live_backup_sync("codex")
         .expect("get live backup")
         .expect("backup exists");
     let backup_value: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
@@ -753,7 +751,6 @@ wire_api = "responses"
         .expect("take over Codex live config");
     assert!(
         !db.get_proxy_config_for_app("codex")
-            .await
             .expect("get Codex proxy config")
             .enabled,
         "this reproduces the activation window before set_takeover_for_app marks enabled=true"
@@ -867,15 +864,12 @@ wire_api = "responses"
         }))
         .expect("serialize original backup"),
     )
-    .await
     .expect("seed original live backup");
     let mut proxy_config = db
         .get_proxy_config_for_app("codex")
-        .await
         .expect("get Codex proxy config");
     proxy_config.enabled = true;
     db.update_proxy_config_for_app(proxy_config)
-        .await
         .expect("mark Codex takeover enabled");
 
     service
@@ -911,8 +905,7 @@ wire_api = "responses"
     );
 
     let backup = db
-        .get_live_backup("codex")
-        .await
+        .get_live_backup_sync("codex")
         .expect("get Codex live backup")
         .expect("backup exists");
     let backup_value: Value = serde_json::from_str(&backup.original_config).expect("parse backup");

@@ -126,7 +126,7 @@ impl RequestForwarder {
             .resolve_copilot_base_url(provider, route, base_url)
             .await;
 
-        let resolved_claude_api_format = if adapter.name() == "Claude" {
+        let resolved_claude_api_format = if adapter.is_anthropic_native() {
             Some(
                 self.resolve_claude_api_format(provider, &mapped_body, route.is_copilot)
                     .await,
@@ -134,7 +134,7 @@ impl RequestForwarder {
         } else {
             None
         };
-        if adapter.name() == "Claude" {
+        if adapter.is_anthropic_native() {
             if let Some(api_format) = resolved_claude_api_format.as_deref() {
                 crate::proxy::providers::normalize_anthropic_messages_for_provider(
                     &mut mapped_body,
@@ -324,7 +324,7 @@ impl RequestForwarder {
         if !needs_transform {
             return Ok((mapped_body, false));
         }
-        let body = if adapter.name() == "Claude" {
+        let body = if adapter.is_anthropic_native() {
             let api_format = resolved_claude_api_format
                 .unwrap_or_else(|| crate::proxy::providers::get_claude_api_format(provider));
             crate::proxy::providers::transform_claude_request_for_api_format(
@@ -468,7 +468,7 @@ fn resolve_upstream_url(
         rewrite_codex_responses_endpoint_to_chat(endpoint)
     } else if route.codex_responses_to_anthropic {
         rewrite_codex_responses_endpoint_to_anthropic(endpoint)
-    } else if needs_transform && adapter.name() == "Claude" {
+    } else if needs_transform && adapter.is_anthropic_native() {
         let api_format = resolved_claude_api_format
             .unwrap_or_else(|| crate::proxy::providers::get_claude_api_format(provider));
         rewrite_claude_transform_endpoint(endpoint, api_format, route.is_copilot, mapped_body)

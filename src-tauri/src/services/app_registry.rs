@@ -447,6 +447,104 @@ mod tests {
         /// Three or more different apps named within a few lines: an
         /// if-chain or a hand-written list of apps.
         AppList(usize),
+        /// REF-21: an app id string compared with an app value
+        /// (`app_type == "codex"`, `matches!(app, "codex" | ..)`). `match`
+        /// arms on id strings are not covered yet (session_manager,
+        /// subscription, ... still dispatch that way).
+        IdString(usize),
+    }
+
+    /// The text of the operand right before `end` (an identifier path,
+    /// possibly with `&`, `*`, `.`, `()` and `::`).
+    fn operand_before(code: &str, end: usize) -> &str {
+        let text = code[..end].trim_end();
+        let start = text
+            .rfind(|c: char| !(c.is_alphanumeric() || "_.&*():".contains(c)))
+            .map_or(0, |i| i + 1);
+        &text[start..]
+    }
+
+    fn operand_after(code: &str, start: usize) -> &str {
+        let text = code[start..].trim_start();
+        let end = text
+            .find(|c: char| !(c.is_alphanumeric() || "_.&*():".contains(c)))
+            .unwrap_or(text.len());
+        &text[..end]
+    }
+
+    fn names_an_app(operand: &str) -> bool {
+        operand.to_ascii_lowercase().contains("app")
+    }
+
+    /// REF-21: app ids written as string literals and compared with
+    /// something that holds an app id.
+    fn app_id_string_findings(code: &str, ids: &[&str]) -> Vec<Finding> {
+        let line_of = |offset: usize| code[..offset].matches('\n').count() + 1;
+        let mut findings = Vec::new();
+        for id in ids {
+            let literal = format!("\"{id}\"");
+            for (at, _) in code.match_indices(&literal) {
+                let end = at + literal.len();
+                let before = code[..at].trim_end();
+                let after = code[end..].trim_start();
+                let compared = if before.ends_with("==") || before.ends_with("!=") {
+                    names_an_app(operand_before(code, before.len() - 2))
+                } else if after.starts_with("==") || after.starts_with("!=") {
+                    let op_end = code.len() - after.len() + 2;
+                    names_an_app(operand_after(code, op_end))
+                } else {
+                    false
+                };
+                // Inside `matches!(<subject>, ...)` on an app.
+                let in_matches = code[..at].rfind("matches!(").is_some_and(|open| {
+                    let inside = &code[open + "matches!(".len()..at];
+                    let depth =
+                        inside.matches('(').count() as i64 - inside.matches(')').count() as i64;
+                    depth >= 0
+                        && inside
+                            .split(',')
+                            .next()
+                            .is_some_and(|subject| names_an_app(subject) && inside.contains(','))
+                });
+                if compared || in_matches {
+                    findings.push(Finding::IdString(line_of(at)));
+                }
+            }
+        }
+        findings.sort_by_key(|f| match f {
+            Finding::IdString(line) => *line,
+            _ => 0,
+        });
+        findings.dedup();
+        findings
+    }
+
+    /// REF-21 AC: the guard catches a planted `"codex" ==` and the other
+    /// string forms, and leaves non-app strings alone.
+    #[test]
+    fn app_id_string_comparisons_are_detected() {
+        let ids: Vec<&str> = AppType::all().map(|a| a.entry().id).collect();
+        let planted = "\
+fn a(app_type: &str) -> bool {
+    \"codex\" == app_type
+}
+fn b(app: &AppType) -> bool { app.as_str() != \"claude-desktop\" }
+fn c(log: &Log) -> bool { matches!(log.app_type.as_str(), \"gemini\" | \"grokbuild\") }
+";
+        assert_eq!(
+            app_id_string_findings(planted, &ids),
+            vec![
+                Finding::IdString(2),
+                Finding::IdString(4),
+                Finding::IdString(5),
+            ]
+        );
+        let unrelated = "\
+fn e(client_format: &str) -> bool { client_format == \"codex\" }
+fn f(t: ProviderType) -> &'static str { match t { ProviderType::Codex => \"codex\" } }
+const NAME: &str = \"claude\";
+";
+        assert!(app_id_string_findings(unrelated, &ids).is_empty());
     }
 
     /// `code` with `//` comments (incl. doc comments) blanked out, so prose
@@ -643,6 +741,12 @@ fn c(apps: &McpApps) {
             "services/profile.rs",
             "ProfileScope ↔ AppType table: profiles exist for Claude, Claude Desktop and Codex only",
         )];
+        /// REF-21: modules allowed to compare app id strings.
+        const STRING_ID_EXEMPT: [(&str, &str); 1] = [(
+            "deeplink/parser.rs",
+            "the deep-link wire format accepts a fixed set of app ids",
+        )];
+        let ids: Vec<&str> = AppType::all().map(|a| a.entry().id).collect();
 
         let variants: Vec<String> = AppType::all().map(|a| format!("{a:?}")).collect();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -676,6 +780,11 @@ fn c(apps: &McpApps) {
                 let code = without_line_comments(production_code(&source));
                 for finding in app_dispatch_findings(&code, &variants, check_lists) {
                     offenders.push(format!("{rel}: {finding:?}"));
+                }
+                if !STRING_ID_EXEMPT.iter().any(|(m, _)| *m == rel) {
+                    for finding in app_id_string_findings(&code, &ids) {
+                        offenders.push(format!("{rel}: {finding:?}"));
+                    }
                 }
             }
         }

@@ -50,6 +50,95 @@ pub struct ProxyState {
     pub failover_manager: Arc<FailoverSwitchManager>,
     /// SEC-09: accepted-token cache and per-peer backoff for the request guard
     pub guard: Arc<super::request_guard::GuardState>,
+    /// SEC-09: port of the running LAN HTTPS listener (0 = not running);
+    /// while it runs, other devices must use it.
+    pub lan_tls_port: Arc<std::sync::atomic::AtomicU16>,
+}
+
+/// SEC-09: a TLS client gets this long to finish its handshake.
+const TLS_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Marks requests that arrived over the LAN TLS listener (SEC-09).
+#[derive(Debug, Clone, Copy)]
+pub struct ViaTls;
+
+/// Accept on `listener`, or wait forever when there is none.
+async fn accept_optional(
+    listener: Option<&tokio::net::TcpListener>,
+) -> std::io::Result<(tokio::net::TcpStream, SocketAddr)> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Serve one accepted connection (plain TCP or TLS) until it closes or the
+/// server stops.
+async fn serve_connection<S>(
+    stream: S,
+    remote_addr: SocketAddr,
+    via_tls: bool,
+    app: Router,
+    mut conn_shutdown: tokio::sync::watch::Receiver<bool>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    // FIX-32: capture each request's original header casing
+    // (not just the first one on the connection) from the
+    // bytes hyper reads, before it lowercases the names.
+    let tracker = std::sync::Arc::new(std::sync::Mutex::new(
+        super::header_case_tap::HeadTracker::default(),
+    ));
+    let io = super::header_case_tap::TapIo::new(stream, tracker.clone());
+
+    // service_fn 将 axum Router（tower::Service）桥接到 hyper
+    let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+        let mut router = app.clone();
+        let cases = super::header_case_tap::lock_tracker(&tracker).next_request();
+        async move {
+            // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
+            let (mut parts, body) = req.into_parts();
+
+            // Insert our own header case map alongside hyper's internal one
+            parts.extensions.insert(cases);
+            // FEAT-03：记录对端地址，供请求守卫区分本机 / 局域网客户端
+            parts
+                .extensions
+                .insert(super::request_guard::PeerAddr(remote_addr));
+            if via_tls {
+                parts.extensions.insert(ViaTls);
+            }
+
+            let body = axum::body::Body::new(body);
+            let axum_req = http::Request::from_parts(parts, body);
+            <Router as tower::Service<http::Request<axum::body::Body>>>::call(&mut router, axum_req)
+                .await
+        }
+    });
+
+    let conn = hyper::server::conn::http1::Builder::new()
+        .preserve_header_case(true)
+        .serve_connection(TokioIo::new(io), service);
+    tokio::pin!(conn);
+    let finished = tokio::select! {
+        result = conn.as_mut() => Some(result),
+        _ = async {
+            // Err only if the server task is gone: stop as well.
+            let _ = conn_shutdown.wait_for(|stop| *stop).await;
+        } => None,
+    };
+    let result = match finished {
+        Some(result) => result,
+        None => {
+            // Finish the in-flight request, then close.
+            conn.as_mut().graceful_shutdown();
+            conn.as_mut().await
+        }
+    };
+    if let Err(e) = result {
+        // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
+        log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
+    }
 }
 
 /// 代理HTTP服务器
@@ -84,6 +173,7 @@ impl ProxyServer {
             app_handle,
             failover_manager,
             guard: Arc::new(super::request_guard::GuardState::default()),
+            lan_tls_port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
         };
 
         Self {
@@ -138,6 +228,16 @@ impl ProxyServer {
         // 记录启动时间
         *self.state.start_time.write().await = Some(std::time::Instant::now());
 
+        // SEC-09: HTTPS listener for other devices (failures only disable it).
+        let (mut tls_listener, tls_acceptor) = match self.bind_lan_tls().await {
+            Ok(Some((listener, acceptor))) => (Some(listener), Some(acceptor)),
+            Ok(None) => (None, None),
+            Err(e) => {
+                log::warn!("[SEC-09] {e}");
+                (None, None)
+            }
+        };
+
         // 启动服务器 — 使用手动 hyper HTTP/1.1 accept loop
         // 开启 preserve_header_case 以捕获客户端请求头的原始大小写
         let state = self.state.clone();
@@ -160,58 +260,33 @@ impl ProxyServer {
                             }
                         };
 
-                        let app = app.clone();
-                        let mut conn_shutdown = conn_shutdown_rx.clone();
+                        connections.spawn(serve_connection(
+                            stream,
+                            remote_addr,
+                            false,
+                            app.clone(),
+                            conn_shutdown_rx.clone(),
+                        ));
+                    }
+                    // SEC-09: the optional HTTPS listener for other devices.
+                    result = accept_optional(tls_listener.as_ref()) => {
+                        let (stream, remote_addr) = match result {
+                            Ok(v) => v,
+                            Err(e) => {
+                                log::error!("[{SRV}] TLS accept 失败: {e}", SRV = log_srv::ACCEPT_ERR);
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                continue;
+                            }
+                        };
+                        let Some(acceptor) = tls_acceptor.clone() else { continue };
+                        let (app, conn_shutdown) = (app.clone(), conn_shutdown_rx.clone());
                         connections.spawn(async move {
-                            // FIX-32: capture each request's original header casing
-                            // (not just the first one on the connection) from the
-                            // bytes hyper reads, before it lowercases the names.
-                            let tracker = std::sync::Arc::new(std::sync::Mutex::new(
-                                super::header_case_tap::HeadTracker::default(),
-                            ));
-                            let io = super::header_case_tap::TapIo::new(stream, tracker.clone());
-
-                            // service_fn 将 axum Router（tower::Service）桥接到 hyper
-                            let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                                let mut router = app.clone();
-                                let cases = super::header_case_tap::lock_tracker(&tracker).next_request();
-                                async move {
-                                    // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
-                                    let (mut parts, body) = req.into_parts();
-
-                                    // Insert our own header case map alongside hyper's internal one
-                                    parts.extensions.insert(cases);
-                                    // FEAT-03：记录对端地址，供请求守卫区分本机 / 局域网客户端
-                                    parts.extensions.insert(super::request_guard::PeerAddr(remote_addr));
-
-                                    let body = axum::body::Body::new(body);
-                                    let axum_req = http::Request::from_parts(parts, body);
-                                    <Router as tower::Service<http::Request<axum::body::Body>>>::call(&mut router, axum_req).await
+                            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                                Ok(Ok(tls)) => {
+                                    serve_connection(tls, remote_addr, true, app, conn_shutdown).await
                                 }
-                            });
-
-                            let conn = hyper::server::conn::http1::Builder::new()
-                                .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(io), service);
-                            tokio::pin!(conn);
-                            let finished = tokio::select! {
-                                result = conn.as_mut() => Some(result),
-                                _ = async {
-                                    // Err only if the server task is gone: stop as well.
-                                    let _ = conn_shutdown.wait_for(|stop| *stop).await;
-                                } => None,
-                            };
-                            let result = match finished {
-                                Some(result) => result,
-                                None => {
-                                    // Finish the in-flight request, then close.
-                                    conn.as_mut().graceful_shutdown();
-                                    conn.as_mut().await
-                                }
-                            };
-                            if let Err(e) = result {
-                                // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
-                                log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
+                                Ok(Err(e)) => log::debug!("[SEC-09] TLS handshake from {remote_addr} failed: {e}"),
+                                Err(_) => log::debug!("[SEC-09] TLS handshake from {remote_addr} timed out"),
                             }
                         });
                     }
@@ -226,6 +301,12 @@ impl ProxyServer {
                 }
             }
             drop(listener);
+            if tls_listener.take().is_some() {
+                super::lan_tls::set_active_port(0);
+                state
+                    .lan_tls_port
+                    .store(0, std::sync::atomic::Ordering::Release);
+            }
 
             // Idle keep-alive connections close at once; give in-flight
             // requests a moment to finish. Long streams are detached and
@@ -255,6 +336,47 @@ impl ProxyServer {
             port: actual_port,
             started_at: chrono::Utc::now().to_rfc3339(),
         })
+    }
+
+    /// SEC-09: bind the HTTPS listener for other devices when it is turned on
+    /// and other devices are allowed; `Ok(None)` when it is off.
+    async fn bind_lan_tls(
+        &self,
+    ) -> Result<Option<(tokio::net::TcpListener, tokio_rustls::TlsAcceptor)>, String> {
+        let listen_port = self.config.listen_port;
+        let setup = self
+            .state
+            .db
+            .run_blocking(move |db| {
+                if !super::lan_tls::is_enabled(db) || !super::access_token::lan_clients_enabled(db)
+                {
+                    return Ok(None);
+                }
+                let cert = super::lan_tls::load_or_create(&super::lan_tls::tls_dir())?;
+                Ok(Some((
+                    super::lan_tls::port(db, listen_port),
+                    cert.server_config()?,
+                )))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some((port, server_config)) = setup else {
+            return Ok(None);
+        };
+        let addr = format!("{}:{port}", self.config.listen_address);
+        let listener = tokio::net::TcpListener::bind(&addr)
+            .await
+            .map_err(|e| crate::tr!("proxy.lanTlsBindFailed", addr = addr, e = e))?;
+        let bound = listener.local_addr().map_err(|e| e.to_string())?.port();
+        super::lan_tls::set_active_port(bound);
+        self.state
+            .lan_tls_port
+            .store(bound, std::sync::atomic::Ordering::Release);
+        log::info!("[SEC-09] HTTPS listener for other devices on port {bound}");
+        Ok(Some((
+            listener,
+            tokio_rustls::TlsAcceptor::from(server_config),
+        )))
     }
 
     pub async fn stop(&self) -> Result<(), ProxyError> {
@@ -450,6 +572,11 @@ impl ProxyServer {
             .provider_router
             .reset_provider_breaker(provider_id, app_type)
             .await;
+    }
+
+    /// The shared provider router (breakers and in-memory health).
+    pub(crate) fn provider_router(&self) -> Arc<ProviderRouter> {
+        self.state.provider_router.clone()
     }
 
     #[cfg(test)]

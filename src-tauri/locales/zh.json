@@ -801,5 +801,9 @@
   "window.configNotFound": "主窗口配置未找到",
   "window.createFailed": "创建主窗口失败: {e}",
   "window.destroyFailed": "销毁主窗口失败: {e}",
-  "window.loadConfigFailed": "加载主窗口配置失败: {e}"
+  "window.loadConfigFailed": "加载主窗口配置失败: {e}",
+  "proxyError.dailyLimitReached": "供应商「{provider}」已达到每日消费限额（${spent} / ${limit}），请求已拒绝",
+  "proxyError.monthlyLimitReached": "供应商「{provider}」已达到每月消费限额（${spent} / ${limit}），请求已拒绝",
+  "proxy.lanTlsCertInvalid": "局域网 TLS 证书错误：{e}",
+  "proxy.lanTlsBindFailed": "无法在 {addr} 上监听 HTTPS：{e}"
 }

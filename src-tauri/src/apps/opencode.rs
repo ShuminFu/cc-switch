@@ -42,7 +42,10 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
     },
     base_url: StreamCheckService::opencode_base_url,
     usage_credentials,
-    proxy: ProxyProfile::new(ApiFamily::OpenAi),
+    proxy: ProxyProfile {
+        session_logs_omit_cache_creation: true,
+        ..ProxyProfile::new(ApiFamily::OpenAi)
+    },
     deeplink_settings: crate::deeplink::provider::build_opencode_settings,
     deeplink_meta: None,
     terminal_env: TerminalEnv::NONE,

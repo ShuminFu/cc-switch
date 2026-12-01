@@ -218,9 +218,9 @@ async fn setup_router(
         db.save_provider("claude", &p).unwrap();
         db.add_to_failover_queue("claude", id).unwrap();
     }
-    let mut cfg = db.get_proxy_config_for_app("claude").await.unwrap();
+    let mut cfg = db.get_proxy_config_for_app("claude").unwrap();
     cfg.auto_failover_enabled = true;
-    db.update_proxy_config_for_app(cfg).await.unwrap();
+    db.update_proxy_config_for_app(cfg).unwrap();
     crate::proxy::provider_router::ProviderRouter::new(db.clone())
 }
 

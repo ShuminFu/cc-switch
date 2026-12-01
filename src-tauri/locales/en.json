@@ -801,5 +801,9 @@
   "window.configNotFound": "Main window configuration not found",
   "window.createFailed": "Failed to create the main window: {e}",
   "window.destroyFailed": "Failed to destroy the main window: {e}",
-  "window.loadConfigFailed": "Failed to load the main window configuration: {e}"
+  "window.loadConfigFailed": "Failed to load the main window configuration: {e}",
+  "proxyError.dailyLimitReached": "Provider \"{provider}\" reached its daily spend limit (${spent} of ${limit}); request refused",
+  "proxyError.monthlyLimitReached": "Provider \"{provider}\" reached its monthly spend limit (${spent} of ${limit}); request refused",
+  "proxy.lanTlsCertInvalid": "LAN TLS certificate error: {e}",
+  "proxy.lanTlsBindFailed": "Could not listen for HTTPS on {addr}: {e}"
 }

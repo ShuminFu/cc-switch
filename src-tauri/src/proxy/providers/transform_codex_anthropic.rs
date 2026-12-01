@@ -12,7 +12,7 @@
 
 use super::transform_codex_chat::CodexToolContext;
 use crate::proxy::error::ProxyError;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{Codec, SseFrame};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -218,7 +218,7 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
     let mut delta_output_tokens: Option<u64> = None;
     let mut saw_message_stop = false;
 
-    let mut buffer = body.to_string();
+    let mut codec = Codec::from_text(body);
     let process_block = |block: &str,
                          message: &mut Option<Value>,
                          blocks: &mut BTreeMap<u64, Value>,
@@ -227,15 +227,8 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
                          delta_output_tokens: &mut Option<u64>,
                          saw_message_stop: &mut bool|
      -> Result<(), ProxyError> {
-        let mut data = String::new();
-        for line in block.lines() {
-            if let Some(chunk) = strip_sse_field(line, "data") {
-                if !data.is_empty() {
-                    data.push('\n');
-                }
-                data.push_str(chunk);
-            }
-        }
+        // REF-20: frames come from the shared SSE codec types.
+        let data = SseFrame::parse(block).data().unwrap_or_default();
         if data.trim().is_empty() || data.trim() == "[DONE]" {
             return Ok(());
         }
@@ -333,7 +326,7 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
         Ok(())
     };
 
-    while let Some(block) = take_sse_block(&mut buffer) {
+    while let Some(block) = codec.next_block() {
         process_block(
             &block,
             &mut message,
@@ -345,9 +338,10 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
         )?;
     }
     // Tolerate the last event missing a trailing blank line (truncated stream).
-    if !buffer.trim().is_empty() {
+    let rest = codec.pending().to_string();
+    if !rest.trim().is_empty() {
         process_block(
-            &buffer.clone(),
+            &rest,
             &mut message,
             &mut blocks,
             &mut json_accum,

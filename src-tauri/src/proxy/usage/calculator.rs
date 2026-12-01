@@ -59,7 +59,8 @@ impl CostCalculator {
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
     ) -> CostBreakdown {
-        let input_includes_cache_read = matches!(app_type, "codex" | "gemini" | "grokbuild");
+        // REF-21: per-app token semantics come from the app registry.
+        let input_includes_cache_read = crate::apps::input_includes_cache_read(app_type);
         Self::calculate_with_cache_semantics(
             usage,
             pricing,

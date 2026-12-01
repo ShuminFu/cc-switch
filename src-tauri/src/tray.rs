@@ -58,6 +58,8 @@ pub struct TrayTexts {
     pub no_project_label: &'static str,
     /// FEAT-10: prefix of the "last matched directory rule" entry.
     pub matched_rule_label: &'static str,
+    /// FEAT-11: marks a provider that reached its spend limit.
+    pub limit_reached_label: &'static str,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码。
@@ -108,6 +110,7 @@ impl TrayTexts {
                 projects_label: "Projects",
                 no_project_label: "No project",
                 matched_rule_label: "Matched rule",
+                limit_reached_label: "limit reached",
             },
             // i18n-allow-start: per-language tray labels, picked by settings.language
             "ja" => Self {
@@ -120,6 +123,7 @@ impl TrayTexts {
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
                 matched_rule_label: "一致したルール",
+                limit_reached_label: "上限に到達",
             },
             "zh-TW" => Self {
                 show_main: "開啟主介面",
@@ -131,6 +135,7 @@ impl TrayTexts {
                 projects_label: "專案",
                 no_project_label: "不使用專案",
                 matched_rule_label: "命中規則",
+                limit_reached_label: "已達上限",
             },
             _ => Self {
                 show_main: "打开主界面",
@@ -142,6 +147,7 @@ impl TrayTexts {
                 projects_label: "项目",
                 no_project_label: "不使用项目",
                 matched_rule_label: "命中规则",
+                limit_reached_label: "已达限额",
             },
             // i18n-allow-end
         }
@@ -737,11 +743,19 @@ pub fn create_tray_menu(
                         &section.app_type,
                         provider,
                     );
-                let label = if is_official_blocked {
+                let mut label = if is_official_blocked {
                     format!("{} \u{26D4}", &provider.name) // ⛔ emoji
                 } else {
                     provider.name.clone()
                 };
+                // FEAT-11: providers over a spend limit (no DB access for
+                // providers without limits; spend is cached).
+                if matches!(
+                    app_state.db.provider_limit_reached(provider, app_type_str),
+                    Ok(Some(_))
+                ) {
+                    label = format!("{label} · {}", tray_texts.limit_reached_label);
+                }
                 let item = CheckMenuItem::with_id(
                     app,
                     format!("{}{}", section.prefix, id),

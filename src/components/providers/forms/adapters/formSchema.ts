@@ -22,10 +22,16 @@ import type { ProviderFormInitialData } from "./types";
 export const COST_MULTIPLIER_INVALID_KEY =
   "settings.globalProxy.defaultCostMultiplierInvalid";
 
+/** i18n key of the zod error shown for an invalid spend limit (FEAT-11). */
+export const SPEND_LIMIT_INVALID_KEY = "providerAdvanced.spendLimitInvalid";
+
 export const pricingFormSchema = z
   .object({
     enabled: z.boolean(),
     costMultiplier: z.string().optional(),
+    /** FEAT-11: daily / monthly spend limits in USD (empty = none). */
+    limitDailyUsd: z.string().optional(),
+    limitMonthlyUsd: z.string().optional(),
     pricingModelSource: z.enum(["inherit", "request", "response"]),
   })
   .superRefine((pricing, ctx) => {
@@ -40,6 +46,16 @@ export const pricingFormSchema = z
         path: ["costMultiplier"],
         message: COST_MULTIPLIER_INVALID_KEY,
       });
+    }
+    for (const field of ["limitDailyUsd", "limitMonthlyUsd"] as const) {
+      const value = pricing[field]?.trim();
+      if (pricing.enabled && value && !isNonNegativeDecimalString(value)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [field],
+          message: SPEND_LIMIT_INVALID_KEY,
+        });
+      }
     }
   });
 
@@ -116,8 +132,12 @@ export function initialShellFormMeta(
     pricing: {
       enabled:
         meta?.costMultiplier !== undefined ||
-        meta?.pricingModelSource !== undefined,
+        meta?.pricingModelSource !== undefined ||
+        meta?.limitDailyUsd !== undefined ||
+        meta?.limitMonthlyUsd !== undefined,
       costMultiplier: meta?.costMultiplier,
+      limitDailyUsd: meta?.limitDailyUsd,
+      limitMonthlyUsd: meta?.limitMonthlyUsd,
       pricingModelSource: normalizePricingSource(meta?.pricingModelSource),
     },
   };

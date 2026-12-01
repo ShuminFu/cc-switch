@@ -72,13 +72,11 @@ pub async fn reapply_current_codex_official_live(state: &AppState) -> Result<boo
     // 代理接管期间 live 归代理所有（开启代理时官方供应商只警告不拦截，
     // 二者可以共存）。与切换/保存路径一致：以 backup/占位符为所有权信号，
     // 只更新备份，注入后的配置由接管释放时的恢复路径落盘。
-    let has_live_backup = state
-        .db
-        .get_live_backup(AppType::Codex.as_str())
-        .await
-        .ok()
-        .flatten()
-        .is_some();
+    let has_live_backup =
+        crate::commands::run_blocking(|| state.db.get_live_backup_sync(AppType::Codex.as_str()))
+            .ok()
+            .flatten()
+            .is_some();
     let live_taken_over = state
         .proxy_service
         .detect_takeover_in_live_config_for_app(&AppType::Codex);

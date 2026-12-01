@@ -66,10 +66,7 @@ pub async fn get_auto_failover_enabled(
     state: tauri::State<'_, AppState>,
     app_type: String,
 ) -> Result<bool, String> {
-    state
-        .db
-        .get_proxy_config_for_app(&app_type)
-        .await
+    crate::commands::run_blocking(|| state.db.get_proxy_config_for_app(&app_type))
         .map(|config| config.auto_failover_enabled)
         .map_err(|e| e.to_string())
 }
@@ -89,10 +86,7 @@ pub async fn set_auto_failover_enabled(
     );
 
     // 读取当前配置
-    let mut config = state
-        .db
-        .get_proxy_config_for_app(&app_type)
-        .await
+    let mut config = crate::commands::run_blocking(|| state.db.get_proxy_config_for_app(&app_type))
         .map_err(|e| e.to_string())?;
 
     if enabled && !config.enabled {
@@ -157,10 +151,7 @@ pub async fn set_auto_failover_enabled(
     config.auto_failover_enabled = enabled;
 
     // 写回数据库
-    state
-        .db
-        .update_proxy_config_for_app(config)
-        .await
+    crate::commands::run_blocking(|| state.db.update_proxy_config_for_app(config))
         .map_err(|e| e.to_string())?;
 
     if enabled {

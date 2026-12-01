@@ -185,6 +185,11 @@
     },
     "duplicateName": "{{name}} 副本",
     "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试",
+    "spendLimit": {
+      "reached": "已达限额",
+      "dailyTooltip": "今日消费 ${{usage}} / ${{limit}}：代理将跳过此供应商（或返回 429），直到明天",
+      "monthlyTooltip": "本月消费 ${{usage}} / ${{limit}}：代理将跳过此供应商（或返回 429），直到下个月"
+    },
     "dataState": {
       "corrupt": "已损坏 · 只读",
       "corruptHint": "该供应商存储的 {{what}} 无法读取，因此为只读且无法切换。请恢复备份，或删除后重新添加。",
@@ -1498,7 +1503,12 @@
     "pricingModelSourceInherit": "继承全局默认",
     "pricingModelSourceRequest": "请求模型",
     "pricingModelSourceResponse": "返回模型",
-    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配"
+    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配",
+    "spendLimitDaily": "每日消费限额（USD）",
+    "spendLimitMonthly": "每月消费限额（USD）",
+    "spendLimitPlaceholder": "不限制",
+    "spendLimitHint": "启用代理时，超出限额的供应商会被跳过（故障转移），否则请求将返回 429，直到当日 / 当月结束。",
+    "spendLimitInvalid": "消费限额必须是非负数"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2971,6 +2981,16 @@
     "captureActive": {
       "badge": "抓取中",
       "tooltip": "流量抓取已开启（CC_SWITCH_BRIDGE_CAPTURE_DIR）：脱敏后的请求内容正在写入磁盘。"
+    },
+    "lanTls": {
+      "label": "加密其他设备的流量（HTTPS）",
+      "description": "其他设备通过单独的 HTTPS 端口连接（自签名证书），请在每台设备上固定其指纹。开启后将拒绝其他设备的明文 HTTP 请求。本机应用不受影响。",
+      "listening": "HTTPS 正在端口 {{port}} 上监听。",
+      "restartToApply": "代理（重新）启动后，HTTPS 将在端口 {{port}} 上监听。",
+      "certFingerprint": "证书 SHA-256 指纹",
+      "publicKeyPin": "公钥固定值（curl --pinnedpubkey）",
+      "copyPin": "复制{{label}}",
+      "copied": "已复制"
     }
   },
   "streamCheck": {

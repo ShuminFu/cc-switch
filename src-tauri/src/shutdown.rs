@@ -42,7 +42,7 @@ pub(crate) async fn cleanup_state(state: &AppState) {
     let proxy_service = &state.proxy_service;
 
     // 退出时也需要兜底：代理可能已崩溃/未运行，但 Live 接管残留仍在（占位符/备份）。
-    let has_backups = match state.db.has_any_live_backup().await {
+    let has_backups = match crate::commands::run_blocking(|| state.db.has_any_live_backup()) {
         Ok(v) => v,
         Err(e) => {
             log::error!("退出时检查 Live 备份失败: {e}");
@@ -180,9 +180,10 @@ mod tests {
             .expect("runtime");
         rt.block_on(async {
             let db = Arc::new(Database::memory().expect("db"));
-            let mut cfg = db.get_proxy_config().await.expect("proxy config");
+            let mut cfg =
+                crate::commands::run_blocking(|| db.get_proxy_config()).expect("proxy config");
             cfg.listen_port = 0;
-            db.update_proxy_config(cfg).await.expect("ephemeral port");
+            crate::commands::run_blocking(|| db.update_proxy_config(cfg)).expect("ephemeral port");
             let state = AppState::new(db.clone());
 
             let settings = json!({"env": {

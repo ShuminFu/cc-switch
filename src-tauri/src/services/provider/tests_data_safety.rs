@@ -514,11 +514,12 @@ fn fix38_delete_drops_provider_health() {
         .expect("b");
     block_on(async {
         for id in ["a", "b"] {
-            state
-                .db
-                .update_provider_health(id, "claude", false, Some("boom".into()))
-                .await
-                .expect("health");
+            crate::commands::run_blocking(|| {
+                state
+                    .db
+                    .update_provider_health(id, "claude", false, Some("boom".into()))
+            })
+            .expect("health");
         }
     });
     let count = |id: &str| -> i64 {

@@ -6,9 +6,9 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_guard_rejects_browser_style_requests_over_http() {
     let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
-    let mut config = db.get_proxy_config().await.expect("proxy config");
+    let mut config = db.get_proxy_config().expect("proxy config");
     config.listen_port = 0;
-    db.update_proxy_config(config).await.expect("update config");
+    db.update_proxy_config(config).expect("update config");
     let service = super::ProxyService::new(db.clone());
     let info = service.start().await.expect("start");
     let base = format!("http://127.0.0.1:{}", info.port);
@@ -56,9 +56,9 @@ async fn proxy_guard_rejects_browser_style_requests_over_http() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_requires_access_token_over_http() {
     let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
-    let mut config = db.get_proxy_config().await.expect("proxy config");
+    let mut config = db.get_proxy_config().expect("proxy config");
     config.listen_port = 0;
-    db.update_proxy_config(config).await.expect("update config");
+    db.update_proxy_config(config).expect("update config");
     let token = crate::proxy::access_token::get_or_create_install_token(&db).expect("token");
     let client_token = crate::proxy::access_token::create_client_token(&db, "Laptop")
         .expect("client token")
@@ -130,9 +130,9 @@ async fn proxy_requires_access_token_over_http() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_starts_create_a_single_server() {
     let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
-    let mut config = db.get_proxy_config().await.expect("proxy config");
+    let mut config = db.get_proxy_config().expect("proxy config");
     config.listen_port = 0;
-    db.update_proxy_config(config).await.expect("update config");
+    db.update_proxy_config(config).expect("update config");
     let service = super::ProxyService::new(db.clone());
 
     let mut handles = Vec::new();
@@ -197,7 +197,7 @@ async fn start_with_takeover_ephemeral_port_writes_actual_live_url() {
         .expect("start proxy with takeover");
     assert_ne!(info.port, 0, "OS should assign a concrete port");
 
-    let stored_config = db.get_proxy_config().await.expect("read proxy config");
+    let stored_config = db.get_proxy_config().expect("read proxy config");
     assert_eq!(
         stored_config.listen_port, info.port,
         "resolved dynamic port should be persisted for DB-only proxy URL paths"
@@ -264,16 +264,13 @@ async fn disable_takeover_for_app_sync_runs_from_a_blocking_thread() {
     let service = ProxyService::new(db.clone());
     let original = json!({"env": {"GEMINI_API_KEY": "real-key"}});
     db.save_live_backup("gemini", &original.to_string())
-        .await
         .expect("seed backup");
     service
         .write_gemini_live(&json!({"env": {"GEMINI_API_KEY": LEGACY_TOKEN}}))
         .expect("seed taken-over live");
-    let mut config = db.get_proxy_config_for_app("gemini").await.expect("config");
+    let mut config = db.get_proxy_config_for_app("gemini").expect("config");
     config.enabled = true;
-    db.update_proxy_config_for_app(config)
-        .await
-        .expect("enable");
+    db.update_proxy_config_for_app(config).expect("enable");
 
     let worker = service.clone();
     tokio::task::spawn_blocking(move || worker.disable_takeover_for_app_sync(&AppType::Gemini))
@@ -282,14 +279,9 @@ async fn disable_takeover_for_app_sync_runs_from_a_blocking_thread() {
         .expect("disable takeover");
 
     assert_eq!(service.read_gemini_live().expect("live"), original);
-    assert!(db
-        .get_live_backup("gemini")
-        .await
-        .expect("backup")
-        .is_none());
+    assert!(db.get_live_backup_sync("gemini").expect("backup").is_none());
     assert!(
         !db.get_proxy_config_for_app("gemini")
-            .await
             .expect("config")
             .enabled
     );
@@ -301,9 +293,9 @@ async fn disable_takeover_for_app_sync_runs_from_a_blocking_thread() {
 async fn lifecycle_error_paths_when_stopped_or_port_taken() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let db = Arc::new(Database::memory().expect("init db"));
-    let mut config = db.get_proxy_config().await.unwrap();
+    let mut config = db.get_proxy_config().unwrap();
     config.listen_port = taken.local_addr().unwrap().port();
-    db.update_proxy_config(config).await.unwrap();
+    db.update_proxy_config(config).unwrap();
     let service = ProxyService::new(db.clone());
 
     // Stopping a stopped proxy is an error; breaker queries are harmless.

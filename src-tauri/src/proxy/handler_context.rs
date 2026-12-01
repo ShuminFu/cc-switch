@@ -139,6 +139,11 @@ impl RequestContext {
                     ProxyError::AllProvidersCircuitOpen
                 }
                 crate::error::AppError::NoProvidersConfigured => ProxyError::NoProvidersConfigured,
+                crate::error::AppError::Localized { key, message }
+                    if key == crate::proxy::provider_router::SPEND_LIMIT_ERROR_KEY =>
+                {
+                    ProxyError::SpendLimitReached(message)
+                }
                 _ => ProxyError::DatabaseError(e.to_string()),
             })?;
 

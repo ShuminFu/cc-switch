@@ -486,22 +486,22 @@ fn exact_header_case_preserved_for_native_claude_only() {
     let provider = test_provider_with_type(None);
 
     assert!(should_preserve_exact_header_case(
-        "Claude",
+        true,
         &provider,
         Some("anthropic"),
         false
     ));
     assert!(!should_preserve_exact_header_case(
-        "Claude",
+        true,
         &provider,
         Some("openai_responses"),
         false
     ));
     assert!(!should_preserve_exact_header_case(
-        "Codex", &provider, None, false
+        false, &provider, None, false
     ));
     assert!(!should_preserve_exact_header_case(
-        "Gemini", &provider, None, false
+        false, &provider, None, false
     ));
 }
 
@@ -511,13 +511,13 @@ fn exact_header_case_skipped_for_codex_oauth_and_copilot() {
     let copilot = test_provider_with_type(Some("github_copilot"));
 
     assert!(!should_preserve_exact_header_case(
-        "Claude",
+        true,
         &codex_oauth,
         Some("openai_responses"),
         false
     ));
     assert!(!should_preserve_exact_header_case(
-        "Claude",
+        true,
         &copilot,
         Some("openai_chat"),
         true
@@ -1251,7 +1251,7 @@ fn prevention_heuristic_off_skips_list_but_keeps_explicit_text_only() {
 fn reactive_triggers_when_all_switches_on() {
     let fwd = forwarder_with_rectifier(RectifierConfig::default());
     let body = body_with_image("any-model");
-    assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
+    assert!(fwd.media_retry_should_trigger(true, false, &body, &image_unsupported_error()));
 }
 
 #[test]
@@ -1266,7 +1266,7 @@ fn reactive_triggers_for_codex_image_url_deserialize_errors() {
         ),
     };
 
-    assert!(fwd.media_retry_should_trigger("Codex", false, &body, &error));
+    assert!(fwd.media_retry_should_trigger(true, false, &body, &error));
 }
 
 #[test]
@@ -1277,7 +1277,7 @@ fn reactive_skipped_when_media_fallback_off() {
         ..RectifierConfig::default()
     });
     let body = body_with_image("any-model");
-    assert!(!fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
+    assert!(!fwd.media_retry_should_trigger(true, false, &body, &image_unsupported_error()));
 }
 
 #[test]
@@ -1287,7 +1287,7 @@ fn reactive_skipped_when_master_switch_off() {
         ..RectifierConfig::default()
     });
     let body = body_with_image("any-model");
-    assert!(!fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
+    assert!(!fwd.media_retry_should_trigger(true, false, &body, &image_unsupported_error()));
 }
 
 #[test]
@@ -1298,5 +1298,5 @@ fn reactive_unaffected_by_heuristic_switch() {
         ..RectifierConfig::default()
     });
     let body = body_with_image("any-model");
-    assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
+    assert!(fwd.media_retry_should_trigger(true, false, &body, &image_unsupported_error()));
 }

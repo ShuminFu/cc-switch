@@ -39,6 +39,7 @@ export const queryKeys = {
     accessToken: ["proxy", "accessToken"] as const,
     lanClientsEnabled: ["proxy", "lanClientsEnabled"] as const,
     clientTokens: ["proxy", "clientTokens"] as const,
+    lanTls: ["proxy", "lanTls"] as const,
   },
   /** REF-27: prompts are react-query data like everything else. */
   prompts: {

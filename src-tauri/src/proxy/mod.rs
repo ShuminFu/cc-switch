@@ -12,6 +12,8 @@ pub mod copilot_optimizer;
 pub mod error;
 pub mod error_mapper;
 pub(crate) mod failover_switch;
+#[cfg(test)]
+mod file_size_guard;
 mod forwarder;
 pub mod gemini_url;
 pub mod handler_config;
@@ -22,6 +24,7 @@ pub(crate) mod header_case_tap;
 pub mod http_client;
 pub mod hyper_client;
 pub(crate) mod json_canonical;
+pub mod lan_tls;
 pub mod log_codes;
 pub mod media_sanitizer;
 pub mod model_mapper;

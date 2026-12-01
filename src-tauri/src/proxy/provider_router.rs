@@ -22,6 +22,31 @@ use tokio::sync::RwLock;
 /// PERF-07: provider health rows are written at most this often.
 pub(crate) const HEALTH_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
+/// FEAT-11: `AppError::Localized` key for a request refused because every
+/// candidate provider reached its spend limit (mapped to HTTP 429).
+pub(crate) const SPEND_LIMIT_ERROR_KEY: &str = "proxy.spend_limit_reached";
+
+fn spend_limit_message(
+    provider: &Provider,
+    reached: crate::services::usage_stats::LimitReached,
+) -> String {
+    use crate::services::usage_stats::LimitReached;
+    match reached {
+        LimitReached::Daily { spent, limit } => crate::tr!(
+            "proxyError.dailyLimitReached",
+            provider = provider.name,
+            spent = format!("{spent:.2}"),
+            limit = format!("{limit:.2}")
+        ),
+        LimitReached::Monthly { spent, limit } => crate::tr!(
+            "proxyError.monthlyLimitReached",
+            provider = provider.name,
+            spent = format!("{spent:.2}"),
+            limit = format!("{limit:.2}")
+        ),
+    }
+}
+
 /// PERF-04: everything the proxy reads from the database to route and account
 /// for one request of an app, read once and reused while the database's
 /// routing generation (and the device-local current provider) are unchanged.
@@ -95,11 +120,7 @@ fn load_snapshot(
     };
 
     // Claude Desktop 网关没有独立的全局计费配置，全局默认继承 claude。
-    let pricing_app = if app_type == "claude-desktop" {
-        "claude"
-    } else {
-        app_type
-    };
+    let pricing_app = crate::apps::pricing_defaults_app(app_type);
     let default_cost_multiplier = db
         .default_cost_multiplier_blocking(pricing_app)
         .unwrap_or_else(|e| {
@@ -134,6 +155,8 @@ struct HealthTracker {
     flush_scheduled: AtomicBool,
     last_flush: std::sync::Mutex<Option<Instant>>,
     writes: AtomicU64,
+    /// Held while a flush takes and writes rows, and while health is cleared.
+    flush_lock: std::sync::Mutex<()>,
 }
 
 struct HealthEntry {
@@ -207,6 +230,22 @@ impl HealthTracker {
             .remove(&(app_type.to_string(), provider_id.to_string()));
     }
 
+    fn lock_flush(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.flush_lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// PERF-07: forget the in-memory health of one app (or every app) and
+    /// delete its rows, atomically with respect to a flush (blocking).
+    fn clear(&self, db: &Database, app_type: Option<&str>) -> Result<(), AppError> {
+        let _flush = self.lock_flush();
+        self.lock_entries()
+            .retain(|(app, _), _| app_type.is_some_and(|cleared| cleared != app));
+        match app_type {
+            Some(app) => db.clear_provider_health_for_app(app),
+            None => db.clear_all_provider_health(),
+        }
+    }
+
     #[cfg(test)]
     fn get(&self, provider_id: &str, app_type: &str) -> Option<ProviderHealth> {
         self.lock_entries()
@@ -236,17 +275,27 @@ impl HealthTracker {
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
                 }
-                let rows = tracker.take_dirty();
-                if !rows.is_empty() {
-                    *tracker.last_flush.lock().unwrap_or_else(|p| p.into_inner()) =
-                        Some(Instant::now());
-                    tracker.writes.fetch_add(1, Ordering::Relaxed);
-                    let result = db
-                        .run_blocking(move |db| db.write_provider_health_batch(&rows))
-                        .await;
-                    if let Err(e) = result {
-                        log::warn!("更新供应商健康状态失败: {e}");
-                    }
+                // Taking the rows and writing them happen under `flush_lock`,
+                // so a concurrent `clear` can never be overwritten by rows
+                // taken before it (PERF-07).
+                let flushing = tracker.clone();
+                let result = db
+                    .run_blocking(move |db| {
+                        let _flush = flushing.lock_flush();
+                        let rows = flushing.take_dirty();
+                        if rows.is_empty() {
+                            return Ok(false);
+                        }
+                        *flushing
+                            .last_flush
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+                        flushing.writes.fetch_add(1, Ordering::Relaxed);
+                        db.write_provider_health_batch(&rows).map(|()| true)
+                    })
+                    .await;
+                if let Err(e) = result {
+                    log::warn!("更新供应商健康状态失败: {e}");
                 }
                 tracker.flush_scheduled.store(false, Ordering::Release);
                 // A result recorded after `take_dirty` saw the flag still set;
@@ -367,7 +416,17 @@ impl ProviderRouter {
             snapshot.providers.clone()
         };
 
+        // FEAT-11: providers over a spend limit are skipped (failover) or,
+        // when none is left, the request is refused with a 429.
+        let (result, limit_message) = self.apply_spend_limits(app_type, result).await;
         if result.is_empty() {
+            if let Some(message) = limit_message {
+                log::warn!("[{app_type}] [FO-006] {message}");
+                return Err(AppError::Localized {
+                    key: SPEND_LIMIT_ERROR_KEY,
+                    message,
+                });
+            }
             if total_providers > 0 {
                 log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
                 return Err(AppError::AllProvidersCircuitOpen);
@@ -378,6 +437,67 @@ impl ProviderRouter {
         }
 
         Ok(result)
+    }
+
+    /// FEAT-11: drop providers that reached a spend limit. Returns the
+    /// remaining providers and, if any was dropped, the first refusal message.
+    /// Providers without limits cost nothing here (no database access).
+    async fn apply_spend_limits(
+        &self,
+        app_type: &str,
+        providers: Arc<Vec<Provider>>,
+    ) -> (Arc<Vec<Provider>>, Option<String>) {
+        let limited: Vec<usize> = providers
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                let (daily, monthly) = crate::services::usage_stats::provider_limits(p);
+                daily.is_some() || monthly.is_some()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if limited.is_empty() {
+            return (providers, None);
+        }
+        let checked = {
+            let (providers, app) = (providers.clone(), app_type.to_string());
+            self.db
+                .run_blocking(move |db| {
+                    Ok(limited
+                        .into_iter()
+                        .map(|i| (i, db.provider_limit_reached(&providers[i], &app)))
+                        .collect::<Vec<_>>())
+                })
+                .await
+        };
+        let mut blocked = Vec::new();
+        let mut message = None;
+        for (index, reached) in checked.unwrap_or_default() {
+            match reached {
+                Ok(Some(reached)) => {
+                    blocked.push(index);
+                    message.get_or_insert_with(|| spend_limit_message(&providers[index], reached));
+                }
+                Ok(None) => {}
+                // Fail open: a spend lookup error never blocks traffic.
+                Err(e) => log::warn!("[{app_type}] 读取供应商消费额失败: {e}"),
+            }
+        }
+        if blocked.is_empty() {
+            return (providers, None);
+        }
+        let remaining = providers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !blocked.contains(i))
+            .map(|(_, p)| p.clone())
+            .collect::<Vec<_>>();
+        if !remaining.is_empty() {
+            if let Some(message) = &message {
+                log::info!("[{app_type}] [FO-006] {message}");
+            }
+        }
+        (Arc::new(remaining), message)
     }
 
     /// 请求执行前获取熔断器“放行许可”
@@ -438,6 +558,25 @@ impl ProviderRouter {
         let circuit_key = format!("{app_type}:{provider_id}");
         self.reset_circuit_breaker(&circuit_key).await;
         self.health.reset(provider_id, app_type);
+    }
+
+    /// PERF-07: reset provider health of one app (or every app): the
+    /// breakers, the in-memory health and its database rows. Used when
+    /// takeover is turned off or the proxy stops.
+    pub async fn clear_health(&self, app_type: Option<&str>) -> Result<(), AppError> {
+        {
+            let prefix = app_type.map(|app| format!("{app}:"));
+            let breakers = self.circuit_breakers.read().await;
+            for (key, breaker) in breakers.iter() {
+                if prefix.as_deref().is_none_or(|p| key.starts_with(p)) {
+                    breaker.reset().await;
+                }
+            }
+        }
+        let (health, app) = (self.health.clone(), app_type.map(str::to_string));
+        self.db
+            .run_blocking(move |db| health.clear(db, app.as_deref()))
+            .await
     }
 
     /// FIX-32: live breaker statistics (`None` until the provider was routed).
@@ -550,446 +689,4 @@ impl ProviderRouter {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::database::Database;
-    use serde_json::json;
-    use serial_test::serial;
-    use std::env;
-    use tempfile::TempDir;
-
-    struct TempHome {
-        _dir: TempDir,
-        original_home: Option<String>,
-        original_userprofile: Option<String>,
-        original_test_home: Option<String>,
-    }
-
-    impl TempHome {
-        fn new() -> Self {
-            let dir = TempDir::new().expect("failed to create temp home");
-            let original_home = env::var("HOME").ok();
-            let original_userprofile = env::var("USERPROFILE").ok();
-            let original_test_home = env::var("CC_SWITCH_TEST_HOME").ok();
-
-            env::set_var("HOME", dir.path());
-            env::set_var("USERPROFILE", dir.path());
-            env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-            crate::settings::reload_settings().expect("reload settings");
-
-            Self {
-                _dir: dir,
-                original_home,
-                original_userprofile,
-                original_test_home,
-            }
-        }
-    }
-
-    impl Drop for TempHome {
-        fn drop(&mut self) {
-            match &self.original_home {
-                Some(value) => env::set_var("HOME", value),
-                None => env::remove_var("HOME"),
-            }
-
-            match &self.original_userprofile {
-                Some(value) => env::set_var("USERPROFILE", value),
-                None => env::remove_var("USERPROFILE"),
-            }
-
-            match &self.original_test_home {
-                Some(value) => env::set_var("CC_SWITCH_TEST_HOME", value),
-                None => env::remove_var("CC_SWITCH_TEST_HOME"),
-            }
-        }
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_provider_router_creation() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-        let router = ProviderRouter::new(db);
-
-        let breaker = router.get_or_create_circuit_breaker("claude:test").await;
-        assert!(breaker.allow_request().await.allowed);
-    }
-
-    /// FIX-38: a deleted provider's breaker can be dropped.
-    #[tokio::test]
-    #[serial]
-    async fn fix38_remove_provider_breaker_drops_in_memory_state() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-        let router = ProviderRouter::new(db);
-        router.get_or_create_circuit_breaker("claude:gone").await;
-        router.get_or_create_circuit_breaker("claude:kept").await;
-        assert!(router.has_provider_breaker("gone", "claude").await);
-
-        assert!(router.remove_provider_breaker("gone", "claude").await);
-        assert!(!router.has_provider_breaker("gone", "claude").await);
-        assert!(router.has_provider_breaker("kept", "claude").await);
-        assert!(!router.remove_provider_breaker("gone", "claude").await);
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_failover_disabled_uses_current_provider() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-
-        let provider_a =
-            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        let provider_b =
-            Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
-
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
-        db.set_current_provider("claude", "a").unwrap();
-        db.add_to_failover_queue("claude", "b").unwrap();
-
-        let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
-
-        assert_eq!(providers.len(), 1);
-        assert_eq!(providers[0].id, "a");
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn routing_cache_is_invalidated_by_queue_and_config_changes() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-        let a = Provider::with_id("a".into(), "A".into(), json!({}), None);
-        let b = Provider::with_id("b".into(), "B".into(), json!({}), None);
-        db.save_provider("claude", &a).unwrap();
-        db.save_provider("claude", &b).unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config.clone())
-            .await
-            .unwrap();
-
-        let router = ProviderRouter::new(db.clone());
-        let ids = |v: Arc<Vec<Provider>>| v.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["a"]);
-        // Served from cache while nothing changes.
-        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["a"]);
-
-        db.add_to_failover_queue("claude", "b").unwrap();
-        assert_eq!(
-            ids(router.select_providers("claude").await.unwrap()),
-            ["a", "b"]
-        );
-
-        config.auto_failover_enabled = false;
-        db.update_proxy_config_for_app(config).await.unwrap();
-        db.set_current_provider("claude", "b").unwrap();
-        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["b"]);
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_failover_enabled_uses_queue_order_ignoring_current() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-
-        // 设置 sort_index 来控制顺序：b=1, a=2
-        let mut provider_a =
-            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        provider_a.sort_index = Some(2);
-        let mut provider_b =
-            Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
-        provider_b.sort_index = Some(1);
-
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
-        db.set_current_provider("claude", "a").unwrap();
-
-        db.add_to_failover_queue("claude", "b").unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
-
-        // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
-
-        let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
-
-        assert_eq!(providers.len(), 2);
-        // 故障转移开启时：仅按队列顺序选择（忽略当前供应商）
-        assert_eq!(providers[0].id, "b");
-        assert_eq!(providers[1].id, "a");
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_failover_enabled_uses_queue_only_even_if_current_not_in_queue() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-
-        let provider_a =
-            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        let mut provider_b =
-            Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
-        provider_b.sort_index = Some(1);
-
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
-        db.set_current_provider("claude", "a").unwrap();
-
-        // 只把 b 加入故障转移队列（模拟“当前供应商不在队列里”的常见配置）
-        db.add_to_failover_queue("claude", "b").unwrap();
-
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
-
-        let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
-
-        assert_eq!(providers.len(), 1);
-        assert_eq!(providers[0].id, "b");
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_select_providers_does_not_consume_half_open_permit() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-
-        db.update_circuit_breaker_config(&CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-        let provider_a =
-            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        let provider_b =
-            Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
-
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
-
-        db.add_to_failover_queue("claude", "a").unwrap();
-        db.add_to_failover_queue("claude", "b").unwrap();
-
-        // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
-
-        let router = ProviderRouter::new(db.clone());
-
-        router
-            .record_result("b", "claude", None, false, Some("fail".to_string()))
-            .await
-            .unwrap();
-
-        let providers = router.select_providers("claude").await.unwrap();
-        assert_eq!(providers.len(), 2);
-
-        assert!(router.allow_provider_request("b", "claude").await.allowed);
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_release_permit_neutral_frees_half_open_slot() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-
-        // 配置熔断器：1 次失败即熔断，0 秒超时立即进入 HalfOpen
-        db.update_circuit_breaker_config(&CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-        let provider_a =
-            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        db.save_provider("claude", &provider_a).unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
-
-        // 启用自动故障转移
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
-
-        let router = ProviderRouter::new(db.clone());
-
-        // 触发熔断：1 次失败
-        router
-            .record_result("a", "claude", None, false, Some("fail".to_string()))
-            .await
-            .unwrap();
-
-        // 第一次请求：获取 HalfOpen 探测名额
-        let first = router.allow_provider_request("a", "claude").await;
-        assert!(first.allowed);
-        assert!(first.used_half_open_permit());
-
-        // 第二次请求应被拒绝（名额已被占用）
-        let second = router.allow_provider_request("a", "claude").await;
-        assert!(!second.allowed);
-
-        // 使用 release_permit_neutral 释放名额（不影响健康统计）
-        router.release_permit_neutral(first.permit);
-
-        // 第三次请求应被允许（名额已释放）
-        let third = router.allow_provider_request("a", "claude").await;
-        assert!(third.allowed);
-        assert!(third.used_half_open_permit());
-    }
-
-    async fn failover_db(apps: &[&str]) -> Arc<Database> {
-        let db = Arc::new(Database::memory().unwrap());
-        for app in apps {
-            for id in ["a", "b"] {
-                let p = Provider::with_id(id.into(), id.into(), json!({}), None);
-                db.save_provider(app, &p).unwrap();
-                db.add_to_failover_queue(app, id).unwrap();
-            }
-            let mut config = db.get_proxy_config_for_app(app).await.unwrap();
-            config.auto_failover_enabled = true;
-            db.update_proxy_config_for_app(config).await.unwrap();
-        }
-        db
-    }
-
-    // FIX-30: creating app A's breaker reads A's config without holding the
-    // breaker map's write lock, so routing for app B is not blocked by it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[serial]
-    async fn creating_one_apps_breaker_does_not_block_another_app() {
-        let _home = TempHome::new();
-        let db = failover_db(&["claude", "codex"]).await;
-        let router = Arc::new(ProviderRouter::new(db.clone()));
-        // App B (codex) is warm: snapshot and breakers exist.
-        router.select_providers("codex").await.unwrap();
-
-        // Stall every database access while A's breaker is created.
-        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = {
-            let db = db.clone();
-            std::thread::spawn(move || {
-                let _conn = db.conn.lock().unwrap();
-                locked_tx.send(()).unwrap();
-                // Hold the connection until app B has been served (QA-12:
-                // wait on a condition, not a fixed sleep).
-                let _ = release_rx.recv();
-            })
-        };
-        locked_rx.recv().unwrap();
-        let creating_a = {
-            let router = router.clone();
-            tokio::spawn(async move { router.allow_provider_request("a", "claude").await })
-        };
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        let started = std::time::Instant::now();
-        let b = router.allow_provider_request("a", "codex").await;
-        assert!(b.allowed);
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(300),
-            "app B waited {:?} for app A's breaker",
-            started.elapsed()
-        );
-        release_tx.send(()).unwrap();
-        assert!(creating_a.await.unwrap().allowed);
-        holder.join().unwrap();
-    }
-
-    // PERF-04: at steady state routing needs no database access at all.
-    #[tokio::test]
-    #[serial]
-    async fn steady_state_routing_does_not_touch_the_database() {
-        let _home = TempHome::new();
-        let db = failover_db(&["claude"]).await;
-        let router = ProviderRouter::new(db.clone());
-        router.select_providers("claude").await.unwrap();
-        let before = db.access_count();
-        for _ in 0..50 {
-            router.select_providers("claude").await.unwrap();
-            router.snapshot("claude").await.unwrap();
-            router.resolve_pricing("a", "claude").await;
-            let permit = router.allow_provider_request("a", "claude").await.permit;
-            router
-                .record_result("a", "claude", permit, true, None)
-                .await
-                .unwrap();
-        }
-        // The only accesses are the batched health flushes (writes).
-        assert!(db.access_count() - before <= router.health_writes());
-    }
-
-    // PERF-07: health counters are exact under concurrency and written in
-    // batches, at most once per second.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[serial]
-    async fn concurrent_results_give_exact_health_and_batched_writes() {
-        let _home = TempHome::new();
-        let db = failover_db(&["claude"]).await;
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.circuit_failure_threshold = 1000;
-        db.update_proxy_config_for_app(config).await.unwrap();
-        let router = Arc::new(ProviderRouter::new(db.clone()));
-
-        let started = std::time::Instant::now();
-        let mut tasks = Vec::new();
-        for i in 0..100 {
-            let router = router.clone();
-            tasks.push(tokio::spawn(async move {
-                router
-                    .record_result("a", "claude", None, false, Some(format!("e{i}")))
-                    .await
-                    .unwrap();
-            }));
-        }
-        for t in tasks {
-            t.await.unwrap();
-        }
-        let health = router.health_of("a", "claude").unwrap();
-        assert_eq!(health.consecutive_failures, 100);
-        assert!(health.is_healthy, "threshold 1000 not reached");
-
-        // Wait (bounded) for the last batch to land, then compare.
-        let deadline = std::time::Instant::now() + HEALTH_FLUSH_INTERVAL * 4;
-        let stored = loop {
-            let stored = db.get_provider_health("a", "claude").await.unwrap();
-            if stored.consecutive_failures == 100 || std::time::Instant::now() > deadline {
-                break stored;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        };
-        assert_eq!(stored.consecutive_failures, 100);
-        let elapsed = started.elapsed().as_secs_f64();
-        let writes = router.health_writes();
-        assert!(
-            writes as f64 <= elapsed.ceil() + 1.0,
-            "{writes} health writes in {elapsed:.1}s"
-        );
-        assert!(writes >= 1);
-
-        // A success resets the counter.
-        router
-            .record_result("a", "claude", None, true, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            router
-                .health_of("a", "claude")
-                .unwrap()
-                .consecutive_failures,
-            0
-        );
-    }
-}
+mod tests;

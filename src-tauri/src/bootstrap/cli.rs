@@ -217,10 +217,12 @@ async fn stop_proxy_after_cli_apply(state: &crate::store::AppState) {
         }
         return;
     }
-    match state.db.get_global_proxy_config().await {
+    match crate::commands::run_blocking(|| state.db.get_global_proxy_config()) {
         Ok(mut config) if config.proxy_enabled => {
             config.proxy_enabled = false;
-            if let Err(e) = state.db.update_global_proxy_config(config).await {
+            if let Err(e) =
+                crate::commands::run_blocking(|| state.db.update_global_proxy_config(config))
+            {
                 eprintln!("cc-switch: warning: could not turn the proxy switch off: {e}");
             }
         }
@@ -381,9 +383,9 @@ mod tests {
         };
         let home = TestHome::new();
         let (state, project_id) = state_with_project(&home).await;
-        let mut global = state.db.get_global_proxy_config().await.unwrap();
+        let mut global = state.db.get_global_proxy_config().unwrap();
         global.proxy_enabled = true;
-        state.db.update_global_proxy_config(global).await.unwrap();
+        state.db.update_global_proxy_config(global).unwrap();
         let mut watcher = crate::services::profile_signal::SignalWatcher::new();
 
         let outcome = apply_profile_with_state(&state, "project a", None)
@@ -394,12 +396,7 @@ mod tests {
         assert!(outcome.should_stop_proxy);
         assert_eq!(current_claude(&state).as_deref(), Some("p1"));
         assert!(
-            !state
-                .db
-                .get_global_proxy_config()
-                .await
-                .unwrap()
-                .proxy_enabled,
+            !state.db.get_global_proxy_config().unwrap().proxy_enabled,
             "proxy switch turned off like ProxyService::stop"
         );
 

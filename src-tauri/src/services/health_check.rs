@@ -767,7 +767,7 @@ pub async fn run(state: &AppState) -> HealthReport {
             Err(_) => ("127.0.0.1".to_string(), 0),
         }
     } else {
-        match state.db.get_proxy_config().await {
+        match crate::commands::run_blocking(|| state.db.get_proxy_config()) {
             Ok(config) => (config.listen_address, config.listen_port),
             Err(_) => ("127.0.0.1".to_string(), 0),
         }
@@ -1073,19 +1073,25 @@ mod tests {
         // Nobody listening: free when stopped, error when "running". Use a
         // port that never accepted a connection: the one above can sit in
         // TIME_WAIT after the reachability probes, and then bind() fails.
-        let free_port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        assert_eq!(
-            check_proxy_port(false, "127.0.0.1", free_port).status,
-            CheckStatus::Ok
-        );
-        assert_eq!(
-            check_proxy_port(true, "127.0.0.1", free_port).status,
-            CheckStatus::Error
-        );
+        // Parallel tests open many listeners, so a port released here can be
+        // taken again before the check runs: retry with fresh ports until one
+        // is still free, then check both directions on it.
+        let mut verified = false;
+        for _ in 0..20 {
+            let free_port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            if check_proxy_port(false, "127.0.0.1", free_port).status != CheckStatus::Ok {
+                continue; // someone grabbed it meanwhile
+            }
+            if check_proxy_port(true, "127.0.0.1", free_port).status == CheckStatus::Error {
+                verified = true;
+                break;
+            }
+        }
+        assert!(verified, "no free port behaved as free and unreachable");
         assert_eq!(
             check_proxy_port(false, "127.0.0.1", 0).status,
             CheckStatus::Ok

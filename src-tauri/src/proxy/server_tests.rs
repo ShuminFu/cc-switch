@@ -20,7 +20,7 @@ fn token(db: &crate::database::Database) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn server_start_stop_are_guarded_and_update_status() {
     let db = db_with_claude_providers(&[]).await;
-    let config = db.get_proxy_config().await.unwrap();
+    let config = db.get_proxy_config().unwrap();
     let server = ProxyServer::new(config, db.clone(), None);
 
     assert!(matches!(server.stop().await, Err(ProxyError::NotRunning)));
@@ -65,7 +65,7 @@ async fn server_start_stop_are_guarded_and_update_status() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn server_rejects_invalid_listen_address() {
     let db = db_with_claude_providers(&[]).await;
-    let mut config = db.get_proxy_config().await.unwrap();
+    let mut config = db.get_proxy_config().unwrap();
     config.listen_address = "not an address".to_string();
     let server = ProxyServer::new(config, db, None);
     assert!(matches!(
@@ -78,7 +78,7 @@ async fn server_rejects_invalid_listen_address() {
 async fn server_reports_port_conflicts() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let db = db_with_claude_providers(&[]).await;
-    let mut config = db.get_proxy_config().await.unwrap();
+    let mut config = db.get_proxy_config().unwrap();
     config.listen_port = taken.local_addr().unwrap().port();
     let server = ProxyServer::new(config, db, None);
     assert!(matches!(
@@ -366,13 +366,13 @@ async fn concurrent_failures_fail_over_to_the_healthy_provider() {
         r#"{"type":"error","error":{"type":"api_error","message":"boom"}}"#.to_string(),
     ));
     let db = db_with_claude_providers(&[a.claude_provider("a"), b.claude_provider("b")]).await;
-    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    let mut app_config = db.get_proxy_config_for_app("claude").unwrap();
     app_config.enabled = true;
     app_config.auto_failover_enabled = true;
     app_config.circuit_failure_threshold = 2;
     app_config.circuit_min_requests = 2;
     app_config.circuit_timeout_seconds = 600;
-    db.update_proxy_config_for_app(app_config).await.unwrap();
+    db.update_proxy_config_for_app(app_config).unwrap();
     db.add_to_failover_queue("claude", "a").unwrap();
     db.add_to_failover_queue("claude", "b").unwrap();
     let token = token(&db);
@@ -429,13 +429,13 @@ async fn provider_that_drops_every_stream_halfway_opens_its_breaker() {
     let a = RawUpstream::spawn(RawReply::HalfStream).await;
     let b = MockUpstream::spawn("b").await;
     let db = db_with_claude_providers(&[a.claude_provider("a"), b.claude_provider("b")]).await;
-    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    let mut app_config = db.get_proxy_config_for_app("claude").unwrap();
     app_config.enabled = true;
     app_config.auto_failover_enabled = true;
     app_config.circuit_failure_threshold = 2;
     app_config.circuit_min_requests = 100;
     app_config.circuit_timeout_seconds = 600;
-    db.update_proxy_config_for_app(app_config).await.unwrap();
+    db.update_proxy_config_for_app(app_config).unwrap();
     db.add_to_failover_queue("claude", "a").unwrap();
     db.add_to_failover_queue("claude", "b").unwrap();
     let token = token(&db);
@@ -623,9 +623,9 @@ async fn steady_state_proxying_costs_at_most_one_db_read_per_request() {
     let db = std::sync::Arc::new(
         crate::database::Database::init_at(&dir.path().join("cc-switch.db")).unwrap(),
     );
-    let mut config = db.get_proxy_config().await.unwrap();
+    let mut config = db.get_proxy_config().unwrap();
     config.listen_port = 0;
-    db.update_proxy_config(config).await.unwrap();
+    db.update_proxy_config(config).unwrap();
     db.save_provider("claude", &upstream.claude_provider("a"))
         .unwrap();
     db.set_current_provider("claude", "a").unwrap();
@@ -683,3 +683,5 @@ async fn settle_db_accesses(db: &crate::database::Database) {
         }
     }
 }
+
+mod limits_and_tls;

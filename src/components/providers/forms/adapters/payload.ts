@@ -85,6 +85,8 @@ export interface ShellMetaInput {
   pricing: {
     enabled: boolean;
     costMultiplier?: string;
+    limitDailyUsd?: string;
+    limitMonthlyUsd?: string;
     pricingModelSource: PricingModelSourceOption;
   };
   /** The adapter's own meta fields, merged last. */
@@ -151,6 +153,12 @@ export function buildPayloadMeta({
     customUserAgent: undefined,
     localProxyRequestOverrides,
     costMultiplier: pricing.enabled ? pricing.costMultiplier : undefined,
+    limitDailyUsd: pricing.enabled
+      ? pricing.limitDailyUsd?.trim() || undefined
+      : undefined,
+    limitMonthlyUsd: pricing.enabled
+      ? pricing.limitMonthlyUsd?.trim() || undefined
+      : undefined,
     pricingModelSource:
       pricing.enabled && pricing.pricingModelSource !== "inherit"
         ? pricing.pricingModelSource

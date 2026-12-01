@@ -40,6 +40,9 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 未配置供应商：503 Service Unavailable
         ProxyError::NoProvidersConfigured => 503,
 
+        // 消费限额已达：429 Too Many Requests (FEAT-11)
+        ProxyError::SpendLimitReached(_) => 429,
+
         // 重试耗尽：503 Service Unavailable
         ProxyError::MaxRetriesExceeded => 503,
 

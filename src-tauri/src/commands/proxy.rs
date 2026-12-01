@@ -91,9 +91,7 @@ pub async fn get_global_proxy_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<GlobalProxyConfig, String> {
     let db = &state.db;
-    db.get_global_proxy_config()
-        .await
-        .map_err(|e| e.to_string())
+    crate::commands::run_blocking(|| db.get_global_proxy_config()).map_err(|e| e.to_string())
 }
 
 /// 更新全局代理配置
@@ -105,8 +103,7 @@ pub async fn update_global_proxy_config(
     config: GlobalProxyConfig,
 ) -> Result<(), String> {
     let db = &state.db;
-    db.update_global_proxy_config(config)
-        .await
+    crate::commands::run_blocking(|| db.update_global_proxy_config(config))
         .map_err(|e| e.to_string())
 }
 
@@ -119,8 +116,7 @@ pub async fn get_proxy_config_for_app(
     app_type: String,
 ) -> Result<AppProxyConfig, String> {
     let db = &state.db;
-    db.get_proxy_config_for_app(&app_type)
-        .await
+    crate::commands::run_blocking(|| db.get_proxy_config_for_app(&app_type))
         .map_err(|e| e.to_string())
 }
 
@@ -136,8 +132,7 @@ pub async fn update_proxy_config_for_app(
     let app_type = config.app_type.clone();
     let circuit_config = CircuitBreakerConfig::from(&config);
 
-    db.update_proxy_config_for_app(config)
-        .await
+    crate::commands::run_blocking(|| db.update_proxy_config_for_app(config))
         .map_err(|e| e.to_string())?;
 
     state
@@ -151,7 +146,7 @@ async fn get_default_cost_multiplier_internal(
     app_type: &str,
 ) -> Result<String, AppError> {
     let db = &state.db;
-    db.get_default_cost_multiplier(app_type).await
+    crate::commands::run_blocking(|| db.get_default_cost_multiplier(app_type))
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -179,7 +174,7 @@ async fn set_default_cost_multiplier_internal(
     value: &str,
 ) -> Result<(), AppError> {
     let db = &state.db;
-    db.set_default_cost_multiplier(app_type, value).await
+    crate::commands::run_blocking(|| db.set_default_cost_multiplier(app_type, value))
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -208,7 +203,7 @@ async fn get_pricing_model_source_internal(
     app_type: &str,
 ) -> Result<String, AppError> {
     let db = &state.db;
-    db.get_pricing_model_source(app_type).await
+    crate::commands::run_blocking(|| db.get_pricing_model_source(app_type))
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -236,7 +231,7 @@ async fn set_pricing_model_source_internal(
     value: &str,
 ) -> Result<(), AppError> {
     let db = &state.db;
-    db.set_pricing_model_source(app_type, value).await
+    crate::commands::run_blocking(|| db.set_pricing_model_source(app_type, value))
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -310,8 +305,7 @@ pub async fn get_provider_health(
     app_type: String,
 ) -> Result<ProviderHealth, String> {
     let db = &state.db;
-    db.get_provider_health(&provider_id, &app_type)
-        .await
+    crate::commands::run_blocking(|| db.get_provider_health(&provider_id, &app_type))
         .map_err(|e| e.to_string())
 }
 
@@ -368,8 +362,7 @@ pub(crate) async fn reset_circuit_breaker_state(
 ) -> Result<Option<RecoverySwitch>, String> {
     // 1. 重置数据库健康状态
     let db = &state.db;
-    db.update_provider_health(provider_id, app_type, true, None)
-        .await
+    crate::commands::run_blocking(|| db.update_provider_health(provider_id, app_type, true, None))
         .map_err(|e| e.to_string())?;
 
     // 2. 如果代理正在运行，重置内存中的熔断器状态
@@ -380,7 +373,9 @@ pub(crate) async fn reset_circuit_breaker_state(
 
     // 3. 检查是否应该切回优先级更高的供应商（从 proxy_config 表读取）
     // 只有当该应用已被代理接管（enabled=true）且开启了自动故障转移时才执行
-    let (app_enabled, auto_failover_enabled) = match db.get_proxy_config_for_app(app_type).await {
+    let (app_enabled, auto_failover_enabled) = match crate::commands::run_blocking(|| {
+        db.get_proxy_config_for_app(app_type)
+    }) {
         Ok(config) => (config.enabled, config.auto_failover_enabled),
         Err(e) => {
             log::error!("[{app_type}] Failed to read proxy_config: {e}, defaulting to disabled");
@@ -435,9 +430,7 @@ pub async fn get_circuit_breaker_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<CircuitBreakerConfig, String> {
     let db = &state.db;
-    db.get_circuit_breaker_config()
-        .await
-        .map_err(|e| e.to_string())
+    crate::commands::run_blocking(|| db.get_circuit_breaker_config()).map_err(|e| e.to_string())
 }
 
 /// 更新熔断器配置
@@ -449,8 +442,7 @@ pub async fn update_circuit_breaker_config(
     let db = &state.db;
 
     // 1. 更新数据库配置
-    db.update_circuit_breaker_config(&config)
-        .await
+    crate::commands::run_blocking(|| db.update_circuit_breaker_config(&config))
         .map_err(|e| e.to_string())?;
 
     // 2. 如果代理正在运行，热更新内存中的熔断器配置
@@ -547,6 +539,33 @@ pub async fn revoke_proxy_client_token(
         .map_err(|e| e.to_string())
 }
 
+/// SEC-09: the LAN TLS listener's state and certificate pins.
+#[tauri::command]
+pub async fn get_proxy_lan_tls_info(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<crate::proxy::lan_tls::LanTlsInfo, String> {
+    super::run_blocking(|| {
+        let listen_port = state.db.get_global_proxy_config()?.listen_port;
+        crate::proxy::lan_tls::info(state.db.as_ref(), listen_port)
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// SEC-09: turn the LAN TLS listener on or off (the certificate is created
+/// on first use); it takes effect when the proxy next starts.
+#[tauri::command]
+pub async fn set_proxy_lan_tls_enabled(
+    state: tauri::State<'_, crate::store::AppState>,
+    enabled: bool,
+) -> Result<crate::proxy::lan_tls::LanTlsInfo, String> {
+    super::run_blocking(|| {
+        crate::proxy::lan_tls::set_enabled(state.db.as_ref(), enabled)?;
+        let listen_port = state.db.get_global_proxy_config()?.listen_port;
+        crate::proxy::lan_tls::info(state.db.as_ref(), listen_port)
+    })
+    .map_err(|e| e.to_string())
+}
+
 /// REF-06: this domain's commands, combined in `commands::invoke_handler`.
 pub(super) fn handlers() -> super::DomainHandlers {
     super::domain_handlers![
@@ -563,6 +582,8 @@ pub(super) fn handlers() -> super::DomainHandlers {
         list_proxy_client_tokens,
         create_proxy_client_token,
         revoke_proxy_client_token,
+        get_proxy_lan_tls_info,
+        set_proxy_lan_tls_enabled,
         get_proxy_config,
         update_proxy_config,
         get_global_proxy_config,

@@ -12,25 +12,19 @@ impl ProxyService {
 
     pub(super) async fn start_locked(&self) -> Result<ProxyServerInfo, String> {
         // 1. 启动时自动设置 proxy_enabled = true
-        let mut global_config = self
-            .db
-            .get_global_proxy_config()
-            .await
+        let mut global_config = crate::commands::run_blocking(|| self.db.get_global_proxy_config())
             .map_err(|e| crate::tr!("proxy.getGlobalConfigFailed", e))?;
 
         if !global_config.proxy_enabled {
             global_config.proxy_enabled = true;
-            self.db
-                .update_global_proxy_config(global_config.clone())
-                .await
-                .map_err(|e| crate::tr!("proxy.updateMasterSwitchFailed", e))?;
+            crate::commands::run_blocking(|| {
+                self.db.update_global_proxy_config(global_config.clone())
+            })
+            .map_err(|e| crate::tr!("proxy.updateMasterSwitchFailed", e))?;
         }
 
         // 2. 获取配置
-        let config = self
-            .db
-            .get_proxy_config()
-            .await
+        let config = crate::commands::run_blocking(|| self.db.get_proxy_config())
             .map_err(|e| crate::tr!("proxy.getConfigFailed", e))?;
 
         // 3. 若已在运行：确保持久化状态（如需要）并返回当前信息
@@ -77,17 +71,12 @@ impl ProxyService {
 
         let mut resolved_config = config.clone();
         resolved_config.listen_port = actual_port;
-        self.db
-            .update_proxy_config(resolved_config)
-            .await
+        crate::commands::run_blocking(|| self.db.update_proxy_config(resolved_config))
             .map_err(|e| crate::tr!("proxy.saveDynamicPortFailed", e))
     }
 
     pub(super) async fn start_before_takeover_if_ephemeral_port(&self) -> Result<bool, String> {
-        let config = self
-            .db
-            .get_proxy_config()
-            .await
+        let config = crate::commands::run_blocking(|| self.db.get_proxy_config())
             .map_err(|e| crate::tr!("proxy.getConfigFailed", e))?;
         if config.listen_port != 0 || self.is_running().await {
             return Ok(false);
@@ -105,7 +94,9 @@ impl ProxyService {
         // 2. 同步 Live 配置中的 Token 到数据库（确保代理能读到最新的 Token）
         if let Err(e) = self.sync_live_to_providers().await {
             // 同步失败时尚未写入接管配置，但备份可能包含敏感信息，尽量清理
-            if let Err(clean_err) = self.db.delete_all_live_backups().await {
+            if let Err(clean_err) =
+                crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync())
+            {
                 log::warn!("清理 Live 备份失败: {clean_err}");
             }
             return Err(e);
@@ -116,7 +107,9 @@ impl ProxyService {
             match self.start_before_takeover_if_ephemeral_port().await {
                 Ok(started) => started,
                 Err(e) => {
-                    if let Err(clean_err) = self.db.delete_all_live_backups().await {
+                    if let Err(clean_err) =
+                        crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync())
+                    {
                         log::warn!("清理 Live 备份失败: {clean_err}");
                     }
                     return Err(e);
@@ -125,8 +118,12 @@ impl ProxyService {
 
         // 3. 在写入接管配置之前先落盘接管标志：
         //    这样即使在接管过程中断电/kill，下次启动也能检测到并自动恢复。
-        if let Err(e) = self.db.set_live_takeover_active(true).await {
-            if let Err(clean_err) = self.db.delete_all_live_backups().await {
+        if let Err(e) =
+            crate::commands::run_blocking(|| self.db.set_live_takeover_active_sync(true))
+        {
+            if let Err(clean_err) =
+                crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync())
+            {
                 log::warn!("清理 Live 备份失败: {clean_err}");
             }
             if started_proxy_before_takeover {
@@ -141,8 +138,11 @@ impl ProxyService {
             log::error!("接管 Live 配置失败，尝试恢复原始配置: {e}");
             match self.restore_live_configs().await {
                 Ok(()) => {
-                    let _ = self.db.set_live_takeover_active(false).await;
-                    let _ = self.db.delete_all_live_backups().await;
+                    let _ = crate::commands::run_blocking(|| {
+                        self.db.set_live_takeover_active_sync(false)
+                    });
+                    let _ =
+                        crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync());
                 }
                 Err(restore_err) => {
                     log::error!("恢复原始配置失败，将保留备份以便下次启动恢复: {restore_err}");
@@ -162,8 +162,12 @@ impl ProxyService {
                 log::error!("代理启动失败，尝试恢复原始配置: {e}");
                 match self.restore_live_configs().await {
                     Ok(()) => {
-                        let _ = self.db.set_live_takeover_active(false).await;
-                        let _ = self.db.delete_all_live_backups().await;
+                        let _ = crate::commands::run_blocking(|| {
+                            self.db.set_live_takeover_active_sync(false)
+                        });
+                        let _ = crate::commands::run_blocking(|| {
+                            self.db.delete_all_live_backups_sync()
+                        });
                     }
                     Err(restore_err) => {
                         log::error!("恢复原始配置失败，将保留备份以便下次启动恢复: {restore_err}");
@@ -187,15 +191,15 @@ impl ProxyService {
                 .map_err(|e| crate::tr!("proxy.stopFailed", e))?;
 
             // 停止时设置 proxy_enabled = false
-            let mut global_config = self
-                .db
-                .get_global_proxy_config()
-                .await
-                .map_err(|e| crate::tr!("proxy.getGlobalConfigFailed", e))?;
+            let mut global_config =
+                crate::commands::run_blocking(|| self.db.get_global_proxy_config())
+                    .map_err(|e| crate::tr!("proxy.getGlobalConfigFailed", e))?;
 
             if global_config.proxy_enabled {
                 global_config.proxy_enabled = false;
-                if let Err(e) = self.db.update_global_proxy_config(global_config).await {
+                if let Err(e) = crate::commands::run_blocking(|| {
+                    self.db.update_global_proxy_config(global_config)
+                }) {
                     log::warn!("更新代理总开关失败: {e}");
                 }
             }
@@ -211,6 +215,8 @@ impl ProxyService {
     ///
     /// 会清除 settings 表中的代理状态，下次启动不会自动恢复。
     pub async fn stop_with_restore(&self) -> Result<(), String> {
+        // PERF-07: keep the router so its in-memory health is cleared too.
+        let router = self.current_router().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
@@ -220,19 +226,21 @@ impl ProxyService {
         self.restore_live_configs().await?;
 
         // 3. 清除 proxy_config 表中的接管状态（兼容旧版）
-        self.db
-            .set_live_takeover_active(false)
-            .await
+        crate::commands::run_blocking(|| self.db.set_live_takeover_active_sync(false))
             .map_err(|e| crate::tr!("proxy.clearTakeoverStateFailed", e))?;
 
         // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
         for live in app_live::takeover_apps() {
             let app = live.app();
             let app_type = app.as_str();
-            if let Ok(mut config) = self.db.get_proxy_config_for_app(app_type).await {
+            if let Ok(mut config) =
+                crate::commands::run_blocking(|| self.db.get_proxy_config_for_app(app_type))
+            {
                 if config.enabled {
                     config.enabled = false;
-                    if let Err(e) = self.db.update_proxy_config_for_app(config).await {
+                    if let Err(e) = crate::commands::run_blocking(|| {
+                        self.db.update_proxy_config_for_app(config)
+                    }) {
                         log::warn!("清除 {app_type} enabled 状态失败: {e}");
                     }
                 }
@@ -240,14 +248,11 @@ impl ProxyService {
         }
 
         // 5. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
+        crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync())
             .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         // 6. 重置健康状态（让健康徽章恢复为正常）
-        self.db
-            .clear_all_provider_health()
+        self.clear_provider_health(router, None)
             .await
             .map_err(|e| crate::tr!("proxy.resetHealthFailed", e))?;
 
@@ -260,6 +265,8 @@ impl ProxyService {
     ///
     /// 用于程序正常退出时，保留代理状态以便下次启动时自动恢复
     pub async fn stop_with_restore_keep_state(&self) -> Result<(), String> {
+        // PERF-07: keep the router so its in-memory health is cleared too.
+        let router = self.current_router().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
@@ -270,20 +277,17 @@ impl ProxyService {
 
         // 3. 更新 proxy_config 表中的 live_takeover_active 标志（兼容旧版）
         //    注意：保留 proxy_config.enabled 状态，下次启动时自动恢复
-        if let Ok(mut config) = self.db.get_proxy_config().await {
+        if let Ok(mut config) = crate::commands::run_blocking(|| self.db.get_proxy_config()) {
             config.live_takeover_active = false;
-            let _ = self.db.update_proxy_config(config).await;
+            let _ = crate::commands::run_blocking(|| self.db.update_proxy_config(config));
         }
 
         // 4. 删除备份（Live 配置已恢复，备份不再需要）
-        self.db
-            .delete_all_live_backups()
-            .await
+        crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync())
             .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         // 5. 重置健康状态
-        self.db
-            .clear_all_provider_health()
+        self.clear_provider_health(router, None)
             .await
             .map_err(|e| crate::tr!("proxy.resetHealthFailed", e))?;
 
@@ -307,28 +311,21 @@ impl ProxyService {
 
     /// 获取代理配置
     pub async fn get_config(&self) -> Result<ProxyConfig, String> {
-        self.db
-            .get_proxy_config()
-            .await
+        crate::commands::run_blocking(|| self.db.get_proxy_config())
             .map_err(|e| crate::tr!("proxy.getConfigFailed", e))
     }
 
     /// 更新代理配置
     pub async fn update_config(&self, config: &ProxyConfig) -> Result<(), String> {
         // 记录旧配置用于判定是否需要重启
-        let previous = self
-            .db
-            .get_proxy_config()
-            .await
+        let previous = crate::commands::run_blocking(|| self.db.get_proxy_config())
             .map_err(|e| crate::tr!("proxy.getConfigFailed", e))?;
 
         // 保存到数据库（保持 live_takeover_active 状态不变）
         let mut new_config = config.clone();
         new_config.live_takeover_active = previous.live_takeover_active;
 
-        self.db
-            .update_proxy_config(new_config.clone())
-            .await
+        crate::commands::run_blocking(|| self.db.update_proxy_config(new_config.clone()))
             .map_err(|e| crate::tr!("proxy.saveConfigFailed", e))?;
 
         // 检查服务器当前状态

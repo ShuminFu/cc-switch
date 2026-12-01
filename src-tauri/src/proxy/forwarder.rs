@@ -258,12 +258,12 @@ impl RequestForwarder {
     /// 这里是上游"实测"错误后的纯恢复，不是预测，故启发式开关与它无关。
     fn media_retry_should_trigger(
         &self,
-        adapter_name: &str,
+        supports_media_retry: bool,
         already_retried: bool,
         provider_body: &Value,
         error: &ProxyError,
     ) -> bool {
-        matches!(adapter_name, "Claude" | "Codex")
+        supports_media_retry
             && self.rectifier_config.enabled
             && self.rectifier_config.request_media_fallback
             && !already_retried
@@ -623,7 +623,7 @@ impl RequestForwarder {
             .ok()
             .and_then(|u| u.authority().map(|a| a.to_string()));
 
-        let should_send_anthropic_headers = adapter.name() == "Claude"
+        let should_send_anthropic_headers = adapter.is_anthropic_native()
             && matches!(resolved_claude_api_format.as_deref(), Some("anthropic"));
         let anthropic_beta_value = build_anthropic_beta_value(
             headers,
@@ -685,7 +685,7 @@ impl RequestForwarder {
         }
 
         let preserve_exact_header_case = should_preserve_exact_header_case(
-            adapter.name(),
+            adapter.is_anthropic_native(),
             provider,
             resolved_claude_api_format.as_deref(),
             route.is_copilot,

@@ -14,7 +14,7 @@ pub(crate) fn spawn_startup_proxy_recovery(app_handle: tauri::AppHandle) {
                 .await;
 
         // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
-        let has_backups = match state.db.has_any_live_backup().await {
+        let has_backups = match crate::commands::run_blocking(|| state.db.has_any_live_backup()) {
             Ok(v) => v,
             Err(e) => {
                 log::error!("检查 Live 备份失败: {e}");
@@ -441,9 +441,7 @@ pub(crate) fn proxy_startup_app_types() -> impl Iterator<Item = &'static str> {
 pub(crate) async fn enabled_proxy_apps_on_startup(db: &database::Database) -> Vec<&'static str> {
     let mut apps = Vec::new();
     for app_type in proxy_startup_app_types() {
-        if db
-            .get_proxy_config_for_app(app_type)
-            .await
+        if crate::commands::run_blocking(|| db.get_proxy_config_for_app(app_type))
             .is_ok_and(|config| config.enabled)
         {
             apps.push(app_type);
@@ -579,9 +577,9 @@ mod tests {
 
     async fn state_with_free_port() -> store::AppState {
         let db = Arc::new(database::Database::memory().expect("memory db"));
-        let mut config = db.get_proxy_config().await.expect("proxy config");
+        let mut config = db.get_proxy_config().expect("proxy config");
         config.listen_port = 0;
-        db.update_proxy_config(config).await.expect("save config");
+        db.update_proxy_config(config).expect("save config");
         store::AppState::new(db)
     }
 
@@ -609,13 +607,13 @@ mod tests {
         let state = state_with_free_port().await;
         // Claude takeover was on, but its live config is gone: the restore
         // fails and the flag is cleared instead of retried on every start.
-        let mut config = state.db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = state.db.get_proxy_config_for_app("claude").unwrap();
         config.enabled = true;
-        state.db.update_proxy_config_for_app(config).await.unwrap();
+        state.db.update_proxy_config_for_app(config).unwrap();
 
         restore_proxy_state_on_startup(&state).await;
 
-        let config = state.db.get_proxy_config_for_app("claude").await.unwrap();
+        let config = state.db.get_proxy_config_for_app("claude").unwrap();
         assert!(!config.enabled);
         assert!(enabled_proxy_apps_on_startup(&state.db).await.is_empty());
         let _ = state.proxy_service.stop().await;

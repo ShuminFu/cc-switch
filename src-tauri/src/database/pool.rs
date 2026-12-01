@@ -349,6 +349,10 @@ impl Database {
     /// Record a request log: batched in the background when available,
     /// otherwise inserted synchronously through the writer connection.
     pub(crate) fn record_usage_log(&self, row: UsageLogRow) -> Result<(), AppError> {
+        // FEAT-11: count the cost into cached provider spend while holding the
+        // spend lock until the row is queued or written (see `SpendGuard`).
+        let mut spend = self.hot.lock_spend();
+        spend.add(&row.app_type, &row.provider_id, row.total_cost);
         let row = match &self.usage_writer {
             Some(writer) => match writer.try_enqueue(row) {
                 Ok(()) => return Ok(()),

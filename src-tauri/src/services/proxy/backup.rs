@@ -57,9 +57,7 @@ impl ProxyService {
         // FIX-19: a new backup starts a new takeover; a snapshot from an
         // earlier one must not be merged against it.
         super::release_merge::clear_snapshot(&app);
-        self.db
-            .save_live_backup(app_type_str, &json_str)
-            .await
+        crate::commands::run_blocking(|| self.db.save_live_backup(app_type_str, &json_str))
             .map_err(|e| crate::tr!("takeover.backupNamedConfigFailed", name, e))
     }
 
