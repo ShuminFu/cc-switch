@@ -57,6 +57,9 @@ mod ux;
 mod webdav_sync;
 mod workspace;
 
+#[cfg(test)]
+mod error_text_tests;
+
 pub use activity::*;
 pub use agent_config::*;
 pub use apps::*;
@@ -112,3 +115,12 @@ pub use usage_controls::*;
 pub use ux::*;
 pub use webdav_sync::*;
 pub use workspace::*;
+
+/// QA-04: `app.invalid_type` for an app id the backend does not know.
+pub(crate) fn invalid_app_error(app: &str) -> crate::error::AppError {
+    crate::error::AppError::coded(
+        "app.invalid_type",
+        format!("Invalid app type: {app}"),
+        serde_json::json!({ "app": app }),
+    )
+}

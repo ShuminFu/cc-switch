@@ -83,8 +83,10 @@ pub async fn set_auto_failover_enabled(
     let mut config = state.db.get_proxy_config_for_app(&app_type).await?;
 
     if enabled && !config.enabled {
-        return Err(AppError::from(
-            "需要先启用该应用的代理接管，再开启故障转移".to_string(),
+        return Err(AppError::coded(
+            "failover.proxy_takeover_required",
+            "Turn on proxy takeover for this app before enabling failover",
+            serde_json::json!({}),
         ));
     }
 
@@ -95,13 +97,15 @@ pub async fn set_auto_failover_enabled(
 
         if queue.is_empty() {
             let app_enum = crate::app_config::AppType::from_str(&app_type)
-                .map_err(|_| format!("无效的应用类型: {app_type}"))?;
+                .map_err(|_| crate::commands::invalid_app_error(&app_type))?;
 
             let current_id = crate::settings::get_effective_current_provider(&state.db, &app_enum)?;
 
             let Some(current_id) = current_id else {
-                return Err(AppError::from(
-                    "故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string(),
+                return Err(AppError::coded(
+                    "failover.queue_empty_no_current",
+                    "The failover queue is empty and no current provider is set",
+                    serde_json::json!({}),
                 ));
             };
 
@@ -114,7 +118,13 @@ pub async fn set_auto_failover_enabled(
         queue
             .first()
             .map(|item| item.provider_id.clone())
-            .ok_or_else(|| "故障转移队列为空，无法开启故障转移".to_string())?
+            .ok_or_else(|| {
+                AppError::coded(
+                    "failover.queue_empty",
+                    "The failover queue is empty",
+                    serde_json::json!({}),
+                )
+            })?
     } else {
         String::new()
     };

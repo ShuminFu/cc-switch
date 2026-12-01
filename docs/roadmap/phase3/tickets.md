@@ -290,8 +290,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] ≤ 10 `cmd_untyped` entries remain, each with a comment saying why.
-- [ ] `pnpm typecheck` passes with the duplicated types removed.
+- [x] ≤ 10 `cmd_untyped` entries remain, each with a comment saying why.
+- [x] `pnpm typecheck` passes with the duplicated types removed.
 
 **Depends on:** —
 
@@ -440,8 +440,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] 0 Chinese string literals in `AppError` constructors under `commands/`.
-- [ ] `docs/dev/error-codes.md` lists every new code; each has a key in all locales.
+- [x] 0 Chinese string literals in `AppError` constructors under `commands/`.
+- [x] `docs/dev/error-codes.md` lists every new code; each has a key in all locales.
 
 **Depends on:** —
 
