@@ -363,7 +363,12 @@ pub async fn send_request(
 
         match result {
             Ok(resp) => return Ok(resp),
-            Err(e) => {
+            Err(RawFailure { error, sent: true }) => {
+                // The upstream already has the request: sending it again
+                // through the fallback would duplicate a non-idempotent call.
+                return Err(error);
+            }
+            Err(RawFailure { error: e, .. }) => {
                 if proxy_url.is_some() {
                     // Don't bypass configured proxy with direct connect fallback
                     return Err(e);
@@ -449,6 +454,23 @@ impl tokio::io::AsyncWrite for ProxyStream {
     }
 }
 
+/// A failed raw send. `sent` once request bytes may have reached the
+/// upstream: such a request must not be sent again (CCS-1403).
+struct RawFailure {
+    error: ProxyError,
+    sent: bool,
+}
+
+impl From<ProxyError> for RawFailure {
+    fn from(error: ProxyError) -> Self {
+        Self { error, sent: false }
+    }
+}
+
+fn sent(error: ProxyError) -> RawFailure {
+    RawFailure { error, sent: true }
+}
+
 /// Send request via raw TCP/TLS with exact original header casing.
 ///
 /// When `proxy_url` is provided, establishes an HTTP CONNECT tunnel through
@@ -461,7 +483,7 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
-) -> Result<ProxyResponse, ProxyError> {
+) -> Result<ProxyResponse, RawFailure> {
     use tokio::io::AsyncWriteExt;
 
     let scheme = uri.scheme_str().unwrap_or("https");
@@ -507,27 +529,31 @@ async fn send_raw_request(
         tls_stream
             .write_all(&raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
+            .map_err(|e| sent(ProxyError::ForwardFailed(format!("Write failed: {e}"))))?;
         tls_stream
             .flush()
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+            .map_err(|e| sent(ProxyError::ForwardFailed(format!("Flush failed: {e}"))))?;
 
         let filtered = WriteFilter::new(tls_stream);
-        do_hyper_response(filtered, method.clone()).await
+        do_hyper_response(filtered, method.clone())
+            .await
+            .map_err(sent)
     } else {
         let mut stream = stream;
         stream
             .write_all(&raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
+            .map_err(|e| sent(ProxyError::ForwardFailed(format!("Write failed: {e}"))))?;
         stream
             .flush()
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+            .map_err(|e| sent(ProxyError::ForwardFailed(format!("Flush failed: {e}"))))?;
 
         let filtered = WriteFilter::new(stream);
-        do_hyper_response(filtered, method.clone()).await
+        do_hyper_response(filtered, method.clone())
+            .await
+            .map_err(sent)
     }
 }
 
@@ -798,13 +824,24 @@ where
 /// This lets hyper's connection driver think it sent a request (its encoded bytes
 /// go to /dev/null), while correctly parsing the response that the upstream server
 /// sends in reply to our raw-written request.
+///
+/// Reads are held back until hyper has "written" its dummy request: a fast
+/// upstream answers before hyper queued that request, and hyper rejects a
+/// response that arrives while no request is in flight. That error used to
+/// send the request a second time through the fallback client (CCS-1403).
 struct WriteFilter<S> {
     inner: S,
+    request_written: bool,
+    read_waker: Option<std::task::Waker>,
 }
 
 impl<S> WriteFilter<S> {
     fn new(inner: S) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            request_written: false,
+            read_waker: None,
+        }
     }
 }
 
@@ -814,9 +851,13 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteFilter<S> {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if !this.request_written {
+            this.read_waker = Some(cx.waker().clone());
+            return std::task::Poll::Pending;
+        }
         // Pass reads through to the underlying stream
-        let inner = std::pin::Pin::new(&mut self.get_mut().inner);
-        inner.poll_read(cx, buf)
+        std::pin::Pin::new(&mut this.inner).poll_read(cx, buf)
     }
 }
 
@@ -826,7 +867,12 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
         _cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        // Discard all writes — pretend they succeeded
+        // Discard all writes — pretend they succeeded — and let reads start.
+        let this = self.get_mut();
+        this.request_written = true;
+        if let Some(waker) = this.read_waker.take() {
+            waker.wake();
+        }
         std::task::Poll::Ready(Ok(buf.len()))
     }
 
@@ -848,6 +894,53 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CCS-1403: an upstream that answers at once (before hyper queued its
+    /// dummy request) is parsed on the raw path, and the request reaches the
+    /// upstream exactly once: no second copy through the fallback client.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn raw_path_sends_each_request_once_to_an_eager_upstream() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = connections.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                        .await;
+                    let mut sink = [0u8; 1024];
+                    let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut sink).await;
+                });
+            }
+        });
+        let cases = OriginalHeaderCases::from_raw_bytes(
+            b"POST /v1/messages HTTP/1.1\r\nContent-Type: application/json\r\n\r\n",
+        );
+        for i in 0..50 {
+            let mut extensions = http::Extensions::new();
+            extensions.insert(cases.clone());
+            let mut headers = http::HeaderMap::new();
+            headers.insert("content-type", "application/json".parse().unwrap());
+            let response = send_request(
+                format!("http://{addr}/v1/messages").parse().unwrap(),
+                http::Method::POST,
+                headers,
+                extensions,
+                Bytes::from_static(b"{}"),
+                std::time::Duration::from_secs(5),
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("request {i}: {e}"));
+            assert_eq!(response.status(), http::StatusCode::OK);
+            assert_eq!(connections.load(Ordering::SeqCst), i + 1, "request {i}");
+        }
+    }
 
     #[tokio::test]
     async fn error_body_is_capped_at_64_kib_with_marker() {
