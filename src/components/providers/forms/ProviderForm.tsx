@@ -23,6 +23,8 @@ export interface ProviderFormProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
+  /** UX-02: reports whether the user has unsaved edits. */
+  onDirtyChange?: (dirty: boolean) => void;
   initialData?: ProviderFormInitialData;
   showButtons?: boolean;
   isProxyTakeover?: boolean;

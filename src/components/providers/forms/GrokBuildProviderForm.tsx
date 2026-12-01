@@ -45,6 +45,7 @@ import {
 } from "@/utils/grokBuildConfig";
 import { inspectCodexToml } from "@/hooks/useCodexToml";
 import { resolveProviderIcon } from "@/utils/providerIcon";
+import { useRhfDirtyTracker } from "@/hooks/useFormDirtyTracker";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 
@@ -80,6 +81,7 @@ export function GrokBuildProviderForm({
   onSubmit,
   onCancel,
   onSubmittingChange,
+  onDirtyChange,
   initialData,
   showButtons = true,
 }: GrokBuildProviderFormProps) {
@@ -187,6 +189,25 @@ export function GrokBuildProviderForm({
   useEffect(() => {
     onSubmittingChange?.(isSubmitting);
   }, [isSubmitting, onSubmittingChange]);
+
+  const dirtyTrackerProps = useRhfDirtyTracker(form, onDirtyChange, {
+    profile,
+    upstreamModel,
+    baseUrl,
+    apiKey,
+    apiBackend,
+    contextWindow,
+    rawConfig,
+    apiFormat,
+    impersonateClaudeCode,
+    maxOutputTokens,
+    isFullUrl,
+    customUserAgent,
+    headersOverride,
+    bodyOverride,
+    endpointAutoSelect,
+    draftCustomEndpoints,
+  });
 
   const presetCategoryLabels = useMemo(
     () => ({
@@ -472,6 +493,7 @@ export function GrokBuildProviderForm({
     <Form {...form}>
       <form
         id="provider-form"
+        {...dirtyTrackerProps}
         onSubmit={form.handleSubmit(handleSubmit)}
         className="space-y-6"
       >

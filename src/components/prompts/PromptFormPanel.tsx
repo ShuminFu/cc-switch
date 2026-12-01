@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { Prompt, AppId } from "@/lib/api";
+import { useValuesDirtyTracker } from "@/hooks/useFormDirtyTracker";
 
 interface PromptFormPanelProps {
   appId: AppId;
@@ -64,6 +65,12 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
     }
   }, [initialData]);
 
+  const { isDirty, trackerProps } = useValuesDirtyTracker({
+    name,
+    description,
+    content,
+  });
+
   const handleSave = async () => {
     if (!name.trim()) {
       return;
@@ -100,6 +107,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
       isOpen={true}
       title={title}
       onClose={onClose}
+      isDirty={isDirty}
       footer={
         <Button
           type="button"
@@ -111,7 +119,10 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
         </Button>
       }
     >
-      <div className="glass rounded-xl p-6 border border-white/10 space-y-6">
+      <div
+        className="glass rounded-xl p-6 border border-white/10 space-y-6"
+        {...trackerProps}
+      >
         <div>
           <Label htmlFor="name" className="text-foreground">
             {t("prompts.name")}

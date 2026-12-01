@@ -40,7 +40,11 @@
     "deleting": "删除中...",
     "auto": "自动",
     "enabled": "已开启",
-    "notSet": "未设置"
+    "notSet": "未设置",
+    "discardChangesTitle": "放弃未保存的修改？",
+    "discardChangesMessage": "有尚未保存的修改，现在离开将会丢失。",
+    "discardChanges": "放弃修改",
+    "keepEditing": "继续编辑"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -3177,6 +3181,7 @@
     "refresh": "刷新",
     "copy": "复制",
     "showSecret": "显示",
-    "hideSecret": "隐藏"
+    "hideSecret": "隐藏",
+    "fullScreenPanelDescription": "按 Esc 或返回按钮即可返回。"
   }
 }

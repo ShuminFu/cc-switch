@@ -40,7 +40,11 @@
     "deleting": "Deleting...",
     "auto": "Auto",
     "enabled": "Enabled",
-    "notSet": "Not Set"
+    "notSet": "Not Set",
+    "discardChangesTitle": "Discard unsaved changes?",
+    "discardChangesMessage": "You have edits that have not been saved. If you leave now they will be lost.",
+    "discardChanges": "Discard",
+    "keepEditing": "Keep editing"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -3177,6 +3181,7 @@
     "refresh": "Refresh",
     "copy": "Copy",
     "showSecret": "Show",
-    "hideSecret": "Hide"
+    "hideSecret": "Hide",
+    "fullScreenPanelDescription": "Press Escape or the Back button to return."
   }
 }

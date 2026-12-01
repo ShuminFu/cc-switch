@@ -38,6 +38,10 @@ export function EditProviderDialog({
 }: EditProviderDialogProps) {
   const { t } = useTranslation();
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  const [isFormDirty, setIsFormDirty] = useState(false);
+  useEffect(() => {
+    if (!open) setIsFormDirty(false);
+  }, [open]);
 
   // 默认使用传入的 provider.settingsConfig，若当前编辑对象是"当前生效供应商"，则尝试读取实时配置替换初始值
   const [liveSettings, setLiveSettings] = useState<Record<
@@ -230,6 +234,7 @@ export function EditProviderDialog({
       isOpen={open}
       title={t("provider.editProvider")}
       onClose={() => onOpenChange(false)}
+      isDirty={isFormDirty}
       footer={
         <Button
           type="submit"
@@ -249,6 +254,7 @@ export function EditProviderDialog({
         onSubmit={handleSubmit}
         onCancel={() => onOpenChange(false)}
         onSubmittingChange={setIsFormSubmitting}
+        onDirtyChange={setIsFormDirty}
         initialData={initialData}
         showButtons={false}
         isProxyTakeover={isProxyTakeover}
