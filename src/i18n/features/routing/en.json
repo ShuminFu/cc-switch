@@ -81,7 +81,13 @@
       "cancel": "Cancel",
       "copied": "Rules copied to the clipboard",
       "changedElsewhere": "The stored rules changed elsewhere. Reload them? Unsaved edits here are discarded.",
-      "reload": "Reload"
+      "reload": "Reload",
+      "priority": "Queue priority",
+      "priorityDefault": "Normal priority",
+      "priorityOption": {
+        "high": "High priority",
+        "low": "Low priority (background)"
+      }
     },
     "preview": {
       "title": "Test a request",
@@ -131,10 +137,10 @@
     },
     "shadow": {
       "title": "Shadow and A/B routing",
-      "description": "Try a candidate provider on real traffic: mirror a share of non-streaming requests to it in the background (never returned to the client), or route a share of live traffic to it first, and compare the results.",
+      "description": "Try a candidate provider on real traffic: mirror a share of requests to it in the background (never returned to the client), or route a share of live traffic to it first, and compare the results.",
       "shadow": {
         "title": "Shadow traffic",
-        "help": "Mirrored copies run after the client's answer arrived and never delay or change it. Streaming requests are not mirrored.",
+        "help": "Mirrored copies run in the background and never delay or change the client's answer. Streaming requests are mirrored as streams; the client's stream is passed through as it arrives.",
         "add": "Add shadow candidate"
       },
       "split": {
@@ -147,7 +153,7 @@
       "percent": "Share of requests (%)",
       "remove": "Remove",
       "overLimit": "The shares of a list add up to more than 100%.",
-      "report": "Comparison (since the app started)",
+      "report": "Comparison (stored samples)",
       "clear": "Clear",
       "empty": "No shadow results yet.",
       "samples": "Samples",
@@ -155,7 +161,26 @@
       "latency": "Latency, candidate vs primary (ms)",
       "cost": "Cost, candidate vs primary",
       "similarity": "Answer similarity",
-      "versus": "{{candidate}} vs {{primary}}"
+      "versus": "{{candidate}} vs {{primary}}",
+      "export": "Export CSV",
+      "exported": "Shadow samples saved to {{path}}"
+    },
+    "balance": {
+      "title": "Prepaid balance thresholds",
+      "description": "While the proxy runs it polls the balance of providers whose usage query is a balance template. A provider whose balance falls below its threshold is tried last (demote) or not used (block) until it is topped up, and an alert is raised.",
+      "provider": "Provider",
+      "minBalance": "Minimum balance",
+      "minBalanceFor": "Minimum balance of {{name}}",
+      "action": "Below it",
+      "actionFor": "What happens below the threshold of {{name}}",
+      "demote": "Try last",
+      "block": "Do not use",
+      "none": "No threshold",
+      "hint": "The amount is in the currency the provider's balance query reports. Leave it empty for no threshold."
+    },
+    "explanation": {
+      "title": "Routing decision",
+      "hint": "Why the router sent this request to this provider, as recorded when it was routed."
     }
   }
 }

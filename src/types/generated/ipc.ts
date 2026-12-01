@@ -20,6 +20,7 @@ export type AppPolicy = {
   shadow?: Array<TrafficShare>,
   shadowCoolsCandidate?: boolean,
   split?: Array<TrafficShare>,
+  balanceThresholds?: { [key in string]: BalanceThreshold },
 };
 export type AppProxyConfig = {
   appType: string,
@@ -68,6 +69,11 @@ export type BackupScheduleStatus = {
   lastRemoteTarget?: string,
   lastRemoteError?: string,
   nextDueAt?: string,
+};
+export type BalanceAction = "demote" | "block";
+export type BalanceThreshold = {
+  minBalance: number,
+  action: BalanceAction,
 };
 export type BudgetAction = "block" | "failover" | "warn";
 export type BudgetAlert = {
@@ -1129,7 +1135,9 @@ export type RequestLog = {
   pricingModel?: string,
   traceId?: string,
   inboundKeyId?: string,
+  routingExplanation?: string,
 };
+export type RequestPriority = "low" | "normal" | "high";
 export type RetryKind = "connect_error" | "timeout";
 export type RetryOn = number | RetryKind;
 export type RetryPolicy = {
@@ -1185,6 +1193,7 @@ export type RoutingRule = {
   model?: string,
   apiFormat?: UpstreamApiFormat,
   strategy?: Strategy,
+  priority?: RequestPriority,
 };
 export type RowBudget = {
   action: BudgetAction,
@@ -1368,6 +1377,7 @@ export type ShadowSample = {
   primaryCostUsd: number | null,
   shadowCostUsd: number | null,
   similarity: number | null,
+  streaming: boolean,
 };
 export type SigningKeyInfo = {
   publicKey: string,
