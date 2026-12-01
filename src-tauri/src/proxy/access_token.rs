@@ -35,12 +35,16 @@ const LEGACY_LAN_TOKEN_KEY: &str = "proxy_lan_access_token";
 
 /// `settings` keys that belong to this installation and are never synced
 /// (SEC-08): importing another device's values would break taken-over clients
-/// (401) or switch LAN access on.
+/// (401), switch LAN access (or its HTTPS listener) on, or replace the
+/// Claude Desktop gateway token this machine's Desktop config carries.
 pub const DEVICE_LOCAL_SETTING_KEYS: &[&str] = &[
     ACCESS_TOKEN_KEY,
     CLIENT_TOKENS_KEY,
     ALLOW_LAN_KEY,
     LEGACY_LAN_TOKEN_KEY,
+    crate::claude_desktop_config::GATEWAY_TOKEN_SETTING_KEY,
+    super::lan_tls::TLS_ENABLED_KEY,
+    super::lan_tls::TLS_PORT_KEY,
 ];
 
 /// In-memory copy of the install token, for the synchronous takeover writers.

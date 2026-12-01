@@ -17,9 +17,9 @@ use crate::database::Database;
 use crate::error::AppError;
 
 /// Settings key: whether the TLS listener runs (with LAN clients allowed).
-const TLS_ENABLED_KEY: &str = "proxy_lan_tls_enabled";
+pub(crate) const TLS_ENABLED_KEY: &str = "proxy_lan_tls_enabled";
 /// Settings key: the TLS listener's port (default: proxy port + 1).
-const TLS_PORT_KEY: &str = "proxy_lan_tls_port";
+pub(crate) const TLS_PORT_KEY: &str = "proxy_lan_tls_port";
 const CERT_FILE: &str = "lan-tls-cert.pem";
 const KEY_FILE: &str = "lan-tls-key.pem";
 

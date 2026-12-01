@@ -7,10 +7,21 @@ use serial_test::serial;
 /// not exported for sync, and kept on import even from a snapshot that has them.
 #[test]
 fn sec08_sync_keeps_device_local_tokens_and_bind_address() -> Result<(), AppError> {
+    // The Claude Desktop gateway token and the LAN HTTPS listener switch and
+    // port are this device's too (keyed by the same `tag` as the tokens).
     let seed = |db: &Database, token: &str, client: &str, lan: &str, addr: &str| {
         db.set_setting("proxy_access_token", token).unwrap();
         db.set_setting("proxy_client_tokens", client).unwrap();
         db.set_setting("proxy_allow_lan_clients", lan).unwrap();
+        let tag = if lan == "true" { "remote" } else { "local" };
+        db.set_setting("claude_desktop_gateway_token", &format!("ccs-gw-{tag}"))
+            .unwrap();
+        db.set_setting("proxy_lan_tls_enabled", lan).unwrap();
+        db.set_setting(
+            "proxy_lan_tls_port",
+            if lan == "true" { "47001" } else { "47002" },
+        )
+        .unwrap();
         let conn = db.conn.lock().unwrap();
         conn.execute("UPDATE proxy_config SET listen_address = ?1", [addr])
             .unwrap();
@@ -52,6 +63,10 @@ fn sec08_sync_keeps_device_local_tokens_and_bind_address() -> Result<(), AppErro
         "ccs-client-remote",
         "proxy_allow_lan_clients",
         "0.0.0.0",
+        "ccs-gw-remote",
+        "proxy_lan_tls_enabled",
+        "proxy_lan_tls_port",
+        "47001",
     ] {
         assert!(
             !sync_sql.contains(leaked),
@@ -74,6 +89,20 @@ fn sec08_sync_keeps_device_local_tokens_and_bind_address() -> Result<(), AppErro
         assert_eq!(
             local.get_setting("proxy_allow_lan_clients")?.as_deref(),
             Some("false")
+        );
+        assert_eq!(
+            local
+                .get_setting("claude_desktop_gateway_token")?
+                .as_deref(),
+            Some("ccs-gw-local")
+        );
+        assert_eq!(
+            local.get_setting("proxy_lan_tls_enabled")?.as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            local.get_setting("proxy_lan_tls_port")?.as_deref(),
+            Some("47002")
         );
         let conn = crate::database::lock_conn!(local.conn);
         let addrs: Vec<(String, String)> = conn
