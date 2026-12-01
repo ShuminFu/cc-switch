@@ -15,6 +15,10 @@
 //! 工具名的扁平化（namespace / custom / tool_search → 函数工具）沿用
 //! [`CodexToolContext`]；编码响应时再用它把名字还原成 Codex 的工具形态。
 
+use super::openai_responses_upstream as upstream;
+use super::openai_responses_upstream::{
+    sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER,
+};
 use super::{
     BlockDelta, BlockStart, CodexBridge, ContentPart, DocumentSource, ImageSource, Message,
     MessageContent, ProtocolCodec, Request, Response, Role, StopReason, StreamEvent, Tool,
@@ -39,9 +43,6 @@ use crate::proxy::providers::transform_codex_chat::{
     responses_input_file_to_chat_file, CodexToolContext, CUSTOM_TOOL_INPUT_FIELD,
     EXTRA_CHAT_PASSTHROUGH_FIELDS, TOOL_SEARCH_PROXY_NAME,
 };
-use crate::proxy::providers::transform_responses::{
-    sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER,
-};
 use crate::proxy::sse::SseEvent;
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
@@ -52,6 +53,8 @@ pub(crate) struct OpenAiResponsesCodec {
     /// 原始 Responses 请求的工具上下文，用于把上游工具名还原成 Codex 形态
     tool_context: CodexToolContext,
     stream: StreamEncoder,
+    /// 作为上游（Claude → Responses）时的流解码状态
+    upstream: upstream::StreamDecoder,
 }
 
 impl OpenAiResponsesCodec {
@@ -60,7 +63,13 @@ impl OpenAiResponsesCodec {
             bridge,
             tool_context,
             stream: StreamEncoder::default(),
+            upstream: upstream::StreamDecoder::default(),
         }
+    }
+
+    /// 作为上游（请求编码 / 响应与流解码）使用的 codec
+    pub(crate) fn upstream() -> Self {
+        Self::new(CodexBridge::Chat, CodexToolContext::default())
     }
 
     /// 文本 / 推理条目 id：Chat 桥接每条响应只有一条，不带序号；
@@ -237,6 +246,29 @@ impl ProtocolCodec for OpenAiResponsesCodec {
     fn encode_stream(&mut self, event: StreamEvent) -> Result<Vec<SseEvent>, ProxyError> {
         let bytes = self.encode_stream_bytes(event);
         Ok(bytes.into_iter().map(bytes_to_sse).collect())
+    }
+
+    fn encode_request(&self, request: Request) -> Result<Value, ProxyError> {
+        upstream::encode_request(request)
+    }
+
+    fn decode_response(&self, body: Value) -> Result<Response, ProxyError> {
+        upstream::decode_response(body)
+    }
+
+    fn decode_stream(&mut self, event: SseEvent) -> Result<Vec<StreamEvent>, ProxyError> {
+        Ok(self.upstream.on_event(event))
+    }
+
+    fn hold_stream_buffer(&self, buffer: &str) -> bool {
+        upstream::looks_like_json(buffer)
+    }
+
+    fn finish_stream_with_residual(
+        &mut self,
+        residual: &str,
+    ) -> Result<Vec<StreamEvent>, ProxyError> {
+        Ok(self.upstream.finish(residual))
     }
 }
 

@@ -1,0 +1,13 @@
+{
+  "image_input.json": "aa6609ecb6ae66b9ec5012658ea97a735625599f7f91cc5b1d27ba96427ecc9e",
+  "parallel_tool_results.json": "ac7fd6f94193c342982dc05afc05cfa2388367cb82c47b73bf2445909f3f96be",
+  "schema_without_type.json": "9aa683131c067137c31a574990083d9c7beb7231b6fcb4816c8db423f59b5413",
+  "simple.json": "4d79342c5090aefaae5d89a97076f4991495bb6b3e4f21ccb3225e609db0e0bb",
+  "stream_thinking_cache.json": "39fc5bd20ceef8e921d863ea3ae5b73317323c54182e6731a0a1224bb90d5eaf",
+  "system_blocks_cache_control.json": "0cc2cbdabc21b83d8c4fc2ee7a1e2e8e786f5008017cab5b13e45841f93c1dee",
+  "system_prompt.json": "34dec301ee478b71a25ac3c85cab84363350e7d46d332eb29c9c30c7ffb272cf",
+  "thinking_history.json": "68ca4c233f41c15b879ad09b46ca68655b3d20432b3d72a44b65f4a1c79c843c",
+  "tool_choice_any.json": "4e6017ab5e3bb62d6a84680132464945ea6a401ecfe51e77c0aa9b0cd4c472b4",
+  "tool_choice_specific.json": "c3684778a2fc50b4105866a26ee63e160ef4756cc23926d506b9a86f56a489c3",
+  "tools_round_trip.json": "a1cc0806d6b2e6c99f0360f65e5900847341467474a16c1f1f4a5eae8023a886"
+}

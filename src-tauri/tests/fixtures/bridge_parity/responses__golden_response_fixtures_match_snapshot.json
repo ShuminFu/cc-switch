@@ -1,0 +1,6 @@
+{
+  "incomplete_max_tokens.json": "4ca401c154ce691f2ef701dd6fcb33696a561d7e7e5b40ec52b24fe731c20d65",
+  "parallel_function_calls.json": "0772b15664d04df1240bd044f1aa5fcb71008cb7bdf9602c39e2aac2d43d0f4c",
+  "text.json": "d7a2194974dab71e37468930fd16fd312286f982021ef33acbba8bc054d27d7a",
+  "tool_call.json": "21a77a24e1e179b47b1f2063a9fc347b83795287697cac4778ce4cf93ab456bf"
+}

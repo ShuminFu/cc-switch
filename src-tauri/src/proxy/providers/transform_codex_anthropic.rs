@@ -577,8 +577,8 @@ fn append_str_field(block: &mut Value, field: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::providers::canonical::openai_responses_upstream::TOOL_RESULT_ERROR_MARKER;
     use crate::proxy::providers::transform_codex_chat::build_codex_tool_context_from_request;
-    use crate::proxy::providers::transform_responses::TOOL_RESULT_ERROR_MARKER;
 
     // ==================== Request: Responses → Anthropic ====================
 

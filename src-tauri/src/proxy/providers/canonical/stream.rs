@@ -1,7 +1,7 @@
 //! 通用流式桥接驱动（REF-13 PR 2）：上游字节流 → SSE 事件 → `D.decode_stream`
 //! → 规范化事件 → `E.encode_stream` → 客户端 SSE 字节。
 
-use super::{ProtocolCodec, StreamEvent};
+use super::{BlockDelta, BlockStart, ContentPart, ProtocolCodec, Response, StreamEvent};
 use crate::proxy::sse::{append_utf8_safe, take_sse_block_resume, SseEvent};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
@@ -168,4 +168,76 @@ pub(crate) fn encode_all<E: ProtocolCodec>(
     events: Vec<StreamEvent>,
 ) -> Vec<Bytes> {
     encode_events(encoder, events)
+}
+
+/// 完整的非流式响应按流事件重放（上游无视 `stream:true` 返回 JSON 时）：
+/// 每个内容块一组 start / delta / stop，`message_start` 的输出用量记为 0
+pub(crate) fn response_to_events(response: Response) -> Vec<StreamEvent> {
+    let mut start_usage = response.usage.clone();
+    start_usage.output_tokens = 0;
+    if let Some(json) = start_usage.anthropic.as_mut() {
+        json["output_tokens"] = serde_json::json!(0);
+    }
+    let mut events = vec![StreamEvent::MessageStart {
+        id: response.id.unwrap_or_default(),
+        model: response.model,
+        usage: start_usage,
+    }];
+    for (index, part) in response.content.into_iter().enumerate() {
+        let index = index as u32;
+        let (block, deltas) = match part {
+            ContentPart::Text { text } | ContentPart::Refusal { text } => (
+                BlockStart::Text {
+                    initial: String::new(),
+                },
+                vec![BlockDelta::Text(text)],
+            ),
+            ContentPart::ToolUse {
+                id, name, input, ..
+            } => (
+                BlockStart::ToolUse {
+                    id,
+                    name,
+                    reasoning: None,
+                },
+                vec![BlockDelta::ToolInputJson(
+                    serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string()),
+                )],
+            ),
+            ContentPart::Reasoning { text, signature } => (
+                BlockStart::Reasoning,
+                vec![
+                    BlockDelta::Reasoning(text),
+                    BlockDelta::Signature(signature.unwrap_or_default()),
+                ],
+            ),
+            ContentPart::RedactedReasoning { data } => (
+                BlockStart::NativeReasoning {
+                    block: serde_json::json!({"type": "redacted_thinking", "data": data}),
+                },
+                Vec::new(),
+            ),
+            _ => continue,
+        };
+        events.push(StreamEvent::BlockStart { index, block });
+        for delta in deltas {
+            // 空文本 / 空签名不发增量（工具参数总是发）
+            let empty = match &delta {
+                BlockDelta::Text(text)
+                | BlockDelta::Reasoning(text)
+                | BlockDelta::Signature(text) => text.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                events.push(StreamEvent::BlockDelta { index, delta });
+            }
+        }
+        events.push(StreamEvent::BlockStop { index });
+    }
+    events.push(StreamEvent::MessageDelta {
+        stop_reason: response.stop_reason,
+        usage: Some(response.usage),
+    });
+    events.push(StreamEvent::MessageStop);
+    events
 }

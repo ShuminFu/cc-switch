@@ -9,8 +9,7 @@
 use super::openai_chat_codex;
 use super::{
     BlockDelta, BlockStart, ContentPart, ImageSource, Message, MessageContent, ProtocolCodec,
-    ReasoningEffort, Request, Response, StopReason, StreamEvent, ToolChoice, ToolResultContent,
-    Usage,
+    Request, Response, StopReason, StreamEvent, ToolChoice, ToolResultContent, Usage,
 };
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
@@ -108,12 +107,7 @@ impl ProtocolCodec for OpenAiChatCodec {
 
         if supports_reasoning_effort(model) {
             if let Some(effort) = request.reasoning_effort {
-                result["reasoning_effort"] = json!(match effort {
-                    ReasoningEffort::Low => "low",
-                    ReasoningEffort::Medium => "medium",
-                    ReasoningEffort::High => "high",
-                    ReasoningEffort::Max => "xhigh",
-                });
+                result["reasoning_effort"] = json!(effort.as_openai());
             }
         }
 
@@ -503,6 +497,7 @@ fn decode_response_usage(usage: &Value) -> Usage {
         cache_read_input_tokens: cache_read,
         cache_creation_input_tokens: cache_creation,
         reasoning_tokens: 0,
+        anthropic: None,
     }
 }
 
@@ -613,6 +608,7 @@ impl StreamUsage {
             cache_read_input_tokens: u64::from(cache_read),
             cache_creation_input_tokens: u64::from(cache_creation),
             reasoning_tokens: 0,
+            anthropic: None,
         }
     }
 }
@@ -722,10 +718,10 @@ impl StreamState {
         }
 
         let chunk_usage = chunk.usage.as_ref().map(StreamUsage::to_canonical);
-        if let Some(usage) = chunk_usage {
-            self.latest_usage = Some(usage);
+        if let Some(usage) = &chunk_usage {
+            self.latest_usage = Some(usage.clone());
             if let Some((_, pending_usage)) = self.pending_delta.as_mut() {
-                *pending_usage = Some(usage);
+                *pending_usage = Some(usage.clone());
             }
         }
 
@@ -735,6 +731,7 @@ impl StreamState {
 
         if !self.sent_message_start {
             let usage = chunk_usage
+                .clone()
                 .map(|u| Usage {
                     output_tokens: 0,
                     ..u
@@ -862,7 +859,7 @@ impl StreamState {
         out: &mut Vec<StreamEvent>,
     ) {
         let stop_reason = Some(StopReason::from_openai_finish(finish_reason));
-        let usage = chunk_usage.or(self.latest_usage);
+        let usage = chunk_usage.or_else(|| self.latest_usage.clone());
 
         if self.finish_seen {
             // 重复的 finish_reason：只用更完整的 usage 更新缓存的 message_delta

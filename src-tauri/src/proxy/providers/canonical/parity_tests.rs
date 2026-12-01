@@ -62,7 +62,7 @@ fn golden_anthropic_to_openai_fixtures_match_snapshot() {
     }
 }
 
-fn request_corpus() -> Vec<Value> {
+pub(super) fn request_corpus() -> Vec<Value> {
     vec![
         json!({}),
         json!({"model": 42, "messages": "not-an-array", "system": 7}),

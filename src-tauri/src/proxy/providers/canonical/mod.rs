@@ -22,6 +22,7 @@ pub(crate) mod gemini;
 pub(crate) mod openai_chat;
 mod openai_chat_codex;
 pub(crate) mod openai_responses;
+pub(crate) mod openai_responses_upstream;
 pub(crate) mod stream;
 
 #[cfg(test)]
@@ -30,6 +31,8 @@ mod codex_parity_tests;
 mod gemini_parity_tests;
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod responses_parity_tests;
 #[cfg(test)]
 mod snapshot;
 
@@ -246,6 +249,18 @@ pub(crate) enum ReasoningEffort {
     Max,
 }
 
+impl ReasoningEffort {
+    /// OpenAI `reasoning_effort` / `reasoning.effort`（`Max` 对应 `xhigh`）
+    pub(crate) fn as_openai(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "xhigh",
+        }
+    }
+}
+
 /// 规范化请求
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Request {
@@ -274,7 +289,7 @@ pub(crate) struct Request {
 }
 
 /// token 用量（Anthropic 语义：`input_tokens` 不含缓存读写，三桶互斥）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -282,6 +297,9 @@ pub(crate) struct Usage {
     pub cache_creation_input_tokens: u64,
     /// 输出中推理（thinking）所占的 token
     pub reasoning_tokens: u64,
+    /// 解码端已经按 Anthropic 形态整理好的 `usage` 对象（保留为 0 的缓存桶与
+    /// `cache_creation` 明细），Anthropic 编码器原样发出它
+    pub anthropic: Option<Value>,
 }
 
 /// 规范化（非流式）响应
@@ -556,6 +574,57 @@ pub(crate) fn anthropic_message_to_responses_sse(
     stream::encode_all(
         &mut responses_codec(CodexBridge::Anthropic, tool_context),
         events,
+    )
+}
+
+/// Anthropic Messages 请求 → OpenAI Responses 请求。
+///
+/// `cache_key` 写入 `prompt_cache_key`；`is_codex_oauth`（ChatGPT Plus/Pro 反代）时套用
+/// [`openai_responses_upstream::apply_codex_oauth_constraints`]，`codex_fast_mode` 只在
+/// 这时生效。
+pub(crate) fn anthropic_request_to_responses(
+    body: Value,
+    cache_key: Option<&str>,
+    is_codex_oauth: bool,
+    codex_fast_mode: bool,
+) -> Result<Value, ProxyError> {
+    let include = body.get("include").cloned();
+    let has_messages = body.get("messages").is_some_and(Value::is_array);
+    let request = anthropic::AnthropicCodec::default().decode_request(body)?;
+    let mut result = openai_responses::OpenAiResponsesCodec::upstream().encode_request(request)?;
+    if !has_messages {
+        // 没有 messages 数组时不发 `input`（规范化请求分不出缺失与空数组）
+        if let Some(obj) = result.as_object_mut() {
+            obj.shift_remove("input");
+        }
+    }
+    if let Some(key) = cache_key {
+        result["prompt_cache_key"] = Value::String(key.to_string());
+    }
+    if is_codex_oauth {
+        openai_responses_upstream::apply_codex_oauth_constraints(
+            &mut result,
+            include.as_ref(),
+            codex_fast_mode,
+        );
+    }
+    Ok(result)
+}
+
+/// OpenAI Responses 响应 → Anthropic Messages 响应
+pub(crate) fn responses_response_to_anthropic(body: Value) -> Result<Value, ProxyError> {
+    let response = openai_responses::OpenAiResponsesCodec::upstream().decode_response(body)?;
+    anthropic::AnthropicCodec::default().encode_response(response)
+}
+
+/// OpenAI Responses SSE → Anthropic SSE
+pub(crate) fn responses_stream_to_anthropic<E: std::error::Error + Send + 'static>(
+    upstream: impl futures::Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
+    stream::bridge_sse_block_stream(
+        upstream,
+        openai_responses::OpenAiResponsesCodec::upstream(),
+        anthropic::AnthropicCodec::default(),
     )
 }
 

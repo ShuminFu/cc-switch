@@ -148,14 +148,14 @@ fn tool_request() -> Value {
     })
 }
 
-fn tool_contexts() -> Vec<CodexToolContext> {
+pub(super) fn tool_contexts() -> Vec<CodexToolContext> {
     vec![
         CodexToolContext::default(),
         build_codex_tool_context_from_request(&tool_request()),
     ]
 }
 
-fn signed_thinking() -> String {
+pub(super) fn signed_thinking() -> String {
     encode_anthropic_thinking_block(&json!({
         "type": "thinking",
         "thinking": "prior thought",
@@ -476,7 +476,7 @@ fn request_corpus_matches_snapshot() {
 // 非流式响应
 // ---------------------------------------------------------------------------
 
-fn chat_response_corpus() -> Vec<Value> {
+pub(super) fn chat_response_corpus() -> Vec<Value> {
     vec![
         json!({}),
         json!({"choices": []}),
@@ -511,7 +511,7 @@ fn chat_response_corpus() -> Vec<Value> {
     ]
 }
 
-fn anthropic_response_corpus() -> Vec<Value> {
+pub(super) fn anthropic_response_corpus() -> Vec<Value> {
     vec![
         json!({}),
         json!({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}),
@@ -615,7 +615,7 @@ async fn collect(
         .await
 }
 
-fn chat_stream_corpus() -> Vec<&'static str> {
+pub(super) fn chat_stream_corpus() -> Vec<&'static str> {
     vec![
         // 文本 + 末尾 usage + [DONE]
         concat!(
@@ -717,7 +717,7 @@ fn chat_stream_corpus() -> Vec<&'static str> {
     ]
 }
 
-fn anthropic_stream_corpus() -> Vec<String> {
+pub(super) fn anthropic_stream_corpus() -> Vec<String> {
     let signed = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"cache_read_input_tokens\":null}}}\n\n",
         "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",

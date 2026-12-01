@@ -289,18 +289,19 @@ fn decode_block(block: &Value) -> Option<ContentPart> {
             },
             is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
         }),
-        "thinking" => {
-            block
-                .get("thinking")
-                .and_then(Value::as_str)
-                .map(|text| ContentPart::Reasoning {
-                    text: text.to_string(),
-                    signature: block
-                        .get("signature")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                })
-        }
+        // 没有 thinking 文本的块保留原样：只有 Responses 编码器会用它的签名还原推理条目
+        "thinking" => Some(match block.get("thinking").and_then(Value::as_str) {
+            Some(text) => ContentPart::Reasoning {
+                text: text.to_string(),
+                signature: block
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+            None => ContentPart::Opaque {
+                block: block.clone(),
+            },
+        }),
         "redacted_thinking" => Some(ContentPart::RedactedReasoning {
             data: str_field(block, "data").to_string(),
         }),
@@ -435,6 +436,9 @@ fn encode_image_source(source: &ImageSource) -> Value {
 
 /// Anthropic `usage`：缓存桶只在非零时出现
 fn usage_json(usage: &Usage) -> Value {
+    if let Some(json) = &usage.anthropic {
+        return json.clone();
+    }
     let mut json = json!({
         "input_tokens": usage.input_tokens,
         "output_tokens": usage.output_tokens

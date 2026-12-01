@@ -8,6 +8,9 @@
 //! 缓存断点仍由 `forwarder.rs::build_codex_anthropic_body` 处理。
 
 use super::anthropic::encode_part;
+use super::openai_responses_upstream::{
+    sanitize_anthropic_tool_use_input, sanitize_anthropic_tool_use_input_json,
+};
 use super::{
     BlockDelta, BlockStart, ContentPart, Message, MessageContent, Request, Response, StopReason,
     StreamEvent, ToolChoice, Usage,
@@ -21,9 +24,6 @@ use crate::proxy::providers::transform_codex_anthropic::{
     codex_effort_to_anthropic, drop_empty_messages, drop_incomplete_tool_turns,
     effort_to_thinking_budget, encode_anthropic_thinking_block, ensure_leading_user_message,
     reasoning_explicitly_disabled, trailing_turn_supports_thinking, trim_trailing_assistant_text,
-};
-use crate::proxy::providers::transform_responses::{
-    sanitize_anthropic_tool_use_input, sanitize_anthropic_tool_use_input_json,
 };
 use crate::proxy::sse::SseEvent;
 use crate::proxy::thinking_optimizer::{
@@ -251,6 +251,7 @@ fn decode_usage(usage: Option<&Value>) -> Usage {
         cache_read_input_tokens: u64_at("/cache_read_input_tokens"),
         cache_creation_input_tokens: u64_at("/cache_creation_input_tokens"),
         reasoning_tokens: u64_at("/output_tokens_details/thinking_tokens"),
+        anthropic: None,
     }
 }
 
