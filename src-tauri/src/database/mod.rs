@@ -28,6 +28,7 @@ pub(crate) mod backup_meta;
 pub mod content_summary;
 mod dao;
 mod migration;
+mod read_cache;
 mod schema;
 
 #[cfg(test)]
@@ -88,8 +89,20 @@ pub struct Database {
     /// settings 表读缓存（REF-04）：代理每个请求都要读几项配置，缓存后不再
     /// 每次 SELECT + JSON 解析。`settings_generation` 由更新回调在 settings 表
     /// 任意写入时递增，Backup API 整库写回时由调用方手动递增。
-    settings_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ///
+    /// 同一代数也用于代理热路径上的 `proxy_config` / 供应商读缓存（见 `read_cache.rs`）。
+    settings_generation: read_cache::Generation,
     settings_cache: Mutex<(u64, std::collections::HashMap<String, Option<String>>)>,
+    pub(crate) proxy_config_cache:
+        read_cache::ReadCache<String, Option<crate::proxy::types::AppProxyConfig>>,
+    pub(crate) providers_cache:
+        read_cache::ReadCache<String, indexmap::IndexMap<String, crate::provider::Provider>>,
+    pub(crate) provider_by_id_cache:
+        read_cache::ReadCache<(String, String), Option<crate::provider::Provider>>,
+    pub(crate) current_provider_cache: read_cache::ReadCache<String, Option<String>>,
+    pub(crate) failover_queue_cache: read_cache::ReadCache<String, Vec<FailoverQueueItem>>,
+    /// 其它进程 / 连接的提交（见 [`read_cache::ExternalChanges`]）
+    external_changes: read_cache::ExternalChanges,
     /// 供应商密钥的系统钥匙串存储与解析缓存（FEAT-12）
     pub(crate) secrets: crate::services::secret_store::SecretVault,
 }
@@ -140,7 +153,7 @@ fn register_db_change_hook(
     let result = conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
-                if table == "settings" {
+                if read_cache::is_hot_table(table) {
                     update_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
@@ -163,7 +176,19 @@ fn register_db_change_hook(
 }
 
 impl Database {
-    /// 整库被 Backup API 写回后调用：这类写入不经过更新回调（REF-04）
+    /// 读缓存当前的代数；顺带（节流地）检查其它进程是否提交过写入
+    pub(crate) fn read_generation(&self) -> &std::sync::atomic::AtomicU64 {
+        self.external_changes.poll(
+            &self.conn,
+            &self.settings_generation,
+            read_cache::ExternalChanges::INTERVAL_MS,
+        );
+        &self.settings_generation
+    }
+
+    /// 整库被 Backup API 写回后调用：这类写入不经过更新回调（REF-04）。
+    ///
+    /// 让 settings 缓存以及代理热路径的全部读缓存一起失效。
     pub(crate) fn invalidate_settings_cache(&self) {
         self.settings_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -193,13 +218,19 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         apply_connection_pragmas(&conn, &db_path);
-        let settings_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let settings_generation = read_cache::new_generation();
         register_db_change_hook(&mut conn, settings_generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
             settings_generation,
             settings_cache: Mutex::new((0, Default::default())),
+            proxy_config_cache: Default::default(),
+            providers_cache: Default::default(),
+            provider_by_id_cache: Default::default(),
+            current_provider_cache: Default::default(),
+            failover_queue_cache: Default::default(),
+            external_changes: Default::default(),
             secrets: crate::services::secret_store::SecretVault::keyring(),
         };
         db.create_tables()?;
@@ -278,13 +309,19 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        let settings_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let settings_generation = read_cache::new_generation();
         register_db_change_hook(&mut conn, settings_generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
             settings_generation,
             settings_cache: Mutex::new((0, Default::default())),
+            proxy_config_cache: Default::default(),
+            providers_cache: Default::default(),
+            provider_by_id_cache: Default::default(),
+            current_provider_cache: Default::default(),
+            failover_queue_cache: Default::default(),
+            external_changes: Default::default(),
             secrets: crate::services::secret_store::SecretVault::new(store),
         };
         db.create_tables()?;

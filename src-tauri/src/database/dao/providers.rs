@@ -18,7 +18,26 @@ type OmoProviderRow = (
 );
 
 impl Database {
+    /// 某应用的全部供应商（含自定义端点）。
+    ///
+    /// 代理热路径会频繁调用：数据库行经读缓存（REF-04），供应商或端点表写入后失效；
+    /// 钥匙串引用每次都重新解析，结果与直接查库一致。
     pub fn get_all_providers(
+        &self,
+        app_type: &str,
+    ) -> Result<IndexMap<String, Provider>, AppError> {
+        let mut providers = self.providers_cache.get_or_load(
+            self.read_generation(),
+            app_type.to_string(),
+            || self.load_all_providers_raw(app_type),
+        )?;
+        for provider in providers.values_mut() {
+            self.secrets.resolve_value(&mut provider.settings_config);
+        }
+        Ok(providers)
+    }
+
+    fn load_all_providers_raw(
         &self,
         app_type: &str,
     ) -> Result<IndexMap<String, Provider>, AppError> {
@@ -106,17 +125,20 @@ impl Database {
             providers.insert(id, provider);
         }
 
-        // 释放数据库锁后再解析钥匙串引用：缓存未命中时会访问系统钥匙串（FEAT-12）
-        drop(stmt);
-        drop(conn);
-        for provider in providers.values_mut() {
-            self.secrets.resolve_value(&mut provider.settings_config);
-        }
-
+        // 钥匙串引用由调用方在释放数据库锁后解析（FEAT-12）
         Ok(providers)
     }
 
+    /// 当前供应商 id（经读缓存，REF-04）
     pub fn get_current_provider(&self, app_type: &str) -> Result<Option<String>, AppError> {
+        self.current_provider_cache.get_or_load(
+            self.read_generation(),
+            app_type.to_string(),
+            || self.query_current_provider(app_type),
+        )
+    }
+
+    fn query_current_provider(&self, app_type: &str) -> Result<Option<String>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
             .prepare("SELECT id FROM providers WHERE app_type = ?1 AND is_current = 1 LIMIT 1")
@@ -135,7 +157,26 @@ impl Database {
         }
     }
 
+    /// 按 id 读取供应商（不含自定义端点）。
+    ///
+    /// 数据库行经读缓存（REF-04）；钥匙串引用每次都重新解析。
     pub fn get_provider_by_id(
+        &self,
+        id: &str,
+        app_type: &str,
+    ) -> Result<Option<Provider>, AppError> {
+        let provider = self.provider_by_id_cache.get_or_load(
+            self.read_generation(),
+            (app_type.to_string(), id.to_string()),
+            || self.query_provider_by_id_raw(id, app_type),
+        )?;
+        Ok(provider.map(|mut provider| {
+            self.secrets.resolve_value(&mut provider.settings_config);
+            provider
+        }))
+    }
+
+    fn query_provider_by_id_raw(
         &self,
         id: &str,
         app_type: &str,
@@ -180,10 +221,7 @@ impl Database {
 
         drop(conn);
         match result {
-            Ok(mut provider) => {
-                self.secrets.resolve_value(&mut provider.settings_config);
-                Ok(Some(provider))
-            }
+            Ok(provider) => Ok(Some(provider)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
@@ -844,5 +882,67 @@ mod ensure_official_seed_tests {
         let result =
             db.ensure_official_seed_by_id(CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, AppType::Claude);
         assert!(result.is_err(), "(id, app_type) mismatch should be Err");
+    }
+}
+
+#[cfg(test)]
+mod hot_read_cache_tests {
+    use crate::database::{lock_conn, Database};
+    use crate::error::AppError;
+    use crate::provider::Provider;
+    use serde_json::json;
+
+    /// REF-04：代理热路径的读缓存在任何写入、端点变更、回滚之后都失效
+    #[test]
+    fn provider_and_proxy_config_caches_see_every_write() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let p = Provider::with_id("p1".into(), "One".into(), json!({"k": 1}), None);
+        db.save_provider("claude", &p)?;
+        assert_eq!(db.get_all_providers("claude")?["p1"].name, "One");
+        assert_eq!(db.get_provider_by_id("p1", "claude")?.unwrap().name, "One");
+        assert_eq!(db.get_current_provider("claude")?, None);
+        assert!(db.get_failover_queue("claude")?.is_empty());
+
+        // 直接 SQL 写入（更新回调）
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("UPDATE providers SET name = 'Two' WHERE id = 'p1'", [])?;
+        }
+        assert_eq!(db.get_all_providers("claude")?["p1"].name, "Two");
+        assert_eq!(db.get_provider_by_id("p1", "claude")?.unwrap().name, "Two");
+
+        db.set_current_provider("claude", "p1")?;
+        assert_eq!(db.get_current_provider("claude")?.as_deref(), Some("p1"));
+        db.add_to_failover_queue("claude", "p1")?;
+        assert_eq!(db.get_failover_queue("claude")?.len(), 1);
+
+        db.add_custom_endpoint("claude", "p1", "https://e.example")?;
+        let all = db.get_all_providers("claude")?;
+        let endpoints = &all["p1"].meta.as_ref().unwrap().custom_endpoints;
+        assert!(endpoints.contains_key("https://e.example"));
+
+        let mut config = db.get_proxy_config_for_app("claude")?;
+        assert!(!config.auto_failover_enabled);
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config)?;
+        assert!(db.get_proxy_config_for_app("claude")?.auto_failover_enabled);
+
+        // 事务内读到的值在回滚后不能残留
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute_batch("BEGIN; UPDATE providers SET name = 'tx' WHERE id = 'p1';")?;
+        }
+        assert_eq!(db.get_all_providers("claude")?["p1"].name, "tx");
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute_batch("ROLLBACK;")?;
+        }
+        assert_eq!(db.get_all_providers("claude")?["p1"].name, "Two");
+
+        db.delete_provider("claude", "p1")?;
+        assert!(db.get_all_providers("claude")?.is_empty());
+        assert!(db.get_provider_by_id("p1", "claude")?.is_none());
+        assert!(db.get_failover_queue("claude")?.is_empty());
+        Ok(())
     }
 }

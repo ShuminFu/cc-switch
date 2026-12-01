@@ -208,9 +208,39 @@ impl Database {
     }
 
     /// 获取应用级代理配置
+    ///
+    /// 代理每个请求都会读取，结果经读缓存（REF-04），`proxy_config` 写入后失效。
     pub fn get_proxy_config_for_app(&self, app_type: &str) -> Result<AppProxyConfig, AppError> {
-        // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
         let app_type_owned = app_type.to_string();
+        let cached = self.proxy_config_cache.get_or_load(
+            self.read_generation(),
+            app_type_owned.clone(),
+            || self.query_proxy_config_row(app_type),
+        )?;
+        match cached {
+            Some(config) => Ok(config),
+            None => {
+                // 如果不存在，创建默认配置
+                self.init_proxy_config_rows()?;
+                Ok(AppProxyConfig {
+                    app_type: app_type_owned,
+                    enabled: false,
+                    auto_failover_enabled: false,
+                    max_retries: 3,
+                    streaming_first_byte_timeout: 60,
+                    streaming_idle_timeout: 120,
+                    non_streaming_timeout: 600,
+                    circuit_failure_threshold: 4,
+                    circuit_success_threshold: 2,
+                    circuit_timeout_seconds: 60,
+                    circuit_error_rate_threshold: 0.6,
+                    circuit_min_requests: 10,
+                })
+            }
+        }
+    }
+
+    fn query_proxy_config_row(&self, app_type: &str) -> Result<Option<AppProxyConfig>, AppError> {
         let result = {
             let conn = lock_conn!(self.conn);
             conn.query_row(
@@ -238,28 +268,9 @@ impl Database {
                 },
             )
         };
-        // conn 已在 block 结束时释放
-
         match result {
-            Ok(config) => Ok(config),
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                // 如果不存在，创建默认配置
-                self.init_proxy_config_rows()?;
-                Ok(AppProxyConfig {
-                    app_type: app_type_owned,
-                    enabled: false,
-                    auto_failover_enabled: false,
-                    max_retries: 3,
-                    streaming_first_byte_timeout: 60,
-                    streaming_idle_timeout: 120,
-                    non_streaming_timeout: 600,
-                    circuit_failure_threshold: 4,
-                    circuit_success_threshold: 2,
-                    circuit_timeout_seconds: 60,
-                    circuit_error_rate_threshold: 0.6,
-                    circuit_min_requests: 10,
-                })
-            }
+            Ok(config) => Ok(Some(config)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
     }

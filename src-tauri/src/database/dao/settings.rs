@@ -16,7 +16,7 @@ impl Database {
     /// 获取设置值
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, AppError> {
         use std::sync::atomic::Ordering;
-        let generation = self.settings_generation.load(Ordering::Acquire);
+        let generation = self.read_generation().load(Ordering::Acquire);
         if let Ok(cache) = self.settings_cache.lock() {
             if cache.0 == generation {
                 if let Some(value) = cache.1.get(key) {

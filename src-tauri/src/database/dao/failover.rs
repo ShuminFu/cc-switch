@@ -20,7 +20,16 @@ pub struct FailoverQueueItem {
 
 impl Database {
     /// 获取故障转移队列（按 sort_index 排序）
+    ///
+    /// 代理每个请求都会读取：经读缓存（REF-04），供应商表写入后失效。
     pub fn get_failover_queue(&self, app_type: &str) -> Result<Vec<FailoverQueueItem>, AppError> {
+        self.failover_queue_cache
+            .get_or_load(self.read_generation(), app_type.to_string(), || {
+                self.query_failover_queue(app_type)
+            })
+    }
+
+    fn query_failover_queue(&self, app_type: &str) -> Result<Vec<FailoverQueueItem>, AppError> {
         let conn = lock_conn!(self.conn);
 
         let mut stmt = conn

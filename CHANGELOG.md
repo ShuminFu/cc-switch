@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Performance
 
 - **Proxy usage logging is batched**: requests no longer write to the database themselves; a background writer stores usage rows every 250 ms (or every 50 rows) in one transaction, reducing lock contention with the UI under load (REF-04).
+- **The proxy no longer queries the database for its configuration on every request** (REF-04): the per-app proxy settings, provider list, current provider and failover queue are served from an in-memory cache that any write to those tables (including rollbacks and backup restores) invalidates immediately; changes made by the `cc-switch` CLI are picked up within a second.
 - **WebDAV/S3 sync streams the skills archive** to and from disk instead of holding it in memory (SYNC-10).
 - **Usage statistics no longer run a correlated subquery per row** to hide session logs duplicated by proxy logs (USE-07); duplicates are flagged once when written.
 - **Huge sessions open instantly**: messages load 500 at a time as you scroll; a 200 MB Claude session shows its first page in ~10 ms instead of ~2 s (SESS-04).

@@ -1277,3 +1277,124 @@ async fn unknown_additive_provider_key_is_not_found() {
     );
     server.stop().await.unwrap();
 }
+
+/// REF-04 acceptance benchmark: 50 concurrent streaming requests through the
+/// proxy against the same requests sent straight to the mock upstream, with UI
+/// style DB reads running during the load. Run with
+/// `cargo test --release --lib proxy_overhead_benchmark -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "benchmark; prints numbers instead of asserting on timing"]
+async fn proxy_overhead_benchmark() {
+    use futures::StreamExt;
+    use std::time::{Duration, Instant};
+
+    let upstream_port = start_custom_upstream(|| async {
+        let chunks: Vec<Result<String, std::io::Error>> = (0..20)
+            .map(|i| {
+                Ok(format!(
+                    "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"t{i}\"}}}}\n\n"
+                ))
+            })
+            .collect();
+        let stream = futures::stream::iter(chunks).then(|chunk| async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            chunk
+        });
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            axum::body::Body::from_stream(stream),
+        )
+    })
+    .await;
+
+    let db = Arc::new(Database::memory().unwrap());
+    let provider = Provider::with_id(
+        "mock".to_string(),
+        "Mock Anthropic".to_string(),
+        json!({"env": {
+            "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{upstream_port}"),
+            "ANTHROPIC_AUTH_TOKEN": "sk-upstream-secret"
+        }}),
+        None,
+    );
+    db.save_provider("claude", &provider).unwrap();
+    db.set_current_provider("claude", "mock").unwrap();
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..ProxyConfig::default()
+        },
+        db.clone(),
+        None,
+    );
+    let port = server.start().await.expect("proxy starts").port;
+
+    async fn run_batch(url: String) -> Vec<Duration> {
+        let client = client();
+        let mut body = request_body();
+        body["stream"] = json!(true);
+        let tasks: Vec<_> = (0..50)
+            .map(|_| {
+                let client = client.clone();
+                let url = url.clone();
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let start = Instant::now();
+                    let resp = client.post(url).json(&body).send().await.unwrap();
+                    assert_eq!(resp.status(), 200);
+                    let _ = resp.bytes().await.unwrap();
+                    start.elapsed()
+                })
+            })
+            .collect();
+        let mut out = Vec::new();
+        for t in tasks {
+            out.push(t.await.unwrap());
+        }
+        out.sort();
+        out
+    }
+    fn p95(v: &[Duration]) -> Duration {
+        v[(v.len() * 95 / 100).min(v.len() - 1)]
+    }
+
+    let direct_url = format!("http://127.0.0.1:{upstream_port}/v1/messages");
+    let proxy_url = format!("http://127.0.0.1:{port}/v1/messages");
+    // Warm up both paths.
+    run_batch(direct_url.clone()).await;
+    run_batch(proxy_url.clone()).await;
+
+    let ui_db = db.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ui_stop = stop.clone();
+    let ui = tokio::task::spawn_blocking(move || {
+        let mut samples = Vec::new();
+        while !ui_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let start = Instant::now();
+            let _ = ui_db.get_all_providers("claude").unwrap();
+            let _ = ui_db.get_proxy_config_for_app("claude").unwrap();
+            let _ = ui_db.get_failover_queue("claude").unwrap();
+            samples.push(start.elapsed());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        samples.sort();
+        samples
+    });
+
+    let direct = run_batch(direct_url).await;
+    let proxied = run_batch(proxy_url).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let ui = ui.await.unwrap();
+
+    let overhead = p95(&proxied).saturating_sub(p95(&direct));
+    println!(
+        "REF-04 bench: direct p95 {:?}, proxied p95 {:?}, added p95 {:?}; UI reads p95 {:?} max {:?} over {} samples",
+        p95(&direct),
+        p95(&proxied),
+        overhead,
+        p95(&ui),
+        ui.last().copied().unwrap_or_default(),
+        ui.len()
+    );
+    server.stop().await.unwrap();
+}
