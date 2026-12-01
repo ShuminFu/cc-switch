@@ -24,7 +24,13 @@
 //! with an in-memory cache, so services, the proxy, live-config writers and the
 //! frontend keep seeing real values. A reference that cannot be resolved is
 //! left in place (and logged once) instead of being replaced by an empty key.
+//!
+//! "Keychain" above means the app's store, [`SecretVault::system`]: the OS
+//! keychain, with an encrypted file in the app config directory when no
+//! keychain is usable and for values over 1 KiB
+//! ([`crate::services::secret_backends`]).
 
+use crate::services::secret_backends::{BackendInfo, FallbackStore, FileStore, SecretBackend};
 use crate::services::sync_secrets::{is_secret_key, MARKER};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -61,9 +67,11 @@ pub(crate) const SECRETS_IN_KEYCHAIN_KEY: &str = "secrets_in_keychain";
 /// Keychain service name.
 const KEYRING_SERVICE: &str = "cc-switch";
 
-/// Longer values stay in the database: Windows Credential Manager caps a
-/// credential blob at 2560 bytes, and API keys are far shorter than this.
-const MAX_SECRET_LEN: usize = 1024;
+/// Longer values stay in the database. Values over
+/// [`crate::services::secret_backends::KEYCHAIN_MAX_LEN`] (1 KiB) are kept in
+/// the encrypted file rather than the OS keychain; this cap only keeps that
+/// file small (API keys, tokens, PEM keys and service-account JSON fit).
+const MAX_SECRET_LEN: usize = 64 * 1024;
 
 /// Backend that stores one secret string per account name.
 pub trait SecretStore: Send + Sync {
@@ -74,6 +82,42 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> Result<Option<String>, String>;
     /// Deleting a missing entry is not an error.
     fn delete(&self, account: &str) -> Result<(), String>;
+    /// Which backend holds new values. `select` lets a store that has not
+    /// chosen yet choose now (which may probe the OS keychain).
+    fn backend_info(&self, _select: bool) -> BackendInfo {
+        BackendInfo {
+            active: Some(SecretBackend::Keychain),
+            ..BackendInfo::default()
+        }
+    }
+}
+
+/// Whether keyring has a persistent store on `target_os` (on any other target
+/// it silently uses a mock store that forgets everything on restart).
+fn os_has_keychain(target_os: &str) -> bool {
+    matches!(target_os, "macos" | "windows" | "linux")
+}
+
+/// keyring's "no such item" (macOS `errSecItemNotFound`, Windows
+/// `ERROR_NOT_FOUND`, Secret Service: no matching item) is `Ok(None)`; a
+/// locked or denied store (`NoStorageAccess`, e.g. macOS
+/// `errSecInteractionNotAllowed` over SSH, or a refused access prompt) and
+/// every other error stay errors, so the caller never mistakes them for
+/// "no entry".
+fn map_get(result: keyring::Result<String>) -> Result<Option<String>, String> {
+    match result {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Deleting a missing item succeeds; see [`map_get`].
+fn map_delete(result: keyring::Result<()>) -> Result<(), String> {
+    match result {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The OS keychain through the `keyring` crate: macOS Keychain, Windows
@@ -88,13 +132,7 @@ impl KeyringStore {
 
 impl SecretStore for KeyringStore {
     fn probe(&self) -> Result<(), String> {
-        // On any other target keyring falls back to a non-persistent mock store,
-        // which would silently lose every key on restart.
-        if !cfg!(any(
-            target_os = "macos",
-            target_os = "windows",
-            target_os = "linux"
-        )) {
+        if !os_has_keychain(std::env::consts::OS) {
             return Err("no supported OS keychain on this platform".to_string());
         }
         let account = format!("probe/{}", uuid::Uuid::new_v4());
@@ -116,18 +154,11 @@ impl SecretStore for KeyringStore {
     }
 
     fn get(&self, account: &str) -> Result<Option<String>, String> {
-        match Self::entry(account)?.get_password() {
-            Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        map_get(Self::entry(account)?.get_password())
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
-        match Self::entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
+        map_delete(Self::entry(account)?.delete_credential())
     }
 }
 
@@ -578,13 +609,24 @@ impl SecretVault {
         }
     }
 
-    /// The OS keychain.
-    pub fn keyring() -> Self {
-        Self::new(Arc::new(KeyringStore))
+    /// The OS keychain, falling back to an encrypted file in `config_dir`
+    /// (see [`crate::services::secret_backends`]).
+    pub fn system(config_dir: &std::path::Path) -> Self {
+        Self::new(Arc::new(FallbackStore::new(
+            Arc::new(KeyringStore),
+            FileStore::new(config_dir),
+        )))
     }
 
+    /// Check that secrets can be stored right now (re-checks whether the OS
+    /// keychain is usable, falling back to the encrypted file).
     pub fn probe(&self) -> Result<(), String> {
         self.store.probe()
+    }
+
+    /// Active backend and encrypted-file state (settings page, Doctor).
+    pub(crate) fn backend_info(&self, select: bool) -> BackendInfo {
+        self.store.backend_info(select)
     }
 
     fn cache_put(&self, reference: &str, value: &str) {
@@ -983,6 +1025,71 @@ mod tests {
             .externalize(&ref_base(KIND_LIVE_BACKUP, &["codex"]), &odd)
             .unwrap()
             .is_none());
+    }
+
+    /// macOS paths that do not need a Mac: keyring maps `errSecItemNotFound` to
+    /// `NoEntry` and a locked keychain / refused prompt
+    /// (`errSecInteractionNotAllowed`, `errSecAuthFailed`) to
+    /// `NoStorageAccess` or `PlatformFailure`. Only `NoEntry` may read as
+    /// "no value"; the rest must stay errors so references are kept.
+    #[test]
+    fn keyring_results_keep_access_errors_apart_from_missing_items() {
+        #[derive(Debug)]
+        struct Denied;
+        impl std::fmt::Display for Denied {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("User interaction is not allowed.")
+            }
+        }
+        impl std::error::Error for Denied {}
+
+        assert_eq!(map_get(Ok("sk".into())), Ok(Some("sk".into())));
+        assert_eq!(map_get(Err(keyring::Error::NoEntry)), Ok(None));
+        let locked = map_get(Err(keyring::Error::NoStorageAccess(Box::new(Denied))));
+        assert!(locked.unwrap_err().contains("not allowed"));
+        assert!(map_get(Err(keyring::Error::PlatformFailure(Box::new(Denied)))).is_err());
+        assert!(map_get(Err(keyring::Error::BadEncoding(vec![0xff]))).is_err());
+        assert!(map_get(Err(keyring::Error::TooLong("password".into(), 2560))).is_err());
+        assert_eq!(map_delete(Ok(())), Ok(()));
+        assert_eq!(map_delete(Err(keyring::Error::NoEntry)), Ok(()));
+        assert!(map_delete(Err(keyring::Error::NoStorageAccess(Box::new(Denied)))).is_err());
+
+        assert!(os_has_keychain("macos"));
+        assert!(os_has_keychain("windows"));
+        assert!(os_has_keychain("linux"));
+        // keyring's mock store would forget everything on restart.
+        assert!(!os_has_keychain("freebsd"));
+        assert!(!os_has_keychain("android"));
+    }
+
+    /// A refused macOS access prompt (or a keychain locked over SSH) during a
+    /// save: the value goes to the encrypted file instead of plaintext, and
+    /// moves into the keychain once it is accessible again.
+    #[test]
+    fn refused_keychain_access_keeps_keys_out_of_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = Arc::new(MemoryStore::default());
+        let vault = SecretVault::new(Arc::new(FallbackStore::new(
+            keychain.clone(),
+            FileStore::new(dir.path()),
+        )));
+        let base = provider_ref_base("claude", "mac");
+        let original = json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-mac"}});
+        keychain.fail.store(true, Ordering::SeqCst);
+        let (stored, n) = vault.externalize(&base, &original).unwrap().unwrap();
+        assert_eq!(n, 1);
+        assert!(!stored.to_string().contains("sk-mac"));
+        assert_eq!(
+            vault.backend_info(false).active,
+            Some(SecretBackend::EncryptedFile)
+        );
+        keychain.fail.store(false, Ordering::SeqCst);
+        vault.probe().unwrap();
+        assert_eq!(keychain.len(), 1);
+        vault.clear_cache();
+        let mut resolved = stored.clone();
+        assert_eq!(vault.resolve_value(&mut resolved), 0);
+        assert_eq!(resolved, original);
     }
 
     #[test]

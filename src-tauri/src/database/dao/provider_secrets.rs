@@ -30,6 +30,17 @@ pub struct SecretStorageStatus {
     pub keychain_secrets: usize,
     /// Secrets still stored in plaintext in the database.
     pub database_secrets: usize,
+    /// Where new secrets go: the OS keychain, or the encrypted file when no
+    /// keychain is usable. `null` while keychain storage is off and nothing
+    /// has used the store yet.
+    pub backend: Option<crate::services::secret_backends::SecretBackend>,
+    /// Values held by the encrypted file (all of them when it is the
+    /// backend; otherwise values over 1 KiB and any not yet moved back).
+    pub file_secrets: usize,
+    /// The encrypted file, when it is used or exists.
+    pub file_path: Option<String>,
+    /// Why the encrypted file cannot be read (corrupted, key missing).
+    pub file_error: Option<String>,
 }
 
 /// Which kind of row a secret belongs to.
@@ -390,10 +401,24 @@ impl Database {
                 database_secrets += p;
             }
         }
+        let enabled = self.secrets_in_keychain_enabled();
+        // Only touch the OS keychain to pick a backend when the mode is on.
+        let info = self.secrets.backend_info(enabled);
+        let file_used = info.active
+            == Some(crate::services::secret_backends::SecretBackend::EncryptedFile)
+            || info.file_entries > 0
+            || info.file_error.is_some();
         Ok(SecretStorageStatus {
-            enabled: self.secrets_in_keychain_enabled(),
+            enabled,
             keychain_secrets,
             database_secrets,
+            backend: info.active,
+            file_secrets: info.file_entries,
+            file_path: info
+                .file_path
+                .filter(|_| file_used)
+                .map(|p| p.display().to_string()),
+            file_error: info.file_error,
         })
     }
 
@@ -476,8 +501,8 @@ impl Database {
         self.secrets.probe().map_err(|e| {
             AppError::localized(
                 "secrets.keychain_unavailable",
-                format!("系统钥匙串不可用（例如无 Secret Service 的无界面 Linux / Flatpak），密钥仍保存在本地数据库：{e}"),
-                format!("The OS keychain is unavailable (for example headless Linux or Flatpak without Secret Service); keys stay in the local database: {e}"),
+                format!("系统钥匙串与加密文件后备都不可用，密钥仍保存在本地数据库：{e}"),
+                format!("Neither the OS keychain nor the encrypted-file fallback is usable; keys stay in the local database: {e}"),
             )
         })?;
         self.set_secrets_in_keychain(true)?;
@@ -1062,5 +1087,127 @@ mod tests {
             assert!(!stripped.contains(key), "stripped export leaked {key}");
         }
         assert!(!stripped.contains("secret://"), "{stripped}");
+    }
+
+    /// The app's store: the in-memory "keychain" with the encrypted file in
+    /// `dir` as fallback.
+    fn fallback_db(keychain: &Arc<MemoryStore>, dir: &std::path::Path) -> Database {
+        use crate::services::secret_backends::{FallbackStore, FileStore};
+        let store = Arc::new(FallbackStore::new(keychain.clone(), FileStore::new(dir)));
+        Database::memory_with_secret_store(store).expect("db")
+    }
+
+    fn token(db: &Database, id: &str) -> String {
+        db.get_provider_by_id(id, "claude")
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_AUTH_TOKEN"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn token_provider(id: &str, key: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            id.to_string(),
+            json!({"env": {"ANTHROPIC_AUTH_TOKEN": key}}),
+            None,
+        )
+    }
+
+    #[test]
+    fn values_over_one_kib_leave_the_database_through_the_encrypted_file() {
+        use crate::services::secret_backends::{SecretBackend, VAULT_FILE};
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = Arc::new(MemoryStore::default());
+        let db = fallback_db(&keychain, dir.path());
+        // A PEM-sized token and a normal one.
+        let big = format!("sk-big-{}", "Q".repeat(3000));
+        db.save_provider("claude", &token_provider("big", &big))
+            .unwrap();
+        db.save_provider("claude", &token_provider("small", "sk-small-1"))
+            .unwrap();
+        assert_eq!(db.secret_storage_status().unwrap().database_secrets, 2);
+
+        let report = db.migrate_secrets_to_keychain().unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(report.secrets, 2);
+        let dump = db.export_sql_string().unwrap();
+        assert!(!dump.contains("sk-"), "dump leaked a key");
+        // Small → keychain, large → encrypted file (never in plaintext there).
+        assert_eq!(keychain.len(), 1);
+        let status = db.secret_storage_status().unwrap();
+        assert_eq!(status.backend, Some(SecretBackend::Keychain));
+        assert_eq!((status.keychain_secrets, status.database_secrets), (2, 0));
+        assert_eq!(status.file_secrets, 1);
+        assert!(status.file_path.is_some());
+        let vault = std::fs::read(dir.path().join(VAULT_FILE)).unwrap();
+        assert!(!vault.windows(7).any(|w| w == b"sk-big-"));
+
+        db.secrets.clear_cache();
+        assert_eq!(token(&db, "big"), big);
+        assert_eq!(token(&db, "small"), "sk-small-1");
+
+        // Deleting the provider removes its file entry.
+        db.delete_provider("claude", "big").unwrap();
+        assert_eq!(db.secret_storage_status().unwrap().file_secrets, 0);
+
+        db.save_provider("claude", &token_provider("big", &big))
+            .unwrap();
+        assert!(!raw_settings(&db).contains("sk-big-"));
+        let report = db.restore_secrets_from_keychain().unwrap();
+        assert!(report.failures.is_empty());
+        assert!(raw_settings(&db).contains(&big));
+        assert_eq!(keychain.len(), 0);
+        assert_eq!(db.secret_storage_status().unwrap().file_secrets, 0);
+    }
+
+    #[test]
+    fn headless_fallback_then_keychain_returns_without_losing_keys() {
+        use crate::services::secret_backends::SecretBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = Arc::new(MemoryStore::default());
+        keychain.fail.store(true, Ordering::SeqCst);
+        let db = fallback_db(&keychain, dir.path());
+        db.save_provider("claude", &token_provider("h1", "sk-headless-1"))
+            .unwrap();
+
+        // No keychain: the switch now works, backed by the encrypted file.
+        let report = db.migrate_secrets_to_keychain().unwrap();
+        assert!(report.failures.is_empty());
+        assert!(!raw_settings(&db).contains("sk-"));
+        let status = db.secret_storage_status().unwrap();
+        assert_eq!(status.backend, Some(SecretBackend::EncryptedFile));
+        assert_eq!(status.file_secrets, 1);
+        assert_eq!(keychain.len(), 0);
+        db.secrets.clear_cache();
+        assert_eq!(token(&db, "h1"), "sk-headless-1");
+
+        // The keychain becomes available: the next probe moves the value over
+        // (verified), the file empties, and the reference still resolves.
+        keychain.fail.store(false, Ordering::SeqCst);
+        db.secrets.probe().unwrap();
+        assert_eq!(keychain.len(), 1);
+        let status = db.secret_storage_status().unwrap();
+        assert_eq!(status.backend, Some(SecretBackend::Keychain));
+        assert_eq!(status.file_secrets, 0);
+        db.secrets.clear_cache();
+        assert_eq!(token(&db, "h1"), "sk-headless-1");
+
+        // It goes away again: the edit lands in the file instead of falling
+        // back to plaintext, and moves back once the keychain returns.
+        keychain.fail.store(true, Ordering::SeqCst);
+        db.save_provider("claude", &token_provider("h1", "sk-headless-2"))
+            .unwrap();
+        assert!(!raw_settings(&db).contains("sk-"));
+        db.secrets.clear_cache();
+        assert_eq!(token(&db, "h1"), "sk-headless-2");
+        keychain.fail.store(false, Ordering::SeqCst);
+        db.secrets.probe().unwrap();
+        db.secrets.clear_cache();
+        assert_eq!(token(&db, "h1"), "sk-headless-2");
+        assert_eq!(db.secret_storage_status().unwrap().file_secrets, 0);
+        assert_eq!(keychain.len(), 1);
     }
 }

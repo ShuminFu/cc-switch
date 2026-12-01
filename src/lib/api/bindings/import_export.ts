@@ -353,6 +353,18 @@ export type MaintenanceReport = {
  */
 reclaimedRows: number; stats: StorageStats }
 /**
+ * Which store new secrets go to.
+ */
+export type SecretBackend = 
+/**
+ * macOS Keychain, Windows Credential Manager or the Secret Service.
+ */
+"keychain" | 
+/**
+ * The encrypted file in the app config directory (no usable keychain).
+ */
+"encryptedFile"
+/**
  * Which kind of row a secret belongs to.
  */
 export type SecretKind = 
@@ -437,7 +449,26 @@ keychainSecrets: number;
 /**
  * Secrets still stored in plaintext in the database.
  */
-databaseSecrets: number }
+databaseSecrets: number; 
+/**
+ * Where new secrets go: the OS keychain, or the encrypted file when no
+ * keychain is usable. `null` while keychain storage is off and nothing
+ * has used the store yet.
+ */
+backend: SecretBackend | null; 
+/**
+ * Values held by the encrypted file (all of them when it is the
+ * backend; otherwise values over 1 KiB and any not yet moved back).
+ */
+fileSecrets: number; 
+/**
+ * The encrypted file, when it is used or exists.
+ */
+filePath: string | null; 
+/**
+ * Why the encrypted file cannot be read (corrupted, key missing).
+ */
+fileError: string | null }
 /**
  * 数据库存储占用（DB-05）
  */

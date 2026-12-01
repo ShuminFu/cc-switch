@@ -232,7 +232,7 @@ impl Database {
             current_provider_cache: Default::default(),
             failover_queue_cache: Default::default(),
             external_changes: Default::default(),
-            secrets: crate::services::secret_store::SecretVault::keyring(),
+            secrets: crate::services::secret_store::SecretVault::system(&get_app_config_dir()),
         };
         db.create_tables()?;
 

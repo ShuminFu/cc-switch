@@ -21,6 +21,11 @@
 //! references are not deleted when a live row drops them
 //! ([`Database::refs_held_by_archives`]).
 //!
+//! References name an account, not a backend: values over 1 KiB (and all
+//! values when no OS keychain is usable) live in the encrypted file of
+//! [`crate::services::secret_backends`], and the scrub, the "still held by an
+//! archive" check and restores work the same for them.
+//!
 //! [`SecretVault::externalize_archived`]: crate::services::secret_store::SecretVault::externalize_archived
 
 use super::provider_secrets::{kind_rows, update_sql, SecretKind, SecretRow};
@@ -370,8 +375,8 @@ impl Database {
         self.secrets.probe().map_err(|e| {
             AppError::localized(
                 "secrets.keychain_unavailable",
-                format!("系统钥匙串不可用，旧备份保持原样：{e}"),
-                format!("The OS keychain is unavailable; old backups are left as they are: {e}"),
+                format!("系统钥匙串与加密文件后备都不可用，旧备份保持原样：{e}"),
+                format!("Neither the OS keychain nor the encrypted-file fallback is usable; old backups are left as they are: {e}"),
             )
         })?;
         let report = self.scrub_backup_secrets_in(&get_app_config_dir());
@@ -693,5 +698,45 @@ mod tests {
         let second = "secret://backup/pinned~2/provider/claude/scrub-x/env/ANTHROPIC_AUTH_TOKEN";
         assert_eq!(store.get(second).unwrap().as_deref(), Some("sk-a"));
         assert!(file_contains(&backup, second));
+    }
+
+    #[test]
+    #[serial]
+    fn large_values_in_backups_are_scrubbed_into_the_encrypted_file() {
+        use crate::services::secret_backends::{FallbackStore, FileStore};
+        let _home = TestHome::new();
+        let dir = get_app_config_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let keychain = Arc::new(MemoryStore::default());
+        let store = Arc::new(FallbackStore::new(keychain.clone(), FileStore::new(&dir)));
+        let db = Database::memory_with_secret_store(store.clone()).unwrap();
+        let big = format!("sk-pem-{}", "P".repeat(4000));
+        db.save_provider("claude", &provider("scrub-big", &big))
+            .unwrap();
+        let backup = write_backup(&db, "db_backup_big");
+        assert!(file_contains(&backup, "sk-pem-"));
+
+        db.migrate_secrets_to_keychain().unwrap();
+        // The live value went to the file, not the keychain.
+        assert_eq!(keychain.len(), 0);
+        let report = db.scrub_backup_secrets().unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(report.secrets, 1);
+        assert!(!file_contains(&backup, "sk-pem-"));
+        // Same value → the backup shares the live reference.
+        assert!(file_contains(
+            &backup,
+            "secret://provider/claude/scrub-big/env/ANTHROPIC_AUTH_TOKEN"
+        ));
+
+        // Deleting the provider keeps the entry the backup still needs.
+        db.delete_provider("claude", "scrub-big").unwrap();
+        let live = "secret://provider/claude/scrub-big/env/ANTHROPIC_AUTH_TOKEN";
+        assert_eq!(store.get(live).unwrap().as_deref(), Some(big.as_str()));
+
+        // Restoring the scrubbed backup resolves the large value.
+        db.secrets.clear_cache();
+        db.restore_from_backup("db_backup_big.db").unwrap();
+        assert_eq!(token(&db, "scrub-big"), big);
     }
 }
