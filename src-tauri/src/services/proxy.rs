@@ -3254,6 +3254,25 @@ impl ProxyService {
         }
         Ok(())
     }
+
+    /// 获取指定 Provider 熔断器的实时统计信息
+    ///
+    /// 代理未运行或该 Provider 的熔断器尚未创建时返回 None
+    pub async fn get_circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<crate::proxy::CircuitBreakerStats> {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => {
+                server
+                    .get_circuit_breaker_stats(provider_id, app_type)
+                    .await
+            }
+            None => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -7928,5 +7947,98 @@ experimental_bearer_token = "PROXY_MANAGED"
             .expect("read backup")
             .expect("backup exists");
         assert_eq!(backup.original_config, original_backup);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn circuit_breaker_stats_are_live_only_while_proxy_runs() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        db.save_provider(
+            "claude",
+            &Provider::with_id(
+                "p1".to_string(),
+                "P1".to_string(),
+                json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.example.com" } }),
+                None,
+            ),
+        )
+        .expect("save provider");
+
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "claude")
+                .await
+                .is_none(),
+            "a stopped proxy has no breaker state"
+        );
+
+        service.start().await.expect("start proxy");
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "claude")
+                .await
+                .is_none(),
+            "no stats before the provider's breaker is created"
+        );
+
+        let router = service
+            .server
+            .read()
+            .await
+            .as_ref()
+            .expect("running server")
+            .provider_router();
+        router
+            .record_result("p1", "claude", false, false, Some("upstream 500".into()))
+            .await
+            .expect("record failure");
+
+        let stats = service
+            .get_circuit_breaker_stats("p1", "claude")
+            .await
+            .expect("stats for an existing breaker");
+        assert_eq!(stats.state, crate::proxy::CircuitState::Closed);
+        assert_eq!(stats.consecutive_failures, 1);
+        assert_eq!(stats.total_requests, 1);
+        assert_eq!(stats.failed_requests, 1);
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "codex")
+                .await
+                .is_none(),
+            "breakers are keyed per app"
+        );
+
+        let failure_threshold = db
+            .get_proxy_config_for_app("claude")
+            .await
+            .expect("get claude proxy config")
+            .circuit_failure_threshold;
+        for _ in 1..failure_threshold {
+            router
+                .record_result("p1", "claude", false, false, Some("upstream 500".into()))
+                .await
+                .expect("record failure");
+        }
+        let stats = service
+            .get_circuit_breaker_stats("p1", "claude")
+            .await
+            .expect("stats for an open breaker");
+        assert_eq!(stats.state, crate::proxy::CircuitState::Open);
+        assert_eq!(stats.failed_requests, failure_threshold);
+
+        service.stop().await.expect("stop proxy");
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "claude")
+                .await
+                .is_none(),
+            "stats disappear once the proxy stops"
+        );
     }
 }

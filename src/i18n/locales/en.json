@@ -2461,7 +2461,13 @@
     "degraded": "Degraded",
     "failed": "Failed",
     "circuitOpen": "Circuit Open",
-    "consecutiveFailures": "{{count}} consecutive failures"
+    "consecutiveFailures": "{{count}} consecutive failures",
+    "breakerState": {
+      "closed": "Circuit breaker: Closed",
+      "open": "Circuit breaker: Open",
+      "halfOpen": "Circuit breaker: Half-open (probing)"
+    },
+    "requestsFailed": "Failed requests: {{failed}}/{{total}}"
   },
   "failover": {
     "enabled": "{{app}} failover enabled",

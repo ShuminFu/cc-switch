@@ -26,7 +26,10 @@ import {
   isCodexChatWireApi,
 } from "@/utils/providerConfigUtils";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
-import { useProviderHealth } from "@/lib/query/failover";
+import {
+  useCircuitBreakerStats,
+  useProviderHealth,
+} from "@/lib/query/failover";
 import { useUsageQuery } from "@/lib/query/queries";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 
@@ -173,9 +176,15 @@ export function ProviderCard({
   const handleDisableAnyOmo = isOmoSlim ? onDisableOmoSlim : onDisableOmo;
   const isAdditiveMode = appId === "opencode" && !isAnyOmo;
 
+  const isHealthMonitored = isProxyRunning && isInFailoverQueue;
   const { data: health } = useProviderHealth(provider.id, appId, {
-    enabled: isProxyRunning && isInFailoverQueue,
+    enabled: isHealthMonitored,
   });
+  const { data: breakerStats } = useCircuitBreakerStats(
+    provider.id,
+    appId,
+    isHealthMonitored && !!health,
+  );
 
   const fallbackUrlText = t("provider.notConfigured", {
     defaultValue: "未配置接口地址",
@@ -441,10 +450,11 @@ export function ProviderCard({
                   </span>
                 )}
 
-              {isProxyRunning && isInFailoverQueue && health && (
+              {isHealthMonitored && health && (
                 <ProviderHealthBadge
                   consecutiveFailures={health.consecutive_failures}
                   isHealthy={health.is_healthy}
+                  stats={breakerStats}
                 />
               )}
 

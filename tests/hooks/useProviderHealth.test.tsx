@@ -3,16 +3,23 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { failoverApi } from "@/lib/api/failover";
-import { useProviderHealth } from "@/lib/query/failover";
+import {
+  useCircuitBreakerStats,
+  useProviderHealth,
+} from "@/lib/query/failover";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 vi.mock("@/lib/api/failover", () => ({
   failoverApi: {
     getProviderHealth: vi.fn(),
+    getCircuitBreakerStats: vi.fn(),
   },
 }));
 
 const getProviderHealthMock = vi.mocked(failoverApi.getProviderHealth);
+const getCircuitBreakerStatsMock = vi.mocked(
+  failoverApi.getCircuitBreakerStats,
+);
 
 function createWrapper() {
   const queryClient = createTestQueryClient();
@@ -24,11 +31,14 @@ function createWrapper() {
 
 // Query.options is typed as the base QueryOptions; the observer options it
 // actually holds include refetchInterval.
-const refetchIntervalOf = (queryClient: QueryClient) =>
+const refetchIntervalOf = (
+  queryClient: QueryClient,
+  queryKey: readonly unknown[] = ["providerHealth", "p1", "claude"],
+) =>
   (
-    queryClient.getQueryCache().find({
-      queryKey: ["providerHealth", "p1", "claude"],
-    })?.options as { refetchInterval?: unknown } | undefined
+    queryClient.getQueryCache().find({ queryKey })?.options as
+      | { refetchInterval?: unknown }
+      | undefined
   )?.refetchInterval;
 
 const flushPromises = () =>
@@ -88,5 +98,41 @@ describe("useProviderHealth", () => {
 
     await flushPromises();
     expect(getProviderHealthMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("useCircuitBreakerStats", () => {
+  const statsKey = ["circuitBreakerStats", "p1", "claude"];
+
+  beforeEach(() => {
+    getCircuitBreakerStatsMock.mockReset();
+    getCircuitBreakerStatsMock.mockResolvedValue({
+      state: "open",
+      consecutiveFailures: 4,
+      consecutiveSuccesses: 0,
+      totalRequests: 9,
+      failedRequests: 5,
+    });
+  });
+
+  it("does not fetch or poll while disabled, then polls every 10s once enabled", async () => {
+    const { wrapper, queryClient } = createWrapper();
+
+    const { rerender, result } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useCircuitBreakerStats("p1", "claude", enabled),
+      { wrapper, initialProps: { enabled: false } },
+    );
+
+    await flushPromises();
+    expect(getCircuitBreakerStatsMock).not.toHaveBeenCalled();
+    expect(refetchIntervalOf(queryClient, statsKey)).toBe(false);
+
+    rerender({ enabled: true });
+
+    await waitFor(() => expect(result.current.data?.state).toBe("open"));
+    expect(getCircuitBreakerStatsMock).toHaveBeenCalledTimes(1);
+    expect(getCircuitBreakerStatsMock).toHaveBeenCalledWith("p1", "claude");
+    expect(refetchIntervalOf(queryClient, statsKey)).toBe(10000);
   });
 });
