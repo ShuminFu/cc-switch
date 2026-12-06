@@ -1182,6 +1182,13 @@ fn opencode_sync_preserves_user_owned_fields_on_managed_server() {
                     "enabled": false,
                     "timeout": 9000,
                     "oauth": { "clientId": "c" }
+                },
+                "ext": {
+                    "type": "remote",
+                    "url": "https://ext.example.com/mcp",
+                    "enabled": false,
+                    "timeout": 7000,
+                    "oauth": { "clientId": "e" }
                 }
             }
         }))
@@ -1210,6 +1217,26 @@ fn opencode_sync_preserves_user_owned_fields_on_managed_server() {
             tags: Vec::new(),
         })
         .expect("save opencode server");
+    state
+        .db
+        .save_mcp_server(&McpServer {
+            id: "fresh".to_string(),
+            name: "Fresh".to_string(),
+            server: json!({ "type": "stdio", "command": "fresh-cmd" }),
+            apps: McpApps {
+                claude: false,
+                codex: false,
+                gemini: false,
+                grokbuild: false,
+                opencode: true,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .expect("save fresh opencode server");
 
     McpService::sync_enabled_for_app(&state, &AppType::OpenCode).expect("sync opencode");
 
@@ -1225,11 +1252,28 @@ fn opencode_sync_preserves_user_owned_fields_on_managed_server() {
             "oauth": { "clientId": "c" }
         })
     );
+    assert_eq!(
+        value["mcp"]["fresh"],
+        json!({ "type": "local", "command": ["fresh-cmd"], "enabled": true }),
+        "a server new to opencode.json gets enabled:true and no timeout/oauth"
+    );
+    assert_eq!(
+        value["mcp"]["ext"]["oauth"],
+        json!({ "clientId": "e" }),
+        "unmanaged live entries are left alone"
+    );
+
+    McpService::import_from_opencode(&state).expect("import from opencode");
 
     let stored = state.db.get_all_mcp_servers().expect("get all mcp servers");
     assert_eq!(
         stored["srv"].server,
         json!({ "type": "sse", "url": "https://new.example.com/mcp" }),
         "unified spec in DB must not gain OpenCode-only fields"
+    );
+    assert_eq!(
+        stored["ext"].server,
+        json!({ "type": "sse", "url": "https://ext.example.com/mcp" }),
+        "imported unified spec must not carry enabled/timeout/oauth"
     );
 }
