@@ -233,6 +233,100 @@ describe("RequestLogTable", () => {
     );
   });
 
+  it("opens the detail dialog for a row", async () => {
+    useRequestLogsMock.mockReturnValue({
+      data: {
+        data: [
+          makeLog({ requestId: "ok", model: "model-ok" }),
+          makeLog({
+            requestId: "failed",
+            model: "model-failed",
+            statusCode: 502,
+            errorMessage: "upstream overloaded: try again later",
+          }),
+        ],
+        total: 2,
+        page: 0,
+        pageSize: 20,
+      },
+      isLoading: false,
+    });
+
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        appType="all"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    const buttons = screen.getAllByRole("button", {
+      name: "usage.viewDetails",
+    });
+    expect(buttons).toHaveLength(2);
+    // The failing row previews the upstream error on hover.
+    expect(buttons[1]).toHaveAttribute(
+      "title",
+      "upstream overloaded: try again later",
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.click(buttons[1]);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("upstream overloaded: try again later"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getAllByText("model-failed").length).toBeGreaterThan(
+      0,
+    );
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "common.close" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Re-open another row, then dismiss with Escape.
+    fireEvent.click(buttons[0]);
+    const second = await screen.findByRole("dialog");
+    expect(within(second).getAllByText("model-ok").length).toBeGreaterThan(0);
+    fireEvent.keyDown(second, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("truncates long error previews in the details button title", () => {
+    const longMessage = "x".repeat(300);
+    useRequestLogsMock.mockReturnValue({
+      data: {
+        data: [makeLog({ statusCode: 500, errorMessage: longMessage })],
+        total: 1,
+        page: 0,
+        pageSize: 20,
+      },
+      isLoading: false,
+    });
+
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        appType="all"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    const title =
+      screen
+        .getByRole("button", { name: "usage.viewDetails" })
+        .getAttribute("title") ?? "";
+    expect(title).toBe(`${"x".repeat(120)}…`);
+  });
+
   it("resets pagination when the dashboard app filter changes", async () => {
     const range: UsageRangeSelection = { preset: "today" };
     const { rerender } = render(

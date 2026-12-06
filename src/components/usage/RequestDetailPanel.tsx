@@ -2,69 +2,82 @@ import { useTranslation } from "react-i18next";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useRequestDetail } from "@/lib/query/usage";
-import { getFreshInputTokens, isUnpricedUsage } from "@/types/usage";
+import { Button } from "@/components/ui/button";
+import {
+  getFreshInputTokens,
+  isUnpricedUsage,
+  type RequestLog,
+} from "@/types/usage";
+import {
+  fmtInt,
+  fmtUsd,
+  getLocaleFromLanguage,
+  getResolvedLang,
+  parseFiniteNumber,
+} from "./format";
 
 interface RequestDetailPanelProps {
-  requestId: string;
+  /** The row from the request log list; it already carries every detail field. */
+  log: RequestLog;
   onClose: () => void;
 }
 
 export function RequestDetailPanel({
-  requestId,
+  log: request,
   onClose,
 }: RequestDetailPanelProps) {
   const { t, i18n } = useTranslation();
-  const { data: request, isLoading } = useRequestDetail(requestId);
-  const dateLocale =
-    i18n.language === "zh"
-      ? "zh-CN"
-      : i18n.language === "zh-TW"
-        ? "zh-TW"
-        : i18n.language === "ja"
-          ? "ja-JP"
-          : "en-US";
+  const locale = getLocaleFromLanguage(getResolvedLang(i18n));
 
-  if (isLoading) {
-    return (
-      <Dialog open onOpenChange={onClose}>
-        <DialogContent className="max-w-2xl">
-          <div className="h-[400px] animate-pulse rounded bg-gray-100" />
-        </DialogContent>
-      </Dialog>
-    );
-  }
+  const fmtMs = (value: number | null | undefined) =>
+    value == null ? "--" : `${fmtInt(value, locale)} ms`;
 
-  if (!request) {
-    return (
-      <Dialog open onOpenChange={onClose}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{t("usage.requestDetail", "请求详情")}</DialogTitle>
-          </DialogHeader>
-          <div className="text-center text-muted-foreground">
-            {t("usage.requestNotFound", "请求未找到")}
-          </div>
-        </DialogContent>
-      </Dialog>
-    );
-  }
-
+  const formattedTime = new Date(request.createdAt * 1000).toLocaleString(
+    locale,
+  );
   const freshInput = getFreshInputTokens(request);
   const isCacheInclusive = request.inputTokens !== freshInput;
   const unpriced = isUnpricedUsage(request);
+  const multiplier = parseFiniteNumber(request.costMultiplier);
+  const hasMultiplier = multiplier != null && multiplier !== 1;
+  const isSuccess = request.statusCode >= 200 && request.statusCode < 300;
+  const dataSource = request.dataSource || "proxy";
 
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("usage.requestDetail", "请求详情")}</DialogTitle>
+          <DialogDescription className="break-all">
+            <span className="font-mono">{request.model}</span>
+            {" · "}
+            {formattedTime}
+          </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-4">
+          {/* 错误信息：失败请求最关心的就是原因，放在最前面 */}
+          {request.errorMessage && (
+            <div className="rounded-lg border border-red-500/30 bg-red-600/10 p-4 text-red-700 dark:text-red-300">
+              <h3 className="mb-2 font-semibold">
+                {t("usage.errorMessage", "错误信息")}
+              </h3>
+              <pre className="whitespace-pre-wrap break-all font-mono text-xs">
+                {request.errorMessage}
+              </pre>
+            </div>
+          )}
+
           {/* 基本信息 */}
           <div className="rounded-lg border p-4">
             <h3 className="mb-3 font-semibold">
@@ -75,17 +88,13 @@ export function RequestDetailPanel({
                 <dt className="text-muted-foreground">
                   {t("usage.requestId", "请求ID")}
                 </dt>
-                <dd className="font-mono">{request.requestId}</dd>
+                <dd className="font-mono break-all">{request.requestId}</dd>
               </div>
               <div>
                 <dt className="text-muted-foreground">
                   {t("usage.time", "时间")}
                 </dt>
-                <dd>
-                  {new Date(request.createdAt * 1000).toLocaleString(
-                    dateLocale,
-                  )}
-                </dd>
+                <dd>{formattedTime}</dd>
               </div>
               <div>
                 <dt className="text-muted-foreground">
@@ -110,14 +119,14 @@ export function RequestDetailPanel({
                 <dt className="text-muted-foreground">
                   {t("usage.model", "模型")}
                 </dt>
-                <dd className="font-mono">{request.model}</dd>
+                <dd className="font-mono break-all">{request.model}</dd>
                 {request.requestModel &&
                   request.requestModel !== request.model && (
                     <>
                       <dt className="mt-1 text-muted-foreground">
                         {t("usage.requestModel", "请求模型")}
                       </dt>
-                      <dd className="font-mono text-xs">
+                      <dd className="font-mono text-xs break-all">
                         {request.requestModel}
                       </dd>
                     </>
@@ -128,7 +137,7 @@ export function RequestDetailPanel({
                       <dt className="mt-1 text-muted-foreground">
                         {t("usage.pricingModel", "计价模型")}
                       </dt>
-                      <dd className="font-mono text-xs">
+                      <dd className="font-mono text-xs break-all">
                         {request.pricingModel}
                       </dd>
                     </>
@@ -141,13 +150,23 @@ export function RequestDetailPanel({
                 <dd>
                   <span
                     className={`inline-flex rounded-full px-2 py-1 text-xs ${
-                      request.statusCode >= 200 && request.statusCode < 300
-                        ? "bg-green-100 text-green-800"
-                        : "bg-red-100 text-red-800"
+                      isSuccess
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "bg-red-600/10 text-red-700 dark:text-red-300"
                     }`}
                   >
                     {request.statusCode}
                   </span>
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">
+                  {t("usage.source", "来源")}
+                </dt>
+                <dd>
+                  {t(`usage.dataSource.${dataSource}`, {
+                    defaultValue: dataSource,
+                  })}
                 </dd>
               </div>
             </dl>
@@ -164,11 +183,11 @@ export function RequestDetailPanel({
                   {t("usage.inputTokens", "输入 Tokens")}
                 </dt>
                 <dd className="font-mono">
-                  {freshInput.toLocaleString()}
+                  {fmtInt(freshInput, locale)}
                   {isCacheInclusive && (
                     <span className="ml-2 text-xs text-muted-foreground/70 font-normal">
                       ({t("usage.rawInputLabel", "原始")}:{" "}
-                      {request.inputTokens.toLocaleString()})
+                      {fmtInt(request.inputTokens, locale)})
                     </span>
                   )}
                 </dd>
@@ -178,7 +197,7 @@ export function RequestDetailPanel({
                   {t("usage.outputTokens", "输出 Tokens")}
                 </dt>
                 <dd className="font-mono">
-                  {request.outputTokens.toLocaleString()}
+                  {fmtInt(request.outputTokens, locale)}
                 </dd>
               </div>
               <div>
@@ -186,7 +205,7 @@ export function RequestDetailPanel({
                   {t("usage.cacheReadTokens", "缓存读取")}
                 </dt>
                 <dd className="font-mono">
-                  {request.cacheReadTokens.toLocaleString()}
+                  {fmtInt(request.cacheReadTokens, locale)}
                 </dd>
               </div>
               <div>
@@ -194,7 +213,7 @@ export function RequestDetailPanel({
                   {t("usage.cacheCreationTokens", "缓存写入")}
                 </dt>
                 <dd className="font-mono">
-                  {request.cacheCreationTokens.toLocaleString()}
+                  {fmtInt(request.cacheCreationTokens, locale)}
                 </dd>
               </div>
               <div className="col-span-2">
@@ -202,7 +221,7 @@ export function RequestDetailPanel({
                   {t("usage.totalTokens", "总计")}
                 </dt>
                 <dd className="text-lg font-semibold">
-                  {(freshInput + request.outputTokens).toLocaleString()}
+                  {fmtInt(freshInput + request.outputTokens, locale)}
                 </dd>
               </div>
             </dl>
@@ -221,9 +240,7 @@ export function RequestDetailPanel({
                     ({t("usage.baseCost", "基础")})
                   </span>
                 </dt>
-                <dd className="font-mono">
-                  ${parseFloat(request.inputCostUsd).toFixed(6)}
-                </dd>
+                <dd className="font-mono">{fmtUsd(request.inputCostUsd, 6)}</dd>
               </div>
               <div>
                 <dt className="text-muted-foreground">
@@ -233,7 +250,7 @@ export function RequestDetailPanel({
                   </span>
                 </dt>
                 <dd className="font-mono">
-                  ${parseFloat(request.outputCostUsd).toFixed(6)}
+                  {fmtUsd(request.outputCostUsd, 6)}
                 </dd>
               </div>
               <div>
@@ -244,7 +261,7 @@ export function RequestDetailPanel({
                   </span>
                 </dt>
                 <dd className="font-mono">
-                  ${parseFloat(request.cacheReadCostUsd).toFixed(6)}
+                  {fmtUsd(request.cacheReadCostUsd, 6)}
                 </dd>
               </div>
               <div>
@@ -255,30 +272,28 @@ export function RequestDetailPanel({
                   </span>
                 </dt>
                 <dd className="font-mono">
-                  ${parseFloat(request.cacheCreationCostUsd).toFixed(6)}
+                  {fmtUsd(request.cacheCreationCostUsd, 6)}
                 </dd>
               </div>
               {/* 显示成本倍率（如果不等于1） */}
-              {request.costMultiplier &&
-                parseFloat(request.costMultiplier) !== 1 && (
-                  <div className="col-span-2 border-t pt-3">
-                    <dt className="text-muted-foreground">
-                      {t("usage.costMultiplier", "成本倍率")}
-                    </dt>
-                    <dd className="font-mono">×{request.costMultiplier}</dd>
-                  </div>
-                )}
+              {hasMultiplier && (
+                <div className="col-span-2 border-t pt-3">
+                  <dt className="text-muted-foreground">
+                    {t("usage.costMultiplier", "成本倍率")}
+                  </dt>
+                  <dd className="font-mono">×{request.costMultiplier}</dd>
+                </div>
+              )}
               <div
-                className={`col-span-2 ${request.costMultiplier && parseFloat(request.costMultiplier) !== 1 ? "" : "border-t"} pt-3`}
+                className={`col-span-2 ${hasMultiplier ? "" : "border-t"} pt-3`}
               >
                 <dt className="text-muted-foreground">
                   {t("usage.totalCost", "总成本")}
-                  {request.costMultiplier &&
-                    parseFloat(request.costMultiplier) !== 1 && (
-                      <span className="ml-1 text-xs">
-                        ({t("usage.withMultiplier", "含倍率")})
-                      </span>
-                    )}
+                  {hasMultiplier && (
+                    <span className="ml-1 text-xs">
+                      ({t("usage.withMultiplier", "含倍率")})
+                    </span>
+                  )}
                 </dt>
                 <dd
                   className={`text-lg font-semibold ${
@@ -287,7 +302,7 @@ export function RequestDetailPanel({
                 >
                   {unpriced
                     ? t("usage.unpriced", "未定价")
-                    : `$${parseFloat(request.totalCostUsd).toFixed(6)}`}
+                    : fmtUsd(request.totalCostUsd, 6)}
                 </dd>
               </div>
             </dl>
@@ -303,21 +318,41 @@ export function RequestDetailPanel({
                 <dt className="text-muted-foreground">
                   {t("usage.latency", "延迟")}
                 </dt>
-                <dd className="font-mono">{request.latencyMs}ms</dd>
+                <dd className="font-mono">{fmtMs(request.latencyMs)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">
+                  {t("usage.firstTokenLatency")}
+                </dt>
+                <dd className="font-mono">{fmtMs(request.firstTokenMs)}</dd>
+              </div>
+              {request.durationMs != null && (
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("usage.duration")}
+                  </dt>
+                  <dd className="font-mono">{fmtMs(request.durationMs)}</dd>
+                </div>
+              )}
+              <div>
+                <dt className="text-muted-foreground">
+                  {t("usage.requestType")}
+                </dt>
+                <dd>
+                  {request.isStreaming
+                    ? t("usage.stream", "流")
+                    : t("usage.nonStream", "非流")}
+                </dd>
               </div>
             </dl>
           </div>
-
-          {/* 错误信息 */}
-          {request.errorMessage && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-              <h3 className="mb-2 font-semibold text-red-800">
-                {t("usage.errorMessage", "错误信息")}
-              </h3>
-              <p className="text-sm text-red-700">{request.errorMessage}</p>
-            </div>
-          )}
         </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            {t("common.close", "关闭")}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
