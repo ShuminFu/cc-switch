@@ -461,6 +461,16 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     current_model = Some(model.to_string());
                                 }
 
+                                // A gateway may send a delta before response.created, or
+                                // repeat response.created. Anthropic allows exactly one
+                                // message_start, so only record the metadata then.
+                                if has_sent_message_start {
+                                    log::debug!(
+                                        "[Claude/Responses] response.created after message_start; not emitting another"
+                                    );
+                                    continue;
+                                }
+
                                 has_sent_message_start = true;
                                 // Build usage with defensive null handling
                                 // Some() wrapper ensures build function always receives valid input
@@ -1538,11 +1548,22 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::providers::anthropic_sse_contract::assert_anthropic_sse_contract;
     use futures::stream;
     use futures::StreamExt;
     use std::collections::HashMap;
 
+    /// Convert `input` and assert the Anthropic SSE protocol contract.
     async fn convert_stream_text(input: impl Into<Bytes>) -> String {
+        let merged = convert_stream_text_unchecked(input).await;
+        assert_anthropic_sse_contract(&merged);
+        merged
+    }
+
+    /// Like [`convert_stream_text`] but without the contract check. Only for
+    /// tests that pin a known protocol violation; each use must carry a
+    /// `KNOWN VIOLATION: fixed by PROXYXFORM-NN` comment.
+    async fn convert_stream_text_unchecked(input: impl Into<Bytes>) -> String {
         let upstream = stream::iter(vec![Ok::<_, std::io::Error>(input.into())]);
         create_anthropic_sse_stream_from_responses(upstream)
             .collect::<Vec<_>>()
@@ -1599,6 +1620,82 @@ mod tests {
         assert!(merged.contains("event: error"));
         assert!(merged.contains("backend exploded"));
         assert!(!merged.contains("event: message_stop"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_response_created_emits_single_message_start() {
+        let input = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_dup\",\"model\":\"gpt-5\"}}\n\n",
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_dup\",\"model\":\"gpt-5\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+        );
+
+        let merged = convert_stream_text(input).await;
+        assert_eq!(merged.matches("event: message_start").count(), 1);
+        assert!(merged.contains("\"id\":\"resp_dup\""));
+        assert!(merged.contains("\"text\":\"hi\""));
+    }
+
+    #[tokio::test]
+    async fn delta_before_response_created_emits_single_message_start() {
+        let input = concat!(
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"early\"}\n\n",
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_late\",\"model\":\"gpt-5\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\" text\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+        );
+
+        let merged = convert_stream_text(input).await;
+        assert_eq!(merged.matches("event: message_start").count(), 1);
+        assert!(merged.contains("\"text\":\"early\""));
+        assert!(merged.contains("\"text\":\" text\""));
+        assert!(merged.contains("\"stop_reason\":\"end_turn\""));
+    }
+
+    #[tokio::test]
+    async fn scenario_responses_reasoning_plus_function_call() {
+        let input = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_rf\",\"model\":\"gpt-5.5\",\"usage\":{\"input_tokens\":20,\"output_tokens\":0}}}\n\n",
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[]}}\n\n",
+            "event: response.reasoning_summary_part.added\n",
+            "data: {\"type\":\"response.reasoning_summary_part.added\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0,\"part\":{\"type\":\"summary_text\",\"text\":\"\"}}\n\n",
+            "event: response.reasoning_summary_text.delta\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0,\"delta\":\"Check the \"}\n\n",
+            "event: response.reasoning_summary_text.delta\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0,\"delta\":\"weather.\"}\n\n",
+            "event: response.reasoning_summary_text.done\n",
+            "data: {\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0,\"text\":\"Check the weather.\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Check the weather.\"}],\"encrypted_content\":\"opaque\"}}\n\n",
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.delta\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":1,\"delta\":\"{\\\"city\\\":\"}\n\n",
+            "event: response.function_call_arguments.delta\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":1,\"delta\":\"\\\"Tokyo\\\"}\"}\n\n",
+            "event: response.function_call_arguments.done\n",
+            "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"output_index\":1,\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":20,\"output_tokens\":9}}}\n\n"
+        );
+
+        // Contract-only scenario: the helper asserts the protocol shape.
+        let merged = convert_stream_text(input).await;
+        assert!(merged.contains("\"type\":\"thinking\""));
+        assert!(merged.contains("\"type\":\"tool_use\""));
     }
 
     #[tokio::test]
@@ -1747,16 +1844,7 @@ mod tests {
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":3}}}\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream_from_responses(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-
-        let merged = chunks
-            .into_iter()
-            .map(|c| String::from_utf8_lossy(c.unwrap().as_ref()).to_string())
-            .collect::<String>();
+        let merged = convert_stream_text(input).await;
 
         assert!(merged.contains("\"type\":\"message_start\""));
         assert!(merged.contains("\"id\":\"resp_1\""));
@@ -1785,16 +1873,7 @@ mod tests {
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream_from_responses(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-
-        let merged = chunks
-            .into_iter()
-            .map(|c| String::from_utf8_lossy(c.unwrap().as_ref()).to_string())
-            .collect::<String>();
+        let merged = convert_stream_text(input).await;
 
         assert!(merged.contains("\"name\":\"Read\""));
         assert!(merged.contains("\"partial_json\":\"{\\\"file_path\\\":\\\"/tmp/demo.py\\\",\\\"limit\\\":2000,\\\"offset\\\":0}"));
@@ -1818,16 +1897,7 @@ mod tests {
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream_from_responses(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-
-        let merged = chunks
-            .into_iter()
-            .map(|c| String::from_utf8_lossy(c.unwrap().as_ref()).to_string())
-            .collect::<String>();
+        let merged = convert_stream_text(input).await;
 
         assert_eq!(merged.matches("event: content_block_start").count(), 1);
         assert_eq!(merged.matches("event: content_block_stop").count(), 1);
@@ -1856,15 +1926,7 @@ mod tests {
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":8,\"output_tokens\":4}}}\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream_from_responses(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-        let merged = chunks
-            .into_iter()
-            .map(|c| String::from_utf8_lossy(c.unwrap().as_ref()).to_string())
-            .collect::<String>();
+        let merged = convert_stream_text(input).await;
 
         let events: Vec<Value> = merged
             .split("\n\n")
@@ -1922,13 +1984,7 @@ mod tests {
             "event: response.completed\n",
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
         );
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(input))]);
-        let merged = create_anthropic_sse_stream_from_responses(upstream)
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
-            .collect::<String>();
+        let merged = convert_stream_text(input).await;
 
         assert!(merged.contains("\"partial_json\":\"{\\\"q\\\":\\\"rust\\\"}\""));
         assert_eq!(merged.matches("event: content_block_stop").count(), 1);
@@ -1952,13 +2008,7 @@ mod tests {
             "event: response.completed\n",
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
         );
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(input))]);
-        let merged = create_anthropic_sse_stream_from_responses(upstream)
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
-            .collect::<String>();
+        let merged = convert_stream_text(input).await;
 
         assert!(merged.contains("\"type\":\"thinking_delta\""));
         assert!(merged.contains("\"type\":\"signature_delta\""));
@@ -1989,15 +2039,7 @@ mod tests {
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":10}}}\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream_from_responses(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-        let merged = chunks
-            .into_iter()
-            .map(|c| String::from_utf8_lossy(c.unwrap().as_ref()).to_string())
-            .collect::<String>();
+        let merged = convert_stream_text(input).await;
 
         // Should contain thinking block start, thinking delta, and text content
         assert!(
@@ -2184,6 +2226,7 @@ mod tests {
             .into_iter()
             .map(|c| String::from_utf8_lossy(c.unwrap().as_ref()).to_string())
             .collect::<String>();
+        assert_anthropic_sse_contract(&merged);
 
         assert!(
             merged.contains("你好世界"),

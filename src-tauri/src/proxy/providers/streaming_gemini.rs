@@ -693,11 +693,22 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::providers::anthropic_sse_contract::assert_anthropic_sse_contract;
     use crate::proxy::providers::gemini_shadow::GeminiShadowStore;
     use crate::proxy::providers::transform_gemini::anthropic_to_gemini_with_shadow;
     use std::sync::Arc;
 
+    /// Convert `chunks` and assert the Anthropic SSE protocol contract.
     fn collect_stream_output(chunks: Vec<&str>) -> String {
+        let output = collect_stream_output_unchecked(chunks);
+        assert_anthropic_sse_contract(&output);
+        output
+    }
+
+    /// Like [`collect_stream_output`] but without the contract check. Only for
+    /// tests that pin a known protocol violation; each use must carry a
+    /// `KNOWN VIOLATION: fixed by PROXYXFORM-NN` comment.
+    fn collect_stream_output_unchecked(chunks: Vec<&str>) -> String {
         let owned_chunks: Vec<String> = chunks.into_iter().map(ToString::to_string).collect();
         let stream = futures::stream::iter(
             owned_chunks
@@ -735,7 +746,7 @@ mod tests {
             Some(session_id.to_string()),
             None,
         );
-        futures::executor::block_on(async move {
+        let output = futures::executor::block_on(async move {
             converted
                 .collect::<Vec<_>>()
                 .await
@@ -743,7 +754,9 @@ mod tests {
                 .map(|item| String::from_utf8(item.unwrap().to_vec()).unwrap())
                 .collect::<Vec<_>>()
                 .join("")
-        })
+        });
+        assert_anthropic_sse_contract(&output);
+        output
     }
 
     #[test]
@@ -1006,6 +1019,29 @@ mod tests {
         assert!(output.contains("git-commit"));
         assert!(output.contains("详细分析内容 编写提交信息 分多次提交代码"));
         assert!(!output.contains("\\\"parameters\\\""));
+    }
+
+    #[test]
+    fn scenario_gemini_parallel_calls_without_ids() {
+        // Contract-only scenario: the helper asserts the protocol shape.
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"rp\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Checking both.\"}]}}],\"usageMetadata\":{\"promptTokenCount\":12,\"totalTokenCount\":15}}\n\n",
+            "data: {\"responseId\":\"rp\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"Tokyo\"}}},{\"functionCall\":{\"name\":\"get_time\",\"args\":{\"tz\":\"JST\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":9,\"totalTokenCount\":21}}\n\n",
+        ]);
+
+        assert_eq!(output.matches("\"type\":\"tool_use\"").count(), 2);
+        assert!(output.contains("\"stop_reason\":\"tool_use\""));
+    }
+
+    #[test]
+    fn scenario_gemini_prompt_block() {
+        // Contract-only scenario: the helper asserts the protocol shape.
+        let output = collect_stream_output(vec![
+            "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":7,\"totalTokenCount\":7},\"modelVersion\":\"gemini-2.5-pro\",\"responseId\":\"rb\"}\n\n",
+        ]);
+
+        assert!(output.contains("Request blocked by Gemini safety filters: SAFETY"));
+        assert!(output.contains("event: message_stop"));
     }
 
     /// Regression for the P1 finding: when Gemini emits two parallel calls to
