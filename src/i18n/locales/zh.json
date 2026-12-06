@@ -40,7 +40,11 @@
     "deleting": "删除中...",
     "auto": "自动",
     "enabled": "已开启",
-    "notSet": "未设置"
+    "notSet": "未设置",
+    "unsavedChangesTitle": "放弃未保存的修改？",
+    "unsavedChangesMessage": "你有尚未保存的修改，现在离开将会丢失这些修改。",
+    "discardChanges": "放弃修改",
+    "keepEditing": "继续编辑"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",

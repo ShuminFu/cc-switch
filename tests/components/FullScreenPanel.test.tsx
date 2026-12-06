@@ -320,4 +320,232 @@ describe("FullScreenPanel", () => {
     fireEvent.keyDown(child, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  describe("unsaved changes guard", () => {
+    const discardTitle = "common.unsavedChangesTitle";
+
+    it("clean panel closes immediately via back button", () => {
+      const onClose = vi.fn();
+      render(
+        <FullScreenPanel isOpen title="Clean" onClose={onClose} isDirty={false}>
+          <p>content</p>
+        </FullScreenPanel>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("dialog", { name: discardTitle })).toBeNull();
+    });
+
+    it("dirty panel asks before closing via back button", async () => {
+      const onClose = vi.fn();
+      render(
+        <FullScreenPanel isOpen title="Dirty" onClose={onClose} isDirty>
+          <p>content</p>
+        </FullScreenPanel>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(
+        await screen.findByRole("dialog", { name: discardTitle }),
+      ).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Keep editing: the confirm closes and the panel stays.
+      fireEvent.click(
+        screen.getByRole("button", { name: "common.keepEditing" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: discardTitle })).toBeNull(),
+      );
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: "Dirty" })).toBeInTheDocument();
+
+      // Discard: closes the panel.
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "common.discardChanges" }),
+      );
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("dirty panel asks before closing via Escape", async () => {
+      const onClose = vi.fn();
+      render(
+        <FullScreenPanel isOpen title="Dirty" onClose={onClose} isDirty>
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+
+      const action = screen.getByRole("button", { name: "action" });
+      action.focus();
+      fireEvent.keyDown(action, { key: "Escape" });
+
+      expect(
+        await screen.findByRole("dialog", { name: discardTitle }),
+      ).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("Escape on discard confirm keeps panel open", async () => {
+      const onClose = vi.fn();
+      render(
+        <FullScreenPanel isOpen title="Dirty" onClose={onClose} isDirty>
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      const confirm = await screen.findByRole("dialog", { name: discardTitle });
+
+      const focused =
+        document.activeElement && confirm.contains(document.activeElement)
+          ? (document.activeElement as HTMLElement)
+          : confirm;
+      fireEvent.keyDown(focused, { key: "Escape" });
+
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: discardTitle })).toBeNull(),
+      );
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: "Dirty" })).toBeInTheDocument();
+    });
+
+    it("dirty flag can be cleared, after which the panel closes directly", () => {
+      const onClose = vi.fn();
+      const { rerender } = render(
+        <FullScreenPanel isOpen title="Saved" onClose={onClose} isDirty>
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+      rerender(
+        <FullScreenPanel isOpen title="Saved" onClose={onClose} isDirty={false}>
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+
+      const action = screen.getByRole("button", { name: "action" });
+      fireEvent.keyDown(action, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Mod+S", () => {
+    it("Mod+S calls onSave and preventDefaults", () => {
+      const onSave = vi.fn();
+      render(
+        <FullScreenPanel isOpen title="Save" onClose={() => {}} onSave={onSave}>
+          <textarea aria-label="body" />
+        </FullScreenPanel>,
+      );
+
+      const body = screen.getByRole("textbox", { name: "body" });
+      body.focus();
+      expect(fireEvent.keyDown(body, { key: "s", ctrlKey: true })).toBe(false);
+      expect(onSave).toHaveBeenCalledTimes(1);
+
+      expect(fireEvent.keyDown(body, { key: "S", metaKey: true })).toBe(false);
+      expect(onSave).toHaveBeenCalledTimes(2);
+
+      // Plain "s" is just typing.
+      expect(fireEvent.keyDown(body, { key: "s" })).toBe(true);
+      expect(onSave).toHaveBeenCalledTimes(2);
+    });
+
+    it("Mod+S ignored when saveDisabled or repeat", () => {
+      const onSave = vi.fn();
+      const { rerender } = render(
+        <FullScreenPanel
+          isOpen
+          title="Save"
+          onClose={() => {}}
+          onSave={onSave}
+          saveDisabled
+        >
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+      const action = screen.getByRole("button", { name: "action" });
+
+      // Still swallowed so the webview never runs its own save action.
+      expect(fireEvent.keyDown(action, { key: "s", ctrlKey: true })).toBe(
+        false,
+      );
+      expect(onSave).not.toHaveBeenCalled();
+
+      rerender(
+        <FullScreenPanel isOpen title="Save" onClose={() => {}} onSave={onSave}>
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+      expect(
+        fireEvent.keyDown(action, { key: "s", ctrlKey: true, repeat: true }),
+      ).toBe(false);
+      expect(onSave).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(action, { key: "s", ctrlKey: true });
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it("Mod+S is left alone when the panel has no onSave", () => {
+      render(
+        <FullScreenPanel isOpen title="No save" onClose={() => {}}>
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+      const action = screen.getByRole("button", { name: "action" });
+      expect(fireEvent.keyDown(action, { key: "s", ctrlKey: true })).toBe(true);
+    });
+
+    it("Mod+S only reaches the top-most panel", () => {
+      const onSaveOuter = vi.fn();
+      const onSaveInner = vi.fn();
+      render(
+        <FullScreenPanel
+          isOpen
+          title="Outer"
+          onClose={() => {}}
+          onSave={onSaveOuter}
+        >
+          <FullScreenPanel
+            isOpen
+            title="Inner"
+            onClose={() => {}}
+            onSave={onSaveInner}
+          >
+            <button type="button">inner action</button>
+          </FullScreenPanel>
+        </FullScreenPanel>,
+      );
+
+      fireEvent.keyDown(screen.getByRole("button", { name: "inner action" }), {
+        key: "s",
+        ctrlKey: true,
+      });
+      expect(onSaveInner).toHaveBeenCalledTimes(1);
+      expect(onSaveOuter).not.toHaveBeenCalled();
+    });
+
+    it("Mod+S does nothing while the discard confirm is open", async () => {
+      const onSave = vi.fn();
+      render(
+        <FullScreenPanel
+          isOpen
+          title="Dirty"
+          onClose={() => {}}
+          isDirty
+          onSave={onSave}
+        >
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      const confirm = await screen.findByRole("dialog", {
+        name: "common.unsavedChangesTitle",
+      });
+      fireEvent.keyDown(confirm, { key: "s", ctrlKey: true });
+      expect(onSave).not.toHaveBeenCalled();
+    });
+  });
 });

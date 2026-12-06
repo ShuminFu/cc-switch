@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   isWindows,
   isLinux,
@@ -24,6 +25,15 @@ interface FullScreenPanelProps {
    * 通过 `cn`(twMerge) 合并，传入如 `pt-3` 只覆盖顶部内边距，其余保持默认。
    */
   contentClassName?: string;
+  /**
+   * 存在未保存的修改。为 true 时，返回按钮与 ESC 会先弹出“放弃修改”确认框。
+   * 不传则面板不启用未保存守卫。
+   */
+  isDirty?: boolean;
+  /** 提供后启用 Mod+S（Cmd/Ctrl+S）保存快捷键 */
+  onSave?: () => void | Promise<unknown>;
+  /** 为 true 时 Mod+S 不触发保存（例如正在保存中） */
+  saveDisabled?: boolean;
 }
 
 const DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px - match App.tsx
@@ -107,6 +117,9 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   children,
   footer,
   contentClassName,
+  isDirty,
+  onSave,
+  saveDisabled = false,
 }) => {
   const { t } = useTranslation();
   const reactId = React.useId();
@@ -120,11 +133,43 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     [ancestors, panelId],
   );
 
-  const onCloseRef = React.useRef(onClose);
+  // 键盘监听器只注册一次，通过 ref 读取最新的 props
+  const latestRef = React.useRef({ onClose, isDirty, onSave, saveDisabled });
+  React.useLayoutEffect(() => {
+    latestRef.current = { onClose, isDirty, onSave, saveDisabled };
+  });
+
+  // “放弃修改”确认框；打开期间面板自身的键盘处理全部跳过
+  const [discardConfirmOpen, setDiscardConfirmOpenState] =
+    React.useState(false);
+  const discardConfirmOpenRef = React.useRef(false);
+  const setDiscardConfirmOpen = React.useCallback((open: boolean) => {
+    discardConfirmOpenRef.current = open;
+    setDiscardConfirmOpenState(open);
+  }, []);
 
   React.useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
+    if (!isOpen) setDiscardConfirmOpen(false);
+  }, [isOpen, setDiscardConfirmOpen]);
+
+  // 返回按钮与 ESC 的统一出口：有未保存修改时先确认
+  const requestClose = React.useCallback(() => {
+    if (discardConfirmOpenRef.current) return;
+    if (latestRef.current.isDirty === true) {
+      setDiscardConfirmOpen(true);
+      return;
+    }
+    latestRef.current.onClose();
+  }, [setDiscardConfirmOpen]);
+
+  const handleDiscardConfirm = React.useCallback(() => {
+    setDiscardConfirmOpen(false);
+    latestRef.current.onClose();
+  }, [setDiscardConfirmOpen]);
+
+  const handleDiscardCancel = React.useCallback(() => {
+    setDiscardConfirmOpen(false);
+  }, [setDiscardConfirmOpen]);
 
   // 记录打开面板前的焦点元素。insertion effect 在子元素 autoFocus（layout 阶段）之前执行，
   // 普通 effect 中读取 document.activeElement 会拿到已获得焦点的子元素。
@@ -230,6 +275,23 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       // 只有最上层的面板响应键盘事件，嵌套面板中按 ESC 不会关闭外层面板
       if (!isTopPanel(panelId)) return;
+      // 放弃修改确认框打开时交给确认框自己处理（Radix 会消费关闭它的 ESC）
+      if (discardConfirmOpenRef.current) return;
+
+      // Mod+S 保存（CodeMirror 未绑定 Mod-s，在编辑器内同样有效）
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        typeof event.key === "string" &&
+        event.key.toLowerCase() === "s"
+      ) {
+        const { onSave: save, saveDisabled: disabled } = latestRef.current;
+        if (!save) return;
+        // 始终阻止默认行为，避免 webview 自身的“保存页面”
+        event.preventDefault();
+        if (event.repeat || disabled) return;
+        void save();
+        return;
+      }
 
       if (event.key === "Tab") {
         handleTab(event);
@@ -249,7 +311,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
         // 标记为已处理：同一事件上的其它监听器（外层面板、App.tsx 全局监听）会跳过
         event.preventDefault();
         event.stopPropagation();
-        onCloseRef.current();
+        requestClose();
       }
     };
 
@@ -258,7 +320,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     return () => {
       window.removeEventListener("keydown", handleKeyDown, false);
     };
-  }, [isOpen, panelId]);
+  }, [isOpen, panelId, requestClose]);
 
   return createPortal(
     <PanelAncestryContext.Provider value={childAncestors}>
@@ -312,7 +374,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                   type="button"
                   variant="outline"
                   size="icon"
-                  onClick={onClose}
+                  onClick={requestClose}
                   aria-label={t("common.back")}
                   className="rounded-lg select-none"
                   style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
@@ -351,6 +413,20 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+      {/* 只有接入未保存守卫（传入 isDirty）的面板才渲染确认框 */}
+      {(isDirty !== undefined || discardConfirmOpen) && (
+        <ConfirmDialog
+          isOpen={isOpen && discardConfirmOpen}
+          variant="destructive"
+          zIndex="top"
+          title={t("common.unsavedChangesTitle")}
+          message={t("common.unsavedChangesMessage")}
+          confirmText={t("common.discardChanges")}
+          cancelText={t("common.keepEditing")}
+          onConfirm={handleDiscardConfirm}
+          onCancel={handleDiscardCancel}
+        />
+      )}
     </PanelAncestryContext.Provider>,
     document.body,
   );

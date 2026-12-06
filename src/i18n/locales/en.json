@@ -40,7 +40,11 @@
     "deleting": "Deleting...",
     "auto": "Auto",
     "enabled": "Enabled",
-    "notSet": "Not Set"
+    "notSet": "Not Set",
+    "unsavedChangesTitle": "Discard unsaved changes?",
+    "unsavedChangesMessage": "You have unsaved changes. If you leave now, they will be lost.",
+    "discardChanges": "Discard",
+    "keepEditing": "Keep editing"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",

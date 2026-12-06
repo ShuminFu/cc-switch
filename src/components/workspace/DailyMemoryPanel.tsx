@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import MarkdownEditor from "@/components/MarkdownEditor";
+import { useDarkMode } from "@/hooks/useDarkMode";
 import {
   workspaceApi,
   type DailyMemoryFileInfo,
@@ -52,6 +53,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Edit state
   const [editingFile, setEditingFile] = useState<string | null>(null);
   const [content, setContent] = useState("");
+  // 最近一次读取或成功保存的内容，用于判断是否有未保存修改
+  const [savedContent, setSavedContent] = useState("");
   const [loadingContent, setLoadingContent] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -68,20 +71,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Dark mode
-  const [isDarkMode, setIsDarkMode] = useState(false);
-
-  useEffect(() => {
-    setIsDarkMode(document.documentElement.classList.contains("dark"));
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-    return () => observer.disconnect();
-  }, []);
+  const isDarkMode = useDarkMode();
 
   // Whether we are in active search mode (search open with a non-empty term)
   const isActiveSearch = useMemo(
@@ -205,6 +195,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       try {
         const data = await workspaceApi.readDailyMemoryFile(filename);
         setContent(data ?? "");
+        setSavedContent(data ?? "");
       } catch (err) {
         console.error("Failed to read daily memory file:", err);
         toast.error(t("workspace.dailyMemory.loadFailed"));
@@ -229,6 +220,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     // Open editor with empty content — no file created until user saves
     setEditingFile(filename);
     setContent("");
+    setSavedContent("");
   }, [files, openFile]);
 
   // Save current file
@@ -237,6 +229,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     setSaving(true);
     try {
       await workspaceApi.writeDailyMemoryFile(editingFile, content);
+      setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save daily memory file:", err);
@@ -281,6 +274,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const handleBackToList = useCallback(() => {
     setEditingFile(null);
     setContent("");
+    setSavedContent("");
     void loadFiles();
     // Re-trigger search if active (file content may have changed)
     if (isSearchOpen && searchTerm.trim()) {
@@ -292,6 +286,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const handleClose = useCallback(() => {
     setEditingFile(null);
     setContent("");
+    setSavedContent("");
     setIsSearchOpen(false);
     setSearchTerm("");
     setSearchResults([]);
@@ -307,6 +302,9 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           isOpen={isOpen}
           title={t("workspace.editing", { filename: editingFile })}
           onClose={handleBackToList}
+          isDirty={!loadingContent && content !== savedContent}
+          onSave={handleSave}
+          saveDisabled={saving || loadingContent}
           footer={
             <Button onClick={handleSave} disabled={saving || loadingContent}>
               {saving ? t("common.saving") : t("common.save")}
