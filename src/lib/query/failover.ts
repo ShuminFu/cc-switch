@@ -8,12 +8,20 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 /**
  * 获取供应商健康状态
+ *
+ * Polls every 5 s while enabled. Callers that only display health in some
+ * states (e.g. a provider card while the proxy runs and the provider is in
+ * the failover queue) should pass `enabled` so idle cards do not poll.
  */
-export function useProviderHealth(providerId: string, appType: string) {
+export function useProviderHealth(
+  providerId: string,
+  appType: string,
+  options?: { enabled?: boolean },
+) {
   return useQuery({
     queryKey: ["providerHealth", providerId, appType],
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
-    enabled: !!providerId && !!appType,
+    enabled: (options?.enabled ?? true) && !!providerId && !!appType,
     refetchInterval: 5000, // 每 5 秒刷新一次
     retry: false,
   });
@@ -74,18 +82,6 @@ export function useUpdateCircuitBreakerConfig() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["circuitBreakerConfig"] });
     },
-  });
-}
-
-/**
- * 获取熔断器统计信息
- */
-export function useCircuitBreakerStats(providerId: string, appType: string) {
-  return useQuery({
-    queryKey: ["circuitBreakerStats", providerId, appType],
-    queryFn: () => failoverApi.getCircuitBreakerStats(providerId, appType),
-    enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
   });
 }
 

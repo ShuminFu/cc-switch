@@ -171,7 +171,11 @@ export function ProviderCard({
   const handleDisableAnyOmo = isOmoSlim ? onDisableOmoSlim : onDisableOmo;
   const isAdditiveMode = appId === "opencode" && !isAnyOmo;
 
-  const { data: health } = useProviderHealth(provider.id, appId);
+  // Health is only displayed while the proxy runs and the provider is in the
+  // failover queue; don't poll get_provider_health for every other card.
+  const { data: health } = useProviderHealth(provider.id, appId, {
+    enabled: !!isProxyRunning && isInFailoverQueue,
+  });
 
   const fallbackUrlText = t("provider.notConfigured", {
     defaultValue: "未配置接口地址",
