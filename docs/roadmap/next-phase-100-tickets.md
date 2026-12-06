@@ -45,106 +45,218 @@ This document is the cross-reviewed plan for the next development phase. It was 
 
 | ID | Type | Pri | Effort | Title | Batch | Status |
 |---|---|---|---|---|---|---|
-| [PXC-01](#pxc-01) | fix | P1 | S | Apply the streaming first-byte timeout to the response-header wait on the hyper (native Claude) upstream path | B08 | planned |
-| [PXC-02](#pxc-02) | fix | P1 | M | Never fall back to hyper-util after the raw request bytes were already written upstream (prevents duplicate POSTs) | B09 | planned |
-| [PXC-05](#pxc-05) | fix | P1 | S | Fix mask_url panic on non-ASCII proxy URLs and stop it from logging proxy credentials | B27 | planned |
-| [PXC-06](#pxc-06) | fix | P1 | M | Stop thinking-rectifier text matches from turning 5xx/429/401 upstream errors into non-retryable client errors | B07 | planned |
-| [PXC-07](#pxc-07) | fix | P2 | S | Record Codex usage from response.incomplete / response.failed terminal events | B09 | planned |
-| [PXC-10](#pxc-10) | refactor | P2 | M | Deduplicate attempt success/failure bookkeeping in forward_with_retry_inner and remove dead retry flags | B07 | planned |
-| [PXC-11](#pxc-11) | refactor | P2 | M | Extract RequestForwarder::forward's upstream header construction into a pure, unit-tested function | B08 | planned |
-| [PXC-17](#pxc-17) | test | P2 | M | Add loopback end-to-end tests for RequestForwarder failover, non-retryable errors and breaker accounting | B07 | planned |
-| [PXC-18](#pxc-18) | fix | P2 | M | Bound upstream error-body reads (timeout + size cap), keep non-UTF-8 error bodies, and truncate error text in status/logs | B08 | planned |
-| [PXT-R1](#pxt-r1) | fix | P1 | S | Ignore null/empty `error` placeholders in the Chat→Responses stream converter and share one placeholder-tolerant Chat SSE error detector | B01 | planned |
-| [PXT-R2](#pxt-r2) | fix | P2 | S | Handle message-shaped (fake-stream) chunks in the Chat→Responses stream converter instead of completing with empty output | B01 | planned |
-| [PXT-01](#pxt-01) | fix | P1 | M | Surface mid-stream upstream errors and finalize [DONE]-without-finish_reason in the Chat→Anthropic stream converter | B02 | planned |
-| [PXT-02](#pxt-02) | fix | P1 | M | Decode OpenAI Chat stream chunks tolerantly (missing index/delta, message-shaped chunks, reasoning variants, null usage) in the Chat→Anthropic bridge | B02 | planned |
-| [PXT-03](#pxt-03) | fix | P1 | S | Make the Copilot infinite-whitespace guard actually terminate the stream and stop false positives inside JSON strings | B02 | planned |
-| [PXT-05](#pxt-05) | fix | P1 | M | Convert multimodal tool_result, URL images and document blocks correctly in the Anthropic→OpenAI Chat request transform | B03 | planned |
-| [PXT-06](#pxt-06) | fix | P2 | M | Flatten array-valued function_call_output into Chat tool text and forward its images as a user message (Codex→Chat) | B05 | planned |
-| [PXT-07](#pxt-07) | fix | P1 | M | Fail closed in the Gemini→Anthropic stream: error events, truncation detection, usage-only chunks and one shared finishReason mapper | B04 | planned |
-| [PXT-08](#pxt-08) | fix | P2 | S | Forward images, documents and is_error from Anthropic tool_result to Gemini as inlineData parts and an error response | B04 | planned |
-| [PXT-10](#pxt-10) | test | P2 | M | Add a cross-converter streaming conformance test harness (protocol invariants and rechunking invariance) | B06 | planned |
-| [PXT-11](#pxt-11) | perf | P2 | S | Remove quadratic copying of thinking text in the Anthropic→Responses stream converter | B05 | planned |
-| [PXT-13](#pxt-13) | fix | P2 | M | Stream inline <think> reasoning incrementally in the Chat→Responses converter instead of buffering until </think> | B01 | planned |
-| [PXT-19](#pxt-19) | refactor | P3 | S | Remove the dead providers/models module and unused ProviderType helpers, and deduplicate Claude provider-type detection | B06 | planned |
-| [SVP-R1](#svp-r1) | fix | P1 | S | Stop app exit (and ephemeral-port start) from overwriting Codex/Gemini/Grok per-app retry and timeout settings with Claude's values | B10 | planned |
-| [SVP-01](#svp-01) | fix | P1 | M | Roll back current-provider pointers when a normal switch (or add) fails to write live config, so the next switch cannot backfill the wrong provider | B13 | planned |
-| [SVP-02](#svp-02) | fix | P1 | M | Release proxy takeover per app atomically: restore + delete backup under the app's switch lock, and fall back to SSOT when a backup is unparsable | B10 | planned |
-| [SVP-04](#svp-04) | fix | P1 | M | Route update_global_proxy_config through ProxyService so the logging toggle applies to the running proxy and the UI cannot overwrite runtime-owned proxy_enabled | B11 | planned |
-| [SVP-05](#svp-05) | fix | P1 | M | Stop per-app proxy config saves and the failover toggle from clobbering takeover/failover flags with stale values | B11 | planned |
-| [SVP-06](#svp-06) | fix | P1 | M | Serialize ProviderService::update and the sync-to-live paths with the per-app switch lock and dedupe the takeover-ownership check | B12 | planned |
-| [SVP-07](#svp-07) | fix | P1 | M | Refresh Gemini (hot switch + edit) and Grok Build (edit) takeover live config so the client uses the selected provider's model | B12 | planned |
-| [SVP-08](#svp-08) | fix | P2 | M | Universal provider sync/delete: refresh live config for in-use child providers and refuse deleting a child that is current | B13 | planned |
-| [SVP-13](#svp-13) | perf | P1 | S | Stop loading every provider (plus N+1 endpoint queries) to validate the current provider id on each proxied request | B13 | planned |
-| [SVP-19](#svp-19) | feature | P2 | M | Implement get_circuit_breaker_stats and show live breaker state in the provider health badge tooltip | B14 | planned |
-| [SVP-20](#svp-20) | test | P2 | M | Add takeover lifecycle round-trip tests for Claude, Gemini and Grok Build plus disable_takeover_for_app_sync | B14 | planned |
-| [DB-01](#db-01) | fix | P1 | S | Fix hourly usage trend overwriting the last bucket when a log lands exactly on the range end | B17 | planned |
-| [DB-02](#db-02) | fix | P1 | S | Make cost backfill honour Grok Build's cache-inclusive input semantics and centralise the cache-inclusive app list | B17 | planned |
-| [DB-03](#db-03) | fix | P1 | M | Keep device-local session-sync cursors and concurrently written logs when applying a WebDAV/S3 snapshot | B16 | planned |
-| [DB-04](#db-04) | fix | P0 | M | Stage and validate a backup before restoring it (restoring the oldest backup currently wipes the database) | B15 | planned |
-| [DB-05](#db-05) | security | P2 | M | Sandbox execution of imported/synced SQL dumps (deny ATTACH, VACUUM INTO, triggers and unlisted PRAGMAs) | B16 | planned |
-| [DB-06](#db-06) | fix | P1 | M | Never advance session-log cursors past a partially written trailing JSONL line (Claude & Codex) | B18 | planned |
-| [DB-08](#db-08) | fix | P2 | M | Update existing session rows when a later transcript snapshot carries more tokens (Claude cross-sync splits, Gemini dead UPSERT) | B18 | planned |
-| [DB-09](#db-09) | perf | P1 | M | Run usage-dashboard and session-sync commands on the blocking pool instead of the UI thread | B18 | planned |
-| [DB-10](#db-10) | fix | P2 | S | Stop re-seeding built-in model prices that the user deleted | B17 | planned |
-| [DB-13](#db-13) | feature | P2 | M | Add a 'detailed request log retention' setting instead of the hard-coded 30 days | B19 | planned |
-| [DB-16](#db-16) | fix | P2 | S | Exempt user-renamed DB backups from auto-retention and cover backup management with tests | B15 | planned |
-| [CFG-R1](#cfg-r1) | security | P1 | S | Restrict ~/.cc-switch data directory and cc-switch.db to owner-only permissions on unix | B20 | planned |
-| [CFG-01](#cfg-01) | security | P1 | M | Harden config::atomic_write: private perms from creation, fsync, temp cleanup, symlink-preserving rename | B20 | planned |
-| [CFG-02](#cfg-02) | fix | P1 | M | settings.json: atomic 0600 writes, per-field lenient load and quarantine instead of silent reset to defaults | B21 | planned |
-| [CFG-03](#cfg-03) | fix | P1 | M | Fix settings lost updates: lock across read-merge-save and keep backend-owned fields out of frontend saves | B21 | planned |
-| [CFG-04](#cfg-04) | fix | P1 | S | Gemini MCP sync overwrites user timeout and injects 60000ms into every server | B24 | planned |
-| [CFG-07](#cfg-07) | fix | P1 | M | Codex/Grok MCP TOML import/export correctness (url-only servers, unknown type aborts import, duplicated headers, swallowed parse errors) | B25 | planned |
-| [CFG-08](#cfg-08) | fix | P2 | M | OpenCode MCP sync: merge-on-write to preserve user-owned enabled/timeout/oauth (mirror Hermes) | B24 | planned |
-| [CFG-10](#cfg-10) | refactor | P2 | M | Remove the dead legacy MCP command surface (9 Tauri commands, claude_mcp single-file APIs, frontend stubs, MSW handlers) | B25 | planned |
-| [CFG-12](#cfg-12) | fix | P1 | M | Prompts: never clear CLAUDE.md/AGENTS.md when saving a non-enabled prompt; backfill live edits before disabling; single enabled prompt in upsert | B26 | planned |
-| [CFG-13](#cfg-13) | fix | P1 | S | Never replace unparseable user JSON with {}: Gemini settings.json selectedType and Claude plugin config.json | B22 | planned |
-| [CFG-14](#cfg-14) | security | P1 | L | Env-conflict deletion: strict assignment parsing, line-targeted removal, rc-file allowlist, atomic writes, safe restore | B23 | planned |
-| [CFG-19](#cfg-19) | fix | P2 | S | Gemini .env parser/serializer: dotenv compatibility (export prefix, quotes, inline comments) and safe quoting on write | B22 | planned |
-| [APP-01](#app-01) | perf | P1 | M | Move CLI version probes off the async runtime and bound them with a timeout | B27 | planned |
-| [APP-02](#app-02) | security | P1 | M | Stop leaking provider API keys via world-readable, never-deleted temp files when opening a provider terminal | B27 | planned |
-| [APP-05](#app-05) | perf | P1 | S | Run startup/periodic backup, maintenance and session-usage sync on the blocking pool instead of tokio workers | B29 | planned |
-| [APP-06](#app-06) | security | P1 | M | Enforce execution limits in the usage-script QuickJS sandbox (deadline, memory, response size; run off the async runtime) | B28 | planned |
-| [APP-07](#app-07) | test | P2 | M | Add end-to-end tests for execute_usage_script against a loopback HTTP server | B28 | planned |
-| [APP-08](#app-08) | security | P1 | S | Never write raw deep-link URLs (which carry API keys) to the log file; apply the persisted log level before startup imports | B29 | planned |
-| [APP-09](#app-09) | fix | P1 | M | Deliver deep links that cold-start the app (pending-request buffer + get_current + frontend pull) | B29 | planned |
-| [APP-13](#app-13) | fix | P1 | S | Fix session head/tail reader dropping the tail when the 16 KB window starts mid-UTF-8 character or the last line is longer than 16 KB | B30 | planned |
-| [SYN-02](#syn-02) | fix | P2 | M | Make skill install/update/ZIP-install replacement atomic and stop leaking temp download directories | B33 | planned |
-| [SYN-04](#syn-04) | fix | P2 | S | sync_to_app: keep other tools' skill symlinks in Unified mode and continue past a broken skill | B33 | planned |
-| [SYN-05](#syn-05) | fix | P1 | M | Preserve unmanaged skill folders when applying a WebDAV/S3 snapshot | B32 | planned |
-| [SYN-06](#syn-06) | fix | P2 | M | Name symlinked entries by their own path in skills.zip and skip dangling links (fixes sync upload failures) | B32 | planned |
-| [SYN-07](#syn-07) | feature | P1 | M | Auto-sync: refuse to overwrite a remote snapshot written by another device since the last sync | B31 | planned |
-| [SYN-08](#syn-08) | refactor | P3 | M | Merge the duplicated WebDAV/S3 auto-sync workers into one generic module and share a single sync lock | B31 | planned |
-| [SYN-10](#syn-10) | security | P2 | S | WebDAV: only reuse the stored password when the server origin and username are unchanged | B31 | planned |
-| [SYN-18](#syn-18) | perf | P2 | S | Run blocking skill commands off the UI thread (with a skill-filesystem lock) | B33 | planned |
-| [SYN-19](#syn-19) | fix | P2 | S | Show localized messages for structured skill errors in ZIP install / update toasts | B33 | planned |
-| [FEP-01](#fep-01) | fix | P1 | S | Persist preset partner metadata (isPartner / partnerPromotionKey) for every new provider, not only when custom endpoints were added | B35 | planned |
-| [FEP-02](#fep-02) | fix | P1 | M | Block Codex/Gemini saves when auth/config editors contain invalid JSON instead of silently saving the stale initial settingsConfig | B36 | planned |
-| [FEP-03](#fep-03) | fix | P1 | S | Apply Hermes provider-key renames in EditProviderDialog (currently silently dropped) | B37 | planned |
-| [FEP-04](#fep-04) | fix | P1 | M | Subscribe ProviderForm to settingsConfig with useWatch so field hooks stop overwriting JSON-editor edits with a stale snapshot | B36 | planned |
-| [FEP-05](#fep-05) | fix | P2 | M | Make EditProviderDialog's live-config load total and mount ProviderForm only after it settles | B37 | planned |
-| [FEP-08](#fep-08) | fix | P2 | M | Localize provider validation messages (zod schema, validateJsonConfig, Codex auth validation) | B36 | planned |
-| [FEP-12](#fep-12) | test | P1 | M | Add a ProviderForm submit characterization test harness covering all six apps | B35 | planned |
-| [FEP-15](#fep-15) | fix | P2 | S | Fix ProviderList search: clear filter on close, disable drag-reorder while filtered, match endpoint URLs | B37 | planned |
-| [FEP-17](#fep-17) | fix | P2 | M | Fix universal provider form: drop empty model overrides (FE+BE), make preview mirror backend conversion, dedupe build logic, handle sync failure after save | B37 | planned |
-| [FEA-01](#fea-01) | fix | P1 | S | Handle failures in the provider remove/delete confirm flow so the dialog closes and the user sees an error | B38 | planned |
-| [FEA-02](#fea-02) | fix | P1 | M | Stop masking provider-list load failures as an empty list; show an error state with retry | B38 | planned |
-| [FEA-03](#fea-03) | fix | P1 | S | Prevent WorkspaceFileEditor from saving stale or empty content after a failed or racing file load | B38 | planned |
-| [FEA-04](#fea-04) | fix | P1 | S | Listen for the tray's proxy-flags-changed event so proxy/failover toggles in the UI stay in sync | B38 | planned |
-| [FEA-09](#fea-09) | perf | P1 | S | Only poll provider health when the proxy is running and the provider is in the failover queue | B14 | planned |
-| [FEA-13](#fea-13) | fix | P1 | M | Restore i18n key parity (30 missing zh-TW keys, 10 keys missing everywhere) and add a locale parity test | B34 | planned |
-| [FEA-17](#fea-17) | feature | P2 | M | Open request details from the usage log table (wire up the unused RequestDetailPanel) | B40 | planned |
-| [FEA-18](#fea-18) | feature | P3 | M | Export filtered request logs to CSV via a native save dialog | B40 | planned |
-| [FEA-19](#fea-19) | feature | P3 | S | Add keyboard shortcuts for switching apps and adding a provider, extracted into a testable hook | B41 | planned |
-| [QA-01](#qa-01) | fix | P1 | S | Grant process:allow-exit so the DB-upgrade 'Quit' button works, and add a Tauri capability guard test | B43 | planned |
-| [QA-02](#qa-02) | security | P2 | S | Narrow Vite envPrefix from TAURI_ to TAURI_ENV_ so the updater signing key can never be inlined into the bundle | B43 | planned |
-| [QA-08](#qa-08) | test | P2 | M | Add a frontend<->backend IPC contract test and make the MSW Tauri mock fail on unhandled or stale commands | B45 | planned |
-| [QA-09](#qa-09) | perf | P2 | S | Load Prettier lazily in the usage-script editor instead of bundling ~600 KB into the startup chunk | B41 | planned |
-| [QA-10](#qa-10) | perf | P2 | M | Code-split the app: lazy-load non-default views, the usage dashboard (recharts) and CodeMirror editors | B41 | planned |
-| [QA-11](#qa-11) | refactor | P2 | M | Delete 15 unreferenced frontend modules (~1.9k LOC) and add a module-reachability guard test | B46 | planned |
-| [QA-12](#qa-12) | refactor | P2 | S | Remove unused Rust dependencies (tower-http 0.5, http-body, objc2 0.5, objc2-app-kit 0.2) and replace once_cell with std | B27 | planned |
-| [QA-14](#qa-14) | dx | P2 | M | Harden CI: build the renderer, run clippy on all targets, enforce --locked, and use .node-version | B30 | planned |
-| [QA-18](#qa-18) | test | P1 | S | Make Rust integration-test HOME isolation per-process and neutralize env vars that redirect app dirs | B30 | planned |
+| [PXC-01](#pxc-01) | fix | P1 | S | Apply the streaming first-byte timeout to the response-header wait on the hyper (native Claude) upstream path | B08 | done (review approved) |
+| [PXC-02](#pxc-02) | fix | P1 | M | Never fall back to hyper-util after the raw request bytes were already written upstream (prevents duplicate POSTs) | B09 | done (review approved) |
+| [PXC-05](#pxc-05) | fix | P1 | S | Fix mask_url panic on non-ASCII proxy URLs and stop it from logging proxy credentials | B27 | done (review approved) |
+| [PXC-06](#pxc-06) | fix | P1 | M | Stop thinking-rectifier text matches from turning 5xx/429/401 upstream errors into non-retryable client errors | B07 | done (review added fixes) |
+| [PXC-07](#pxc-07) | fix | P2 | S | Record Codex usage from response.incomplete / response.failed terminal events | B09 | done (review approved) |
+| [PXC-10](#pxc-10) | refactor | P2 | M | Deduplicate attempt success/failure bookkeeping in forward_with_retry_inner and remove dead retry flags | B07 | done (review approved) |
+| [PXC-11](#pxc-11) | refactor | P2 | M | Extract RequestForwarder::forward's upstream header construction into a pure, unit-tested function | B08 | done (review approved) |
+| [PXC-17](#pxc-17) | test | P2 | M | Add loopback end-to-end tests for RequestForwarder failover, non-retryable errors and breaker accounting | B07 | done (review approved) |
+| [PXC-18](#pxc-18) | fix | P2 | M | Bound upstream error-body reads (timeout + size cap), keep non-UTF-8 error bodies, and truncate error text in status/logs | B08 | done (review approved) |
+| [PXT-R1](#pxt-r1) | fix | P1 | S | Ignore null/empty `error` placeholders in the Chat→Responses stream converter and share one placeholder-tolerant Chat SSE error detector | B01 | done (review approved) |
+| [PXT-R2](#pxt-r2) | fix | P2 | S | Handle message-shaped (fake-stream) chunks in the Chat→Responses stream converter instead of completing with empty output | B01 | done (review approved) |
+| [PXT-01](#pxt-01) | fix | P1 | M | Surface mid-stream upstream errors and finalize [DONE]-without-finish_reason in the Chat→Anthropic stream converter | B02 | done (review approved) |
+| [PXT-02](#pxt-02) | fix | P1 | M | Decode OpenAI Chat stream chunks tolerantly (missing index/delta, message-shaped chunks, reasoning variants, null usage) in the Chat→Anthropic bridge | B02 | done (review added fixes) |
+| [PXT-03](#pxt-03) | fix | P1 | S | Make the Copilot infinite-whitespace guard actually terminate the stream and stop false positives inside JSON strings | B02 | done (review approved) |
+| [PXT-05](#pxt-05) | fix | P1 | M | Convert multimodal tool_result, URL images and document blocks correctly in the Anthropic→OpenAI Chat request transform | B03 | done (review added fixes) |
+| [PXT-06](#pxt-06) | fix | P2 | M | Flatten array-valued function_call_output into Chat tool text and forward its images as a user message (Codex→Chat) | B05 | done (review approved) |
+| [PXT-07](#pxt-07) | fix | P1 | M | Fail closed in the Gemini→Anthropic stream: error events, truncation detection, usage-only chunks and one shared finishReason mapper | B04 | done (review added fixes) |
+| [PXT-08](#pxt-08) | fix | P2 | S | Forward images, documents and is_error from Anthropic tool_result to Gemini as inlineData parts and an error response | B04 | done (review approved) |
+| [PXT-10](#pxt-10) | test | P2 | M | Add a cross-converter streaming conformance test harness (protocol invariants and rechunking invariance) | B06 | done (review approved) |
+| [PXT-11](#pxt-11) | perf | P2 | S | Remove quadratic copying of thinking text in the Anthropic→Responses stream converter | B05 | done (review approved) |
+| [PXT-13](#pxt-13) | fix | P2 | M | Stream inline <think> reasoning incrementally in the Chat→Responses converter instead of buffering until </think> | B01 | done (review approved) |
+| [PXT-19](#pxt-19) | refactor | P3 | S | Remove the dead providers/models module and unused ProviderType helpers, and deduplicate Claude provider-type detection | B06 | done (review approved) |
+| [SVP-R1](#svp-r1) | fix | P1 | S | Stop app exit (and ephemeral-port start) from overwriting Codex/Gemini/Grok per-app retry and timeout settings with Claude's values | B10 | done (review approved) |
+| [SVP-01](#svp-01) | fix | P1 | M | Roll back current-provider pointers when a normal switch (or add) fails to write live config, so the next switch cannot backfill the wrong provider | B13 | done (review approved) |
+| [SVP-02](#svp-02) | fix | P1 | M | Release proxy takeover per app atomically: restore + delete backup under the app's switch lock, and fall back to SSOT when a backup is unparsable | B10 | done (review approved) |
+| [SVP-04](#svp-04) | fix | P1 | M | Route update_global_proxy_config through ProxyService so the logging toggle applies to the running proxy and the UI cannot overwrite runtime-owned proxy_enabled | B11 | done (review approved) |
+| [SVP-05](#svp-05) | fix | P1 | M | Stop per-app proxy config saves and the failover toggle from clobbering takeover/failover flags with stale values | B11 | done (review approved) |
+| [SVP-06](#svp-06) | fix | P1 | M | Serialize ProviderService::update and the sync-to-live paths with the per-app switch lock and dedupe the takeover-ownership check | B12 | done (review approved) |
+| [SVP-07](#svp-07) | fix | P1 | M | Refresh Gemini (hot switch + edit) and Grok Build (edit) takeover live config so the client uses the selected provider's model | B12 | done (review approved) |
+| [SVP-08](#svp-08) | fix | P2 | M | Universal provider sync/delete: refresh live config for in-use child providers and refuse deleting a child that is current | B13 | done (review added fixes) |
+| [SVP-13](#svp-13) | perf | P1 | S | Stop loading every provider (plus N+1 endpoint queries) to validate the current provider id on each proxied request | B13 | done (review approved) |
+| [SVP-19](#svp-19) | feature | P2 | M | Implement get_circuit_breaker_stats and show live breaker state in the provider health badge tooltip | B14 | done (review approved) |
+| [SVP-20](#svp-20) | test | P2 | M | Add takeover lifecycle round-trip tests for Claude, Gemini and Grok Build plus disable_takeover_for_app_sync | B14 | done (review approved) |
+| [DB-01](#db-01) | fix | P1 | S | Fix hourly usage trend overwriting the last bucket when a log lands exactly on the range end | B17 | done (review approved) |
+| [DB-02](#db-02) | fix | P1 | S | Make cost backfill honour Grok Build's cache-inclusive input semantics and centralise the cache-inclusive app list | B17 | done (review approved) |
+| [DB-03](#db-03) | fix | P1 | M | Keep device-local session-sync cursors and concurrently written logs when applying a WebDAV/S3 snapshot | B16 | done (review approved) |
+| [DB-04](#db-04) | fix | P0 | M | Stage and validate a backup before restoring it (restoring the oldest backup currently wipes the database) | B15 | done (review added fixes) |
+| [DB-05](#db-05) | security | P2 | M | Sandbox execution of imported/synced SQL dumps (deny ATTACH, VACUUM INTO, triggers and unlisted PRAGMAs) | B16 | done (review added fixes) |
+| [DB-06](#db-06) | fix | P1 | M | Never advance session-log cursors past a partially written trailing JSONL line (Claude & Codex) | B18 | done (review added fixes) |
+| [DB-08](#db-08) | fix | P2 | M | Update existing session rows when a later transcript snapshot carries more tokens (Claude cross-sync splits, Gemini dead UPSERT) | B18 | done (review approved) |
+| [DB-09](#db-09) | perf | P1 | M | Run usage-dashboard and session-sync commands on the blocking pool instead of the UI thread | B18 | done (review approved) |
+| [DB-10](#db-10) | fix | P2 | S | Stop re-seeding built-in model prices that the user deleted | B17 | done (review approved) |
+| [DB-13](#db-13) | feature | P2 | M | Add a 'detailed request log retention' setting instead of the hard-coded 30 days | B19 | done (review added fixes) |
+| [DB-16](#db-16) | fix | P2 | S | Exempt user-renamed DB backups from auto-retention and cover backup management with tests | B15 | done (review approved) |
+| [CFG-R1](#cfg-r1) | security | P1 | S | Restrict ~/.cc-switch data directory and cc-switch.db to owner-only permissions on unix | B20 | done (review added fixes) |
+| [CFG-01](#cfg-01) | security | P1 | M | Harden config::atomic_write: private perms from creation, fsync, temp cleanup, symlink-preserving rename | B20 | done (review added fixes) |
+| [CFG-02](#cfg-02) | fix | P1 | M | settings.json: atomic 0600 writes, per-field lenient load and quarantine instead of silent reset to defaults | B21 | done (review added fixes) |
+| [CFG-03](#cfg-03) | fix | P1 | M | Fix settings lost updates: lock across read-merge-save and keep backend-owned fields out of frontend saves | B21 | done (review added fixes) |
+| [CFG-04](#cfg-04) | fix | P1 | S | Gemini MCP sync overwrites user timeout and injects 60000ms into every server | B24 | done (review approved) |
+| [CFG-07](#cfg-07) | fix | P1 | M | Codex/Grok MCP TOML import/export correctness (url-only servers, unknown type aborts import, duplicated headers, swallowed parse errors) | B25 | done (review added fixes) |
+| [CFG-08](#cfg-08) | fix | P2 | M | OpenCode MCP sync: merge-on-write to preserve user-owned enabled/timeout/oauth (mirror Hermes) | B24 | done (review added fixes) |
+| [CFG-10](#cfg-10) | refactor | P2 | M | Remove the dead legacy MCP command surface (9 Tauri commands, claude_mcp single-file APIs, frontend stubs, MSW handlers) | B25 | done (review approved) |
+| [CFG-12](#cfg-12) | fix | P1 | M | Prompts: never clear CLAUDE.md/AGENTS.md when saving a non-enabled prompt; backfill live edits before disabling; single enabled prompt in upsert | B26 | done (review added fixes) |
+| [CFG-13](#cfg-13) | fix | P1 | S | Never replace unparseable user JSON with {}: Gemini settings.json selectedType and Claude plugin config.json | B22 | done (review added fixes) |
+| [CFG-14](#cfg-14) | security | P1 | L | Env-conflict deletion: strict assignment parsing, line-targeted removal, rc-file allowlist, atomic writes, safe restore | B23 | done (review added fixes) |
+| [CFG-19](#cfg-19) | fix | P2 | S | Gemini .env parser/serializer: dotenv compatibility (export prefix, quotes, inline comments) and safe quoting on write | B22 | done (review approved) |
+| [APP-01](#app-01) | perf | P1 | M | Move CLI version probes off the async runtime and bound them with a timeout | B27 | done (review approved) |
+| [APP-02](#app-02) | security | P1 | M | Stop leaking provider API keys via world-readable, never-deleted temp files when opening a provider terminal | B27 | done (review approved) |
+| [APP-05](#app-05) | perf | P1 | S | Run startup/periodic backup, maintenance and session-usage sync on the blocking pool instead of tokio workers | B29 | done (review approved) |
+| [APP-06](#app-06) | security | P1 | M | Enforce execution limits in the usage-script QuickJS sandbox (deadline, memory, response size; run off the async runtime) | B28 | done (review added fixes) |
+| [APP-07](#app-07) | test | P2 | M | Add end-to-end tests for execute_usage_script against a loopback HTTP server | B28 | done (review approved) |
+| [APP-08](#app-08) | security | P1 | S | Never write raw deep-link URLs (which carry API keys) to the log file; apply the persisted log level before startup imports | B29 | done (review approved) |
+| [APP-09](#app-09) | fix | P1 | M | Deliver deep links that cold-start the app (pending-request buffer + get_current + frontend pull) | B29 | done (review added fixes) |
+| [APP-13](#app-13) | fix | P1 | S | Fix session head/tail reader dropping the tail when the 16 KB window starts mid-UTF-8 character or the last line is longer than 16 KB | B30 | done (review approved) |
+| [SYN-02](#syn-02) | fix | P2 | M | Make skill install/update/ZIP-install replacement atomic and stop leaking temp download directories | B33 | done (review added fixes) |
+| [SYN-04](#syn-04) | fix | P2 | S | sync_to_app: keep other tools' skill symlinks in Unified mode and continue past a broken skill | B33 | done (review approved) |
+| [SYN-05](#syn-05) | fix | P1 | M | Preserve unmanaged skill folders when applying a WebDAV/S3 snapshot | B32 | done (review added fixes) |
+| [SYN-06](#syn-06) | fix | P2 | M | Name symlinked entries by their own path in skills.zip and skip dangling links (fixes sync upload failures) | B32 | done (review approved) |
+| [SYN-07](#syn-07) | feature | P1 | M | Auto-sync: refuse to overwrite a remote snapshot written by another device since the last sync | B31 | done (review added fixes) |
+| [SYN-08](#syn-08) | refactor | P3 | M | Merge the duplicated WebDAV/S3 auto-sync workers into one generic module and share a single sync lock | B31 | done (review approved) |
+| [SYN-10](#syn-10) | security | P2 | S | WebDAV: only reuse the stored password when the server origin and username are unchanged | B31 | done (review approved) |
+| [SYN-18](#syn-18) | perf | P2 | S | Run blocking skill commands off the UI thread (with a skill-filesystem lock) | B33 | done (review approved) |
+| [SYN-19](#syn-19) | fix | P2 | S | Show localized messages for structured skill errors in ZIP install / update toasts | B33 | done (review added fixes) |
+| [FEP-01](#fep-01) | fix | P1 | S | Persist preset partner metadata (isPartner / partnerPromotionKey) for every new provider, not only when custom endpoints were added | B35 | done (review approved) |
+| [FEP-02](#fep-02) | fix | P1 | M | Block Codex/Gemini saves when auth/config editors contain invalid JSON instead of silently saving the stale initial settingsConfig | B36 | done (review approved) |
+| [FEP-03](#fep-03) | fix | P1 | S | Apply Hermes provider-key renames in EditProviderDialog (currently silently dropped) | B37 | done (review approved) |
+| [FEP-04](#fep-04) | fix | P1 | M | Subscribe ProviderForm to settingsConfig with useWatch so field hooks stop overwriting JSON-editor edits with a stale snapshot | B36 | done (review added fixes) |
+| [FEP-05](#fep-05) | fix | P2 | M | Make EditProviderDialog's live-config load total and mount ProviderForm only after it settles | B37 | done (review approved) |
+| [FEP-08](#fep-08) | fix | P2 | M | Localize provider validation messages (zod schema, validateJsonConfig, Codex auth validation) | B36 | done (review approved) |
+| [FEP-12](#fep-12) | test | P1 | M | Add a ProviderForm submit characterization test harness covering all six apps | B35 | done (review added fixes) |
+| [FEP-15](#fep-15) | fix | P2 | S | Fix ProviderList search: clear filter on close, disable drag-reorder while filtered, match endpoint URLs | B37 | done (review approved) |
+| [FEP-17](#fep-17) | fix | P2 | M | Fix universal provider form: drop empty model overrides (FE+BE), make preview mirror backend conversion, dedupe build logic, handle sync failure after save | B37 | done (review added fixes) |
+| [FEA-01](#fea-01) | fix | P1 | S | Handle failures in the provider remove/delete confirm flow so the dialog closes and the user sees an error | B38 | done (review approved) |
+| [FEA-02](#fea-02) | fix | P1 | M | Stop masking provider-list load failures as an empty list; show an error state with retry | B38 | done (review approved) |
+| [FEA-03](#fea-03) | fix | P1 | S | Prevent WorkspaceFileEditor from saving stale or empty content after a failed or racing file load | B38 | done (review approved) |
+| [FEA-04](#fea-04) | fix | P1 | S | Listen for the tray's proxy-flags-changed event so proxy/failover toggles in the UI stay in sync | B38 | done (review approved) |
+| [FEA-09](#fea-09) | perf | P1 | S | Only poll provider health when the proxy is running and the provider is in the failover queue | B14 | done (review approved) |
+| [FEA-13](#fea-13) | fix | P1 | M | Restore i18n key parity (30 missing zh-TW keys, 10 keys missing everywhere) and add a locale parity test | B34 | done (review approved) |
+| [FEA-17](#fea-17) | feature | P2 | M | Open request details from the usage log table (wire up the unused RequestDetailPanel) | B40 | done (review added fixes) |
+| [FEA-18](#fea-18) | feature | P3 | M | Export filtered request logs to CSV via a native save dialog | B40 | done (review added fixes) |
+| [FEA-19](#fea-19) | feature | P3 | S | Add keyboard shortcuts for switching apps and adding a provider, extracted into a testable hook | B41 | done (review approved) |
+| [QA-01](#qa-01) | fix | P1 | S | Grant process:allow-exit so the DB-upgrade 'Quit' button works, and add a Tauri capability guard test | B43 | done (review added fixes) |
+| [QA-02](#qa-02) | security | P2 | S | Narrow Vite envPrefix from TAURI_ to TAURI_ENV_ so the updater signing key can never be inlined into the bundle | B43 | done (review approved) |
+| [QA-08](#qa-08) | test | P2 | M | Add a frontend<->backend IPC contract test and make the MSW Tauri mock fail on unhandled or stale commands | B45 | done (review added fixes) |
+| [QA-09](#qa-09) | perf | P2 | S | Load Prettier lazily in the usage-script editor instead of bundling ~600 KB into the startup chunk | B41 | done (review approved) |
+| [QA-10](#qa-10) | perf | P2 | M | Code-split the app: lazy-load non-default views, the usage dashboard (recharts) and CodeMirror editors | B41 | done (review added fixes) |
+| [QA-11](#qa-11) | refactor | P2 | M | Delete 15 unreferenced frontend modules (~1.9k LOC) and add a module-reachability guard test | B46 | done (review added fixes) |
+| [QA-12](#qa-12) | refactor | P2 | S | Remove unused Rust dependencies (tower-http 0.5, http-body, objc2 0.5, objc2-app-kit 0.2) and replace once_cell with std | B27 | done (review approved) |
+| [QA-14](#qa-14) | dx | P2 | M | Harden CI: build the renderer, run clippy on all targets, enforce --locked, and use .node-version | B30 | done (review approved) |
+| [QA-18](#qa-18) | test | P1 | S | Make Rust integration-test HOME isolation per-process and neutralize env vars that redirect app dirs | B30 | done (review approved) |
+
+## Implementation report
+
+All 100 tickets were implemented on branch `claude/charming-dirac-sr13q9` (base `613fef70`), each by a fan-out
+implementer agent in an isolated git worktree and then by an independent adversarial reviewer agent that
+re-ran the checks and fixed or reverted what it found. No ticket was skipped or reverted.
+
+### How it was executed
+
+- **43 batches** (41 in seven parallel lanes + 2 final-wave batches that needed the fully integrated tree:
+  QA-08 IPC contract test, QA-11 module-reachability guard). Chained batches started from their
+  predecessor's reviewed branch (`impl/<batch>`), so dependent tickets built on reviewed code.
+- **Per-batch review:** 16 batches approved as implemented, 27 batches received reviewer fix commits
+  (`[<ticket> review]` in the subject). Per ticket: 67 approved unchanged, 33 with review fixes.
+- **Integration:** every reviewed batch was merged with `--no-ff` (`merge(Bxx): …`), and the merged tree was
+  re-checked as it grew (Rust lib tests, typecheck, vitest). Five merges needed manual resolution — all
+  additive conflicts between parallel batches: `database/schema.rs` (B15 × B17: SAVEPOINT-batched pricing
+  seed kept, exposed to the restore path), `database/backup.rs` (B20 × B15: version guard + private file
+  permissions), `services/proxy.rs` tests (B14), `settings.rs` tests (B21, B19). One cross-batch test
+  expectation was reconciled (UniversalProviderPanel save-error toast now carries the failure reason).
+
+### Final integration review
+
+After all batches were merged, nine area reviewers (proxy transforms, proxy core, proxy service, database,
+config writers, cloud sync, app shell, frontend, and a cross-cutting merge/follow-up audit) looked for what
+the per-batch reviews could not see: cross-batch interactions, merge damage, acceptance criteria that no
+longer held at HEAD, and genuine bugs. Every finding was checked by two independent adversarial verifiers
+(a *reproduce* lens and an *intent & scope* lens), with a tie-breaker for split medium+ findings.
+
+- 28 findings raised → 20 confirmed by both verifiers (17 unique after de-duplication) → **all fixed**:
+  16 in four reviewed fix batches (FX1–FX4) plus the toast-test reconciliation above. Highlights:
+  - Gemini provider switch no longer replaces a commented/JSON5 `~/.gemini/settings.json` with `{}`
+    (CFG-13 now applies on the main switch path; one `.bak` copy, key order preserved).
+  - Universal-provider sync under proxy takeover refreshes the live config (not only the backup).
+  - Import / cloud restore / sync-to-live now share the managed per-app switch locks.
+  - rc-file env removal refuses edits that would break multi-line shell syntax.
+  - Cold-start deep links are not replayed after in-app restarts; abandoned usage-script stages are capped.
+  - Backup rename can no longer create an undeletable `<name>..db`; dangling skill symlinks no longer
+    abort cloud downloads; manual sync errors no longer roll back the stored sync status.
+  - Object-form tool arguments in fake-stream snapshots, bounded decoding of compressed error bodies,
+    masked proxy credentials in debug logs, and conformance-harness fixtures for every streaming fix.
+- 8 findings were not confirmed by both verifiers. One (A3-02) duplicated A9-04, which was fixed; one (A9-07)
+  was refuted by both. The other six were real but **pre-existing** defects outside this phase's tickets
+  (the scope lens objected, not the reproduce lens). Five of them (A9-05 duplicates A1-04) were fixed anyway
+  in a fifth reviewed fix batch, FX5; A6-03 is documented, accepted SYN-05 behaviour and stays a follow-up.
+
+FX5 (pre-existing defects found by the final review): the SQL export containing every API key is now
+owner-only (0600); unsigned / data-less thinking blocks in the Anthropic→Responses stream are now closed;
+the Codex Chat bridge reports upstream `finish_reason: "error"` and non-JSON error events as failures
+(shared detector moved to `codex_chat_common`); a malformed cold-start deep link now shows its parse error.
+
+All final-review fixes (each was implemented in an isolated worktree, then adversarially reviewed):
+
+| Finding | Severity | Batch | Problem (short) | Status | Commits |
+|---|---|---|---|---|---|
+| A1-01 | medium | FX1 | Fake-stream message snapshots with object-form tool arguments break both new snapshot paths: the Claude bridge drops the whole turn and the Codex bridge runs the tool with {} | done | 0d031b6 |
+| A1-02 | low | FX5 | PXT-01's extra error checks live only in streaming.rs, so the Codex Chat bridge that shares PXT-R1's detector reports the same upstream failures as success or as max_output_tokens | done | d0b561c |
+| A1-03 | low | FX1 | PXT-10 chair amendment unmet at HEAD: none of the streaming fixes added a regression fixture to the conformance harness | done | 5810c3b, ff29f2c |
+| A1-04 | low | FX5 | Codex←Anthropic stream: an unsigned thinking block gets output_item.added but never output_item.done (follow-up confirmed by PXT-10, not fixed) | done | 40beb74 |
+| A2-01 | low | FX1 | Compressed upstream error bodies are cut to 64 KiB before decompression, so large or undecodable bodies reach the client and the request log as up to ~190 KiB of garbled text | done | 932e249 |
+| A2-02 | low | FX1 | Proxy credentials are still written to the log on every native Claude request (debug level): hyper_client logs the raw upstream proxy URL | done | 0e43d5a |
+| A3-01 | medium | FX2 | Universal provider sync under takeover only updates the backup, so the live Gemini/Codex/Claude model is never refreshed (SVP-07 fix bypassed by SVP-08 path) | done | 7b6e0fc |
+| A4-01 | medium | FX3 | rename_backup accepts a name ending in '.', which creates '<name>..db'. Delete, restore and rename all reject that file, and since DB-16 rotation skips it too, so it stays on disk forever | done | bd0b6fa |
+| A5-01 | high | FX2 | Switching Gemini providers still wipes a settings.json that has comments or trailing commas (CFG-13 bypassed on the main switch path) | done | 8c9924d |
+| A5-02 | medium | FX2 | Deleting an env conflict can still break the rc file: multi-line $( … ), arrays and &&/\|\| continuations are not detected | done | d9c94a4, e128e97 |
+| A6-01 | medium | FX3 | Downloads still abort on any dangling symlink in the skills SSOT, so after SYN-06 a device can upload but never download, and SYN-07's "download it" fix for a conflict always fails | done | 8f2976d |
+| A6-02 | medium | FX3 | Manual sync failure writes back a stale status block read before the shared lock, rolling back last_remote_manifest_hash and causing a false SYN-07 conflict that names this device | done | 6f424e5 |
+| A6-04 | low | FX3 | New SYN-02 replace/backup errors drop their cause and are Chinese-only in the update/ZIP-install toasts | done | f9daea5, 23165ca |
+| A7-01 | medium | FX4 | A cold-start deep link is replayed on every in-app restart (config-dir change, Linux self-update), so the import dialog reopens and silent startup is skipped | done | 3077bd3, c86af49 |
+| A7-02 | medium | FX4 | Usage-script stages that cannot be interrupted keep running on abandoned blocking threads after the timeout, and every new query adds another busy thread | done | 01267f2 |
+| A7-03 | low | FX5 | A malformed deep link that cold-starts the app forces the window visible but never shows its error | done | 26152ca |
+| A8-02 | medium | FX4 | FEA-02 error panel is bypassed on retry or background refetch: keepPreviousData shows the previous app's providers under the new app | done | 8327ff3 |
+| A8-03 | medium | FX4 | FEA-19 Cmd/Ctrl+1..8 switches app under an open Add/Edit provider panel after any nested FullScreenPanel closes | done | 6b9c58b |
+| A9-04 | medium | FX2 | SVP-06's per-app switch lock does nothing on the import / sync-to-live paths because each builds a fresh AppState with its own lock | done | b14d9e2 |
+| A9-06 | low | FX5 | The SQL export holding every API key is still created world-readable; CFG-R1 cites this exact write but did not tighten it | done | 199dfdf |
+| A8-01 / A9-01 | medium | integrator | Unit suite is red at HEAD: the FEP-17 test asserts the pre-SVP-08 single-argument saveAndSyncError toast | done | 1984ced |
+
+
+### Verification of the integrated branch
+
+Final checks on the integrated branch (merge `6f6a68f`), all passing:
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | pass |
+| `cargo clippy --all-targets -- -D warnings` | pass |
+| `cargo test` (lib + all integration tests) | 2655 passed, 0 failed, 3 ignored (`export_sql_returns_error_for_invalid_path` skipped: fails only when tests run as root) |
+| `pnpm typecheck` | pass |
+| `pnpm format:check` | pass |
+| `pnpm test:unit` | 99 files, 737 tests passed |
+| `pnpm build:renderer` | pass |
+
+New guards added this phase keep this state honest: an i18n parity test (QA/FEA-13), a Tauri capability
+test (QA-01), a frontend↔backend IPC contract test with a strict MSW mock (QA-08), a module-reachability
+test (QA-11), a streaming conformance harness with per-fix regression fixtures (PXT-10, A1-03), and CI that
+builds the renderer, runs clippy on all targets and enforces `--locked` (QA-14).
+
+### Known follow-ups (not in this phase)
+
+- Import / settings-toggle sync during an active proxy takeover still updates only the restore backup,
+  not the taken-over live file (pre-existing; the same refresh helper used for universal sync applies).
+- Env-conflict deletion removes a whole line holding several assignments (`export A=1 B=2`, `A=1 cmd`).
+- `get_upstream_proxy_status` returns the raw upstream proxy URL (with credentials) to the UI over IPC.
+- A skills download with a symlinked SSOT moves unmanaged skills out of the link target into a real
+  directory (documented, accepted SYN-05 behaviour).
+- New skill error messages keep a Chinese outer message (the cause is now appended); new `usage_script.busy`
+  error text is built inline rather than via locale files.
+- Windows-only code paths (atomic rename fallback, symlink copy fallback, NSIS updater relaunch) were
+  reviewed by reading only — no Windows target was available.
+- `import_export_sync::export_sql_returns_error_for_invalid_path` fails when tests run as root (it can create
+  `/nonexistent/directory`); environment-specific, unrelated to this phase.
+- A native speaker should review the new zh-TW and ja strings.
 
 ## Execution plan (lanes, batches, chains)
 
@@ -224,7 +336,7 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 **Apply the streaming first-byte timeout to the response-header wait on the hyper (native Claude) upstream path**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B08 (L2_pxc_app) · Status: planned
+- Batch: B08 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/forwarder.rs`
 
 **Problem.** RequestForwarder::forward computes one `timeout` at src-tauri/src/proxy/forwarder.rs:2094-2098 (`let timeout = if self.non_streaming_timeout.is_zero() { Duration::from_secs(600) } else { self.non_streaming_timeout };`). The pooled reqwest branch (forwarder.rs:2124-2150) correctly waits for response headers with `header_timeout = self.streaming_first_byte_timeout` when `request_is_streaming`. The hyper branch at forwarder.rs:2162-2171 (`super::hyper_client::send_request(uri, method.clone(), ordered_headers, extensions.clone(), body_bytes, timeout, ...)`) always passes the non-streaming `timeout`. hyper_client.rs:273-279 wraps the whole raw send in `tokio::time::timeout(timeout, send_raw_request(...))`. The hyper branch is the default for native Anthropic providers (`should_preserve_exact_header_case`, forwarder.rs:2109). So for streaming Claude Code requests the configured 'first byte timeout' does not cover the header wait. A stalled upstream holds the request for the non-streaming timeout (or 600s), which delays failover by minutes. In the other direction, a short non-streaming timeout kills streaming requests that the user allowed more time for. response_processor's first-byte timer (response_processor.rs:695) only starts after headers arrive, so nothing else covers this gap.
@@ -243,12 +355,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses accept; evidence verified forwarder.rs:2094-2098/2162-2171 and hyper_client.rs:273-279/304-307. Took the design lens's explicit helper signature, error-text mapping and keep-sockets-alive test (an EOF would yield ForwardFailed, not Timeout). Highest-value fix in the area: stalled native Claude upstreams delay failover by up to 600s instead of the first-byte timeout.
 
+**Implementation outcome.** done (review approved) — batch B08; commits 9d9e315.
+
+- Implementer: Added upstream_header_timeout(streaming, non_streaming, first_byte) and used it for both the reqwest streaming header wait and hyper_client::send_request. A hyper-path Timeout on a streaming request is now remapped to the same '流式响应首包超时 ...（上游未返回响应头）' text. Tests: the 5-case table, plus loopback tests against a silent listener: stream:true times out with the 1s first-byte message, and stream:false still times out with the non-streaming 2s message.
+- Reviewer: No defects found. upstream_header_timeout matches all 5 table cases. The reqwest and hyper branches both use header_timeout now. hyper_client::send_request only produces Timeout from the header wait (raw path and hyper-util fallback), so mapping that error to the streaming first-byte message on streaming requests is safe. Failover off still means both timeouts are 0, which gives the same 600s hyper header wait as before, so there is no regression there. The loopback tests use a silent listener that holds its sockets, and they distinguish the cases: without the fix the stream:true test would hit the outer 5s timeout. The stream:false test asserts the 2s non-streaming message and an elapsed time of at least 1.9s. Known issue, not changed: when the raw write fails and falls back to hyper-util, the timeout restarts, so the header wait can last up to twice header_timeout.
+
 #### PXC-02
 
 **Never fall back to hyper-util after the raw request bytes were already written upstream (prevents duplicate POSTs)**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B09 (L2_pxc_app) · Status: planned
+- Batch: B09 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/hyper_client.rs`
 
 **Problem.** hyper_client::send_request (src-tauri/src/proxy/hyper_client.rs:273-291) tries the raw write path first and, on ANY error without a configured proxy, retries the whole request through hyper-util: `Err(e) => { if proxy_url.is_some() { return Err(e); } log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}"); }`. send_raw_request can fail after the full request (headers + body) was written and flushed to the upstream. For example, do_hyper_response maps a response read failure to `ProxyError::ForwardFailed(format!("Response parse failed: {e}"))` at hyper_client.rs:696-699. In that case the upstream may already be processing the request (an Anthropic /v1/messages POST that is billed), and the fallback sends it a second time. Users pay for duplicate generations, and the duplicate can also conflict with idempotency on stateful endpoints. Separately, connect_via_proxy checks `if !status_line.contains(" 200 ")` (hyper_client.rs:523). A valid CONNECT reply without a reason phrase (`HTTP/1.1 200\r\n`) is rejected because nothing follows the status code.
@@ -267,12 +384,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses agree on the defect (hyper_client.rs:282-290 falls back on ANY raw-path error, causing a second billable POST). Merged the design lens's precise tests and parse_connect_status API with the evidence lens's write boundary: write_all/flush failures stay BeforeWrite (incomplete request), only failures after a successful flush are AfterWrite. Fallback detectable by its '上游请求失败' error text (hyper_client.rs:307).
 
+**Implementation outcome.** done (review approved) — batch B09; commits 91ea546.
+
+- Implementer: send_raw_request now returns a private RawSendError {BeforeWrite, AfterWrite}; only BeforeWrite (connect/CONNECT/TLS/write/flush) keeps the hyper-util fallback, AfterWrite (response handshake/parse) is logged and returned unchanged. Extracted write_raw_request and parse_connect_status (used in connect_via_proxy); tests install the ring rustls provider because the fallback client needs it, and the post-write test was confirmed to fail (hits=2) against the old retry behavior.
+- Reviewer: No defects found. send_raw_request now returns a private RawSendError. These count as BeforeWrite: URI host, TCP connect, the CONNECT tunnel (including the 407 AuthError), ServerName, the TLS handshake, and the write_all/flush in write_raw_request. Every error from do_hyper_response counts as AfterWrite. AfterWrite logs a warning and returns ForwardFailed unchanged. BeforeWrite keeps the hyper-util fallback only when no proxy is configured. Timeout handling has not changed. parse_connect_status follows the spec, and connect_via_proxy maps 200 to ok, 407 to AuthError, and anything else to ForwardFailed('Proxy CONNECT rejected'). All three planned tests are present (post-write not retried, pre-write fallback detected by the '上游请求失败' message, and the 4 parse_connect_status cases). I confirmed the post-write test catches the bug: with the AfterWrite early return removed it fails with hits 2 != 1. The rustls ring provider installed in the tests matches the one the app installs at startup (lib.rs:319) and the hyper-rustls 'ring' feature.
+
 #### PXC-05
 
 **Fix mask_url panic on non-ASCII proxy URLs and stop it from logging proxy credentials**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: revise, design lens: accept)
-- Batch: B27 (L2_pxc_app) · Status: planned
+- Batch: B27 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/http_client.rs`
 
 **Problem.** http_client::mask_url (src-tauri/src/proxy/http_client.rs:319-334) falls back to byte slicing when url::Url::parse fails: `if url.len() > 20 { format!("{}...", &url[..20]) }` (line 330). If byte 20 falls inside a multi-byte character the slice panics. Example: a user typing full-width colons, `http：//127.0.0.1：7890` (25 bytes; byte 20 is inside the second '：'). Url::parse rejects it, and the crash path is the sync Tauri command set_global_proxy_url (commands/global_proxy.rs:35) -> http_client::validate_proxy -> build_client -> `url::Url::parse(url).map_err(|e| format!("Invalid proxy URL '{}': {}", mask_url(url), e))` (http_client.rs:232-233). The frontend (src/components/settings/GlobalProxySettings.tsx handleSave) sends the text without validation, so a typo crashes the command instead of showing 'Invalid proxy URL'. In addition, the fallback prints the first 20 bytes verbatim; for an unparsable URL such as `http//user:secretpw@proxy.local:8080` that is exactly 'http//user:secretpw@', leaking the password into logs and error messages.
@@ -291,12 +413,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified `&url[..20]` (http_client.rs:330) panics on 'http：//127.0.0.1：7890' and leaks 'http//user:secretpw@'. Evidence lens corrected reachability: the crash path is the sync set_global_proxy_url -> validate_proxy -> build_client (http_client.rs:232-233); test_proxy_url is not a panic path. Kept the evidence problem text and the design lens's precise acceptance criteria.
 
+**Implementation outcome.** done (review approved) — batch B27; commits 342d7d9.
+
+- Implementer: When the URL can't be parsed, mask_url now drops everything before the last '@' (prefix '***@') and truncates by characters, not bytes. A doc comment says it must never panic on user input. Added tests: full-width-colon URL, a 4-byte emoji at byte 20, credential hiding (also with '@' inside the password), the masked format for parsable URLs, and build_client returning 'Invalid proxy URL' instead of panicking.
+- Reviewer: None. When parsing fails, mask_url drops everything up to the last '@' (safe to slice because '@' is ASCII) and truncates by chars, so it cannot panic on input. Parsable URLs are masked exactly as before. Tests cover the full-width-colon URL (21 chars, ends with '...'), an emoji at byte 20, credentials with '@' inside the password, the old format for parsable URLs, and build_client returning 'Invalid proxy URL'. Also checked: 'user:pw@host' inputs that Url::parse accepts with 'user' as the scheme do not leak the password ('user://?').
+
 #### PXC-06
 
 **Stop thinking-rectifier text matches from turning 5xx/429/401 upstream errors into non-retryable client errors**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B07 (L2_pxc_app) · Status: planned
+- Batch: B07 (L2_pxc_app) · Status: done (review added fixes)
 - Files: `src-tauri/src/proxy/forwarder.rs`
 - Depends on: PXC-17
 
@@ -318,12 +445,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified text-only triggers (forwarder.rs:670-675, 822-826; thinking_rectifier.rs:100-105) and the forced returns at forwarder.rs:705-710/979-1000 (RECT-006) and 854-875 (RECT-014) that bypass categorize_proxy_error; both folded in handle_rectifier_retry_failure's ad-hoc is_provider_error (forwarder.rs:294-298). Both rejected status-gating the rectifier itself. Took the design lens's narrower proposal (leave the unreachable RECT-005/RECT-013 checks to PXC-10) and its PXC-17-based tests; evidence lens's facts (underscore type string does not match; forward() does real HTTP) kept. I re-read forwarder.rs:960-1065: the NonRetryable branch is the same neutral-release-and-return as the forced block, so 400/422 behavior is unchanged.
 
+**Implementation outcome.** done (review added fixes) — batch B07; commits 500d665; review fixes 67f0cc3.
+
+- Implementer: Removed signature_rectifier_non_retryable_client_error and the forced early returns at RECT-006 and RECT-014: when no rectifier applies, the error now goes through categorize_proxy_error (400/422/... are still returned neutrally, 5xx/429/401/403 fail over). handle_rectifier_retry_failure now uses categorize_proxy_error as well, so this also covers a failed media retry. Added the 5 loopback tests from the spec; 3 of them failed before the fix and pass after it. Kept the RECT log codes, but RECT-006/RECT-014 message text now says 'decide by error category'.
+- Reviewer: The fix is correct: both forced early returns (RECT-006 flag, RECT-014) are gone, and handle_rectifier_retry_failure now uses categorize_proxy_error, which also covers a failed media retry. I confirmed that 3 of the spec tests fail on the pre-fix production code and pass after the fix. Gap: the RECT-014 budget fall-through, half of the change, had no test. I added two loopback tests with an adaptive-thinking body, which the budget rectifier cannot rewrite. In the first, a 503 with budget error text fails over and counts against A's breaker; this test fails on the pre-fix code. In the second, a 400 with the same text is still returned neutrally without failover.
+
 #### PXC-07
 
 **Record Codex usage from response.incomplete / response.failed terminal events**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B09 (L2_pxc_app) · Status: planned
+- Batch: B09 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/usage/parser.rs`, `src-tauri/src/proxy/handler_config.rs`
 
 **Problem.** TokenUsage::from_codex_stream_events_auto (src-tauri/src/proxy/usage/parser.rs:363-372) only looks for `if event_type == "response.completed"` and then falls back to the OpenAI chat parser. The Responses API also ends streams with `response.incomplete` (for example max_output_tokens reached or content filter) and `response.failed`, which carry billed `response.usage`. The provider-side stream converter already treats `response.incomplete` as a usage-bearing terminal (providers/streaming_responses.rs:~1152). As a result, every truncated Codex request is logged with zero tokens or no usage row, and cost statistics undercount exactly the long, expensive requests. The SSE collector filter `codex_stream_usage_event_filter` (handler_config.rs:50-51: `data.contains("\"response.completed\"") || data.contains("\"usage\"")`) only catches these through the generic "usage" substring, and the model extractor in handler_config.rs has the same response.completed-only assumption. from_codex_stream_events_auto is also called directly at handlers.rs:1027 and 1398, which benefit automatically; CODEX_PARSER_CONFIG serves both Responses handlers.
@@ -343,12 +475,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses accept: parser.rs:363-376 only recognises response.completed and the OpenAI fallback reads a top-level `usage`, so response.incomplete/failed usage is dropped and a zero row is logged. Took the design lens's explicit terminal-event set and 'no OpenAI fallback once a Responses terminal event exists' rule (equivalent result, clearer). Small, well-tested accounting fix.
 
+**Implementation outcome.** done (review approved) — batch B09; commits 1bfc691.
+
+- Implementer: from_codex_stream_events_auto scans events in reverse for completed/incomplete/failed terminal events with an object response.usage, returns None (no OpenAI fallback) when terminal events exist without usage; added a shared pub(crate) codex_terminal_event_type helper in parser.rs. codex_stream_usage_event_filter matches the two new terminal types explicitly and codex_auto_model_extractor's fallback reads response.model from any terminal event.
+- Reviewer: No defects found. from_codex_stream_events_auto walks events in reverse. It parses the last completed/incomplete/failed event whose response.usage is an object. If terminal events exist but none carries usage, it returns None. It falls back to the OpenAI chat parser only when the stream has no terminal event. Two cases that existed before still return None: response.completed with usage null, and response.completed with usage missing. The only change in this area is that a terminal event without a 'response' key now returns None instead of falling back to the OpenAI parser, which matches the spec. codex_stream_usage_event_filter now matches both new terminal types explicitly, and the model extractor's fallback reads response.model from any terminal event through the shared pub(crate) codex_terminal_event_type helper. The callers at handlers.rs:1027/1398 and CODEX_PARSER_CONFIG get the new behavior automatically. The tests cover every acceptance criterion: incomplete gives the same usage as completed, failed with usage, failed with null usage, a mixed stream, the filter accepting both terminal lines even without a usage key, and the extractor reading the model from an incomplete event with null usage. The incomplete, mixed and extractor tests would fail against the old code.
+
 #### PXC-10
 
 **Deduplicate attempt success/failure bookkeeping in forward_with_retry_inner and remove dead retry flags**
 
 - Type: refactor · Priority: P2 · Effort: M · Review value 2/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B07 (L2_pxc_app) · Status: planned
+- Batch: B07 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/forwarder.rs`
 - Depends on: PXC-17, PXC-06
 
@@ -368,12 +505,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified 4 copies of the success epilogue and ~6 failure epilogues in forward_with_retry_inner (forwarder.rs:386-1112) and the unreachable flag checks. Evidence lens's problem text kept because it correctly drops the unconfirmed 'success_rate drift' claim (the design copy still asserted it). Characterization tests rely on PXC-17's loopback harness (test_forwarder cannot simulate upstreams). Ordering per design lens: PXC-17 -> PXC-06 -> PXC-10 -> PXC-09 -> PXC-16.
 
+**Implementation outcome.** done (review approved) — batch B07; commits 1905f91, e2374e1.
+
+- Implementer: First commit adds 10 bookkeeping characterization tests that check exact ProxyStatus counters, last_error, current_providers and per-provider breaker stats; they pass both before and after the refactor. Second commit extracts finish_attempt_success, record_retryable_failure, finish_attempt_neutral_failure, record_request_failure, recompute_success_rate and prepare_rectified_retry (with a RectifiedRetry enum), and deletes the three retry flags and the unreachable RECT-005/RECT-013 branches. forward_with_retry_inner goes from about 680 to about 230 lines; media_retry_should_trigger lost its always-false already_retried parameter, and its unit tests were updated.
+- Reviewer: No defects. I compared the old and new code line by line: the order of permit release, record_result and status updates is unchanged, and so are the last_error texts (including 'Provider X {label}重试失败'), the RECT/Media log text, and the in-place rectification of the signature and then budget body. The media path is checked before the provider-type gate, as before. All 10 characterization tests pass both on the pre-PXC-06 production code (with the tests grafted on) and at HEAD. The three retry flags and the unreachable RECT-005/RECT-013 branches are removed, and nothing else references them. forward_with_retry_inner went from about 722 to about 228 lines, and no bookkeeping block is duplicated.
+
 #### PXC-11
 
 **Extract RequestForwarder::forward's upstream header construction into a pure, unit-tested function**
 
 - Type: refactor · Priority: P2 · Effort: M · Review value 2/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B08 (L2_pxc_app) · Status: planned
+- Batch: B08 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/forwarder.rs`
 - Depends on: PXC-01
 
@@ -392,12 +534,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses re-scoped the original 3-way split of forward() (~900 moved lines, over budget) to the pure header-building loop only (forwarder.rs:1808-~2042, verified). Design lens's concrete plan struct and test list adopted, with a note to derive fields from the actual locals. Dependency kept to PXC-01 (ordering); PXC-18/19 noted as same-function overlaps.
 
+**Implementation outcome.** done (review approved) — batch B08; commits ce785f4.
+
+- Implementer: Moved the ordered-header loop and the appends after it verbatim into the pure fn build_upstream_headers(inbound, UpstreamHeaderPlan). A diff against the old region shows only rustfmt reflow and the renames headers->inbound and &auth_headers->auth_headers. One deviation from the spec: the Copilot fingerprint list became the module const COPILOT_FINGERPRINT_HEADERS, chosen inside the fn from plan.is_copilot, rather than a plan field. Added 15 upstream_headers_* unit tests covering every rule in the acceptance criteria and passthrough order.
+- Reviewer: No defects found. I compared the old inline region (after PXC-01) with build_upstream_headers after normalising whitespace. The only token differences are the renames headers->inbound and &auth_headers->auth_headers (twice), so it is a verbatim move with no change to rules, order or casing. The Copilot fingerprint list became COPILOT_FINGERPRINT_HEADERS, chosen from plan.is_copilot; the 12 entries are identical to the old list. This is a reasonable departure from the spec's plan field. The fn is pure and forward() calls it once. Content-type defaulting, apply_local_proxy_header_overrides and reject_proxy_placeholder remain in forward(). The 15 upstream_headers_* tests cover every acceptance rule plus passthrough order, and they assert the full ordered entry lists rather than just checking that headers are present.
+
 #### PXC-17
 
 **Add loopback end-to-end tests for RequestForwarder failover, non-retryable errors and breaker accounting**
 
 - Type: test · Priority: P2 · Effort: M · Review value 4/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B07 (L2_pxc_app) · Status: planned
+- Batch: B07 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/forwarder.rs`
 
 **Problem.** The failover loop (forward_with_retry_inner, forwarder.rs:386-~1114) and forward() are tested only with fake `ProxyResponse::streamed` values in the in-memory harness (test_forwarder, ~forwarder.rs:3492). No test drives a real HTTP exchange through hyper_client/http_client, so the classification of real upstream statuses (categorize_proxy_error, forwarder.rs:~2537: 400/405/406/413/414/415/422/501 NonRetryable, others Retryable), error-body extraction (forwarder.rs:2206-2230), provider ordering and breaker accounting are not verified together. That is risky given the planned refactors (PXC-06, PXC-09, PXC-10, PXC-11, PXC-15).
@@ -418,12 +565,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified no test drives forward_with_retry over real HTTP (only fake ProxyResponse::streamed tests at forwarder.rs:3773-3860) and the same harness corrections (max_attempts=n, current_provider_id_at_start=A, native Claude providers on the hyper-util path that ignores env proxies). Design lens's per-hit-count MockRoute adopted. Enabling harness for PXC-06/PXC-10/PXC-16, so value raised to 4.
 
+**Implementation outcome.** done (review approved) — batch B07; commits 3641262.
+
+- Implementer: Added `tests::loopback_tests` in forwarder.rs: an axum mock upstream on 127.0.0.1:0 where each route prefix answers by hit count, plus claude_provider/providers_for/failover_forwarder/send/breaker_stats helpers and the 5 required tests (whole module runs in about 0.2 s). Changes from the spec: spawn_mock_upstream returns `(SocketAddr, MockHits)` instead of a HashMap, because the hit order has to be checked. send() also installs the ring rustls CryptoProvider, since the shared hyper client builds a rustls connector even for http://.
+- Reviewer: No defects. All 5 acceptance tests exist and check real behavior over loopback HTTP: 503 failover with breaker and failover_count, neutral 400, hit order A,B,C, last error when every provider fails, and gzip body decoding. The module runs in about 0.15 s and was stable across 6 repeated runs and in the full lib suite (2027 tests). Using the hyper-util path means env proxies are not read. No other test sets the global proxy URL. The ring CryptoProvider install matches what lib.rs does. Changing the return type to MockHits (from the spec's HashMap) is justified because tests need the hit order and request bodies.
+
 #### PXC-18
 
 **Bound upstream error-body reads (timeout + size cap), keep non-UTF-8 error bodies, and truncate error text in status/logs**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B08 (L2_pxc_app) · Status: planned
+- Batch: B08 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/forwarder.rs`, `src-tauri/src/proxy/error.rs`
 
 **Problem.** When the upstream returns a non-2xx status, forward() reads the entire error body with no time or size bound: `let raw = response.bytes().await?;` (forwarder.rs:2212). The hyper send timeout only covers the wait for headers, and the reqwest streaming request timeout is 24h (forwarder.rs:2128), so a gateway that sends error headers and then trickles or hangs the body blocks this attempt and the whole failover loop. A huge HTML error page is fully buffered, then copied into `status.last_error` and the error log. The decoded body is converted with `String::from_utf8(decoded).ok()` (forwarder.rs:2221), so a GBK/Latin-1 error page or a truncated multibyte sequence discards the whole message and the user sees `上游错误 (状态码 502): None`. The UpstreamError Display (`#[error("上游错误 (状态码 {status}): {body:?}")]`, error.rs) prints the full body into every log line and into ProviderRouter health error_msg.
@@ -444,6 +596,11 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified forwarder.rs:2212 `response.bytes().await?` with no bound and `String::from_utf8(..).ok()` at 2221 dropping non-UTF-8 bodies. They disagreed on the validate_* reads: I read forwarder.rs:2172-2310 — non-streaming bodies are pre-buffered under non_streaming_timeout, but the streaming-request-with-JSON-response path only primes the first chunk, so the evidence lens is right that this read is unbounded. Added a minimal, opt-in bound there (only when non_streaming_timeout > 0, so failover-off behavior is unchanged). Design lens's Display-truncation helper adopted; tokio::time::pause replaced by real short timeouts (test-util not enabled).
 
+**Implementation outcome.** done (review approved) — batch B08; commits 4b8b8c6.
+
+- Implementer: Added read_body_bounded (64 KiB, total deadline). The error branch now calls upstream_error_from_response with min(non-streaming or 600s, 30s), returns UpstreamError{status, None} on timeout or read error, and uses from_utf8_lossy. UpstreamError Display now goes through upstream_body_for_display (1 KiB at a char boundary, '…', '<empty>'). The validate_* 2xx reads go through a new read_success_body, which applies non_streaming_timeout only when it is non-zero. Small extra beyond the spec: the decompressed error body is also capped at 64 KiB, and prepare_success_response_for_failover reuses read_success_body without changing behavior.
+- Reviewer: No blocking defects found. read_body_bounded cannot underflow on the cap. It stops and drops the stream at the cap and returns (64 KiB, true) for a 200 KiB stream. The error branch maps a timeout or read error to UpstreamError{status, None}. Bodies are decoded with from_utf8_lossy. Display is truncated to 1 KiB at a char boundary, with '<empty>' for None. Nothing parses the Display text: the rectifier, media_sanitizer, error_mapper and handlers all read the body field. validate_* reads are bounded only when non_streaming_timeout > 0. prepare_success_response_for_failover returns early when the timeout is 0, so routing it through read_success_body does not change behaviour. Minor issues I chose not to fix: (1) a compressed error body over 64 KiB, or one in an unsupported encoding, now gets lossily decoded into replacement characters, where before it was None; this is rare. (2) Display now writes raw newlines from bodies into logs and last_error, where before they were Debug-escaped; the spec asked for this format. (3) read_body_bounded's timeout message prints 0s for sub-second timeouts, which only happens in tests.
+
 ### PXT — Proxy protocol transforms & streaming
 
 #### PXT-R1
@@ -451,7 +608,7 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 **Ignore null/empty `error` placeholders in the Chat→Responses stream converter and share one placeholder-tolerant Chat SSE error detector**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: n/a (not reviewed; the design lens folded the null-error part into PXT-01))
-- Batch: B01 (L1_pxt) · Status: planned
+- Batch: B01 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/codex_chat_common.rs`, `src-tauri/src/proxy/providers/streaming_codex_chat.rs`
 
 **Problem.** streaming_codex_chat.rs:777 fails the whole Codex stream when `event_name.as_deref() == Some("error") || chunk.get("error").is_some()`. serde_json's `Value::get` returns `Some(&Value::Null)` for a key that is present with a null value, so a chunk like `{"id":"c1","error":null,"choices":[{"delta":{"content":"hi"}}]}` triggers response.failed on the first chunk; extract_chat_sse_error (streaming_codex_chat.rs:824-844) then falls back to `error.to_string()` and reports the message "null". The same happens for `"error": {}`. These shapes are real: the non-stream fallback in handlers.rs documents that one-api-style gateways put `"error": null` on every chunk (test chat_sse_to_response_value_tolerates_null_error_field, handlers.rs:2575-2582) and that empty-object / empty-message placeholders must not fail a successful stream (C12, handlers.rs:2889-2896), and it filters them with `.filter(|e| !e.is_null()).and_then(error_event_message)` (handlers.rs:2079-2085, helper at :1966-1974). The streaming Codex Chat bridge — the path Codex actually uses for stream:true (handlers.rs:1004-1007) — has no such guard, so Codex users behind those gateways get an immediate failure.
@@ -473,12 +630,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Evidence-lens addition, re-verified: streaming_codex_chat.rs:777 uses `chunk.get("error").is_some()` (true for `error: null`), and handlers.rs documents with tests that gateways send null/{} placeholders. Design-lens judgment done here: small, self-contained, high impact for Codex users behind one-api-style gateways (every stream fails on its first chunk), and it provides the shared detector PXT-01 needs, so it is kept as a separate prerequisite rather than folded into PXT-01.
 
+**Implementation outcome.** done (review approved) — batch B01; commits 3710862.
+
+- Implementer: Added pub(crate) chat_sse_error(event_name, chunk) in codex_chat_common.rs. It mirrors handlers.rs C12/C18: `event: error` always fails (case-insensitive, message from error, then the chunk, then a fallback), while data chunks fail only when error has a non-empty message/detail/string; numeric codes become the type string. The stream loop now uses it, extract_chat_sse_error is deleted, and the helper tests plus the 3 streaming tests were added.
+- Reviewer: None. I compared chat_sse_error with handlers.rs error_event_message (C12/C18). `event: error` always fails (case-insensitive): the message comes from a non-null error, then the chunk, then the fallback. A data chunk fails only when error has a non-empty message, detail or string. null, {}, {message:""}, false and {code:500} placeholders are ignored. The type is taken from type, then code, and a numeric code becomes a string. It is a strict improvement over the old extractor, which fell back to error.to_string() ("null") and skipped code when type was present but not a string. All required tests exist and check real behaviour; the two existing failure tests still pass. A probe with `event: error` and a string error produced response.failed with that message. One known limit is unchanged from before: `event: error` with non-JSON data is still skipped and ends up as stream_truncated.
+
 #### PXT-R2
 
 **Handle message-shaped (fake-stream) chunks in the Chat→Responses stream converter instead of completing with empty output**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: n/a (not reviewed; design-lens judgment done in reconciliation))
-- Batch: B01 (L1_pxt) · Status: planned
+- Batch: B01 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/streaming_codex_chat.rs`
 
 **Problem.** Some relays fake streaming by wrapping a complete chat.completion in a single SSE event whose choice carries `message` instead of `delta` (shape documented and handled for the non-stream fallback: handlers.rs:2597-2617, tests chat_sse_to_response_value_unwraps_message_shaped_fake_stream and chat_sse_to_response_value_message_snapshot_overrides_deltas). ChatToResponsesState::handle_chat_chunk only reads `choice.get("delta")` (streaming_codex_chat.rs:144) and ignores `message`, then records finish_reason (:168-170), so the stream finalizes as response.completed with no output: Codex shows an empty answer and drops any tool calls. Message-shaped tool_calls also have no `index`; push_tool_call_delta defaults a missing index to 0 (:336), so several calls in one message would collapse into one.
@@ -498,12 +660,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Evidence-lens addition, re-verified: handle_chat_chunk reads only choice.get("delta") (streaming_codex_chat.rs:144) and push_tool_call_delta defaults missing index to 0 (:336). Design-lens judgment: small, self-contained, mirrors a shape the non-stream path already supports; not a duplicate of PXT-02 (different converter). Added a null-delta no-op criterion.
 
+**Implementation outcome.** done (review approved) — batch B01; commits b35a4fe.
+
+- Implementer: Moved the delta handling in handle_chat_chunk into push_chat_payload. When delta is absent, null or `{}` and message is a non-empty object, the message is treated as the single delta, but only if no text, reasoning or tool item exists yet and the inline-think splitter has received nothing. Snapshot tool calls without an index use their array position (push_tool_call_delta takes a default_index, so no clone is needed). Deviation: an empty-object delta `{}` next to a message also takes the snapshot path, matching handlers.rs C3.
+- Reviewer: None. Snapshots are used when the delta is absent, null or {} (matching handlers.rs C3), and only while no text, reasoning or tool item exists and the splitter has received nothing, so later snapshots and repeated snapshots are dropped and nothing is duplicated. Snapshot tool calls without an index use their array position; deltas still default to 0 as before. Probes passed: a message snapshot with inline <think> plus two index-less tool calls, sent after a role-only delta and with error:null, produced a reasoning item, the output text, and two separate function_calls carrying reasoning_content, and a second snapshot was ignored. A snapshot with native reasoning_content also worked. All 4 test-plan tests are present. Accepted limit, same as handlers.rs: a non-empty delta object such as {role} sitting next to a message still hides the message.
+
 #### PXT-01
 
 **Surface mid-stream upstream errors and finalize [DONE]-without-finish_reason in the Chat→Anthropic stream converter**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 5/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B02 (L1_pxt) · Status: planned
+- Batch: B02 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/streaming.rs`
 - Depends on: PXT-R1
 
@@ -532,12 +699,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified the defects (no error probe at streaming.rs:209, finish_reason 'error' -> end_turn via map_stop_reason, bare message_stop on [DONE]). Contradictions resolved from code: (a) design lens wanted only `error: null` ignored; evidence lens is right that `{}`/empty-message placeholders must also be ignored (handlers.rs:2889-2896 C12 + error_event_message) -> use R1's shared detector; the streaming_codex_chat.rs null-error fix the design lens folded in lives in PXT-R1. (b) bare [DONE]: design proposed an empty successful lifecycle, evidence an error; handlers.rs:2781-2795 rejects choiceless+[DONE], so error wins. Took design's finalize_open_blocks signature, message_start helper, error-type mapper and `cargo test --` syntax. Did not adopt design's join-data-lines restructuring (changes current per-line semantics); only the block's event name is recorded.
 
+**Implementation outcome.** done (review approved) — batch B02; commits a48f350.
+
+- Implementer: The streaming.rs converter now records each SSE block's `event:` name and checks every data line with the shared R1 detector `chat_sse_error`, plus a check for finish_reason "error". On a hit it sends one Anthropic `error` event, with the type mapped by `anthropic_error_type`, and stops reading. `[DONE]` without a finish_reason now calls the extracted `finalize_open_blocks` and then sends message_delta (tool_use or end_turn) and message_stop; a stream with no choices gets an error instead. Deviation: there is no separate saw_choice flag, because `has_sent_message_start` is set at exactly the same point. `codex_chat_common::chat_error_type` and `CHAT_SSE_ERROR_FALLBACK_MESSAGE` were made pub(crate), and a repeated `[DONE]` no longer sends a second message_stop.
+- Reviewer: No defects found. Checked: the shared R1 detector `chat_sse_error` is reused, not re-implemented; the null, {} and empty-message placeholders are ignored; `event: error` with non-JSON data is truncated safely at 200 chars; finish_reason "error" is detected with or without an error object; `anthropic_error_type` matches the spec table; every error path breaks 'read with stream_ended_with_error set, so no message_delta or message_stop follows; the extracted `finalize_open_blocks` behaves the same as the old inline finish_reason code; [DONE] without a finish_reason closes the blocks and sends one message_delta (tool_use or end_turn, with latest_usage) and then message_stop; a [DONE] with no choices gives an error event. Probed by hand: an error chunk before any choice gives a lone error event, and an error after finish_reason gives an error with no message_delta. Both are acceptable. Nit, not fixed (spec-conformant): R1's chat_error_type prefers `type` over `code`, so an OpenAI-style {type:"requests",code:"rate_limit_exceeded"} maps to api_error, not rate_limit_error.
+
 #### PXT-02
 
 **Decode OpenAI Chat stream chunks tolerantly (missing index/delta, message-shaped chunks, reasoning variants, null usage) in the Chat→Anthropic bridge**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B02 (L1_pxt) · Status: planned
+- Batch: B02 (L1_pxt) · Status: done (review added fixes)
 - Files: `src-tauri/src/proxy/providers/streaming.rs`, `src-tauri/src/proxy/providers/transform.rs`, `src-tauri/src/proxy/providers/codex_chat_common.rs`
 - Depends on: PXT-01
 
@@ -569,12 +741,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified the four decode hazards and the empty-reasoning block thrash. Merged evidence lens's message-shaped fake-stream handling (handlers.rs:2597-2617 handles it non-stream; streaming.rs drops the whole answer) with design lens's precise helper/deserializer/slot-resolution spec and test syntax. Value raised to 4 because a fake-stream relay currently yields an empty turn.
 
+**Implementation outcome.** done (review added fixes) — batch B02; commits 5b01453; review fixes 13178a7.
+
+- Implementer: Delta now has raw reasoning_content/reasoning/reasoning_details fields, read through the new `extract_reasoning_from_fields` (`extract_reasoning_field_text` now calls it), so empty reasoning strings no longer open a thinking block. `delta` and `message` are optional; a message snapshot is used only before any block has been emitted. Tool-call `index` is optional and `resolve_tool_slot` picks the slot; usage counters use lenient u32 deserializers; undecodable payloads log a warning once per stream, then debug; `openai_to_anthropic` uses `extract_reasoning_field_text`. Small additions beyond the spec: a new id with no index claims the last-touched slot if that slot only has id-less arguments, and empty id/name values no longer overwrite stored ones.
+- Reviewer: One defect in the new index-less slot heuristic. `resolve_tool_slot` sent every entry without an id to the last-touched slot, even entries after the first in the same tool_calls array. So two complete calls in one delta with no index and an empty id were merged into a single tool_use. A probe confirmed this: ("tool_call_0","second","{\"a\":1}{\"b\":2}"). Fixed: only the first entry of an array may continue or claim the last-touched slot, and later entries always open the next free slot. Updated the resolve_tool_slot unit test and added test_index_less_tool_calls_in_one_delta_stay_separate. Everything else checked out: the Delta reasoning fields go through extract_reasoning_from_fields, so empty strings no longer open thinking blocks and encrypted reasoning_details are not extracted; Option delta and message are handled, and the snapshot is used only while next_content_index==0; the lenient u32 deserializers clamp correctly; the undecodable-chunk warning is logged once per stream; and the transform.rs and codex_chat_common.rs changes leave Codex behaviour unchanged.
+
 #### PXT-03
 
 **Make the Copilot infinite-whitespace guard actually terminate the stream and stop false positives inside JSON strings**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B02 (L1_pxt) · Status: planned
+- Batch: B02 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/streaming.rs`
 - Depends on: PXT-01, PXT-02
 
@@ -597,12 +774,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses agree and verified (aborted flag only skips that tool's deltas; read loop continues; whitespace counted regardless of JSON context; CHANGELOG.md:280 history). Took design lens's exact scanner and terminal-event bookkeeping, evidence lens's line numbers and in-string trade-off note.
 
+**Implementation outcome.** done (review approved) — batch B02; commits 03f4839.
+
+- Implementer: `JsonWsScan` and `advance_json_ws_scan` replace the old consecutive_whitespace counter and the per-tool `aborted` flag. Whitespace counts only outside JSON strings, plus raw \n/\r inside them, and escapes are tracked across fragments. When the run reaches the threshold the converter calls `finalize_open_blocks`, sends message_delta(tool_use) and message_stop, and stops reading the upstream with `break 'read`; the polling test confirms 7 of 20 chunks are read. A labeled break plus pending_message_delta=None and has_sent_message_stop=true do the job of the proposed aborted_stream flag; setting has_emitted_message_delta was dropped because the compiler warned the value is never read.
+- Reviewer: No defects found. Checked: the JsonWsScan escape, quote and raw-newline handling across fragments; the runaway path calls finalize_open_blocks, sends message_delta(tool_use) and message_stop only when has_sent_message_stop is false, clears pending_message_delta and breaks 'read, and the post-loop sends nothing more. The polling test shows the upstream stops being read after 7 of 20 chunks. A probe of a runaway while the tool is still pending (no id or name yet) late-starts it with the fallback id and name and closes it correctly. Known trade-off, same as before the change: the single fragment that crosses the threshold is dropped, not forwarded.
+
 #### PXT-05
 
 **Convert multimodal tool_result, URL images and document blocks correctly in the Anthropic→OpenAI Chat request transform**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B03 (L1_pxt) · Status: planned
+- Batch: B03 (L1_pxt) · Status: done (review added fixes)
 - Files: `src-tauri/src/proxy/providers/transform.rs`
 
 **Problem.** convert_message_to_openai (transform.rs:348-490) still flattens rich content, although v3.17 fixed this for the Responses bridge ('is_error flag, images, and PDF documents are fully preserved ... instead of being flattened into a single JSON string', docs/release-notes/v3.17.0-en.md:173). (1) For a tool_result with array content, transform.rs:418-423 `Some(v) => canonical_json_string(v)` serializes the raw Anthropic blocks into the tool message. A text result `[{"type":"text","text":"a\nb"}]` reaches the model as escaped JSON noise; Claude Code MCP tools and Task/subagent results use array content, and copilot_optimizer::merge_tool_results (copilot_optimizer.rs:566-588) appends text blocks into array-content tool_results, so this affects many tool results on every openai_chat provider including GitHub Copilot. An image result from Claude Code's Read tool or MCP screenshots is sent as a multi-megabyte base64 string inside text, inflating tokens by orders of magnitude and causing context-overflow 400s instead of image understanding. `is_error` is dropped. (2) Image blocks ignore `source.type`: transform.rs:386-399 always builds `data:{media_type};base64,{data}`, so a `{"type":"url","url":...}` source becomes `data:image/png;base64,` with an empty payload. (3) `document` blocks (PDFs, text documents) hit `_ => {}` at transform.rs:446 and are silently dropped. transform_responses.rs:20-138 already has the correct helpers for the Responses path.
@@ -628,12 +810,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified transform.rs:418-423, 386-399, 446 and the safety of the pre-transform media fallback. Took design lens's precise helper signatures, media-only placeholder and insertion point; kept evidence lens's Codex-bridge precedent for `file` parts.
 
+**Implementation outcome.** done (review added fixes) — batch B03; commits 7f8732f; review fixes be0eb99.
+
+- Implementer: Added anthropic_image_to_chat_part, anthropic_document_to_chat_part and anthropic_tool_result_to_chat in transform.rs. Tool results now produce text-only tool messages (text joined with \n, an "Error: " prefix when is_error is set, a placeholder when the result is media-only), and their media goes into one user message labelled "Content returned by tool call(s) <ids>:" after the contiguous tool messages. Small deviations from the spec: (1) the image helper also covers the 'unknown source type but non-empty data -> data URL' fallback, so tool_result images get it too and base64 never ends up in tool text; (2) when a document inside a tool_result converts to a text part (text or url source), it is added to the tool text instead of being counted as an attachment.
+- Reviewer: All 8 acceptance criteria are met, and the 8 tests named in the test plan exist and assert real behavior: text arrays are joined with \n; base64 never ends up in tool text; a media-only result gets a placeholder; tool messages stay contiguous and are followed by one user message (label, then media, then the turn's own text, always in array form); is_error adds an 'Error: ' prefix unless the text already starts with it; URL images become image_url; base64 PDFs become `file` parts and text-source documents become text parts; string tool_result content is unchanged and test_anthropic_to_openai_tool_result still passes. The implementer's deviations are sound. (1) The image helper takes over the old 'data present -> data URL' fallback for unknown source types, so tool_result images get it too. (2) Text and URL documents inside a tool_result go into the tool text. I confirmed the production path (claude.rs openai_chat -> anthropic_to_openai_with_reasoning_content). I also confirmed that media_sanitizer (both the preventive replacement and the reactive retry) runs on the Anthropic body before the transform and recurses into tool_result content. Copilot x-initiator is classified from the Anthropic body before the transform, so the extra user message does not change classification. Nothing downstream re-parses the converted Chat body in a way that could reject `file` parts. One defect, fixed: top-level image and document blocks that cannot be converted (for example Files-API `file` sources or `content`-source documents) were still dropped with no trace. I added a log::warn to match transform_responses.rs. Not changed, because they are outside the spec or rare edge cases: `content`-source documents are still not converted (the Responses path does not convert them either); is_error with empty text produces 'Error: ' with a trailing space; a user message whose only block is an unusable image is now omitted entirely (before, it was sent with an empty data URL that providers reject).
+
 #### PXT-06
 
 **Flatten array-valued function_call_output into Chat tool text and forward its images as a user message (Codex→Chat)**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B05 (L1_pxt) · Status: planned
+- Batch: B05 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/transform_codex_chat.rs`, `src-tauri/src/proxy/media_sanitizer.rs`
 
 **Problem.** Codex sends `function_call_output.output` as an array of `input_text`/`input_image` items for image-producing tools (view_image, MCP screenshots). transform_codex_chat.rs:634-639 converts any non-string output with `Some(v) => canonical_json_string(v)`, so the Chat tool message receives the raw JSON, including the full base64 data URL, as text: it wastes context, often overflows it, and the model never sees the image. The same file already has a correct part converter, responses_content_to_chat_content (transform_codex_chat.rs:975-1057), mapping input_text, input_image and input_file to Chat parts, but the tool-output branch does not use it. Moving images into real image parts needs the media fallback to see them: the reactive unsupported-image retry checks `contains_image_blocks(provider_body)` on the Responses-format body (forwarder.rs:186-194), and media_sanitizer::responses_input_item_has_image_blocks / replace_images_in_responses_input_item (media_sanitizer.rs:190-222) only inspect `input_image` items and `content` arrays, never a function_call_output `output` array.
@@ -656,12 +843,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses independently found that the reactive image retry would not see images moved out of function_call_output.output and added media_sanitizer.rs. Took design lens's exact flush points and media-only placeholder.
 
+**Implementation outcome.** done (review approved) — batch B05; commits 2db788a.
+
+- Implementer: When a function_call_output array holds only input_text/input_image/input_file/input_audio items, the text is now joined into the tool message. Media parts go into a single user message ('Content returned by tool calls:' + parts), sent after the contiguous tool messages and before the next non-tool-output item or at end of input; media_sanitizer also checks and replaces images inside item.output. One deviation from the spec: arrays that are not made entirely of Responses content items (for example the existing ["main.rs","lib.rs"] test) still get canonical JSON, so the existing test keeps passing and no structured data is dropped.
+- Reviewer: No defects found. All acceptance criteria are met. A text-only array becomes the tool content 'ok'. An image moves into a single trailing user message, prefixed with 'Content returned by tool calls:' and keeping the same data URL, and the tool content gets the attachment placeholder instead of base64. Parallel outputs stay contiguous and their images are merged into one user message placed before the next assistant message. media_sanitizer contains_image_blocks and replace_image_blocks_with_marker now walk item.output. I checked the forwarder flow. Proactive replacement runs on the post-transform Chat body for Codex and GrokBuild, so it sees the new image_url parts. Reactive retry checks provider_body, which is the pre-transform Responses body, and re-transforms after replacement. The tool content then becomes '...\n[Unsupported Image]' with no media user message. The implementer kept canonical JSON for arrays that are not made entirely of Responses content items, such as ["main.rs","lib.rs"]. I accept this deviation: it avoids silently dropping structured tool data. Real Codex only sends input_text and input_image items with string data URLs, so the strict check covers view_image and MCP screenshots. Minor non-blocking edge cases are noted in integrator_notes.
+
 #### PXT-07
 
 **Fail closed in the Gemini→Anthropic stream: error events, truncation detection, usage-only chunks and one shared finishReason mapper**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 3/5 (evidence lens: revise, design lens: revise)
-- Batch: B04 (L1_pxt) · Status: planned
+- Batch: B04 (L1_pxt) · Status: done (review added fixes)
 - Files: `src-tauri/src/proxy/providers/streaming_gemini.rs`, `src-tauri/src/proxy/providers/transform_gemini.rs`
 
 **Problem.** create_anthropic_sse_stream_from_gemini disguises failures as successful turns, against the v3.17 rule that a truncated stream is reported as incomplete rather than as success. (1) After the loop it always emits message_delta + message_stop with `map_finish_reason(latest_finish_reason, ...)` (streaming_gemini.rs:555-572). If the upstream closes without any finishReason (a truncated stream), the turn is reported as `end_turn`. Compare streaming_responses.rs:1481-1533, which reports text-only truncation as max_tokens and tool/reasoning truncation as a stream_truncated error, and streaming.rs, which emits no success terminal events at all on truncation (test streaming.rs:1201-1213). (2) An in-band `{"error":{"code":503,"status":"UNAVAILABLE",...}}` SSE payload has no candidates, so it is ignored (only message_start is emitted, :308-321) and the stream ends as an empty successful end_turn. (3) A transport error is propagated as `yield Err(std::io::Error::other(..)); return;` (streaming_gemini.rs:405-408), which aborts the HTTP body with no Anthropic `error` event, unlike streaming.rs:629-643. (4) latest_usage is set only on the first chunk (`if latest_usage.is_none()`, :304-306) or inside the candidate branch (:339-341), so a trailing usage-only chunk is ignored and output tokens are under-counted. (5) There are two different finishReason mappers: streaming_gemini.rs:18-33 maps any unknown reason to `tool_use` when tools exist and never warns; transform_gemini.rs:1142-1167 maps unknown reasons to `end_turn` and warns. The same upstream reply (e.g. finishReason 'OTHER' with a functionCall) gets different stop_reasons streamed and non-streamed. Neither handles IMAGE_SAFETY or MALFORMED_FUNCTION_CALL, which currently become an empty successful end_turn. (6) `[DONE]` breaks only the inner block loop (:283-285), so later blocks are still processed.
@@ -690,12 +882,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified all six points. Evidence lens wins on the fact that streaming.rs emits nothing on truncation (it does not emit max_tokens); used its comparison text and promptFeedback.blockReason criterion. Took design lens's gemini_stop_reason signature (has_output), stream_error type for transport errors and shadow-recording rule. Value 4: MALFORMED_FUNCTION_CALL and in-band 503s are common real Gemini outcomes currently shown as success.
 
+**Implementation outcome.** done (review added fixes) — batch B04; commits ad63bb3; review fixes 52ea11f.
+
+- Implementer: Added one shared `gemini_stop_reason`/`GeminiStop` in transform_gemini.rs, used by both paths; the non-stream path now returns a TransformError on Failure. In the stream: in-band errors map to rate_limit/overloaded/api_error, transport errors become a stream_error event, EOF with no finishReason gives max_tokens for text only or a stream_truncated error, usage is taken from every chunk, `[DONE]` stops the outer loop, and the shadow turn is recorded only when the stream succeeds. Small addition beyond the spec: IMAGE_PROHIBITED_CONTENT and IMAGE_RECITATION also map to refusal. A Failure in the stream emits an `api_error` event, since the spec named no type.
+- Reviewer: I checked every acceptance criterion and they are met: one shared gemini_stop_reason/GeminiStop is used by both paths, in-band errors map to rate_limit_error/overloaded_error/api_error, a transport error becomes an Ok stream_error event, truncated text gives max_tokens, a truncated tool call or an empty stream gives a stream_truncated error, usage is taken from every chunk, [DONE] ends the outer loop, and the shadow turn is recorded only on success. All spec tests are present and assert real behaviour. I found one defect that this ticket made worse. The Gemini converter never parsed a final SSE event that arrives without its trailing blank line, which buffering reverse proxies often do; streaming_responses.rs and streaming_codex_anthropic.rs already handle that case. Before this ticket the dropped event only lost some final text. With the new truncation check, dropping the event that carries finishReason turns a complete stream into max_tokens or a stream_truncated error. Fix: append an EOF sentinel the same way streaming_responses.rs does, so the last event is parsed. Added the test final_event_without_trailing_blank_line_is_processed and confirmed it fails without the fix.
+
 #### PXT-08
 
 **Forward images, documents and is_error from Anthropic tool_result to Gemini as inlineData parts and an error response**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B04 (L1_pxt) · Status: planned
+- Batch: B04 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/transform_gemini.rs`
 
 **Problem.** normalize_tool_result_response (transform_gemini.rs:727-746) handles array tool results badly. If any text block exists, the text is joined and every image is silently dropped. If there is no text, for example a Claude Code Read of a screenshot, the raw Anthropic blocks including the base64 data are embedded as JSON in `functionResponse.response.content` (`json!({ "content": Value::Array(blocks.clone()) })`, :738), so the model receives megabytes of base64 as structured data and cannot see the image. `is_error` is ignored in the tool_result arm (transform_gemini.rs:680-718), although Gemini documents an `error` key in functionResponse.response for failures. Top-level image/document blocks are already converted to inlineData parts in convert_message_content_to_parts (transform_gemini.rs:591-630), so the conversion logic exists.
@@ -718,12 +915,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both verified normalize_tool_result_response (images dropped / base64 embedded) and ignored is_error. Function name corrected from code: convert_message_content_to_parts (design lens wrote convert_message_to_parts). Merged evidence lens's helper reuse with design lens's placement rule and placeholder text.
 
+**Implementation outcome.** done (review approved) — batch B04; commits b30d663.
+
+- Implementer: Pulled out `anthropic_media_to_inline_data`; top-level media keeps its old error messages. Replaced normalize_tool_result_response with `tool_result_to_gemini`, which uses the content/error key from is_error, turns base64 media into inlineData parts placed after the last functionResponse of the run, writes url media as `[image: <url>]` and appends other blocks as canonical JSON. String and text-only results are byte-identical; one edge case changes: an empty array `[]` now gives `{"content":""}` instead of `{"content":[]}`.
+- Reviewer: No defects found. anthropic_media_to_inline_data is reused for top-level media and the old error messages are unchanged (tested). tool_result_to_gemini uses the content or error key based on is_error, turns base64 image and document blocks into inlineData parts, writes url media as [image: url] or [document: url], and appends other blocks as canonical JSON. pending_media is placed after the last functionResponse of each run of tool_results and flushed again at the end of the message. String and text-only results are byte-identical (tested). One accepted edge case: an empty array now gives {"content":""} instead of {"content":[]}, which is harmless. Small behaviour notes: a thinking block or an unknown block between tool_results would also flush the media (not realistic in user messages), and documents with a text or content source end up as canonical JSON rather than extracted text. Both are acceptable within the spec.
+
 #### PXT-10
 
 **Add a cross-converter streaming conformance test harness (protocol invariants and rechunking invariance)**
 
 - Type: test · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: accept)
-- Batch: B06 (L1_pxt) · Status: planned
+- Batch: B06 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/stream_conformance_tests.rs`, `src-tauri/src/proxy/providers/mod.rs`
 
 **Problem.** There are five stream converters (streaming.rs, streaming_responses.rs, streaming_gemini.rs, streaming_codex_chat.rs, streaming_codex_anthropic.rs) with 86 example-based tests between them. None checks protocol invariants generically or varies chunk boundaries; multi-byte splitting is tested only at hand-picked offsets (e.g. streaming.rs:928-966). This is why lifecycle bugs slip through, such as the bare message_stop on [DONE] (streaming.rs:188-206) and out-of-order content_block_start indices (streaming.rs:383-397).
@@ -743,12 +945,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified the five entry points and that Gemini ids are the only nondeterminism. Evidence lens wins on facts (86 existing tests, not ~60) and the bounded split strategy for the 10 s budget; design lens's exact constructor list kept. Test-only, new file.
 
+**Implementation outcome.** done (review approved) — batch B06; commits 14492da.
+
+- Implementer: Added src-tauri/src/proxy/providers/stream_conformance_tests.rs (registered with #[cfg(test)] in providers/mod.rs). It runs all five converters over 5-8 fixtures per input protocol, with every rechunk variant: one chunk, 1-byte chunks, and 2-way splits (every offset up to 512 bytes, otherwise at most 128 offsets that always include in-character and delimiter offsets). It also has Anthropic and Responses lifecycle checkers with 18 should_panic negative self-tests, takes about 1.4 s in a debug build, and a mutation check confirmed it catches a broken UTF-8 chunk boundary. Following the chair's amendment, the Chat->Anthropic multi-tool-slot fixtures sit in a separate #[ignore = "needs PXT-04"] test; running it with --ignored fails on exactly the PXT-04 out-of-order start. The Chat->Responses converter runs those same fixtures and passes them.
+- Reviewer: No defects. Checked: all five converters run with the required constructor signatures (Gemini gets None x4), driven by futures::executor::block_on. Fixture counts are chat 6 (+2 multi-tool), responses 6, gemini 5 and anthropic 5, so every converter gets at least 5. rechunk_variants produces one chunk, 1-byte chunks, and every offset when the fixture is 512 bytes or less. Above that it uses at most 128 deterministic offsets, always including continuation-byte offsets and the offsets from delimiter-1 to delimiter+len+1, and asserts that the mandatory offsets fit. Gemini ids are normalized by the gemini_synth_ prefix, which is unique, with ordinals assigned by first appearance. The Anthropic and Responses lifecycle checkers follow the spec. There are 18 should_panic self-tests, covering out-of-order start, delta after stop, missing message_stop and events after error, among others; each expected message matches the real error text. I dumped the baseline output of every fixture: thinking, tool_use and multi-byte content all come through as intended. The Gemini thought part is dropped on purpose by streaming_gemini, so that fixture yields text only. The converters' only hash-ordered iteration paths sort before emitting, and 5 repeated runs were stable (0.5-1.7 s). The ignored chat_to_anthropic_multi_tool_conforms test, run with --ignored, fails on exactly the PXT-04 out-of-order start (chat_parallel_tools_identity_after_arguments). A probe fixture confirmed the implementer's reported streaming_codex_anthropic bug (an unsigned thinking block gets output_item.added but no done) and that the Responses checker catches it. The probe is not committed: it fails on current code and fixing the converter is outside this test-only ticket. One deliberate deviation from the spec: assert_responses_lifecycle allows items left open after response.failed (the spec asks for added/done pairing in every case). It is documented and covered by a positive self-test, and no current fixture produces response.failed on the Responses side; I left it as is.
+
 #### PXT-11
 
 **Remove quadratic copying of thinking text in the Anthropic→Responses stream converter**
 
 - Type: perf · Priority: P2 · Effort: S · Review value 2/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B05 (L1_pxt) · Status: planned
+- Batch: B05 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/streaming_codex_anthropic.rs`
 
 **Problem.** In handle_content_block_delta, every `thinking_delta` runs `block.accum.push_str(text); block.source_block["thinking"] = json!(block.accum);` (streaming_codex_anthropic.rs:310-318). That copies the whole accumulated thinking string into a new JSON string on every delta, which is O(n^2): a 60 KB thinking block in about 3,000 deltas copies roughly 90 MB per request. The assignment is redundant because close_block overwrites the same field from `text` (:412-415) before it is used, and nothing else reads source_block["thinking"]. Every delta also clones `item_id` (:286).
@@ -769,12 +976,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both lenses verified the O(n^2) assignment and both removed the unsafe mem::take of accum. Took design lens's trimmed scope (no close_block changes) plus evidence lens's unsigned-thinking regression test.
 
+**Implementation outcome.** done (review approved) — batch B05; commits 23e413e.
+
+- Implementer: Removed the per-delta write of source_block["thinking"] (close_block already sets it from accum) and the per-delta item_id clone; events now borrow &block.item_id. close_block and has_substantive_output are unchanged, and the long-thinking round-trip test and the unsigned-thinking truncation test were added.
+- Reviewer: No defects found. The per-delta write of source_block["thinking"] and the per-delta item_id clone are both removed. Events now borrow &block.item_id. The borrow of self.tool_context in the input_json_delta arm is a disjoint field borrow and compiles cleanly. close_block still fills source_block["thinking"] from accum, only for type == thinking, before building the reasoning item. accum is not taken, so has_substantive_output is unchanged. Nothing else reads source_block["thinking"]. The new tests are meaningful. The 2,000-delta test checks the summary text and decodes encrypted_content back to the same thinking text and signature. The unsigned-thinking truncation test checks status incomplete with reason max_output_tokens and no response.failed; it would fail if accum were taken.
+
 #### PXT-13
 
 **Stream inline <think> reasoning incrementally in the Chat→Responses converter instead of buffering until </think>**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B01 (L1_pxt) · Status: planned
+- Batch: B01 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/streaming_codex_chat.rs`, `src-tauri/src/proxy/providers/codex_chat_common.rs`
 
 **Problem.** For models that put reasoning inline (`<think>...</think>` in `content`, e.g. MiniMax, or vLLM/Ollama without a reasoning parser), InlineThinkMode::Reasoning appends every delta to `inline_think.buffer` (streaming_codex_chat.rs:199-203) and drain_complete_inline_think (:206-224) calls split_leading_think_block on the whole buffer, which runs `text[body_start..].find("</think>")` (codex_chat_common.rs:211-227) and returns None until the close tag arrives. Codex therefore receives no reasoning events while the model thinks (possibly minutes) and then everything in one burst; during that time nothing is sent after response.created, which can hit Codex's stream idle timeout. Each delta also rescans the whole buffer (quadratic in the think section). Separately, when `</think>` is the last thing in a delta, the answer separator ("\n\n") arriving in the next delta is passed through unstripped, because after drain_complete_inline_think switches to InlineThinkMode::Text, push_content_delta forwards deltas verbatim (:176-180).
@@ -794,12 +1006,17 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both verified the buffer-until-close behaviour. Retyped perf -> fix per design lens (the user-visible effect is no reasoning events and possible idle timeout; CPU cost is minor). Verified in code the design lens's extra finding: after drain_complete_inline_think switches to Text mode, a separator in the next delta is forwarded verbatim (streaming_codex_chat.rs:176-180), so AfterClose state is added.
 
+**Implementation outcome.** done (review approved) — batch B01; commits e142fb8.
+
+- Implementer: Added ThinkPiece and InlineThinkSplitter (Detecting/Reasoning/AfterClose/Text) to codex_chat_common.rs, and moved leading_think_prefix_decision there. The splitter holds back at most 7 bytes of a possible partial close tag plus trailing whitespace, and strips the answer separator across deltas. streaming_codex_chat.rs now uses it through push_think_pieces; InlineThinkState, drain_complete_inline_think and the now-unused strip_leading_think_open_tag were removed. split_leading_think_block is kept for the non-stream path, and an exhaustive two-cut-point property test checks the splitter against it.
+- Reviewer: None. I read the splitter's state machine closely: the close-tag search covers only the held partial tag plus the new delta, so it is linear. Partial-tag cuts always land on the ASCII '<', so they are char-boundary safe, and the whitespace handling matches .trim() for Unicode whitespace. As an extra check I ran a temporary fuzz test, not committed: 300k random inputs mixing tags, CJK, U+3000 and \r\n\t, cut into 1 to 5 deltas. In every case the reasoning and text matched split_leading_think_block, or for unclosed or non-think input matched strip-and-trim or passthrough. Reasoning always came before text and no piece was empty. The separator is stripped across deltas. `</think>` followed only by separator text and then stop yields just the reasoning item. Tool calls and end of stream flush held content correctly. The change in has_substantive_output means a stream that only ever sent `<think>` and then got truncated now fails with stream_truncated instead of completing empty, which is reasonable. Behaviour change, as the implementer noted: the reasoning item is now finalized at the first answer text, tool call or end of stream, rather than at `</think>`. This is harmless.
+
 #### PXT-19
 
 **Remove the dead providers/models module and unused ProviderType helpers, and deduplicate Claude provider-type detection**
 
 - Type: refactor · Priority: P3 · Effort: S · Review value 2/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B06 (L1_pxt) · Status: planned
+- Batch: B06 (L1_pxt) · Status: done (review approved)
 - Files: `src-tauri/src/proxy/providers/models/mod.rs`, `src-tauri/src/proxy/providers/models/anthropic.rs`, `src-tauri/src/proxy/providers/models/openai.rs`, `src-tauri/src/proxy/providers/mod.rs`
 
 **Problem.** (1) providers/models/ (anthropic.rs 106 lines and openai.rs 115 lines, both `#![allow(dead_code)]`) defines AnthropicRequest, OpenAIRequest and related types that nothing in src/ or tests/ references; it is only declared by `pub mod models;` (providers/mod.rs:27); the transforms use serde_json::Value throughout. (2) ProviderType::needs_transform (mod.rs:94-102), default_endpoint (:105-118) and get_adapter_for_provider_type (:253-265) are `#[allow(dead_code)]` and used only by their own tests (mod.rs:289-330). (3) ProviderType::from_app_type_and_config duplicates the Claude branch of ClaudeAdapter::provider_type (claude.rs:457-490): the Copilot, CodexOAuth, OpenRouter and bearer_only checks are written twice (mod.rs:124-188). forwarder.rs:546 uses this copy to decide whether the signature rectifier applies, so the two can drift silently; its `#[allow(dead_code)]` (mod.rs:122) is stale.
@@ -822,6 +1039,11 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 
 **Review notes.** Both verified the dead code and the duplicated Claude detection. Took design lens's narrower proposal (leave Gemini arm, remove stale allow, add parity test). Cross-area overlap with QA-20 (models deletion) resolved in favour of PXT-19 owning it, as QA-20 itself proposes.
 
+**Implementation outcome.** done (review approved) — batch B06; commits cb159b7.
+
+- Implementer: Deleted providers/models/ (and its `pub mod models;` and doc line), ProviderType::needs_transform, ProviderType::default_endpoint, get_adapter_for_provider_type and their tests. CHATGPT_CODEX_BASE_URL stays because claude.rs and codex.rs still use it. The Claude/ClaudeDesktop arm of from_app_type_and_config now returns ClaudeAdapter::new().provider_type(provider) without the stale allow(dead_code). Added a parity test for 9 cases (copilot meta, copilot base_url, codex_oauth meta, openrouter, bearer_only in settings and in env, gemini_native with ya29 and with an API key, plain Anthropic) on both Claude app types; it also checks the expected types, which match the old behaviour.
+- Reviewer: No defects. Delegating to ClaudeAdapter::provider_type behaves the same as the deleted inline copy, case by case. gemini_native: the old extract_auth strategy GoogleOAuth happens if and only if provider_type is GeminiCli (key starts with ya29. or {), and a missing key falls through to Gemini in both versions. Codex OAuth with gemini_native in meta resolves to openai_responses in get_claude_api_format in both versions. The meta and base_url precedence for codex_oauth/copilot/openrouter/bearer_only gives the same results. The only difference is that the old path called extract_auth, which could log a warning; that side effect is gone. The models/ module, needs_transform, default_endpoint, get_adapter_for_provider_type and their tests are removed. CHATGPT_CODEX_BASE_URL is still used by claude.rs, so it stays. The stale allow(dead_code) is gone, and grep for providers::models finds nothing. The remaining `needs_transform` mentions are the separate ProviderAdapter trait method, which still exists. The parity test checks both the expected type and equality with ClaudeAdapter for 9 cases x 2 app types.
+
 ### SVP — Proxy service & provider service
 
 #### SVP-R1
@@ -829,7 +1051,7 @@ Batches in the same lane ran two at a time; `after` means the batch started from
 **Stop app exit (and ephemeral-port start) from overwriting Codex/Gemini/Grok per-app retry and timeout settings with Claude's values**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B10 (L3_svp) · Status: planned
+- Batch: B10 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/services/proxy.rs`, `src-tauri/src/database/dao/proxy.rs`
 
 **Problem.** stop_with_restore_keep_state step 3 (services/proxy.rs:1348-1353) does `if let Ok(mut config) = self.db.get_proxy_config().await { config.live_takeover_active = false; let _ = self.db.update_proxy_config(config).await; }`. get_proxy_config reads only the Claude row (dao/proxy.rs:419-430: `... FROM proxy_config WHERE app_type = 'claude'`), and update_proxy_config (dao/proxy.rs:459-485) has NO WHERE clause: `UPDATE proxy_config SET listen_address = ?1, listen_port = ?2, max_retries = ?3, enable_logging = ?4, streaming_first_byte_timeout = ?5, streaming_idle_timeout = ?6, non_streaming_timeout = ?7` for every row. It does not even write live_takeover_active, so the step's stated purpose is void. cleanup_before_exit (lib.rs:1688-1713) calls stop_with_restore_keep_state on every quit while any app is taken over, so each quit silently replaces the Codex/Gemini/Grok Build max_retries and the three timeouts with Claude's (seeded defaults differ: claude 6/90/180/600 vs codex 3/60/120/600, gemini 5/60/120/600, dao/proxy.rs:362-410), discarding values users tuned per app in AutoFailoverConfigPanel. persist_ephemeral_listen_port_if_needed (proxy.rs:574-589) uses the same all-rows write when listen_port == 0, clobbering the same columns on start(). Note: listen_port == 0 is not settable from the UI (ProxyPanel enforces 1024-65535), so the ephemeral-port clobber is defensive (tests/dev) while the exit-path clobber hits every user who quits with takeover active.
@@ -851,12 +1073,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Duplicate new ticket: both lenses independently proposed SVP-R1 for the same bug; merged into one. Reconciler verified dao/proxy.rs:459-485 update_proxy_config has no WHERE clause and copies max_retries/timeouts from the claude row (get_proxy_config, 419-428) to every row, and stop_with_restore_keep_state step 3 (proxy.rs:1348-1353) calls it on every exit with takeover residue (lib.rs:1688-1713). Design title/AC used; evidence note on ephemeral-port reachability and doc-comment fix added.
 
+**Implementation outcome.** done (review approved) — batch B10; commits 9edb4ba.
+
+- Implementer: Removed step 3 of stop_with_restore_keep_state, which wrote Claude's values over every app's max_retries and timeouts. Added Database::update_listen_port, which writes listen_port on every row, and persist_ephemeral_listen_port_if_needed now uses it. Rewrote the update_proxy_config doc comment to warn that it overwrites both the global and the per-app tuning columns. Added tests: DAO update_listen_port_updates_every_row_without_touching_tuning, plus service tests keep_state_restore_preserves_per_app_tuning and ephemeral_port_persist_does_not_touch_per_app_tuning.
+- Reviewer: No defects found. Step 3 of stop_with_restore_keep_state is removed and the step comments are renumbered. The new Database::update_listen_port writes only listen_port and updated_at on every row, matching update_global_proxy_config's all-rows semantics. persist_ephemeral_listen_port_if_needed uses it in both callers, start() and update_config. The update_proxy_config doc comment now warns that it overwrites the global columns and the per-app tuning columns. Both new service tests and the DAO test would fail on the old code: use_ephemeral_proxy_port and tuning run before start(), and the claude backup restore succeeds before the old step 3. All 3 acceptance criteria are met.
+
 #### SVP-01
 
 **Roll back current-provider pointers when a normal switch (or add) fails to write live config, so the next switch cannot backfill the wrong provider**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B13 (L3_svp) · Status: planned
+- Batch: B13 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/services/provider/mod.rs`, `src-tauri/src/database/dao/providers.rs`, `src-tauri/tests/provider_service.rs`, `src-tauri/tests/provider_commands.rs`
 
 **Problem.** ProviderService::switch_normal commits both current pointers before the live write: `crate::settings::set_current_provider(&app_type, Some(id))?;` (services/provider/mod.rs:2673) and `state.db.set_current_provider(app_type.as_str(), id)?;` (mod.rs:2676), then `write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;` (mod.rs:2680). If the live write fails (e.g. Codex target without `auth` -> `AppError::Config("Codex 供应商配置缺少 'auth' 字段")` from live.rs write_live_snapshot, IO error, unwritable settings.json) the function returns Err but local+DB current already point at the failed target B while the live file still holds A's config. The next switch to any C then runs the backfill (mod.rs:2626-2667): `current_id` = B, `read_live_settings` returns A's live config, and `state.db.save_provider(app_type.as_str(), &current_provider)` (mod.rs:2657) overwrites B's stored settings with A's config -> silent credential/config loss for B. The existing test even documents the inconsistency instead of preventing it: tests/provider_commands.rs:653-664 (`current_id.is_none() || current_id.as_deref() == Some("invalid")`). ProviderService::add has the same shape: mod.rs:2125-2131 sets DB current then writes live with `?`, and uses DB `get_current_provider` instead of the effective (local-first) current, so with a local current set but DB is_current empty (after a cloud-sync import) adding a provider overwrites the live config of the provider the UI shows as current. Note: `auth` is enforced by validate_provider_settings on add/update (services/provider/mod.rs:3428-3460, test at mod.rs:690), so a Codex row without auth only arrives via import/sync; other realistic live-write failures are IO/permission errors, an invalid common-config snippet in build_effective_settings_with_common_config (live.rs:698-718), and Claude Desktop apply_provider errors (ClaudeDesktop also goes through switch_normal, mod.rs:522-524).
@@ -878,12 +1105,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise. Evidence facts adopted: P0->P1 because the missing-auth trigger only arrives via import/sync (validate_provider_settings rejects it on add/update); realistic triggers are IO/permission errors, an invalid common-config snippet and Claude Desktop apply errors. Design proposal/tests adopted: named DAO clear_current_provider, explicit rollback helper, add() writes live first, local current seeded via exported update_settings (settings::set_current_provider is crate-private).
 
+**Implementation outcome.** done (review approved) — batch B13; commits 8f75888, f9ed7e3.
+
+- Implementer: switch_normal (non-additive branch) now saves the previous local and DB pointers. If the live write fails it restores both through the new restore_current_pointers helper and the new DAO clear_current_provider, and if the DB update fails it restores the local pointer; add() now checks the effective (local-first) current and writes live before setting the DB pointer. New tests in provider_service.rs, the tightened provider_commands missing-auth assertion, and a DAO test for clear_current_provider; I checked that all of the new tests fail on the old code.
+- Reviewer: None. switch_normal (non-additive branch only) saves prev local/DB pointers, restores local if the DB set fails, and calls restore_current_pointers (DB set or clear_current_provider) when the live write fails, then returns the original error. The OMO early-return and the backfill stay as they were. add() now checks the effective current and writes live before setting the DB pointer. The tests cover both acceptance scenarios (the rollback and B left unchanged after switching to C; the add sentinel file is byte-identical with DB current None), and the provider_commands assertion is tightened to is_none plus an effective current of "". The DAO clear_current_provider has a unit test.
+
 #### SVP-02
 
 **Release proxy takeover per app atomically: restore + delete backup under the app's switch lock, and fall back to SSOT when a backup is unparsable**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 3/5, confidence 3/5 (evidence lens: revise, design lens: revise)
-- Batch: B10 (L3_svp) · Status: planned
+- Batch: B10 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/services/proxy.rs`
 - Depends on: SVP-R1
 
@@ -910,12 +1142,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise with the same diagnosis (verified restore_live_configs joins errors, callers bail before delete_all_live_backups; parse error at 1802 aborts before SSOT fallback; disable_takeover_for_app_sync takes no lock). Merged design proposal (locked/unlocked helper split, release_all_takeovers, keep_state/recover keep enabled flags) with evidence note that the corrupt-backup case is defensive only. Clarified that restore_live_configs still has callers in start_with_takeover until SVP-15.
 
+**Implementation outcome.** done (review approved) — batch B10; commits 8a6a977.
+
+- Implementer: Added release_takeover_for_app_locked, release_takeover_for_app and release_all_takeovers. stop_with_restore (clears enabled only for apps that released, still clears health, then returns the joined error), stop_with_restore_keep_state and recover_from_crash (both keep enabled) now use them instead of delete_all_live_backups. disable_takeover_for_app_sync takes the app's switch lock and calls the locked helper; an unparsable backup now logs a warning and falls back to SSOT or placeholder cleanup. restore_live_configs is kept unchanged for start_with_takeover until SVP-15, set_live_takeover_active calls are left as they were, and 5 tests were added (partial-failure recovery, stop_with_restore enabled flags, keep_state enabled flags, unparsable backup to SSOT, sync disable waits for the lock).
+- Reviewer: No defects found. release_takeover_for_app_locked restores the live config, deletes the backup and, when asked, clears enabled. It calls only *_inner and DB methods, so it never takes the lock again. release_takeover_for_app takes the app's switch lock, and release_all_takeovers collects the errors per app. stop_with_restore clears enabled per app, still clears health, and returns the joined error. stop_with_restore_keep_state and recover_from_crash keep the enabled flags. disable_takeover_for_app_sync takes the switch lock with block_on; ProviderService::switch already uses this pattern on the same ProfileService::apply path, and the guard is dropped before switch takes the lock again. An unparsable backup now logs a warning and falls back to SSOT or placeholder cleanup. Mutation check: I removed the lock in disable_takeover_for_app_sync and made the parse fallback return Err; disable_takeover_sync_waits_for_switch_lock and restore_with_unparsable_backup_falls_back_to_ssot both FAILED, so the tests do check the behaviour. The partial-failure tests use a directory at the settings.json path, so the Claude write fails even when tests run as root. All 5 acceptance criteria are met. One small behaviour change, accepted by the spec: the bulk paths no longer sweep backup rows for app types outside the 4 supported ones. Production only writes rows for those 4 apps (the claude-desktop sentinel exists only in tests), so I added no sweep.
+
 #### SVP-04
 
 **Route update_global_proxy_config through ProxyService so the logging toggle applies to the running proxy and the UI cannot overwrite runtime-owned proxy_enabled**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B11 (L3_svp) · Status: planned
+- Batch: B11 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/commands/proxy.rs`, `src-tauri/src/services/proxy.rs`, `src-tauri/src/proxy/server.rs`
 
 **Problem.** The command `update_global_proxy_config` (commands/proxy.rs:104-113) writes straight to the DB: `db.update_global_proxy_config(config)` (dao/proxy.rs:98-121 updates proxy_enabled, listen_address, listen_port, enable_logging). The running server never learns about it: request logging reads the in-memory `state.config.enable_logging` (proxy/response_processor.rs:465-469, 566-570, 605-611), which only changes through `ProxyServer::apply_runtime_config` (server.rs:373-375), called solely from ProxyService::update_config (services/proxy.rs:3117-3119). The UI's 'enable logging' switch is rendered only while the proxy runs (ProxyPanel.tsx:315 `isRunning && status ?` block, switch at ~411) and calls handleLoggingChange -> updateGlobalConfig (ProxyPanel.tsx:105-111). Result: turning request logging off while the proxy runs keeps recording usage/request logs until the proxy restarts (privacy + DB growth), and the toast claims success. The same payload spreads the cached `...globalConfig`, so a stale `proxyEnabled` from the React Query cache overwrites the runtime flag that start()/stop() maintain (services/proxy.rs:520-533, 1268-1280).
@@ -937,12 +1174,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise identically on diagnosis (command writes DB only; logging gates read in-memory ProxyState.config which only apply_runtime_config changes; switch shown only while running). Both dropped the restart delegation (update_config is dead, see SVP-03). Chose the evidence variant for the hot-apply (copy only enable_logging onto the current runtime config) over reloading the whole claude row, to avoid pushing possibly stale cached address/port into runtime state; kept design ACs/tests.
 
+**Implementation outcome.** done (review approved) — batch B11; commits 75d064e.
+
+- Implementer: Added ProxyService::update_global_config: it keeps the DB proxy_enabled value, persists address/port/logging, and when the proxy is running copies only enable_logging onto the server's runtime config via a new pub(crate) ProxyServer::runtime_config(). The command now delegates to it; there is a #[cfg(test)] runtime-config accessor and three #[serial] tests (logging hot-apply with runtime address/port unchanged, proxy_enabled preserved both while running and while stopped, persistence while stopped).
+- Reviewer: No defects. update_global_config keeps the proxy_enabled value from the DB, persists address, port and logging, and when the proxy is running copies only enable_logging onto the runtime config. Lock check: it holds the server read guard while awaiting state.config. That cannot deadlock, because request paths only call try_read on state.config and nothing takes self.server while holding state.config. All 5 acceptance criteria are covered by the three #[serial] tests, which also check runtime address/port, the per-app row mirroring and both proxy_enabled directions. One accepted edge, not fixed: there is a small window between reading and writing proxy_enabled where a concurrent stop() could be overwritten. This follows the spec's read-then-write design, and start()/stop() already do the same full-row read-modify-write. proxy_enabled is informational only in the backend.
+
 #### SVP-05
 
 **Stop per-app proxy config saves and the failover toggle from clobbering takeover/failover flags with stale values**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: accept)
-- Batch: B11 (L3_svp) · Status: planned
+- Batch: B11 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/commands/proxy.rs`, `src-tauri/src/commands/failover.rs`, `src-tauri/src/database/dao/proxy.rs`, `src/lib/query/proxy.ts`, `src/hooks/useProxyStatus.ts`, `src/lib/query/failover.ts`, `src-tauri/tests/proxy_commands.rs`
 
 **Problem.** `update_proxy_config_for_app` (commands/proxy.rs:133-145) writes the full AppProxyConfig from the frontend, including `enabled` and `auto_failover_enabled` (dao/proxy.rs:275-312 `UPDATE proxy_config SET enabled = ?2, auto_failover_enabled = ?3, ...`). Its only caller, AutoFailoverConfigPanel (AutoFailoverConfigPanel.tsx:161-174), sends `enabled: config.enabled` and `autoFailoverEnabled: formData.autoFailoverEnabled`, both taken from the cached `["appProxyConfig", appType]` query; neither the takeover toggle (useProxyStatus.ts:124-153 invalidates only proxyStatus/proxyTakeoverStatus) nor the failover toggle (lib/query/failover.ts:201-246, autoFailoverEnabled key only) invalidates that cache. Enabling takeover or failover and then saving timeouts writes enabled=false/auto_failover=false back: the DB says takeover is off while the live config still points at the proxy and a backup exists (get_takeover_status lies, startup auto-restore skips the app, normal switches start fighting the takeover). set_auto_failover_enabled (commands/failover.rs:89-162) has the same full-row read-modify-write: it reads the row (line 89-94), awaits switch_proxy_target (lines 141-151), then writes the stale row back (`config.auto_failover_enabled = enabled; ... update_proxy_config_for_app(config)`, lines 155-162), so a takeover disable that ran during the await is undone (enabled=true resurrected). Both controls live on the same Settings > Proxy failover tab (ProxyTabContent.tsx:196-206: FailoverQueueManager with the failover toggle above AutoFailoverConfigPanel), and the header ProxyToggle/FailoverToggle stay mounted, so the stale-cache save is easy to hit.
@@ -961,12 +1203,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses accept. Merged: evidence problem (adds that both controls share the Settings > Proxy failover tab, ProxyTabContent.tsx:196-206), design proposal (exact DAO fn names/columns, internal fn + test hooks, all three mutations to invalidate). SVP-12 edits the same set_auto_failover_enabled body and lands after this.
 
+**Implementation outcome.** done (review approved) — batch B11; commits a4a3bef.
+
+- Implementer: Added DAO update_proxy_tuning_for_app (tuning columns only) and set_auto_failover_enabled_flag (flag column only). The update_proxy_config_for_app command now writes only tuning. The failover toggle logic moved into set_auto_failover_enabled_internal (returns the P1 id) and writes only the flag. Both commands have *_test_hook fns. The two takeover mutations and the failover toggle invalidate ["appProxyConfig", appType]. Beyond the planned DAO and integration tests I added a lib test that holds the switch lock to prove a takeover disabled during the P1 switch is no longer re-enabled; it fails if the old stale-row write is put back. I also added vitest coverage for the three invalidations; those tests fail on the start commit's code.
+- Reviewer: No defects. update_proxy_tuning_for_app writes only the 9 tuning columns. set_auto_failover_enabled_flag writes only the flag. update_proxy_config_for_app now ignores the flags it is sent, and AutoFailoverConfigPanel has no control for autoFailoverEnabled, so nothing in the UI stops working. set_auto_failover_enabled_internal keeps the existing behavior: takeover is required, an empty queue gets the current provider added and removed again if the P1 switch fails, and the provider-switched emit and tray refresh are unchanged. set_takeover_for_app(false) keeps auto_failover_enabled, so writing only the flag is consistent with it. Mutation check: I put the old stale full-row write back into set_auto_failover_enabled_internal, and the lib race test failed ("must not be resurrected"); then I restored the code. The race test is deterministic: tokio::join! polls the enable future first, and it parks on the held switch lock. All three frontend mutations invalidate ["appProxyConfig", appType], including the failover toggle on error (onSettled). Minor UX side effect required by the spec: when a toggle changes the flags, the refetched config resets any unsaved form edits in AutoFailoverConfigPanel through its useEffect.
+
 #### SVP-06
 
 **Serialize ProviderService::update and the sync-to-live paths with the per-app switch lock and dedupe the takeover-ownership check**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 3/5, confidence 3/5 (evidence lens: accept, design lens: revise)
-- Batch: B12 (L3_svp) · Status: planned
+- Batch: B12 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/services/provider/mod.rs`, `src-tauri/src/services/provider/live.rs`, `src-tauri/src/services/proxy.rs`
 
 **Problem.** ProviderService::switch explicitly serializes with takeover toggles (`state.proxy_service.lock_switch_for_app(...)`, services/provider/mod.rs:2534-2543, comment: 'a just-started takeover cannot be overwritten by a normal live write'). The other writers of the same live file/backup do not: ProviderService::update decides `has_live_backup || live_taken_over` (mod.rs:2298-2309) and then either writes live directly (mod.rs:2341) or updates the backup, without the lock; same for sync_current_provider_for_app (mod.rs:2774-2801), reapply_current_codex_official_live (mod.rs:74-90) and live.rs sync_current_provider_for_app_respecting_takeover (live.rs:1243-1268). set_takeover_for_app(true) holds the lock while it backs up live, syncs tokens and writes proxy live (services/proxy.rs:733-808). If a provider edit lands between backup_live_config_strict and takeover_live_config_strict, the edit is written to live (then overwritten by takeover) while the backup keeps the pre-edit config, so releasing takeover restores stale settings. The 5 copies of the `futures::executor::block_on(state.db.get_live_backup(..)).ok().flatten().is_some() || detect_takeover_in_live_config_for_app(..)` ownership check are duplicated verbatim (mod.rs:74-81, 2298-2309, 2544-2551, 2774-2782; live.rs:1243-1249).
@@ -989,12 +1236,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence accepts, design revises. Adopted the design proposal: take the guard BEFORE get_effective_current_provider (not just before the ownership check) so the is-current decision, ownership check and backup/live write are atomic vs failover hot switches; MCP sync after dropping the guard; failover-race acceptance test. Problem text uses evidence version listing the five duplicate ownership-check sites.
 
+**Implementation outcome.** done (review approved) — batch B12; commits 0468907.
+
+- Implementer: ProxyService gains lock_switch_blocking (Some only for Claude/Codex/Gemini/GrokBuild, routed through lock_switch_for_app), has_live_backup and live_owned_by_takeover; update_live_backup_from_provider_inner is now pub(crate). The non-additive ProviderService::update path, sync_current_provider_for_app, reapply_current_codex_official_live and live.rs sync_current_provider_for_app_respecting_takeover take the lock before get_effective_current_provider, call the _inner backup updater, and drop the guard before MCP re-projection. switch() now uses the helpers too. Deviation: update reads live_taken_over separately (it still needs it for the Codex/Gemini/Grok branches) and combines it with has_live_backup(), so no inline get_live_backup checks remain in services/provider. 3 new multi_thread tests cover update blocking, the failover race and sync blocking; all 3 fail when the lock is removed.
+- Reviewer: None blocking. Checked: update(), sync_current_provider_for_app, reapply_current_codex_official_live and live.rs sync_current_provider_for_app_respecting_takeover all take lock_switch_blocking before get_effective_current_provider. They use update_live_backup_from_provider_inner under the lock and drop the guard before MCP re-projection. switch() uses the new helpers and keeps the ClaudeDesktop/OMO early returns ahead of the lock. The replacement of sync_current_provider_for_app_to_live in sync_current_provider_for_app is equivalent: same write, then sync_enabled_for_app with ?. No ad-hoc get_live_backup ownership checks remain in services/provider. Deadlocks: none of the locked paths call anything that takes the per-app switch lock. Callers are update_provider and switch_provider (sync commands), save_settings, set_common_config_snippet, import/sync spawn_blocking, and none of them holds the lock. Failover's hot_switch_provider releases the lock before tray and emit work, and set_takeover_for_app does no main-thread work while holding it. Holding the lock across is_running()/build_proxy_urls (server RwLock) is bounded by ProxyServer::stop's 5s timeout. The self-locking update_live_backup_from_provider is now used only by tests. Deviation from spec: update keeps live_taken_over separate and uses has_live_backup. This is justified because the Codex/Gemini/Grok branches need live_taken_over. Tests: I disabled the update lock and the 3 new tests failed as expected. They passed 5 repeated runs with no flakes.
+
 #### SVP-07
 
 **Refresh Gemini (hot switch + edit) and Grok Build (edit) takeover live config so the client uses the selected provider's model**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: accept)
-- Batch: B12 (L3_svp) · Status: planned
+- Batch: B12 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/services/proxy.rs`, `src-tauri/src/services/provider/mod.rs`
 - Depends on: SVP-06
 
@@ -1017,12 +1269,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses accept (verified hot_switch_provider_inner/rollback refresh live only for Claude/Codex/Grok; Gemini handler takes the model from the URI; ProviderService::update refreshes only Claude/Codex). Design version adopted: one apply_gemini_takeover_env helper reused by the three existing takeover blocks, and a direct rollback_hot_switch_preparation test (json_to_env never fails, so a forced hot-switch failure is impractical).
 
+**Implementation outcome.** done (review approved) — batch B12; commits 428debf.
+
+- Implementer: Added apply_gemini_takeover_env, now used by the 3 existing Gemini takeover blocks, and sync_gemini_live_from_provider_while_proxy_active, which writes only .env (effective env plus proxy URL and PROXY_MANAGED). It is wired into hot_switch_provider_inner and rollback_hot_switch_preparation for live_taken_over && Gemini. ProviderService::update's is_running() branch now also refreshes Grok Build and Gemini live while taken over. 4 new tests (hot_switch_gemini_updates_live_model_while_keeping_proxy_fields, rollback_hot_switch_gemini_restores_previous_live_model, update_current_grok_provider_refreshes_takeover_live, update_current_gemini_provider_refreshes_takeover_live) all fail without the fix.
+- Reviewer: None. apply_gemini_takeover_env matches the 3 old inline blocks exactly (same proxy_url source, same env-creation fallback, no panic path since inputs are always objects). sync_gemini_live_from_provider_while_proxy_active builds .env from the effective env plus the proxy fields and writes only .env through write_gemini_env_atomic, never settings.json. Its env shape matches the Gemini backup format in update_live_backup_from_provider_inner. It is wired into hot_switch_provider_inner and rollback_hot_switch_preparation for live_taken_over && Gemini. ProviderService::update's is_running branch also refreshes Grok Build and Gemini while taken over, under the SVP-06 lock, and neither helper takes it. Tests: I disabled the Gemini branches in hot_switch, rollback and update, and hot_switch_gemini_updates_live_model_while_keeping_proxy_fields, rollback_hot_switch_gemini_restores_previous_live_model and update_current_gemini_provider_refreshes_takeover_live all failed. They assert B's GEMINI_MODEL, the PROXY_MANAGED key, the proxy base URL, the backup key, and that settings.json is absent. The Grok edit test checks model, context_window, the proxy base_url and the api_key placeholder. As stated in the spec, keys a user added to .env that are not in the provider are dropped on hot switch, the same as a normal switch.
+
 #### SVP-08
 
 **Universal provider sync/delete: refresh live config for in-use child providers and refuse deleting a child that is current**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: accept)
-- Batch: B13 (L3_svp) · Status: planned
+- Batch: B13 (L3_svp) · Status: done (review added fixes)
 - Files: `src-tauri/src/services/provider/mod.rs`, `src-tauri/tests/provider_service.rs`
 
 **Problem.** sync_universal_to_apps (services/provider/mod.rs:3913-3963) only rewrites DB rows (`state.db.save_provider("claude", &claude_provider)?` etc.). When the child (`universal-claude-{id}`) is the current Claude/Codex/Gemini provider, the user's edited API key/base URL/models never reach ~/.claude/settings.json, Codex config or Gemini .env; the frontend listener only invalidates queries (App.tsx:381-388), so Claude Code keeps the old key until the user manually re-switches. With takeover active the backup is not updated either. delete_universal (mod.rs:3886-3910) and the 'app disabled' branches of sync (`let _ = state.db.delete_provider("claude", &claude_id);`) delete child rows unconditionally, bypassing ProviderService::delete's 'cannot delete current provider' guard (mod.rs:2416-2424) and leaving the current pointer dangling (falls back to the first/other provider on next read).
@@ -1044,12 +1301,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence revises, design accepts. Factual correction from the evidence lens applied: the delete pre-flight must mirror ProviderService::delete (local OR DB current, verified mod.rs:2416-2424), not only the effective current, otherwise a DB-current child with a different local current would still be deleted. Live refresh still keyed on the effective current. Design proposal otherwise kept (localized error text, loop over apps).
 
+**Implementation outcome.** done (review added fixes) — batch B13; commits f1b8657, 17f78e8; review fixes b8478e1.
+
+- Implementer: delete_universal and sync_universal_to_apps now loop over UNIVERSAL_CHILD_APPS and use universal_child_id. Before changing anything they refuse with the localized error universal.child_in_use if a child they would delete is the local or DB current provider. After saving each child, sync calls sync_current_provider_for_app for any child that is its app's effective current provider (updates the restore backup during takeover), collects per-app failures and returns them at the end. Not in the spec: `UniversalProvider` is re-exported from lib.rs so integration tests can build one, and UniversalProviderPanel.tsx now shows the backend error text (extractErrorMessage) in its delete, sync and save-and-sync error toasts.
+- Reviewer: 1) delete_universal only collected children of enabled apps. If a sync that disabled an app was refused because its child was in use (the universal row is already upserted with the app off), or if the universal was saved in edit mode without a sync, deleting the universal left that child orphaned. delete_universal now guards and deletes every child that exists (checked with provider_exists). Regression test delete_universal_removes_child_left_by_refused_disable fails on the implementer's code and passes now. 2) The sync disabled-app guard now only applies to children that exist, so a stale local pointer cannot block the sync forever. 3) The sync_universal_provider command emitted universal-provider-synced only on success, but the new universal.live_refresh_failed error comes back after the children were already saved, so provider lists and the tray stayed stale. It now emits the event before returning the result. Not in the spec but kept: the UniversalProvider re-export in lib.rs (for tests) and the toast description in UniversalProviderPanel.tsx (shows the child_in_use reason).
+
 #### SVP-13
 
 **Stop loading every provider (plus N+1 endpoint queries) to validate the current provider id on each proxied request**
 
 - Type: perf · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: revise, design lens: accept)
-- Batch: B13 (L3_svp) · Status: planned
+- Batch: B13 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/settings.rs`, `src-tauri/src/database/dao/providers.rs`
 
 **Problem.** get_effective_current_provider (settings.rs:1003-1027) checks that the locally stored id exists with `let providers = db.get_all_providers(app_type.as_str())?; if providers.contains_key(&local_id)`. get_all_providers (dao/providers.rs:20-109) deserializes every provider's settings_config/meta JSON and runs one extra `SELECT url, added_at FROM provider_endpoints ...` per provider (lines 75-77), all while holding the single DB mutex. This runs on every proxied request when failover is off (handler_context.rs:136 -> provider_router.rs:81-88), on every ProviderService::current() call from the UI, ~12 times in services/proxy.rs takeover/hot-switch paths, and in tray rebuilds; with 30 providers that is 31 queries + 30 JSON parses per request, contending with usage logging writes.
@@ -1067,12 +1329,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses keep (verified settings.rs:1003-1027 loads all providers just for contains_key; get_all_providers parses every row and runs a per-provider endpoints query; called per proxied request when failover is off; providers PK (id, app_type) makes the probe an index lookup). Evidence test-location fix applied: dao/providers.rs has no test module, use database/tests.rs and settings.rs mod tests.
 
+**Implementation outcome.** done (review approved) — batch B13; commits 45f0569.
+
+- Implementer: Added Database::provider_exists (an EXISTS lookup on the (id, app_type) primary key). get_effective_current_provider uses it instead of get_all_providers, and the stale-local-id clear and DB fallback work as before. Added a DAO test in database/tests.rs and a serial settings.rs test (effective_current_clears_unknown_local_id_and_falls_back_to_db) that uses a temp home and restores the previous settings afterwards.
+- Reviewer: None. Database::provider_exists does an EXISTS probe on the (id, app_type) primary key. get_effective_current_provider no longer calls get_all_providers and keeps the stale-local-clear and DB fallback. There is a DAO test (true / unknown id / other app_type) and a serial settings test that uses a temp CC_SWITCH_TEST_HOME and restores the previous settings, following the existing pattern.
+
 #### SVP-19
 
 **Implement get_circuit_breaker_stats and show live breaker state in the provider health badge tooltip**
 
 - Type: feature · Priority: P2 · Effort: M · Review value 2/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B14 (L3_svp) · Status: planned
+- Batch: B14 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/commands/proxy.rs`, `src-tauri/src/services/proxy.rs`, `src-tauri/src/proxy/server.rs`, `src/components/providers/ProviderHealthBadge.tsx`, `src/components/providers/ProviderCard.tsx`, `src/lib/query/failover.ts`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`
 
 **Problem.** The command is a stub: `let _ = (state, provider_id, app_type); Ok(None)` (commands/proxy.rs:446-455, comment 'currently returns None'), although ProviderRouter::get_circuit_breaker_stats already returns real CircuitBreakerStats (proxy/provider_router.rs:217-230; Serialize camelCase in circuit_breaker.rs:390-399) and the frontend hook useCircuitBreakerStats exists unused (lib/query/failover.ts:83-90). The health badge only says 'N consecutive failures' (ProviderHealthBadge.tsx:66-69) and cannot tell users whether a provider is Open vs HalfOpen or how many requests failed, which is the key question when failover skips a provider.
@@ -1093,12 +1360,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise identically: stub command verified (commands/proxy.rs:446-455), router stats exist behind #[allow(dead_code)], hook unused. Polling gate fixed to the badge render condition (ProviderCard.tsx:442 `isProxyRunning && isInFailoverQueue && health`) so only badge-bearing cards poll. Modest feature value.
 
+**Implementation outcome.** done (review approved) — batch B14; commits 66e83cc.
+
+- Implementer: get_circuit_breaker_stats now goes through ProxyService and ProxyServer to ProviderRouter. It returns None when the proxy is stopped or the breaker does not exist. I removed the dead_code allows on the router and on CircuitBreaker::get_stats, and added a #[cfg(test)] provider_router() accessor on ProxyServer so the Rust test can create a breaker. On the frontend, useCircuitBreakerStats(providerId, appType, enabled) refetches every 10s. ProviderCard uses the same gate as the health badge (`isHealthMonitored && !!health`), and the badge tooltip adds a health.breakerState.* line and a health.requestsFailed line. The new keys are in en, zh, zh-TW and ja, and there are vitest tests for the badge and the stats hook.
+- Reviewer: None blocking. The command now calls ProxyService, then ProxyServer, then ProviderRouter. It returns None when the proxy is stopped or the breaker does not exist, and the Rust test covers both None cases, Some(Closed) and Some(Open). Serde casing matches the TS types: snake_case state, camelCase fields. No lock-order or deadlock risk: the router holds the map read lock while it awaits the breaker's state lock, and breaker methods never take the map lock. The stats hook is gated on isHealthMonitored && !!health, which is the badge render condition. Keys are in all 4 locales with real translations. useProxyStatus already removes circuitBreakerStats queries on stop. Minor non-blocking point: useResetCircuitBreaker does not invalidate circuitBreakerStats. That hook has no callers, so I left it.
+
 #### SVP-20
 
 **Add takeover lifecycle round-trip tests for Claude, Gemini and Grok Build plus disable_takeover_for_app_sync**
 
 - Type: test · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: accept)
-- Batch: B14 (L3_svp) · Status: planned
+- Batch: B14 (L3_svp) · Status: done (review approved)
 - Files: `src-tauri/src/services/proxy.rs`
 
 **Problem.** All set_takeover_for_app unit tests in services/proxy.rs target Codex (4049, 4100, 4276, 4289, 4357, 4394, 4604, 4657 use "codex"); tests/provider_service.rs:632/684 also use codex. Claude has only partial coverage: tests/profile_roundtrip.rs:647 profile_switch_auto_disables_takeover_before_apply enables Claude takeover and exercises disable_takeover_for_app_sync indirectly via ProfileService::apply (asserting enabled=false and live pointing at the real endpoint), but never checks backup deletion, byte-equal restore, or the async disable path. Gemini (.env) and Grok Build (config.toml) have no enable->disable round trip at all, and the 'already enabled but live does not match current proxy' rebuild branch (proxy.rs:741-777) is untested for every app. These paths rewrite users' real CLI config files.
@@ -1115,6 +1387,11 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence revises, design accepts. Evidence fact verified by reconciler: tests/profile_roundtrip.rs:647-740 (profile_switch_auto_disables_takeover_before_apply) already enables Claude takeover and exercises disable_takeover_for_app_sync indirectly (asserts enabled=false and real endpoint), so the evidence-refocused test list (Gemini/Grok round trips, Claude async round-trip details, rebuild branch, direct Gemini sync-disable) is used.
 
+**Implementation outcome.** done (review approved) — batch B14; commits b8d3ab6.
+
+- Implementer: Added 7 #[serial] tests to services/proxy.rs, each with a temp HOME and an OS-assigned port. They cover round trips for Gemini, Grok Build (config.toml byte-equal) and Claude, the rebuild case for a restored Gemini Live and for a Claude Live left on an old port (the backup is stored pretty-printed so an overwrite would show), the Gemini sync-disable path (proxy keeps running), and the proxy stopping only after the last app is disabled. They only check current behaviour; no production code changed.
+- Reviewer: None. There are 7 new #[serial] tests, plus the SVP-19 breaker test. Gemini round trip: the .env points at the proxy, the backup equals the original, then the .env is restored, the backup deleted and enabled cleared, and the server stops. Grok Build round trip: config.toml with a user comment comes back byte-for-byte. Claude async round trip. Two rebuild tests (Gemini Live already restored; Claude Live left on a stale port) store the backup pretty-printed, so an overwrite would be detected. Gemini sync-disable runs via spawn_blocking and the server keeps running. The proxy stops only after the last app is released. Each test uses a temp HOME and port 0. They pass with --test-threads=1 and in the full parallel lib run. No production code changed.
+
 ### DB — Database & usage statistics
 
 #### DB-01
@@ -1122,7 +1399,7 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 **Fix hourly usage trend overwriting the last bucket when a log lands exactly on the range end**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B17 (L4_db) · Status: planned
+- Batch: B17 (L4_db) · Status: done (review approved)
 - Files: `src-tauri/src/services/usage_stats.rs`
 
 **Problem.** get_daily_trends hourly mode (usage_stats.rs:852-946) computes bucket_count = ceil(duration/3600) (L856-858) and groups detail rows by `CAST((l.created_at - ?1) / ?3 AS INTEGER)` with an inclusive `l.created_at <= ?2`. When the duration is an exact multiple of 3600 — always the case for the '1d' preset, which sends start = end - 86400 (src/lib/usageRange.ts:38-42) — a row with created_at == end_ts gets bucket_idx == bucket_count. L942-945 then does `if bucket_idx >= bucket_count { bucket_idx = bucket_count - 1; } map.insert(bucket_idx, stat);` — HashMap::insert REPLACES the aggregate already stored for the last hour (rows arrive ORDER BY bucket_idx ASC), so the last bar shows only the request(s) from the boundary second. Because the dashboard refetches ~200 ms after every `usage-log-recorded` event with endDate = now (seconds), the freshly written row very often has created_at == end_ts: with the '1d' preset (and any custom range whose length is a whole number of hours; the default 'today' preset is only affected when now-midnight is an exact hour multiple) right after each request the latest hour collapses to ~1 request while get_usage_summary (same inclusive bounds) still counts everything, so chart and hero disagree.
@@ -1141,12 +1418,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both accept; evidence and code agree (usage_stats.rs:940-946 clamp + HashMap::insert overwrite). Took the evidence problem text (default 'today' preset rarely hit, '1d' and whole-hour custom ranges always) and the design proposal (Rust-side TrendBucket merge, no new ?4 placeholder because the filter placeholders are anonymous `?`). Value 3: reach limited to the 1d/whole-hour ranges.
 
+**Implementation outcome.** done (review approved) — batch B17; commits 69eec00.
+
+- Implementer: Added a private TrendBucket (from_row/add/into_daily_stats) in usage_stats.rs. Hourly rows are now clamped with min(bucket_count-1) and summed via entry().or_default().add() instead of being overwritten. The daily detail/rollup merge uses the same TrendBucket, so no total_cost.parse() remains. SQL placeholders, bucket labels and {:.6} formatting are unchanged; added test_hourly_trend_merges_end_boundary_row and test_hourly_trend_totals_match_summary.
+- Reviewer: None. In hourly mode the last-bucket clamp now merges with entry().or_default().add() instead of overwriting. Daily detail and rollup rows are merged through the same TrendBucket, so total_cost.parse() is gone from get_daily_trends. The SQL placeholders, bucket count, labels and {:.6} formatting are unchanged. Both new tests would fail on the old code: the end-boundary test would see request_count 1 in the last bucket, and the summary test includes a row at end and would come up one row short. All existing trend tests pass.
+
 #### DB-02
 
 **Make cost backfill honour Grok Build's cache-inclusive input semantics and centralise the cache-inclusive app list**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B17 (L4_db) · Status: planned
+- Batch: B17 (L4_db) · Status: done (review approved)
 - Files: `src-tauri/src/services/usage_stats.rs`, `src-tauri/src/services/sql_helpers.rs`, `src-tauri/src/proxy/usage/calculator.rs`, `src-tauri/src/proxy/usage/logger.rs`
 
 **Problem.** maybe_backfill_log_costs (usage_stats.rs:1820) decides input semantics with `let cache_inclusive_app = matches!(log.app_type.as_str(), "codex" | "gemini");` — it omits grokbuild, while the proxy logger stores grokbuild rows as INPUT_TOKEN_SEMANTICS_TOTAL (proxy/usage/logger.rs:74-79, `"codex" | "gemini" | "grokbuild"`), CostCalculator::calculate_for_app subtracts cache for grokbuild (calculator.rs:62) and SQL aggregation treats it as cache-inclusive (sql_helpers.rs:19). So when a zero-cost grokbuild row (model unpriced at request time) is backfilled after pricing appears — update_model_pricing → backfill_missing_usage_costs_for_model (commands/usage.rs:243), startup backfill (lib.rs:1107), pre-prune backfill (usage_rollup.rs:84) — input_cost is charged on input_tokens that already include cache_read + cache_creation, double-billing cached tokens permanently (rows with cost > 0 never re-enter backfill). The list is hand-copied in 4 places. Secondary: backfill formats every component with `{:.6}` (L1846-1850) while live rows store full Decimal precision; a request costing < $0.0000005 backfills to "0.000000", stays in the `CAST(total_cost_usd AS REAL) <= 0` set forever and is re-UPDATEd on every backfill run and on every get_request_logs page render (L1553).
@@ -1165,12 +1447,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses verified usage_stats.rs:1820 omits grokbuild while logger.rs:74-79 / calculator.rs:62 / sql_helpers.rs:19 include it (re-checked). Took the design proposal (pure billable_input_tokens helper in sql_helpers.rs next to the semantics constants instead of a new CostCalculator API) and the shared fact correction from both lenses: live rows use Decimal::to_string(), not normalize().
 
+**Implementation outcome.** done (review approved) — batch B17; commits b0ec896.
+
+- Implementer: Added is_cache_inclusive_app_type and billable_input_tokens to sql_helpers.rs, with tests. logger.rs, calculator.rs and the usage_stats backfill now call them, so grokbuild TOTAL rows subtract cache, and backfill saves costs with Decimal::to_string(). Deviation: existing backfill tests checked exact '{:.6}' strings (e.g. "5.000000"), so they now compare values with an assert_cost_eq helper. The expected numbers are unchanged; new grokbuild and tiny-cost backfill tests added.
+- Reviewer: None. is_cache_inclusive_app_type and billable_input_tokens in sql_helpers use the same CACHE_INCLUSIVE_APP_TYPES list (codex, gemini, grokbuild). The logger and calculator swaps keep the same values, and the backfill now subtracts cache for grokbuild TOTAL rows (500 billable tokens in the acceptance case). Costs are now stored with Decimal::to_string() like the live logger. Dividing by 1e6 is always an exact decimal, so the strings stay short and are never written in scientific notation. The tiny-cost test confirms a second backfill returns 0. A search for the literal 'codex \| gemini' pattern now finds only the dedup list (usage_stats.rs:427), deeplink and config. Switching the old exact-string assertions to numeric comparison is justified because the stored format changed as the spec asked; the expected values are the same.
+
 #### DB-03
 
 **Keep device-local session-sync cursors and concurrently written logs when applying a WebDAV/S3 snapshot**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B16 (L4_db) · Status: planned
+- Batch: B16 (L4_db) · Status: done (review approved)
 - Files: `src-tauri/src/database/backup.rs`
 - Depends on: DB-04
 
@@ -1191,12 +1478,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses verified backup.rs:19-34 omit session_log_sync, the snapshot is taken before execute_batch/migrations (L105-109 vs swap at L133-140) and restore_tables does one autocommit INSERT per row. Took the design proposal (built on DB-04's new_staging_db/finalize_staging/swap_in_staging, directly testable copy_preserved_tables) and the evidence lens's call-path detail and older-reader compat note.
 
+**Implementation outcome.** done (review approved) — batch B16; commits 7e6098d.
+
+- Implementer: session_log_sync is now in both SYNC_SKIP_TABLES and SYNC_PRESERVE_TABLES. The early snapshot is gone: import goes through a new stage_sql_import helper, then swap_in_staging(&staging, preserve), which copies the preserved tables from the locked main connection into staging and swaps under that same lock. restore_tables is replaced by copy_preserved_tables, which runs as one transaction with one prepared INSERT per table and only copies columns present in both tables. Tests added: sync_export_skips_session_log_sync, sync_import_preserves_session_log_sync, sync_import_keeps_rows_written_during_staging, copy_preserved_tables_single_transaction.
+- Reviewer: No defects found. session_log_sync is in both SYNC_SKIP_TABLES and SYNC_PRESERVE_TABLES. The early snapshot_to_memory is gone from the import path; exports still use it. copy_preserved_tables runs in one unchecked_transaction with one prepared INSERT per table, copies only the columns both sides have (in source order), and skips tables missing on either side. swap_in_staging copies the preserved tables and runs the Backup under the same main-connection guard, with no re-lock, so it cannot deadlock. No preserved table has foreign keys, so staging's foreign_keys=ON does not matter. restore_from_backup passes &[]. All 4 tests from the test plan exist and assert real behavior: an injected colliding cursor plus a remote-only cursor are both absent after import; a row inserted after staging and before the swap survives; the commit_hook counter is 1 for 3 tables x 100 rows, including a table with reordered, extra and missing columns.
+
 #### DB-04
 
 **Stage and validate a backup before restoring it (restoring the oldest backup currently wipes the database)**
 
 - Type: fix · Priority: P0 · Effort: M · Review value 5/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B15 (L4_db) · Status: planned
+- Batch: B15 (L4_db) · Status: done (review added fixes)
 - Files: `src-tauri/src/database/backup.rs`, `src-tauri/src/database/schema.rs`
 
 **Problem.** Data loss: restore_from_backup (backup.rs:552-599) first creates the safety backup (`let safety_backup = self.backup_database_file()?;`, L573). backup_database_file ends with `Self::cleanup_db_backups(&backup_dir)?` (L333), which sorts all *.db files by mtime ascending and deletes the oldest beyond effective_backup_retain_count (default 10, L337-367). When the folder already holds `retain` backups (the steady state with daily periodic backups) and the user restores the OLDEST entry, that file is deleted before it is read; `Connection::open(&backup_path)` (L580, READ_WRITE|CREATE) creates a new empty file and `Backup::new(&source_conn, &mut main_conn)` + `step(-1)` (L583-590) overwrites the live DB with an empty database. create_tables/apply_schema_migrations/ensure_model_pricing_seeded (L593-595) then build empty tables and the command reports success: all providers, MCP servers, prompts and settings rows are gone. Robustness: unlike import_sql_string_inner (stages into a temp DB and validates before touching main, L112-130), restore performs no integrity, version or schema check before overwriting main: (a) a backup written by a newer app (user_version > SCHEMA_VERSION) replaces the live DB and only then fails in apply_schema_migrations_on_conn ('数据库版本过新', schema.rs:421-427) — the running app keeps using a DB it cannot migrate and the next launch refuses to start; (b) any other SQLite file placed in backups/ (or a corrupted one) is copied verbatim and create_tables builds empty tables around it; (c) between the swap and the migrations the proxy logger/session sync see an un-migrated schema. Also, the Backup API copies the database header, so a staged/restored DB whose auto_vacuum is NONE turns the live DB into auto_vacuum=NONE and forces a full backup + VACUUM rebuild at the next start (ensure_incremental_auto_vacuum, mod.rs:142, 232-261). Related: import_sql_string_inner calls backup_database_file() (backup.rs:102) BEFORE executing/validating the dump, so every failed SQL import or failed WebDAV/S3 download creates a backup and, via cleanup_db_backups, rotates out an older real backup.
@@ -1218,12 +1510,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise. I re-read backup.rs:552-599 and 296-367 and confirmed the design lens's new finding: restore_from_backup calls backup_database_file() (L573) whose cleanup_db_backups deletes the oldest *.db beyond retain BEFORE the chosen file is opened; restoring the oldest backup in the steady state deletes it, Connection::open (READ_WRITE|CREATE, L580) creates an empty file and Backup overwrites the live DB with it, then create_tables makes empty tables and the command returns Ok -> P0 data loss. Took the design proposal (read-only open, copy into staging before the safety backup, ensure_incremental_auto_vacuum_on_conn because Backup copies the source header, validate_basic_state only for SQL import, ensure_model_pricing_seeded_on_conn -> pub(super)) and folded in the evidence lens's fix that the pre-import backup moves after validation (+ test).
 
+**Implementation outcome.** done (review added fixes) — batch B15; commits 680dffa; review fixes 282120c.
+
+- Implementer: I added the private staging helpers to backup.rs: new_staging_db, finalize_staging (quick_check, too_new check before create_tables, migrations, pricing seed, optional validate_basic_state, incremental auto_vacuum) and swap_in_staging. restore_from_backup now opens the backup read-only, requires a providers table, copies it into staging and validates it before taking the safety backup and swapping. import_sql_string_inner validates the dump before it backs up and swaps; restore_tables for the sync-preserved tables still runs on staging after finalize, at the same spot DB-03 is meant to replace. ensure_model_pricing_seeded_on_conn is now pub(super); I also marked sync_import_preserves_local_only_tables #[serial] because it depends on the process-wide CC_SWITCH_TEST_HOME.
+- Reviewer: The implementation is correct and meets all 7 acceptance criteria. Restore now opens the backup read-only (a missing file is never created), requires a providers table, copies it into a staging DB, and runs quick_check, the too_new check (before create_tables), migrations, the pricing seed and the incremental auto_vacuum VACUUM on that copy. Only after that does it take the safety backup and swap the copy in. SQL import validates the dump before it backs up and swaps. I reasoned through each test against the old code: each of the 8 would fail there. The implementer showed that the auto_vacuum test fails with its fix disabled. I found no defects in the production code. I fixed two test-quality problems: (1) sync_import_preserves_local_only_tables did not isolate CC_SWITCH_TEST_HOME. Run on a developer machine that has a real ~/.cc-switch/cc-switch.db, its pre-import backup would land in, and rotate, the developer's real backups. It now runs inside TestHome. (2) The auto_vacuum restore test now also asserts that user_version is still SCHEMA_VERSION after the staging VACUUM. Minor wording left as is: the too_new message says 'restore' even when the same error comes from a SQL or WebDAV import.
+
 #### DB-05
 
 **Sandbox execution of imported/synced SQL dumps (deny ATTACH, VACUUM INTO, triggers and unlisted PRAGMAs)**
 
 - Type: security · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B16 (L4_db) · Status: planned
+- Batch: B16 (L4_db) · Status: done (review added fixes)
 - Files: `src-tauri/src/database/backup.rs`
 - Depends on: DB-04
 
@@ -1244,12 +1541,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence accept (value 2), design revise (value 4). Facts agree: execute_batch at backup.rs:119-122 behind only a header check. Took the design proposal (pure sql_import_authorization policy fn, deny Attach which also blocks VACUUM INTO per the bundled SQLite source, database_name None allowed) and the evidence lens's point that the import path is already trusted for MCP/provider data, so value 3 and priority lowered to P2.
 
+**Implementation outcome.** done (review added fixes) — batch B16; commits 8a26c94; review fixes 5a97ebb.
+
+- Implementer: Added a pure sql_import_authorization policy, installed only around execute_batch on the staging connection (after new_staging_db's PRAGMAs) and removed before finalize_staging. A denied statement becomes the localized error backup.sql.forbidden_statement. I left out the optional rusqlite `limits` feature / SQLITE_LIMIT_ATTACHED, so Cargo.toml is unchanged; the authorizer alone already blocks ATTACH and VACUUM INTO, and the tests show it. Tests added: import_rejects_attach, import_rejects_vacuum_into, import_rejects_trigger_and_view, import_rejects_unlisted_pragma, import_roundtrip_still_works, authorization_policy_unit.
+- Reviewer: Real bypass of the ATTACH deny. SQLite hands the authorizer only a string-literal ATTACH filename. A computed one, such as `ATTACH '/dir/' \|\| 'evil.db' AS e` or `ATTACH trim('...') AS e`, reaches the callback as NULL, and rusqlite 0.31's AuthAction::from_raw then turns it into AuthAction::Unknown{code: SQLITE_ATTACH}. The policy's `_ => Allow` let it through, so a header-valid dump with that statement imported successfully, and SQLite created an empty file at the attacker-chosen path (checked: the new test failed at expect_err before the fix, and a separate check showed ATTACH creates a 0-byte file). Reads and writes on the attached schema were still blocked by the database_name != main rule, so no data could be copied out. The fix denies AuthAction::Unknown entirely (fail closed). rusqlite produces Unknown only when SQLite passes an action without its expected arguments, and the roundtrip, sync and integration import tests still pass. Added regression test import_rejects_attach_with_computed_filename (concatenation and function-call filenames, both rejected with backup.sql.forbidden_statement, file not created) and an Unknown{SQLITE_ATTACH} deny case in authorization_policy_unit. Everything else checks out: VACUUM INTO is blocked because SQLite's internal ATTACH passes the filename as a %Q literal; the authorizer is installed after new_staging_db's PRAGMAs and removed before finalize_staging; SQLITE_AUTH maps to the localized error; the exporter has only ever emitted foreign_keys and user_version pragmas, and the app creates no triggers or views outside tests. The localized key carries its own zh/en text, like the other backup.* keys, so no frontend locale entries are needed.
+
 #### DB-06
 
 **Never advance session-log cursors past a partially written trailing JSONL line (Claude & Codex)**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B18 (L4_db) · Status: planned
+- Batch: B18 (L4_db) · Status: done (review added fixes)
 - Files: `src-tauri/src/services/session_usage.rs`, `src-tauri/src/services/session_usage_codex.rs`
 
 **Problem.** sync_single_file (session_usage.rs:207-219) iterates `reader.lines()` and does `line_offset += 1` before parsing; lines that fail JSON parsing are skipped with `continue` and `update_sync_state(db, &file_path_str, file_modified, line_offset)` (L354) persists the count. BufRead::lines yields a final line without '\n' as Ok(..) (the `Err(_) => continue, // 容忍不完整的最后一行` comment assumes otherwise), so when the 60 s background sync (lib.rs:1127-1148) reads a transcript while Claude Code is mid-append, the half-written line is counted; on the next pass `if line_offset <= last_offset { continue; }` skips it even though it is now complete, and that assistant message is never imported. sync_single_codex_file has the same pattern (session_usage_codex.rs:422-428, 589): the half-read token_count event is counted, next run it only updates prev_total and its own delta (that turn's tokens) is never inserted.
@@ -1268,12 +1570,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both accept; verified session_usage.rs:207-219 (offset incremented before parse, unterminated last line yielded by BufRead::lines) and the same pattern in session_usage_codex.rs. Took the design's iterator-form complete_lines helper (also used in codex_history_replay_boundary / read_codex_session_identity for consistent numbering) and its mtime-bump test advice.
 
+**Implementation outcome.** done (review added fixes) — batch B18; commits 3d2dc4c; review fixes b17dcfa.
+
+- Implementer: Added pub(crate) complete_lines (read_until-based; drops an unterminated trailing fragment, yields None for invalid UTF-8, stops on I/O error) in session_usage.rs. It is now used by the Claude sync_single_file, the Codex sync_single_codex_file, read_codex_session_identity and codex_history_replay_boundary. Tests added: complete_lines_* unit tests, test_sync_does_not_consume_partial_trailing_line and test_codex_partial_trailing_event_imported_after_completion.
+- Reviewer: complete_lines and its uses are correct, and the spec'd tests are present and meaningful. One gap remained. A write() updates the file mtime before it copies the data, so when the sync catches a line mid-write, the mtime usually does not change once the line is finished. The parsers still recorded that mtime, so the next pass skipped the file (file_modified <= last_modified) until some later write. The last line of a finished session could stay unimported forever. The implementer's tests hid this because they move the mtime forward by hand. Fix: complete_lines now returns a CompleteLines iterator, which still works in for loops. Its stopped_early() reports whether reading stopped at an unterminated tail or an I/O error. A new synced_modified_nanos() makes the Claude and Codex parsers record mtime-1 while the mtime is less than 10 minutes old, so the next pass reads the file again. A fragment that is never finished, for example after a writer crash, stops being re-read once it is older than that. Added tests: complete_lines_reports_whether_it_stopped_early, synced_modified_nanos_rereads_recent_partial_tail_only, test_sync_reads_completed_tail_without_mtime_change (Claude) and test_codex_completed_tail_imported_without_mtime_change. Both sync tests fail without the fix; I checked this by temporarily switching the fix off.
+
 #### DB-08
 
 **Update existing session rows when a later transcript snapshot carries more tokens (Claude cross-sync splits, Gemini dead UPSERT)**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B18 (L4_db) · Status: planned
+- Batch: B18 (L4_db) · Status: done (review approved)
 - Files: `src-tauri/src/services/usage_stats.rs`, `src-tauri/src/services/session_usage.rs`, `src-tauri/src/services/session_usage_gemini.rs`
 
 **Problem.** Claude Code writes several JSONL lines per assistant message; early lines carry message_start usage (e.g. output 26, no stop_reason) and the last one the final usage (output 1349) — see the in-pass dedup at session_usage.rs:292-312 and test_dedup_by_message_id. That dedup only works within one pass: if the 60 s sync runs between those lines, the partial snapshot is inserted as `session:<msg_id>`, and on the next pass should_skip_session_insert (usage_stats.rs:352-361) returns true because proxy_request_id_exists, so the final usage is discarded and output tokens/cost stay under-counted for long streamed messages. Gemini needs the same and even ships `ON CONFLICT(request_id) DO UPDATE SET ...` (session_usage_gemini.rs:302-322, comment 'Gemini 全量重读可能携带更新值'), but it is unreachable: should_skip_session_insert is called first (L263) and returns early for every existing request_id. Side effect: the stale intermediate Claude row also fails the cross-source fingerprint (its output differs from the matching proxy row), so effective_usage_log_filter keeps BOTH it and the proxy row — double counting when the same request also went through the proxy.
@@ -1293,12 +1600,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise to make it standalone (DB-07 now depends on it). Took the evidence problem text (adds the cross-source double-count side effect: the stale session row no longer matches the proxy fingerprint) and the design proposal (find_existing_row + pure session_snapshot_supersedes rule that never downgrades, explicit UPDATE, dead Gemini ON CONFLICT replaced by INSERT OR IGNORE, updates counted as imported so SessionSyncResult/TS types are unchanged).
 
+**Implementation outcome.** done (review approved) — batch B18; commits 3df68ac.
+
+- Implementer: usage_stats.rs gains ExistingSessionRow, find_existing_row (NULL data_source is read as 'proxy'), the pure session_snapshot_supersedes rule (same source, something changed, output never lowered), update_session_snapshot (UPDATE guarded by COALESCE(data_source,'proxy')) and a small SessionCosts helper shared by the Claude and Gemini paths. Claude and Gemini inserts now update-or-insert, the dead Gemini ON CONFLICT is replaced by INSERT OR IGNORE, updates count as imported, and Codex/OpenCode still use should_skip_session_insert; tests cover the rule, NULL mapping, Claude upgrade, no downgrade, the proxy-collision case and Gemini resync (a temp trigger checks that no UPDATE runs when nothing changed).
+- Reviewer: No defects found. Checks: find_existing_row maps a NULL data_source to 'proxy'. session_snapshot_supersedes never lowers output and only touches rows from the same source. The UPDATE is guarded by COALESCE(data_source,'proxy'), and costs are recomputed the same way as on insert. Gemini's dead UPSERT is now INSERT OR IGNORE. Updates count as imported, so SessionSyncResult does not change. An unchanged Gemini file causes no UPDATE and no notify (checked by a temp trigger). The proxy logger writes with INSERT OR REPLACE, so a proxy row replaces a session row and is then never modified. All acceptance tests exist and assert real behaviour. Small residual edge, not fixed: Gemini messages with no id all share request_id gemini_session:<sid>:unknown. If two of them have equal output but different input, the row now flips between them each time the file is re-read. Gemini CLI always writes ids, and before this change one of those messages was dropped anyway.
+
 #### DB-09
 
 **Run usage-dashboard and session-sync commands on the blocking pool instead of the UI thread**
 
 - Type: perf · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B18 (L4_db) · Status: planned
+- Batch: B18 (L4_db) · Status: done (review approved)
 - Files: `src-tauri/src/commands/usage.rs`, `src-tauri/src/services/session_usage.rs`
 
 **Problem.** Every command in commands/usage.rs is a synchronous `#[tauri::command] pub fn` (L11-328: get_usage_summary, get_usage_summary_by_app, get_usage_trends, get_provider_stats, get_model_stats, get_request_logs, get_request_detail, get_model_pricing, update_model_pricing, check_provider_limits, delete_model_pricing, sync_session_usage, get_usage_data_sources). Tauri 2 executes non-async commands on the main (event-loop/UI) thread, so each aggregate query (correlated dedup NOT EXISTS over the selected window, plus the per-row cost backfill in get_request_logs) and above all sync_session_usage (L278-325, rescans every Claude/Codex/Gemini/OpenCode log) freezes the window — including the spinner DataSourceBar shows during a manual sync. The dashboard fires ~8 of these per refresh and refreshes on every `usage-log-recorded` event while the proxy is busy, each waiting on the DB mutex that proxy writes also hold.
@@ -1317,12 +1629,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence accepted the original (commands + lib.rs periodic loop + 1 s event throttle); design narrowed it to the command conversion. I checked the other areas: APP-05 (accepted by both APP lenses) already moves the lib.rs startup/periodic sync onto spawn_blocking and serializes it, and FEA-08 (kept in rev_FEA.json) adds the ~1 s trailing throttle in useUsageEventBridge, so the narrowed scope avoids three tickets editing the same code. Verified all 13 commands in commands/usage.rs are sync `#[tauri::command] pub fn` (main thread in Tauri 2).
 
+**Implementation outcome.** done (review approved) — batch B18; commits 2d24def.
+
+- Implementer: All 13 commands in commands/usage.rs are now `pub async fn` and run their existing bodies through run_db (tauri::async_runtime::spawn_blocking); command names, arguments and return types are unchanged, so no frontend edit. The sync aggregation moved verbatim into session_usage::sync_all_session_sources; lib.rs's periodic loop is not touched (APP-05 owns it), and a run_db Ok/Err passthrough unit test was added.
+- Reviewer: No defects found. All 13 commands are `pub async fn` and run through run_db (spawn_blocking; a join error becomes AppError::Message). Command names, arguments and return types are unchanged. I diffed each body against the base: they are identical, apart from DB-10's pricing validation, which was already in the base. The sync aggregation was moved unchanged into session_usage::sync_all_session_sources. The run_db Ok/Err passthrough test is present. Frontend typecheck and unit tests pass with no frontend edits.
+
 #### DB-10
 
 **Stop re-seeding built-in model prices that the user deleted**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B17 (L4_db) · Status: planned
+- Batch: B17 (L4_db) · Status: done (review approved)
 - Files: `src-tauri/src/database/dao/model_pricing.rs`, `src-tauri/src/database/dao/mod.rs`, `src-tauri/src/database/schema.rs`, `src-tauri/src/commands/usage.rs`, `src-tauri/src/database/tests.rs`
 
 **Problem.** delete_model_pricing (commands/usage.rs:262-275) only DELETEs the row, but get_model_pricing — refetched immediately because useDeleteModelPricing invalidates usageKeys.all (src/lib/query/usage.ts:383-391) — first calls `state.db.ensure_model_pricing_seeded()?` (L127), whose seed_model_pricing runs `INSERT OR IGNORE INTO model_pricing` for every built-in id (schema.rs:2376); Database::init does the same on every start (mod.rs:145). Deleting any built-in price (the panel offers Delete on every row, src/components/usage/PricingConfigPanel.tsx:421-428) therefore does nothing visible: the row reappears instantly. Other seeded entities already honour deletion (init_default_skill_repos, dao/skills.rs:239-263 with test deleted_default_skill_repo_is_not_restored; official providers' `official_providers_seeded` flag). get_model_pricing also re-executes ~200 seed/repair statements (174 seed INSERT OR IGNORE + 27 repair UPDATEs) in autocommit mode on every panel load.
@@ -1341,12 +1658,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise; resurrection of deleted built-in prices verified (get_model_pricing re-seeds at commands/usage.rs:127 via INSERT OR IGNORE). Took the design proposal (DAO module with Database methods so the logic is unit-testable, SAVEPOINT because seeding runs inside staging/migration transactions) and the evidence lens's corrected statement count (~200, not ~330). Dependency on DB-09 downgraded to an overlap (ordering only).
 
+**Implementation outcome.** done (review approved) — batch B17; commits 579f0c7.
+
+- Implementer: New database/dao/model_pricing.rs: deleted ids are kept as a JSON tombstone in settings under 'model_pricing_deleted_builtin_ids', with delete_model_pricing/upsert_model_pricing and load_deleted_pricing_ids (missing or corrupt data reads as empty). seed_model_pricing skips tombstoned ids, seed+repair share one SAVEPOINT, and get_model_pricing no longer re-seeds; update/delete commands call the DAO and keep their validation and backfill. Delete matches both the raw and the trimmed id so untrimmed rows from older versions can still be deleted; three tests added to database/tests.rs.
+- Reviewer: No defects. Checked these points: (1) repair_current_model_pricing only UPDATEs existing rows, so it cannot bring back a deleted price; (2) the old v4 and v8->v9 migrations that call seed_model_pricing directly only run for old databases, which have no tombstone, so they behave as before; (3) every non-test write to model_pricing goes through the new DAO; the other inserts are in tests; (4) the SAVEPOINT, ROLLBACK TO and RELEASE handling works both as the outermost transaction and nested inside one; (5) a missing or corrupt tombstone reads as an empty set and is overwritten with valid JSON on the next delete; (6) no code lists every key in the settings table, so the new key has no side effects. Known gap, accepted because DB-04 (B15) covers it: get_model_pricing no longer re-seeds and import_sql_string_inner (manual SQL import and WebDAV/S3 sync import) does not seed. If an imported dump lacks newer built-in prices, they stay missing until the next start; this fixes itself because startup seeds and backfills. DB-04's finalize_staging adds ensure_model_pricing_seeded_on_conn to that path.
+
 #### DB-13
 
 **Add a 'detailed request log retention' setting instead of the hard-coded 30 days**
 
 - Type: feature · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: accept)
-- Batch: B19 (L4_db) · Status: planned
+- Batch: B19 (L4_db) · Status: done (review added fixes)
 - Files: `src-tauri/src/settings.rs`, `src-tauri/src/database/mod.rs`, `src-tauri/src/database/backup.rs`, `src/types.ts`, `src/components/settings/BackupListSection.tsx`, `src/components/settings/SettingsPage.tsx`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`
 
 **Problem.** rollup_and_prune(30) is hard-coded in Database::init (mod.rs:151) and periodic maintenance (backup.rs:279). After 30 days detail rows are irreversibly collapsed into daily rollups (usage_rollup.rs:60-180): per-request logs, cost breakdowns, latency and hourly trends disappear, and custom ranges older than 30 days only show day-granular totals. Users who need longer audit trails have no knob, although the analogous backup knobs already exist (backup_interval_hours / backup_retain_count, settings.rs:472-478, effective_* at 1065-1088, UI in BackupListSection.tsx:165-240).
@@ -1365,12 +1687,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both accept; rollup_and_prune(30) hard-coded at mod.rs:151 and backup.rs:279, backup knobs and UI pattern exist. Took the design's more explicit proposal (serde attributes, props/type changes, helper text about irreversible pruning); added cross-ticket overlap notes.
 
+**Implementation outcome.** done (review added fixes) — batch B19; commits 74dffe2; review fixes 1f63cf2.
+
+- Implementer: Added AppSettings.usage_log_retain_days (camelCase usageLogRetainDays, skip when None) and effective_usage_log_retain_days() (default 30, clamped to 30..=365). This value now replaces rollup_and_prune(30) in Database::init and periodic_backup_if_needed. The backup section has a new 30/60/90/180/365-day select with helper text (DB growth; lowering it prunes irreversibly at the next maintenance run), with keys in en/zh/zh-TW/ja. Clamping happens only when the value is read, so a hand-edited settings.json value is stored as-is. A stored value that is not one of the presets (e.g. 45) leaves the select blank.
+- Reviewer: The backend is correct. AppSettings.usage_log_retain_days is Option<u32> with serde default and skip_serializing_if, and it serializes as camelCase via rename_all. effective_usage_log_retain_days() returns 30 when unset and clamps to 30..=365 with i64 math, so it cannot overflow. It replaces both hard-coded rollup_and_prune(30) calls (Database::init and periodic_backup_if_needed). The settings store is lazy-loaded from settings.json, so reading it in Database::init has no ordering or recursion problem. Usage stats queries union detail rows and rollups by date bounds, so raising or lowering retention causes no overlap and no double counting. The value round-trips through save_settings (merge_settings_for_save passes it through) and through the frontend autoSave path. The Rust tests are meaningful: the 7-day case would prune the 10-day-old row if the value were not clamped. One defect fixed: when a hand-edited settings.json value was not a preset (e.g. 45, or an out-of-range 7 or 1000), the select rendered blank and hid the retention actually in effect. The UI now applies the same 30..=365 clamp for display and adds an in-range non-preset value as an extra sorted option. A vitest case covers 45, 7 and 1000. Minor notes, left as is: the new select sits full-width below the backup policy grid rather than beside the retention select, and it reuses the existing settings.backupManager.intervalDays key ('{{days}} days') for option labels. Both are acceptable.
+
 #### DB-16
 
 **Exempt user-renamed DB backups from auto-retention and cover backup management with tests**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B15 (L4_db) · Status: planned
+- Batch: B15 (L4_db) · Status: done (review approved)
 - Files: `src-tauri/src/database/backup.rs`, `src/components/settings/BackupListSection.tsx`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`
 
 **Problem.** cleanup_db_backups (backup.rs:337-367) treats every *.db file in backups/ as rotatable: it sorts all of them by mtime and deletes the oldest beyond effective_backup_retain_count (default 10). Backups renamed through rename_backup (L609-661) — the only way to label a snapshot such as 'before-upgrade' — are deleted like any auto snapshot once enough newer ones exist, and new ones are created often: daily periodic backup, pre-migration backup, every restore's safety backup (L573), every SQL/WebDAV/S3 import (L102) and auto-vacuum rebuilds. Entries whose metadata cannot be read sort first (`.ok()` -> None) and are deleted first. Database::rename_backup/delete_backup/list_backups/cleanup_db_backups have no tests (tests/import_export_sync.rs:920-1017 only covers ConfigService JSON backups).
@@ -1388,6 +1715,11 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both accept; cleanup_db_backups rotates every *.db incl. renamed files and deletes unreadable-mtime entries first. Took the design's precise regex/sort-key proposal (regex crate already a dependency; frontend already parses the same name pattern). Complements DB-04 (restore ordering) without conflicting.
 
+**Implementation outcome.** done (review approved) — batch B15; commits 45e1762.
+
+- Implementer: cleanup_db_backups only rotates files matching ^db_backup_[0-9]{8}_[0-9]{6}(_[0-9]+)?\.db$ (a LazyLock regex), and entries with no readable mtime sort as newest. BackupListSection now shows a settings.backupManager.renamedKeptHint line (en/zh/zh-TW/ja), and the 4 tests from the test plan were added to backup.rs.
+- Reviewer: No defects. cleanup_db_backups now rotates only names matching ^db_backup_[0-9]{8}_[0-9]{6}(_[0-9]+)?\.db$, which is exactly the format backup_database_file writes (I checked that nothing else writes .db files into backups/). Entries whose mtime cannot be read sort as newest. The regex is built once in a LazyLock, which the MSRV of 1.85 supports. The hint is rendered in BackupListSection and translated in en, zh, zh-TW and ja. The 4 tests from the test plan exist and make real assertions; cleanup_keeps_renamed_backups would fail on the old code.
+
 ### CFG — Client config writers, MCP & prompts
 
 #### CFG-R1
@@ -1395,7 +1727,7 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 **Restrict ~/.cc-switch data directory and cc-switch.db to owner-only permissions on unix**
 
 - Type: security · Priority: P1 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: missing (done by reconciler))
-- Batch: B20 (L5_cfg) · Status: planned
+- Batch: B20 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/config.rs`, `src-tauri/src/database/mod.rs`, `src-tauri/src/database/backup.rs`, `src-tauri/tests/app_config_load.rs`
 
 **Problem.** All provider API keys live in the SQLite database ~/.cc-switch/cc-switch.db, plus SQL/DB backups in ~/.cc-switch/backups and the WebDAV password / S3 secret in settings.json. Database::init (database/mod.rs:99-108) creates the directory with `std::fs::create_dir_all(parent)` (0755 under the usual umask 022) and opens the DB with `Connection::open(&db_path)` (SQLite creates it 0644; its -wal/-shm files inherit the DB file's mode). Nothing ever tightens these permissions: a repo-wide grep for set_mode/from_mode/0o700/0o600 finds only gemini_config.rs:170/185, settings.rs:687 (settings.json on create only) and the two proxy auth stores. Backups are written by atomic_write/file copies with default modes (database/backup.rs:66, 239). On any multi-user unix machine (shared workstation, dev server, CI box) every local user can read all stored API keys from the DB and its backups.
@@ -1415,12 +1747,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** New ticket from the evidence lens; design lens not run, done here. Re-verified database/mod.rs:99-108 (create_dir_all + Connection::open, default modes), backup dir creation at database/backup.rs:309, and that the only chmod-style hardening in the crate is gemini_config.rs, settings.rs:687 (on create) and the two proxy auth stores. Value: the DB holds every provider API key, and default homes on macOS (0755) and several Linux distros let other local accounts traverse into ~/.cc-switch. Proposal is minimal, warn-only and keeps user-chosen override dirs untouched; added database/backup.rs to files (the proposal edits it). No duplicate found in the DB area.
 
+**Implementation outcome.** done (review added fixes) — batch B20; commits b280c0b; review fixes 82e9d9e.
+
+- Implementer: Added config::ensure_private_dir and ensure_private_file: unix only, they chmod to 0700/0600 when group or other has any access, skip missing paths, and only log a warning if chmod fails. Database::init (via restrict_db_permissions) tightens cc-switch.db and any -wal/-shm files, and tightens the data dir only when no app_store override is set. backup_database_file tightens the backups dir to 0700 and, beyond the spec, each snapshot file to 0600.
+- Reviewer: Acceptance criteria were met, but Database::init tightened the default ~/.cc-switch to 0700 only after Connection::open. On a fresh install the new database was briefly a 0644 file in a 0755 directory, so another user could open it and keep an fd that reads the keys stored later. The spec said to tighten the directory right after create_dir_all. Fixed: restrict_db_permissions is split into prepare_db_dir (create_dir_all plus ensure_private_dir, before open, default dir only) and restrict_db_files (the DB and its -wal/-shm files, after open). Updated the unit tests and added prepare_db_dir_creates_missing_default_dir_owner_only. The backups dir is set to 0700 before snapshot files are created, so their brief default mode before ensure_private_file is not reachable by other users.
+
 #### CFG-01
 
 **Harden config::atomic_write: private perms from creation, fsync, temp cleanup, symlink-preserving rename**
 
 - Type: security · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B20 (L5_cfg) · Status: planned
+- Batch: B20 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/config.rs`, `src-tauri/src/codex_config.rs`, `src-tauri/src/gemini_config.rs`
 
 **Problem.** Every live-config write (Claude settings, Codex auth.json/config.toml, Gemini .env, MCP files, prompts, Hermes/OpenClaw configs) goes through config::atomic_write (config.rs:297-354). (1) Secret exposure: config.rs:317-321 `let mut f = fs::File::create(&tmp)...; f.write_all(data)...; f.flush()` creates the temp file with the umask default (typically 0644) and writes the payload into it; the target's mode is copied only afterwards and the error is ignored (config.rs:323-330, `let _ = fs::set_permissions(&tmp, ...)`). A file that does not exist yet stays 0644: Codex auth.json is written via `write_json_file(&auth_path, auth)?` (codex_config.rs:244, rollback `atomic_write(&auth_path, &bytes)` at :250) inside ~/.codex (created 0755 by create_dir_all), so an API key written for a user who never ran `codex login` is world-readable; even when an existing auth.json is 0600 the temp file holds the secret at 0644 until the chmod. (Gemini .env is less exposed: write_gemini_env_atomic chmods ~/.gemini to 0700 before writing (gemini_config.rs:163-171) and the file to 0600 afterwards (:179-187); that post-hoc chmod becomes redundant with a private writer.) (2) Durability: no `sync_all()` before `fs::rename(&tmp, path)` (config.rs:346) and no parent-dir fsync, so a crash/power loss can leave a zero-length config (classic ext4/xfs rename-without-fsync). (3) The temp file `{file_name}.tmp.{nanos}` (config.rs:311-315) is leaked whenever write or rename fails, and two writers in the same clock tick share one temp path (File::create truncates the other writer's temp). (4) Symlinks: `fs::rename` replaces a symlinked config (dotfile managers: ~/.claude/settings.json -> ~/dotfiles/...) with a regular file, silently detaching the user's dotfiles. (5) Windows: config.rs:334-341 removes the target before renaming even though std::fs::rename on Windows already replaces an existing file (MoveFileExW + MOVEFILE_REPLACE_EXISTING), creating a window with no file at all.
@@ -1442,12 +1779,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise; facts agree (config.rs:297-354 File::create temp, ignored set_permissions, no fsync, nanos temp name, rename replaces symlinks, Windows remove-then-rename; codex_config.rs:244/250). Took the evidence correction that Gemini .env exposure is mitigated by the 0700 parent chmod (gemini_config.rs:163-171, re-verified) and the design proposal (atomic_write_with_mode, fchmod before write, create_new+retry, RAII cleanup, read-only symlink-target fallback, Windows rename-first). Private copies in copilot_auth.rs/codex_oauth_auth.rs left out of scope.
 
+**Implementation outcome.** done (review added fixes) — batch B20; commits ab0d10f; review fixes 816dec7.
+
+- Implementer: config::atomic_write now runs through atomic_write_with_mode. It opens a create_new temp file named `.{name}.tmp.{pid}.{n}` (0600 when private, otherwise 0666 minus umask), sets the final mode with fchmod before writing, calls sync_all, renames, then best-effort fsyncs the parent dir; an RAII guard deletes the temp file on any failure. Writes through a symlink update the link's target (a dangling link creates it) and fall back to replacing the link if no temp file can be created next to the target. Windows now tries rename first and only removes then renames on PermissionDenied. New atomic_write_private and write_json_file_private are used for Codex auth.json (write and rollback) and Gemini .env, and the after-the-fact chmod block in gemini_config.rs is removed.
+- Reviewer: The implementation was mostly correct and met every acceptance criterion: private writes create 0600 files, existing modes are kept, writes through symlinks keep the link, a dangling link creates its target, the fallback replaces the link, a failed rename leaves no temp files, and concurrent writers never interleave. The tests do assert these behaviours. One hardening gap: a non-private atomic_write over an existing 0600 file (for example ~/.claude/settings.json, which holds an API token) opened the temp file with 0666 & ~umask (usually 0644) and only fchmod'ed it to 0600 afterwards. During that window another local user could open the empty temp file, keep the fd, and read the secret once it was written. Fixed: the final mode is now computed by final_file_mode() before the temp file exists and passed to OpenOptions::mode, so the temp file is never more open than the target; fchmod still sets the exact mode the umask may have narrowed. Added the test temp_file_is_created_with_existing_target_mode. The Windows rename-first branch was checked by eye only; no Windows target is installed here. Not changed, out of spec scope: services/provider/live.rs:~975 and services/proxy.rs:~2965 still write Codex auth.json with plain write_json_file.
+
 #### CFG-02
 
 **settings.json: atomic 0600 writes, per-field lenient load and quarantine instead of silent reset to defaults**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B21 (L5_cfg) · Status: planned
+- Batch: B21 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/settings.rs`
 - Depends on: CFG-01
 
@@ -1469,12 +1811,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence accept, design revise; facts agree (settings.rs:639-661 any deserialize error -> Self::default(); 664-698 truncate+write_all with .mode(0o600) only on create; every AppSettings field has #[serde(default)], no deny_unknown_fields). Merged the design algorithm (load_from_path, per-key probe, corrupt-* naming with -N) with the evidence test approach (split a pure save_settings_to_path so the 0600 test never touches the global SETTINGS_STORE; reload_settings is not exported from lib.rs).
 
+**Implementation outcome.** done (review added fixes) — batch B21; commits 10d3fee; review fixes 0d10acd.
+
+- Implementer: save_settings_file now calls save_settings_to_path, which writes through config::atomic_write_private (temp file + rename, 0600 on unix). load_from_file calls a pure load_from_path that copies the original file to settings.json.corrupt-<YYYYmmddHHMMSS> (with -N on a name clash), checks each top-level key on its own and resets only the keys that fail to parse; invalid JSON or a non-object root gives defaults. Deviations from the spec: the copy is written from the bytes already read, with create_new and 0600, instead of fs::copy, because it holds secrets and must never overwrite an earlier copy. A whitespace-only (empty) file loads as defaults without being copied, since it holds no data.
+- Reviewer: The implementation meets the spec. save_settings_to_path goes through config::atomic_write_private (temp file, rename, 0600). load_from_path is pure: it probes each top-level key, quarantines the original bytes with create_new and 0600 before anything can be written back, and gives defaults for invalid JSON or a non-object root. reload_settings uses it through load_from_file. Tests (a) to (g) are present and assert real behaviour. One defect found and fixed: a corrupt settings.json is not rewritten until the next save, and nothing writes settings unconditionally at startup. So every launch, and every reload_settings call after an import, wrote another identical settings.json.corrupt-* copy holding the WebDAV/S3 credentials, and these piled up without limit. quarantine_settings_file now skips the copy when a byte-identical corrupt-* file already exists. Added a regression test: three loads of the same file leave one copy, and a changed file gets a second copy. Not changed: a whitespace-only file loads as defaults with no copy, a deviation the implementer documented and which is fine because the file holds no data. A UTF-8 BOM still counts as invalid JSON, as before; it is now quarantined instead of silently lost.
+
 #### CFG-03
 
 **Fix settings lost updates: lock across read-merge-save and keep backend-owned fields out of frontend saves**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B21 (L5_cfg) · Status: planned
+- Batch: B21 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/settings.rs`, `src-tauri/src/commands/settings.rs`
 - Depends on: CFG-02
 
@@ -1498,12 +1845,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise; facts agree (commands/settings.rs:62-71 snapshot-merge-save; merge only protects local_migrations; update_settings saves before locking at settings.rs:748-758; background writers set_current_provider / update_*_sync_status). Conflict on the rollback at commands/settings.rs:85: design kept update_settings(existing), evidence replaced it. Re-read the code: the rollback restores the whole stale snapshot after a slow live rewrite, so it can revert concurrent switches; took the evidence fix (restore only the two unify fields) via a testable pure helper. Added design items: webdav_backup preservation (get_settings_for_frontend nulls it, settings.rs:744) and status handling when existing sync is None, plus the deterministic channel+sleep test. Cross-area: APP-15 is a duplicate of the locking half (APP design lens already rejected it as dup of CFG-03); keep only this one.
 
+**Implementation outcome.** done (review added fixes) — batch B21; commits 97b3316; review fixes 1cbfc2a.
+
+- Implementer: Added update_settings_with, which reads, merges, saves and swaps the settings under one write lock and returns (previous, saved). update_settings now saves while holding the lock, save_settings merges inside update_settings_with, and the unify-codex rollback uses a pure restore_unify_fields so it only resets those two fields. merge_settings_for_save now keeps the stored values for the 8 current_provider_* ids, webdav_backup and the webdav/s3 sync status; a new sync config gets a default status. The frontend is unchanged.
+- Reviewer: The implementation meets the spec. update_settings_with does the read, merge, normalize, save and swap under one write-lock acquisition, and update_settings now saves while holding the lock. save_settings no longer takes a get_settings() snapshot before merging. merge_settings_for_save keeps the stored values for the 8 current_provider_* ids, webdav_backup, and the webdav/s3 status; a new sync config gets a default status. The rollback uses the pure restore_unify_fields. The closures passed under the lock are pure, so there is no re-entrant lock and no deadlock. The existing password/secret refill tests are unchanged and pass. No frontend path writes sync status or currentProvider* on purpose, which I checked with rg. Minor issues fixed: the #[serial] concurrency test left CC_SWITCH_TEST_HOME pointing at its deleted tempdir, unlike the other settings tests, which restore it; it now restores the previous value on drop. I also added a doc note that the update_settings_with closure runs under the write lock and must not call get_settings or any other store accessor. Design note, not a defect: the rollback now reverts only the two unify fields, as the spec requires. Other fields carried in the same autosave payload therefore stay saved even when the command returns an error.
+
 #### CFG-04
 
 **Gemini MCP sync overwrites user timeout and injects 60000ms into every server**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 5/5 (evidence lens: accept, design lens: revise)
-- Batch: B24 (L5_cfg) · Status: planned
+- Batch: B24 (L5_cfg) · Status: done (review approved)
 - Files: `src-tauri/src/gemini_mcp.rs`
 
 **Problem.** gemini_mcp::set_mcp_servers_map (gemini_mcp.rs:76-166) post-processes every server with `const DEFAULT_STARTUP_MS: u64 = 10_000; const DEFAULT_TOOL_MS: u64 = 60_000;` ... `.unwrap_or(DEFAULT_STARTUP_MS)` ... `.unwrap_or(DEFAULT_TOOL_MS)` ... `obj.insert("timeout", final_timeout)` (gemini_mcp.rs:128-153). Because every sync is a read->rewrite of the whole mcpServers map (mcp/gemini.rs:115-144: read_mcp_servers_map then set_mcp_servers_map), this runs over ALL live entries, including servers cc-switch does not manage: (a) an entry with Gemini's native `timeout: 300000` and no startup/tool fields is rewritten to `timeout: 60000` on every MCP toggle/provider switch; (b) every entry without a timeout gets an explicit `timeout: 60000`, which is 10x shorter than Gemini CLI's own default of 600000 ms, so long-running tools start timing out. Also `extract_timeout(.., "startup_timeout_sec", ..).or_else(|| extract_timeout(.., "startup_timeout_ms", ..))` short-circuits, so when both the _sec and _ms keys exist the _ms key is left in the Gemini file. gemini_mcp.rs has no tests.
@@ -1525,12 +1877,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence accept, design revise; both verified gemini_mcp.rs:128-153 (defaults always applied, insert overwrites native timeout) and that mcp/gemini.rs:115-144 re-processes the whole live map on every write, so unmanaged entries are clobbered too. Took the design pure-fn signature and concrete integration test; kept the evidence fact that Gemini CLI default is 600000 ms and the *_ms leak AC.
 
+**Implementation outcome.** done (review approved) — batch B24; commits 9d13066.
+
+- Implementer: Moved the per-entry conversion into a pure `to_gemini_spec` in gemini_mcp.rs. All four cross-app timeout keys are now always removed and an existing numeric `timeout` is kept; otherwise the timeout is the max of the converted cross-app values (fractional seconds are rounded), and no `timeout` is written when none was given. The DEFAULT_STARTUP_MS/DEFAULT_TOOL_MS defaults are deleted; there are 11 new unit tests plus an integration test that runs sync_all_enabled and checks an unmanaged entry keeps timeout 300000, the managed entry gets no timeout, and theme is unchanged.
+- Reviewer: No defects found. The pure to_gemini_spec always removes all 4 cross-app timeout keys, which fixes the _sec/_ms short-circuit leak. It keeps an existing numeric `timeout`, otherwise uses the max of the converted values (fractional seconds rounded; negative or non-finite values ignored), and writes no timeout when none was given. The DEFAULT_* constants are gone. The 11 unit tests cover every acceptance criterion plus http->httpUrl, sse, UI-field stripping and invalid input. The integration test (sync_all_enabled with an unmanaged ext timeout of 300000, a managed entry with no timeout, and theme kept) is real and would fail if the old defaults came back. Known, accepted limitation: entries that the old code stamped with timeout 60000 and that are not managed by cc-switch keep that value, because they cannot be told apart from a user-set value. Managed entries lose it on their next sync.
+
 #### CFG-07
 
 **Codex/Grok MCP TOML import/export correctness (url-only servers, unknown type aborts import, duplicated headers, swallowed parse errors)**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B25 (L5_cfg) · Status: planned
+- Batch: B25 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/mcp/codex.rs`, `src-tauri/src/mcp/grokbuild.rs`, `src-tauri/tests/mcp_commands.rs`
 
 **Problem.** Several bugs in mcp/codex.rs. (1) Import: `let typ = entry_tbl.get("type").and_then(|v| v.as_str()).unwrap_or("stdio");` (codex.rs:75-78). Codex's native streamable-HTTP entries are `[mcp_servers.x] url = "https://..."` with no `type`. They are classified as stdio, have no command, fail validation and are silently skipped, so the user's remote servers never import. grokbuild.rs:68-74 already infers http from url. (2) For an unknown type, `log::warn!("跳过未知类型..."); return changed;` (codex.rs:146-149) returns from the whole import_servers_tbl closure, so every server after the first unknown one is skipped instead of only that entry. (3) Headers: the import core fields for http are `["type", "url", "http_headers"]` (codex.rs:85-89). A `headers` key is read as a fallback (128-144), but the generic extra-field pass (152-209) then copies the raw `headers` key again and can overwrite the normalized value. On export, json_server_to_toml_table uses the same core list (codex.rs:568-572), so a unified spec with `headers` is emitted twice: once as an `[mcp_servers.x.http_headers]` table (636-651) and again as an inline `headers` table from the generic pass (655-675). (4) remove_server_from_codex swallows TOML parse errors: `Err(e) => { log::warn!("解析 Codex config.toml 失败: {e}，跳过删除操作"); return Ok(()); }` (codex.rs:417-424). The UI reports success while the server is still active. remove_server_from_grokbuild has the same pattern (grokbuild.rs around line 170).
@@ -1551,12 +1908,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses accept; all four defects verified by both (codex.rs:75-78 stdio default for url-only entries; `return changed` at 146-149 aborts the closure; headers duplicated on export 636-651 + 655-675 and re-copied on import; remove fns swallow parse errors at codex.rs:417-424 / grokbuild.rs:166-172). Used the design wording (exact error format, absent-id no-write, explicit Grok regression tests). Note: delete_server removes the DB row before live removal, so the new Err surfaces an orphan instead of hiding it.
 
+**Implementation outcome.** done (review added fixes) — batch B25; commits 6d76e84; review fixes 1ab5a44.
+
+- Implementer: Codex import now treats an entry with a url and no type as http, skips only the entry with an unknown type (continue instead of return), and counts `headers` as a core http/sse field on both import and export, so http_headers wins and headers are written only once. remove_server_from_codex/remove_server_from_grokbuild now return McpValidation("解析 {path} 失败: {e}") when config.toml cannot be parsed and do not write when the id is absent; they also look up tables with as_table_like_mut. Unit tests added in mcp/codex.rs and 7 integration tests in tests/mcp_commands.rs.
+- Reviewer: The implementer's code is correct. Every acceptance criterion is met: a url-only entry is inferred as http, an unknown type skips only that entry (continue), headers is a core field on both import and export, and remove returns McpValidation("解析 {path} 失败: {e}") and skips the write when the id is absent. I checked that the new tests fail on the old code. One regression came from the new error path. McpService::delete_server deletes the DB row first. remove_server_from_all_apps then used `?` app by app. So an unparseable Codex config.toml stopped the loop, and the server stayed in every later app's live config (Gemini, Grok Build, OpenCode, Hermes). Those entries are gone from the DB, so neither the UI nor a re-projection can remove them. Before CFG-07 the Codex failure was silent and the later apps were cleaned. Fixed: remove_server_from_all_apps now tries every enabled app and reports afterwards. A single failure keeps its original error; several failures are joined into one AppError::Message. Added the integration test deleting_mcp_server_still_cleans_other_apps_when_codex_config_is_unparseable and confirmed it fails without the fix.
+
 #### CFG-08
 
 **OpenCode MCP sync: merge-on-write to preserve user-owned enabled/timeout/oauth (mirror Hermes)**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B24 (L5_cfg) · Status: planned
+- Batch: B24 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/mcp/opencode.rs`
 
 **Problem.** convert_to_opencode_format always emits `"enabled": true` for local and remote entries (mcp/opencode.rs:75-76, 95-96) and never carries OpenCode-only fields; sync_single_server_to_opencode (opencode.rs:179-194) then replaces the live entry wholesale via opencode_config::set_mcp_server (opencode_config.rs:186-198). A user who set `enabled: false`, a `timeout`, or an `oauth` block for a cc-switch-managed server in opencode.json loses them on the next provider switch (project_servers_to_app re-syncs every enabled server) or MCP toggle. Hermes already solves this with HERMES_EXTRA_FIELDS + merge_hermes_spec (mcp/hermes.rs:32-40, 209-233), where existing live values win for those fields; OpenCode is the inconsistent outlier.
@@ -1577,12 +1939,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise and agree on facts (enabled:true injection at opencode.rs:75-76/95-96, wholesale replace via opencode_config::set_mcp_server, Hermes precedent) and on dropping the import round-trip (timeout/oauth would leak into Codex TOML via codex.rs:655-675). Lenses differed on carrying unknown keys: took the design whitelist (OPENCODE_EXTRA_FIELDS) because copying arbitrary old keys resurrects stale fields on type change; kept the evidence AC that converter-owned removals propagate.
 
+**Implementation outcome.** done (review added fixes) — batch B24; commits 60e3097; review fixes 329eaf4.
+
+- Implementer: Added OPENCODE_EXTRA_FIELDS [enabled, timeout, oauth] and a pure `merge_opencode_spec` that starts from the converted spec and copies those fields from the live entry, with `oauth` copied only for remote entries. sync_single_server_to_opencode reads the live entry with get_mcp_servers and writes the merged value. CFG-16 is not in this base, so this is a separate read and not the locked-closure variant; import is unchanged, and unit tests plus an integration test (sync_enabled_for_app) cover every acceptance criterion, including that the DB spec gains no fields.
+- Reviewer: The implementation is correct: OPENCODE_EXTRA_FIELDS whitelist, merge_opencode_spec starts from the converted value so converter-owned keys like headers/environment are removed when cc-switch drops them, oauth is carried only when the type is remote, new entries take the no-merge path, and import is unchanged. Test gap: the integration test's 'DB spec unchanged' check ran only after a sync, which never writes the DB, so it proved nothing about import. No test covered the 'server not yet in opencode.json gets enabled:true with no timeout/oauth' criterion. Fixed by extending the integration test: it now seeds an unmanaged remote 'ext' entry and adds a DB server 'fresh' that is not in the live file. It asserts that fresh is {type:local, command:[..], enabled:true}, that ext is left alone, and, after McpService::import_from_opencode, that the stored specs for srv and ext have no enabled/timeout/oauth.
+
 #### CFG-10
 
 **Remove the dead legacy MCP command surface (9 Tauri commands, claude_mcp single-file APIs, frontend stubs, MSW handlers)**
 
 - Type: refactor · Priority: P2 · Effort: M · Review value 3/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B25 (L5_cfg) · Status: planned
+- Batch: B25 (L5_cfg) · Status: done (review approved)
 - Files: `src-tauri/src/commands/mcp.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/claude_mcp.rs`, `src-tauri/src/services/mcp.rs`, `src/lib/api/mcp.ts`, `src/types.ts`, `tests/msw/handlers.ts`, `src-tauri/tests/mcp_commands.rs`
 
 **Problem.** commands/mcp.rs:14-154 still exposes 9 pre-v3.7 commands (get_claude_mcp_status, read_claude_mcp_config, upsert_claude_mcp_server, delete_claude_mcp_server, validate_mcp_command, get_mcp_config, upsert_mcp_server_in_config, delete_mcp_server_in_config, set_mcp_enabled), registered in lib.rs:1259-1277. upsert_claude_mcp_server calls claude_mcp::upsert_mcp_server (claude_mcp.rs:197-267), which writes ~/.claude.json directly, bypassing the SQLite source of truth (the next projection reverts it). The frontend wrappers in src/lib/api/mcp.ts:12-84 are never called: `rg 'mcpApi\.' src` finds only getAllServers, upsertUnifiedServer, toggleApp, deleteUnifiedServer and importFromApps (src/hooks/useMcp.ts). The #[deprecated] McpService::get_servers/set_enabled/sync_enabled (services/mcp.rs:249-291) exist only for these commands. tests/msw/handlers.ts:171-210 mocks four of the dead endpoints.
@@ -1601,12 +1968,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise with identical corrections: read_mcp_json must stay (mcp/claude.rs:52 import_from_claude uses it) and set_mcp_enabled_for_codex_writes_live_config already uses McpService::toggle_app (rename only). Verified the 9 commands, lib.rs registrations, unused mcpApi wrappers and MSW handlers. Removes an IPC path that writes ~/.claude.json behind the DB's back; low risk.
 
+**Implementation outcome.** done (review approved) — batch B25; commits 3a7a70d.
+
+- Implementer: Removed the 9 legacy commands and their lib.rs registrations, the claude_mcp single-file helpers (McpStatus, get_mcp_status, upsert/delete_mcp_server, validate_command_in_path), the deprecated McpService get_servers/set_enabled/sync_enabled, the dead mcpApi wrappers, the McpStatus/McpConfigResponse types, and the MSW handlers and state helpers (mcpConfigs etc.). read_mcp_json is kept. Beyond the ticket: also removed two dead MSW handlers (import_mcp_from_claude/codex) for commands that no longer exist anywhere. The custom-profile test now asserts the override path and that import_from_claude returns 0 without creating the file; set_mcp_enabled_for_codex_writes_live_config was renamed to toggle_app_for_codex_writes_live_config.
+- Reviewer: No issues. A repo-wide git grep finds none of the 9 command names, McpStatus, McpConfigResponse, or the removed mcpApi and MSW state helpers in src-tauri/src, src or tests/msw. read_mcp_json, set_mcp_servers_map and the onboarding helpers remain, and clippy -D warnings shows no dead code. The ported custom-profile test asserts get_claude_mcp_path() == custom_dir/.claude.json, that import_from_claude returns 0 with an empty DB, and that the file is not created. The test rename is correct. Removing the two extra MSW handlers (import_mcp_from_claude/codex, commands that no longer exist) is justified. The mcp.validateCommand i18n key was already unused before this batch and was left alone.
+
 #### CFG-12
 
 **Prompts: never clear CLAUDE.md/AGENTS.md when saving a non-enabled prompt; backfill live edits before disabling; single enabled prompt in upsert**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 5/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B26 (L5_cfg) · Status: planned
+- Batch: B26 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/services/prompt.rs`, `src-tauri/tests/prompt_service.rs`
 
 **Problem.** PromptService::upsert_prompt (services/prompt.rs:28-58) saves the incoming prompt and, whenever incoming.enabled is false and no prompt in the DB is enabled afterwards, clears the live file: `if !any_enabled { ... write_text_file(&target_path, "")?; }` (lines 44-54). It never checks whether this call actually disabled the prompt that was enabled. Consequences: (a) Creating or editing any disabled prompt while none is enabled wipes the user's unmanaged ~/.claude/CLAUDE.md (or AGENTS.md/GEMINI.md); the UI save path sends new prompts with enabled=false (src/hooks/usePromptActions.ts savePrompt -> promptsApi.upsertPrompt). (b) import_from_file (prompt.rs:146-173) imports the live file as a disabled prompt via upsert_prompt and then immediately empties that live file. (c) Deep-link prompt import (deeplink/prompt.rs:69-79) upserts with enabled=false (clearing the file) and then calls enable_prompt, whose backfill/backup logic (prompt.rs:74-121) now sees an empty file and creates no backup, so the original CLAUDE.md content is lost permanently. (d) The disable toggle sends cached content: `await promptsApi.upsertPrompt(appId, id, { ...prompts[id], enabled: false })` (usePromptActions.ts:107-111), so edits made to the live file outside cc-switch (Claude Code's `#` memory shortcut, /memory, manual edits) are destroyed without a copy; enable_prompt already backfills live content (`回填 live 提示词内容到已启用项`) but the upsert path never does. (e) Saving an edit of the enabled prompt (upsert with enabled=true) overwrites the live file without capturing external edits, and does not disable the other prompts, so two prompts can be enabled; enable_prompt then backfills into whichever `.find(|(_, p)| p.enabled)` returns first. services/prompt.rs has no tests.
@@ -1630,12 +2002,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise. Evidence lens found a worse variant, re-verified at services/prompt.rs:39-55: the clear condition only checks `!any_enabled`, so creating/editing ANY disabled prompt while none is enabled, import_from_file (prompt.rs:146-173) and deep-link import (deeplink/prompt.rs:69-79) all wipe an unmanaged CLAUDE.md, and the deeplink path then enables over an empty file so no backup is ever made. Merged that "clear only on enabled->disabled transition" rule with the design's fully specified backfill/backup cases (pure toggle vs edited content, edit of the enabled prompt, single-enabled enforcement) and its 5 integration tests. Cross-area: SYN-15 adds PromptService::disable_active_prompt in the same file; it should reuse the read_live_content/save_backup_prompt helpers introduced here.
 
+**Implementation outcome.** done (review added fixes) — batch B26; commits 31c2885; review fixes 58ef358.
+
+- Implementer: upsert_prompt now clears the live file only when it disables the sole enabled prompt. It first backfills external live edits on a pure toggle, or saves them as a backup prompt when the content was edited too. Saving an enabled prompt backfills into, or backs up from, the previously enabled prompt and disables all others. Helpers read_live_content, save_backup_prompt (backup-{secs} plus -N suffix, trim-dedupe) and backfill_live_content were extracted and enable_prompt now uses them. Deviations: (1) preservation is skipped when another prompt is still enabled, because the file is then left alone; (2) a backup is skipped when the live content equals the incoming content; (3) upsert compares trimmed text and does not rewrite or bump updated_at when the live file matches the DB. enable_prompt keeps its old always-backfill behaviour.
+- Reviewer: No defects found. upsert_prompt now clears the live file only when it disables the sole enabled prompt. A pure toggle backfills live edits into that prompt; an edit-and-disable keeps the incoming content and stores the live content as a backup. Enabling through upsert backfills into the previously enabled prompt (or backs up an unmanaged file, or backs up live edits to the same prompt) and disables every other prompt. import_from_file and the deep-link 'upsert disabled, then enable_prompt' sequence no longer wipe CLAUDE.md. The enable_prompt refactor onto read_live_content, backfill_live_content and save_backup_prompt keeps the old semantics; the only addition is a '-N' suffix on backup ids that collide. The three deviations the implementer reported are sound: no preservation when another prompt stays enabled (the file is not touched then), no backup when the live file equals the incoming content, and trimmed comparisons with no updated_at bump when live equals the DB. All 9 planned tests exist and assert real behaviour, and all fail against the original prompt.rs (some of those failures only cascade from the first panic poisoning the shared test mutex). One gap: the upsert enabled=true branch with nothing enabled and an unmanaged live file had no test, so I added one. Not changed (minor): backup_ids_are_unique_within_the_same_second only exercises the '-N' suffix when both saves land in the same second; it never gives a false failure. Edge case that already existed: a stale UI cache, where DB content changed since the last reload, makes the disable toggle look like an edit, and stale content overwrites the DB. The spec defines a pure toggle as matching content, so I left this as is.
+
 #### CFG-13
 
 **Never replace unparseable user JSON with {}: Gemini settings.json selectedType and Claude plugin config.json**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B22 (L5_cfg) · Status: planned
+- Batch: B22 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/gemini_config.rs`, `src-tauri/src/claude_plugin.rs`
 
 **Problem.** gemini_config::update_selected_type (gemini_config.rs:294-333), used on Gemini provider switch (write_packycode_settings / write_google_oauth_settings at :351-371; callers live.rs:~1657 and gemini_auth.rs:~139), reads ~/.gemini/settings.json and does `serde_json::from_str::<Value>(&content).unwrap_or_else(|_| serde_json::json!({}))` (line 306), then writes the result. Gemini CLI strips comments when loading settings.json, so users can have `// comments` or trailing commas; one parse failure replaces the whole file (theme, mcpServers, auth, tools) with `{"security":{"auth":{"selectedType":...}}}` and no copy is kept. A non-object root is silently left unchanged. It also writes via write_json_file (line 332), which alphabetizes every key in the user's file (config.rs:257-286). claude_plugin::write_claude_config (claude_plugin.rs:50-87) does the same reset for ~/.claude/config.json: `Ok(serde_json::Value::Object(map)) => ..., _ => serde_json::json!({})`, and writes with a non-atomic `fs::write` (line 83); clear_claude_config also uses fs::write (line 117) but already returns Ok(false) without writing on invalid JSON. claude_dir() (claude_plugin.rs:9-16) honours the claudeConfigDir override but falls back to `dirs::home_dir()` instead of config::get_home_dir(), so CC_SWITCH_TEST_HOME is ignored, unlike config::get_claude_config_dir (config.rs:37-43); the module has no tests.
@@ -1657,12 +2034,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both revise. Verified gemini_config.rs:294-333 (unwrap_or {} at line 306, then write_json_file which also alphabetizes) and claude_plugin.rs. Took evidence factual corrections: claude_dir() already honours the claudeConfigDir override (only the home fallback uses dirs::home_dir and ignores CC_SWITCH_TEST_HOME), and clear_claude_config already returns Ok(false) without writing on invalid JSON (must stay non-erroring). Took the design proposal (order-preserving write, non-object root, localized keys) and dropped the CFG-01 dependency (existing write_text_file/atomic_write suffice).
 
+**Implementation outcome.** done (review added fixes) — batch B22; commits 6b192aa; review fixes 79ba045.
+
+- Implementer: Gemini settings.json update now tries strict JSON, then JSON5; when JSON5 succeeds it copies the original to settings.json.bak-<YYYYmmddHHMMSS>[-N] and logs a warning. Garbage or a non-object root returns gemini.settings.invalid and nothing is written; the rewrite keeps key order and is atomic via write_text_file. claude_plugin now resolves its directory through config::get_claude_config_dir(), returns claude.plugin_config.invalid for bad or non-object JSON, writes atomically, and uses shift_remove when clearing so key order survives. One deviation: a blank (whitespace-only) file is treated as an empty object in both modules, since there is no data to lose.
+- Reviewer: No defects found. Every acceptance criterion is met and tested. Gemini update_selected_type tries strict JSON, then JSON5. When JSON5 parses an object it backs the file up to settings.json.bak-<ts>[-N] before rewriting, and the backup must succeed or nothing is written. Garbage and non-object roots return gemini.settings.invalid (with the path and the parse error) and leave the file untouched. The write keeps key order and is atomic via write_text_file. In claude_plugin, claude_dir() now uses config::get_claude_config_dir(), which honours CC_SWITCH_TEST_HOME and the claudeConfigDir override. write_claude_config errors on invalid or non-object JSON without writing and still skips the write when nothing changed. clear_claude_config keeps Ok(false) on invalid JSON and uses shift_remove so key order survives. The implementer treats a whitespace-only file as {}; that is acceptable because there is no data to lose. Probed edge cases: a BOM is accepted by JSON5, u64 overflow and lone surrogates cleanly return Err, and JSON5 Infinity becomes null, but the original is backed up and Gemini CLI could not read that file anyway. Added one test-only commit covering the branch where JSON5 parses but the root is not an object (`[1,]`, commented `42`): it errors, leaves the file unchanged and creates no backup. Gaps that existed before this change and are outside this ticket's files: if security or auth in settings.json is null or not an object, selectedType is silently not set, as before. Also see integrator_notes on live.rs.
+
 #### CFG-14
 
 **Env-conflict deletion: strict assignment parsing, line-targeted removal, rc-file allowlist, atomic writes, safe restore**
 
 - Type: security · Priority: P1 · Effort: L · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B23 (L5_cfg) · Status: planned
+- Batch: B23 (L5_cfg) · Status: done (review added fixes)
 - Files: `src-tauri/src/services/env_checker.rs`, `src-tauri/src/services/env_manager.rs`
 - Depends on: CFG-01
 
@@ -1686,12 +2068,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence accept, design revise; facts agree (env_checker.rs:122-126 naive `contains('=')` detection, /etc files scanned; env_manager.rs split(':') ignores the line number and removes every same-name line, fs::write drops trailing newline / not atomic / replaces symlinks, no path allowlist on the IPC payload, second-resolution backups, dirs::home_dir backup dir, unquoted restore, unix 'system' entries fail restore). Took the design restructuring into pure fns (parse_assignment, rc_files, remove_assignment_line) so tests do not mutate $HOME, effort L, and dropped commands/env.rs from files (signatures unchanged). /etc files stay scan-only; delete/restore reject them.
 
+**Implementation outcome.** done (review added fixes) — batch B23; commits bec97dc; review fixes 1974b72.
+
+- Implementer: env_checker now recognizes only real assignments via parse_assignment, takes the home rc files from rc_files(get_home_dir()), and scans /etc only for reporting. On unix, env_manager checks every removal up front (path:line via rsplit_once, home rc-file allowlist compared on canonical paths, line must still assign the var), then makes the backup and writes each file atomically, keeping CRLF and the trailing-newline state. Backups go to <app config dir>/backups with millisecond names plus a -N suffix reserved with create_new and are written owner-only. Restore appends shell-quoted export lines to allowlisted files only, rejects invalid var names and skips unix 'system' entries with a warning. Windows registry code is unchanged.
+- Reviewer: The implementation meets all acceptance criteria: strict parse_assignment, home rc_files allowlist compared on canonical paths, rsplit_once path:line parsing, a removal limited to the one checked line that keeps CRLF and the trailing newline, symlink-safe atomic writes, millisecond backups with a -N suffix reserved by create_new (0600) under the app config dir, shell-quoted restore, unix 'system' entries skipped with a warning, and Windows code left as it was. Defects I fixed: (1) Removing an assignment that was the only command of an if/for/function body left an empty block (`then` straight followed by `fi`, `f() {` straight followed by `}`). sh, bash and dash all reject that as a syntax error and stop reading the rest of the rc file (I confirmed this with each shell). The implementer's own test asserted this broken output. The line is now replaced by a `:` no-op with the same indentation and line ending. (2) An assignment whose value runs onto later lines (open quote or backtick, trailing backslash, e.g. a multi-line ANTHROPIC_CUSTOM_HEADERS) was cut in half, and so was a line that continues the previous line. These are now refused with a 'spans multiple lines, edit manually' error and nothing is written. (3) Two requests for the same line under different var names (possible because App.tsx merges the results of separate scans) removed the line that had shifted into that position. Repeated line numbers per file are now rejected as stale. (4) test_backup_dir_is_under_app_config_dir was not serial while other tests change CC_SWITCH_TEST_HOME, so it could fail at random; it is now serial. Added tests for blocks (output checked with `sh -n`), multi-line refusal, the value scanner, and the duplicate-line request.
+
 #### CFG-19
 
 **Gemini .env parser/serializer: dotenv compatibility (export prefix, quotes, inline comments) and safe quoting on write**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B22 (L5_cfg) · Status: planned
+- Batch: B22 (L5_cfg) · Status: done (review approved)
 - Files: `src-tauri/src/gemini_config.rs`
 
 **Problem.** parse_env_file (gemini_config.rs:26-50) does `line.split_once('=')` and `let value = value.trim().to_string();` (line 40) without dotenv semantics: an `export ` prefix makes the key `export GEMINI_API_KEY`, which fails the `key.chars().all(|c| c.is_alphanumeric() || c == '_')` check, so the line is dropped; `GEMINI_API_KEY="abc"` is imported with the literal quotes; `GOOGLE_GEMINI_BASE_URL=https://x # proxy` keeps the comment. Gemini CLI loads .env with dotenv, so cc-switch's backfill of the live .env into the current provider (read_gemini_env, :143-153) stores wrong values or loses the API key entirely (export form). serialize_env_file (gemini_config.rs:126-140) writes `format!("{key}={value}")` unquoted, so values containing '#', leading/trailing spaces or newlines are truncated or corrupt the file. parse_env_file_strict (:74-123, currently #[allow(dead_code)]) has the same gaps.
@@ -1711,6 +2098,11 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses accept; verified parse_env_file (gemini_config.rs:26-50: split_once + trim, key check rejects `export KEY`), serialize_env_file (126-140 unquoted) and that parse_env_file_strict is dead code. Took the design rules (inline comment only after whitespace so `abc#def` survives; explicit serializer quoting triggers; round-trip table). Real impact: an `export GEMINI_API_KEY=...` line is dropped from the live->provider backfill.
 
+**Implementation outcome.** done (review approved) — batch B22; commits 8a98bd9.
+
+- Implementer: Added a shared parse_env_line used by parse_env_file and parse_env_file_strict, which handles CR, `export`, single and double quotes, and inline `#` comments after whitespace; an unterminated quote is read literally. serialize_env_file leaves simple values unquoted. Deviation from the spec: values that need quoting get single quotes when they contain no single quote and no newline, and escaped double quotes only otherwise, because Gemini CLI's Node dotenv does not unescape \" or \\ (\r is also escaped and unescaped).
+- Reviewer: No defects found. parse_env_line handles CR, `export` (with `export=1` kept as a key), single quotes read literally, double quotes with \n, \r, \" and \\ unescaped, and inline `#` only after whitespace, so abc#def is kept. An unterminated quote is read literally. All acceptance examples are tested (28-case table), the round-trip loop covers 14 tricky values in both lax and strict mode, and simple values still serialize unquoted. Deviation from the spec, accepted as an improvement: the serializer prefers single quotes, using escaped double quotes only when the value contains ' or a newline or CR. This is because Node dotenv, which Gemini CLI uses, does not unescape \" or \\. Minor deviation, accepted: `KEY= #abc` parses to "" (as Node dotenv does) instead of the spec's literal "#abc". The serializer always quotes values containing #, so round-trips are unaffected. Known limitation: a value containing both ' and \ or " is read with extra backslashes by Node dotenv; this is rare.
+
 ### APP — App shell, commands, deep links, sessions
 
 #### APP-01
@@ -1718,7 +2110,7 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 **Move CLI version probes off the async runtime and bound them with a timeout**
 
 - Type: perf · Priority: P1 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B27 (L2_pxc_app) · Status: planned
+- Batch: B27 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/commands/misc.rs`
 
 **Problem.** `get_tool_versions` (commands/misc.rs:152-178) is an `async` Tauri command that awaits `get_single_tool_version_impl` (misc.rs:716-800), which runs blocking subprocesses directly on a tokio worker: `try_get_version` (misc.rs:1000-1041) does `Command::new(shell).arg(flag).arg(format!("{tool} --version")).output()` with flag `-lic` (interactive login shell, loads the user's full rc files), and on NotFound falls back to `scan_cli_version` (misc.rs:1677-1740), which runs `--version` for every candidate in the search path list. The frontend fires all 7 tools concurrently (src/components/settings/AboutSection.tsx:350-354 `Promise.all(TOOL_NAMES.map(... refreshToolVersions([toolName] ...)))`), so up to 7 blocking shells occupy tokio workers at once. The proxy server runs on the same runtime (proxy/server.rs:141 `tokio::spawn`), so opening the About page stalls proxied requests for as long as the slowest shell startup (often 0.5-3 s with oh-my-zsh/nvm). None of the probes has a timeout either: a hanging rc file or a CLI that blocks in `--version` keeps the command (and its UI spinner) pending forever. The same unbounded `.output()` is used by `resolve_path_default` (misc.rs:1812-1832) and `enumerate_tool_installations` (misc.rs:1896-1901); those already run inside `spawn_blocking` but still have no timeout. Note for the fix: the remote lookup is NOT independent of the local probe. fetch_npm_latest_for_tool (misc.rs:912-920) passes the probed local version into pick_latest_version(&dist_tags, npm_prerelease_tags(tool), local_version) so that a Claude Code user on the `next` channel sees the right latest version; any concurrency change must keep feeding the probed local version into that selection.
@@ -1739,12 +2131,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise; facts agree (blocking .output() probes on tokio workers in get_tool_versions, misc.rs:152-178/716-800/1000-1041/1677-1740; AboutSection fires 7 in parallel; no timeouts). Merged: evidence problem text (local version feeds pick_latest_version), design proposal (do not join reader threads on timeout so a grandchild holding the pipe cannot defeat the deadline; remote/local overlap optional and only via raw dist-tags), union of tests (added evidence's stdin-null test). Land before APP-03.
 
+**Implementation outcome.** done (review approved) — batch B27; commits dbccedb.
+
+- Implementer: Added output_with_timeout (stdin null, pipes read by threads, kill and reap at the deadline, readers not joined). It is also bounded when the child has exited but a grandchild keeps the pipe open. try_get_version, the non-Windows scan_cli_version, enumerate_tool_installations and resolve_path_default use it; the local probe runs in spawn_blocking while npm dist-tags / PyPI are fetched at the same time, and pick_latest_version still gets the local version (via RemoteVersionInfo::select_latest). Deviation: resolve_path_default uses the 15 s login-shell timeout rather than 10 s, because it also starts `$SHELL -lic`. Windows-only probe sites are unchanged; fetch_npm_latest_for_tool was replaced by fetch_remote_version_info.
+- Reviewer: None blocking. output_with_timeout sets stdin to null, drains both pipes on threads, and at the deadline kills and reaps the child without joining the readers. It also times out when the child has exited but a grandchild keeps the pipe open (before this, .output() hung forever in that case). All four non-Windows probes use it. The local probe runs in spawn_blocking alongside the npm dist-tags / PyPI fetch, and RemoteVersionInfo::select_latest still passes the probed local version to pick_latest_version. The opencode npm-then-GitHub fallback order is kept, npm_package_for has the same mapping as the old match, and the ToolVersion JSON is unchanged. resolve_path_default uses 15 s instead of 10 s; that is reasonable because it starts a `$SHELL -lic` login shell. Accepted limitations (in the spec): after a timeout, grandchildren and their reader threads stay around until they close the pipe, and a hanging tool can make the worst-case probe time 15 s plus 10 s per candidate.
+
 #### APP-02
 
 **Stop leaking provider API keys via world-readable, never-deleted temp files when opening a provider terminal**
 
 - Type: security · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B27 (L2_pxc_app) · Status: planned
+- Batch: B27 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/commands/misc.rs`
 
 **Problem.** `open_provider_terminal` writes the provider env (ANTHROPIC_AUTH_TOKEN, OPENAI_API_KEY, GEMINI_API_KEY) to `temp_dir().join(format!("claude_{}_{}.json", provider_id, pid))` (misc.rs:2724-2728) using `std::fs::write` (misc.rs:2773), which creates the file with default permissions (0644 under the usual umask). On Linux `/tmp` is shared, so other local users can read the key. The launcher scripts (misc.rs:2795-2803 macOS, 3126-3134 Linux) rely on `trap 'rm -f "{config_path}" "{script_file}"' EXIT` for cleanup, but the scripts end with `{exec_line}`, which is always `exec <user shell>` (build_exec_line, misc.rs:1125-1143). Neither bash nor dash runs EXIT traps on `exec`: `bash -c 'trap "echo fired" EXIT; exec true'` prints nothing (verified in this container for bash and dash). The key file and the launcher script therefore stay in /tmp indefinitely. The Windows variant correctly runs `del` after `claude` returns (misc.rs:3229-3235). The launcher name `cc_switch_launcher_{pid}.sh` (misc.rs:2789, 3122) is also constant per process, so two quick launches overwrite each other's script. The provider id (DB-controlled) is interpolated into a path that is then embedded in shell text.
@@ -1765,12 +2162,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise and verified the 0644 temp file with provider id/PID name and that EXIT traps never fire on `exec`. Contradiction on the trap signal set resolved by testing in the container: the scripts run as `sh <script>` and /bin/sh is dash; with a child that handles SIGINT and exits 0 (like claude), dash WITHOUT an INT trap dies with status 130 (cleanup line never runs, window closes), while with `trap 'rm ...' INT` (no exit in the action) it runs the trap after the child returns and continues to the explicit rm and exec. The evidence lens's objection only applies to a trap action containing `exit`. Kept design's EXIT HUP INT TERM with an action that is only `rm -f --`; adopted evidence's `--` and 0700 script mode.
 
+**Implementation outcome.** done (review approved) — batch B27; commits ece7a86.
+
+- Implementer: Added create_private_temp_file (tempfile, 0600, random name with no provider id or PID). Added a pure build_unix_provider_launcher_script: single-quoted paths, a trap on EXIT HUP INT TERM whose action is only rm, and an explicit `rm -f --` line before the exec line. A shared write_unix_provider_launcher_script (0700, unique name) is used by both the macOS and Linux launchers. launch_terminal_with_env no longer takes provider_id, the Windows .bat flow only receives the new config path, and if creating the script fails the config file is removed. Tests cover line order, trap form, quoting of space/quote paths, 0600/0700 modes and uniqueness, and running the script for real (normal exit and SIGINT) to confirm both files are deleted.
+- Reviewer: None. The settings file is a 0600 tempfile with a random name (no provider id or PID). The launcher script is a unique 0700 tempfile built by the pure build_unix_provider_launcher_script: a trap on EXIT HUP INT TERM whose action is only rm, an explicit `rm -f --` line after the provider command and before the cd/exec line, and all paths single-quoted. I checked that build_final_shell_cd_command returns its own trailing '\n', so writing `{final_cd_command}{exec_line}` back to back is correct. I also ran a real Ctrl+C test, sending SIGINT to the launcher's whole process group with a child that handles INT and exits 0. Under both dash and `bash --posix`, the trap ran only after the child returned and the script continued to the exec line. Both files were deleted, and the config file was still there while the child was running. Pre-existing and out of scope: if every macOS terminal fails to launch, the files are not cleaned up (the old code didn't either); not added because macOS can't be compiled here and a fallback launch could run the script twice.
+
 #### APP-05
 
 **Run startup/periodic backup, maintenance and session-usage sync on the blocking pool instead of tokio workers**
 
 - Type: perf · Priority: P1 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: accept)
-- Batch: B29 (L2_pxc_app) · Status: planned
+- Batch: B29 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/lib.rs`
 
 **Problem.** The startup recovery task is `tauri::async_runtime::spawn(async move { ... })` (lib.rs:1042), and it calls synchronous, I/O-heavy functions directly on the async worker. `state.db.periodic_backup_if_needed()` (lib.rs:1071) copies the SQLite file, runs rollup_and_prune and `PRAGMA incremental_vacuum` (database/backup.rs:236-290). The daily timer repeats it (lib.rs:1085). The session-usage task (lib.rs:1093-1170) runs `backfill_missing_usage_costs`, `sync_claude_session_logs` (walks every `~/.claude/projects/**.jsonl`, services/session_usage.rs:61-104), `sync_codex_usage`, `sync_gemini_usage` and `sync_opencode_usage` on startup and then every 60 s, again inline in async code. The local proxy uses the same runtime (proxy/server.rs:141, proxy/forwarder.rs `tokio::spawn`), so each sync pass blocks one worker for the whole directory walk, and on a 4-core machine that delays proxied/streaming requests. Also, `tokio::time::interval` uses the default MissedTickBehavior::Burst, so a sync slower than 60 s is immediately followed by catch-up runs.
@@ -1789,12 +2191,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses accept; facts agree (recovery task at lib.rs:1041 runs periodic_backup_if_needed and four session-log syncs inline on a tokio worker shared with the proxy; default MissedTickBehavior::Burst). Merged design proposal/tests (AppHandle clone for initialize_common_config_snippets, JoinError/panic logging, loose counter threshold) with evidence risk notes. Cross-area: DB-09 also wraps the periodic session-sync steps in spawn_blocking and adds a sync guard; coordinate (whichever lands second reuses run_blocking_step and puts DB-09's try_lock guard inside the closure).
 
+**Implementation outcome.** done (review approved) — batch B29; commits ced9e42.
+
+- Implementer: Added run_blocking_step (spawn_blocking; Err is logged as warn, a panic is logged as error, nothing propagates) and a sync_session_usage_sources helper. Snippet init (through an AppHandle clone), the startup and daily backups, the usage-cost backfill and all four session syncs (startup and periodic) now run through it one after another, and both intervals use MissedTickBehavior::Delay; startup order is unchanged. Added the starvation test (current_thread) and the error/panic test. DB-09's try_lock guard was not present at this base.
+- Reviewer: No defects found. run_blocking_step awaits spawn_blocking and logs Err as warn and a JoinError as error, so nothing propagates and the timer loops keep running. Snippet init (through an AppHandle clone; AppState is already managed before the spawn), the startup and daily backups, the backfill and all 8 session sync calls go through it and are awaited one after another. Both intervals use MissedTickBehavior::Delay. Order is unchanged: crash recovery, then snippets, then proxy restore, then backup. The release profile uses panic=unwind, so a caught JoinError really does keep the loop alive. Tests: the current_thread starvation test is meaningful (tauri::async_runtime::spawn_blocking runs on Tauri's own runtime, off the test thread), and the error/panic test returns normally. Nit, not changed: a cancelled JoinError would be logged with the word 'panicked'.
+
 #### APP-06
 
 **Enforce execution limits in the usage-script QuickJS sandbox (deadline, memory, response size; run off the async runtime)**
 
 - Type: security · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B28 (L6_syn_app) · Status: planned
+- Batch: B28 (L6_syn_app) · Status: done (review added fixes)
 - Files: `src-tauri/src/usage_script.rs`
 
 **Problem.** execute_usage_script creates bare runtimes, `Runtime::new()` + `Context::full(&runtime)` (usage_script.rs:34-48 and 114-128), with no interrupt handler, memory limit or stack limit, then synchronously `ctx.eval(script_with_vars)` (usage_script.rs:51, 131) and `extractor.call(...)` (usage_script.rs:161). The function is `async`, but these stages run inline on a tokio worker. A script such as `while(true){}` or an extractor that loops forever never returns and permanently blocks that worker. The tray refreshes usage on hover (tray.rs:1032-1125 via queryProviderUsage) and auto-query intervals rerun it, so repeated runs can exhaust all workers and freeze the proxy and every async command. Usage scripts can come from untrusted deep links: build_provider_meta decodes `usageScript` from the URL and enables it by default when code is present (deeplink/provider.rs:246-262, `enabled = request.usage_enabled.unwrap_or(!code.is_empty())`). The HTTP response body is read unbounded via `resp.text()` (usage_script.rs:266) and then fully parsed into JS (usage_script.rs:151). rquickjs 0.8.1 exposes `Runtime::set_interrupt_handler` and `set_memory_limit` (rquickjs-core-0.8.1 src/runtime/base.rs:71,105), and the crate is built without rust-alloc (Cargo.toml:66 features array-buffer/classes), so the memory limit is effective. Deep recursion is already bounded: QuickJS defaults to a 256 KiB JS stack limit (rquickjs-sys-0.8.1 quickjs/quickjs.h:286, applied at quickjs.c:1841), so `function f(){return f()} f()` already throws a RangeError today.
@@ -1814,12 +2221,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise; facts agree (bare Runtime/Context, synchronous eval/extractor.call inside an async fn, unbounded resp.text(), deep links enable usage scripts by default). Contradiction on the stack limit resolved for the evidence lens (verified rquickjs-sys-0.8.1 quickjs.h:286 JS_DEFAULT_STACK_SIZE = 256 KiB): dropped design's stack_bytes = 1 MiB, which would loosen the existing limit. Kept design's other limits (64 MiB heap, 2 MiB body), runtime-inside-blocking-closure rule (Runtime is !Send), Error::Allocation mapping and read_response_failed key preservation. Interrupt handler type in this build is Box<dyn FnMut() -> bool + 'static> (no parallel feature).
 
+**Implementation outcome.** done (review added fixes) — batch B28; commits ea85648; review fixes 2226fb9.
+
+- Implementer: Added ScriptLimits (clamp(timeout,2,10)s per stage, 64 MiB heap, 2 MiB response), new_limited_runtime with memory limit and deadline interrupt handler (no stack-size change), extracted eval_request_config/run_extractor run via spawn_blocking, timeout/memory_limit/response_too_large errors and a capped chunk read (content-length precheck, BOM-stripped from_utf8_lossy). Deviations: the JoinError maps to a new key usage_script.runtime_task_failed, and non-2xx bodies are truncated at the cap but still reported as http_error, so the status code isn't lost; added tests for limit clamping and for not blocking a current_thread runtime.
+- Reviewer: The core work is correct: ScriptLimits clamps to 2-10 s, 64 MiB heap and 2 MiB body. Each stage builds its runtime inside spawn_blocking with a memory limit and a deadline interrupt handler (QuickJS's 'interrupted' error is uncatchable). There is no stack-size change, an OOM is mapped to memory_limit, the content-length precheck and capped chunk loop work, and the request_failed/read_response_failed keys are kept. I found two defects and fixed both. (1) The deadline could be bypassed. QuickJS only calls the interrupt handler between bytecode instructions, so native loops ignore it. I checked this with a probe: the regex /^(a+)+$/ on 'a'*22+'b' ran 239 ms against a 200 ms stage limit and returned Ok. Catastrophic regex backtracking and Array.prototype.indexOf.call({length:2**53},1) are the main cases. A malicious usage script from a deep link could therefore make the awaiting future hang forever. Fix: run_js_stage now waits at most stage_timeout + 1 s, returns usage_script.timeout when that passes, and aborts the blocking task if it has not started. A thread that is already running cannot be killed. (2) Charset regression. The capped reader decoded with String::from_utf8_lossy and ignored the Content-Type charset. resp.text() used to honour it, because reqwest's default charset feature is on. Fix: rebuild an http::Response from the capped bytes plus the Content-Type and call text(), which restores the exact old decoding (charset, BOM sniffing, replacement of bad bytes). The implementer's other changes are acceptable: the JoinError goes to a new runtime_task_failed key, and non-2xx bodies are truncated but still reported as http_error. The new error keys need no locale JSON entries because the backend picks the zh or en text (services/provider/usage.rs).
+
 #### APP-07
 
 **Add end-to-end tests for execute_usage_script against a loopback HTTP server**
 
 - Type: test · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: accept)
-- Batch: B28 (L6_syn_app) · Status: planned
+- Batch: B28 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/src/usage_script.rs`
 - Depends on: APP-06
 
@@ -1843,12 +2255,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses accept; only 3 helper-level tests exist and the pipeline is untested. Merged design's precise seam signature, loopback host-vs-port mismatch recipe (localhost vs 127.0.0.1) and per-bullet ACs with evidence's pointer to the lighter std TcpListener pattern and the fallback if APP-06 is not scheduled. Verified every asserted error key exists in usage_script.rs (http_error, response_parse_failed, remaining_type_error, empty_array, request_host_mismatch, request_port_mismatch).
 
+**Implementation outcome.** done (review approved) — batch B28; commits 1d288cf.
+
+- Implementer: Added the pub(crate) execute_usage_script_with(client, limits, ...) seam (the public fn signature is unchanged and passes in the global client) and send_http_request now takes the client as a parameter. New #[cfg(test)] mod e2e runs an axum server on 127.0.0.1:0 with a no_proxy client and has one tokio test per AC (oversized body is checked both with content-length and chunked).
+- Reviewer: No defects. The execute_usage_script_with seam matches the spec, the public signature is unchanged, and send_http_request now takes the client as a parameter. The axum loopback server on 127.0.0.1:0 uses a no_proxy client, and every acceptance criterion has a test that really asserts it: Authorization header substitution, the 500 response with a 200-character preview plus '...', the non-JSON body, remaining_type_error and empty_array, host and port mismatch with 0 server hits, the custom template reaching another port, and an oversized body both with content-length and chunked. The tests also pass with a dead HTTP(S)_PROXY/ALL_PROXY set. I added one e2e test (a Latin-1 charset response) as part of the APP-06 fix.
+
 #### APP-08
 
 **Never write raw deep-link URLs (which carry API keys) to the log file; apply the persisted log level before startup imports**
 
 - Type: security · Priority: P1 · Effort: S · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: accept)
-- Batch: B29 (L2_pxc_app) · Status: planned
+- Batch: B29 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/src/lib.rs`, `src-tauri/src/commands/deeplink.rs`
 
 **Problem.** Provider deep links carry secrets in query params (apiKey, usageApiKey, usageAccessToken, base64 config). Three places still log the raw URL. 1) The registered `parse_deeplink` command (exposed to the webview via deeplinkApi.parseDeeplink, src/lib/api/deeplink.ts:78-79, currently without a caller) does `log::info!("Parsing deep link URL: {url}")` (commands/deeplink.rs:11). 2) The macOS `RunEvent::Opened` arm does `log::info!("RunEvent::Opened with URL: {url_str}")` (lib.rs:1614) at INFO, the default level (proxy/types.rs:236), so every deep link opened on macOS writes the API key to `<app_config_dir>/logs/cc-switch.log`. 3) handle_deeplink_url does `log::debug!("Deep link URL (raw) from {source}: {url_str}")` (lib.rs:143). Debug logging is effectively on during startup: the log plugin is initialised at `LevelFilter::Trace` (lib.rs:355-357) and the persisted level is only applied at lib.rs:968-979, after the first-launch imports, deep-link registration and tray creation. Additionally, that macOS arm (lib.rs:1611-1667) is a full duplicate: tauri-plugin-deep-link 2.4.7 already converts RunEvent::Opened into a `deep-link://new-url` event in its own on_event hook (src/lib.rs:542-553), which the app's on_open_url handler (lib.rs:885-907) routes through handle_deeplink_url. Every macOS deep link is therefore parsed and emitted to the frontend twice. redact_url_for_log (lib.rs:95-124) exists but has no tests.
@@ -1868,12 +2285,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Evidence revise vs design accept; contradiction on how to fix the macOS RunEvent::Opened arm. Verified tauri-plugin-deep-link-2.4.7 src/lib.rs:542-553: its on_event hook already emits deep-link://new-url for RunEvent::Opened, which on_open_url (lib.rs:885-907) routes through handle_deeplink_url, so the app's own Opened arm (lib.rs:1611-1667) double-parses/double-emits; design's 'call handle_deeplink_url from the arm' would keep the duplicate. Took evidence's deletion plus the focus-on-error preservation. Corrected the 'invoked by the frontend' claim: deeplinkApi.parseDeeplink exists (src/lib/api/deeplink.ts:78-79) but has no caller; QA-20 does not remove parse_deeplink. Took design's log-level AC wording and fragment test.
 
+**Implementation outcome.** done (review approved) — batch B29; commits aa1c38e.
+
+- Implementer: Removed the raw-URL debug log, redacted the URL in the parse_deeplink command (redact_url_for_log is now pub(crate)), deleted the duplicate macOS RunEvent::Opened deep-link arm, made handle_deeplink_url focus the window on parse errors too, capped the log level at Info right after the log plugin is set up, and moved the persisted-level block to just after DB init. Added 3 redact_url tests. One deviation: the remaining macOS Reopen arm is now `if let RunEvent::Reopen { .. } = event` rather than a match with `_ => {}`, because CI runs clippy -D warnings on macOS and a single-arm match would trigger clippy::single_match; the macOS code was reviewed by reading only.
+- Reviewer: No defects found. Checked: no log macro in lib.rs or commands/deeplink.rs uses the raw URL (the review grep finds nothing). Parse error messages do not echo query values. The macOS RunEvent::Opened arm is a clean deletion. Emitter and serde_json are still used outside the macOS block, so no import becomes unused. The implementer's change to `if let RunEvent::Reopen` (to avoid clippy::single_match) does not move `event` and is fine. tauri-plugin-log 2.8.0 sets max_level inside its setup hook, and AppHandle::plugin runs that hook synchronously, so set_max_level(Info) right after it wins. The persisted level is now applied right after DB init, before the JSON migration and the first-launch imports. Nothing between those points writes log_config. The 3 redact_url_for_log tests make real assertions.
+
 #### APP-09
 
 **Deliver deep links that cold-start the app (pending-request buffer + get_current + frontend pull)**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 3/5 (evidence lens: revise, design lens: revise)
-- Batch: B29 (L2_pxc_app) · Status: planned
+- Batch: B29 (L2_pxc_app) · Status: done (review added fixes)
 - Files: `src-tauri/src/lib.rs`, `src-tauri/src/deeplink/mod.rs`, `src-tauri/src/deeplink/tests.rs`, `src-tauri/src/commands/deeplink.rs`, `src/lib/api/deeplink.ts`, `src/components/DeepLinkImportDialog.tsx`, `tests/msw/handlers.ts`, `tests/components/DeepLinkImportDialog.test.tsx`
 - Depends on: APP-08
 
@@ -1894,12 +2316,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise; verified in plugin source that on Windows/Linux init() emits deep-link://new-url via handle_cli_arguments before CC Switch registers on_open_url (lib.rs:885) and get_current() is never called; frontend only listens after mount. Merged design's concrete backend/frontend steps, MSW default handler and vitest using emitTauriEvent (exists in tests/msw/tauriMocks.ts:41) with evidence's macOS note (the plugin itself turns RunEvent::Opened into new-url). Real cold-start launch cannot be exercised in the container (confidence 3).
 
+**Implementation outcome.** done (review added fixes) — batch B29; commits d4ebd07; review fixes b796379.
+
+- Implementer: Added a PENDING_DEEPLINK slot with set/take functions (poison-tolerant), a take_pending_deeplink command (registered), set-before-emit in handle_deeplink_url, and get_current() cold-start handling after on_open_url. Frontend: added deeplinkApi.takePendingDeeplink, an openRequest callback in DeepLinkImportDialog, a pull once listeners are registered, and a take inside the event handler. Also added a default MSW handler, a Rust test and 3 vitest tests. Small addition beyond the spec: when a deep link launched the app, the window is not hidden by silent startup, so the confirmation is visible.
+- Reviewer: Fixed one defect. At cold start, setup called handle_deeplink_url(..., focus_main_window=true, "cold_start"). The main window is created hidden (tauri.conf visible:false) and is first shown by the silent-startup block, which on Linux applies set_decorations before the first show (to fix the Wayland window-button problem) and then runs linux_fix::nudge_main_window. Focusing early showed the window before the decorations were set and, on Linux, ran the focus/resize nudge twice at once, which risks 1px size drift. The fix passes focus_main_window=false on the cold-start path; launched_by_deeplink already makes the silent-startup block show the window. Everything else checks out: the pending slot (latest wins, take once, poison-tolerant) is set before the emit; the command is registered; the frontend pulls once the listeners resolve and takes on each live event; the default MSW handler is added. The vitest tests would fail without the change: without the pull, test a never shows the dialog; without the take in the event handler, test c re-opens it after remount. The macOS duplicate delivery (plugin event plus get_current) is harmless.
+
 #### APP-13
 
 **Fix session head/tail reader dropping the tail when the 16 KB window starts mid-UTF-8 character or the last line is longer than 16 KB**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B30 (L6_syn_app) · Status: planned
+- Batch: B30 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/src/session_manager/providers/utils.rs`, `src-tauri/src/session_manager/providers/claude.rs`
 
 **Problem.** read_head_tail_lines (session_manager/providers/utils.rs:13-49) is the metadata reader for Claude (claude.rs:128), Codex (codex.rs:300), OpenClaw (openclaw.rs:187) and Hermes (hermes.rs:312) sessions. For files ≥ 16 KB it seeks to `file_len - 16384` and collects `tail_reader.lines().map_while(Result::ok)` (utils.rs:36-40), then skips the first partial line (utils.rs:43). Two defects follow. (a) If the seek lands inside a multi-byte UTF-8 character, which is very common for CJK transcripts because 2 of every 3 bytes of a Chinese character are continuation bytes, the first `lines()` item is invalid UTF-8. BufRead::lines yields Err(InvalidData), and map_while stops right there, so the whole tail is empty. (b) If the last JSONL line is longer than 16 KB (large tool results or base64 images are routine in Claude Code logs), the window holds only that partial line and skip_first drops it, so the tail is again empty. With an empty tail, parse_session gets last_active_at=None and summary=None (claude.rs:190-226), and scan_sessions then sorts by created_at (session_manager/mod.rs:88-92). Recently active long sessions sink to the bottom of the session manager and show no summary. The <16 KB path (utils.rs:22-29) also uses map_while, so one invalid line truncates everything after it.
@@ -1919,6 +2346,11 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses revise with the same correction (grow the tail window only when it holds no complete line, never to reach tail_n, to avoid an I/O regression across thousands of sessions). Merged design's precise algorithm with evidence's no-growth test. One deviation from design: keep today's empty-line semantics (BufRead::lines returns and counts empty lines; callers skip them as JSON parse failures), so the fix changes only decoding/partial-line behaviour. Added claude.rs to files because the parse_session regression test lives there.
 
+**Implementation outcome.** done (review approved) — batch B30; commits d2e98f8.
+
+- Implementer: read_head_tail_lines in session_manager/providers/utils.rs now splits lines on raw bytes and decodes them lossily. The tail window grows by doubling, up to 4 MiB, only when it holds no complete line. The signature and the empty-line behaviour are unchanged; 6 utils tests and the claude.rs parse_session_reads_last_active_from_long_cjk_session test were added, and 5 of them were confirmed to fail against the old implementation.
+- Reviewer: No defects found. read_head_tail_lines follows the spec: head and tail are split on raw bytes and decoded lossily, empty lines and CRLF stripping match the old BufRead::lines behaviour, the first partial segment is dropped only when start > 0, and the window doubles up to 4 MiB only when no segment remains. All 4 callers (claude, codex, openclaw, hermes) keep the same signature. I put the old implementation back temporarily, keeping the new tests: 5 of the 7 new tests failed (both CJK seek tests, the oversized last line and both invalid-UTF-8 tests), so they test real behaviour. tail_does_not_grow guards the no-growth rule and passes on both versions, as it should. Minor nit, not fixed: if a file ends with a blank line after a final line longer than 16 KiB, the blank line counts as a complete line, so the window does not grow. The old code behaves the same way, and Claude, Codex and OpenClaw writers never produce this. Also, a single-line compact Hermes .json file larger than 16 KiB is now read up to twice (bounded at 4 MiB); the parsed result is the same.
+
 ### SYN — Skills, cloud sync & auxiliary services
 
 #### SYN-02
@@ -1926,7 +2358,7 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 **Make skill install/update/ZIP-install replacement atomic and stop leaking temp download directories**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B33 (L6_syn_app) · Status: planned
+- Batch: B33 (L6_syn_app) · Status: done (review added fixes)
 - Files: `src-tauri/src/services/skill.rs`, `src-tauri/tests/skill_sync.rs`
 
 **Problem.** 1) Temp-dir leaks: download_repo (skill.rs:2200-2235) does `tempfile::tempdir()?` then `let _ = temp_dir.keep();` (2203) and returns a bare PathBuf. When every branch fails it returns Err without deleting the dir, and the main/master fallbacks extract into the same dir, so a half-extracted first attempt pollutes the next branch's result. Every caller wraps it in `timeout(60s, self.download_repo(..))` (install 653-668, check_updates 903-920, update_skill 1012-1024, fetch_repo_skills 1916-1930); a timeout drops the future after keep() and leaks the dir. Early `?` returns skip the manual `fs::remove_dir_all(&temp_dir)`: install 684-690 (canonical_source map_err ?) and 700 (`Self::copy_dir_recursive(&canonical_source, &dest)?`), fetch_repo_skills 1935 (scan_dir_recursive ?). extract_local_zip does the same `let _ = temp_dir.keep();` (2691) and leaks on any mid-extraction error, and install_from_zip leaks on `?` at 2632 (copy), 2654 (save_skill) and 2657 (sync_to_app_dir), skipping the cleanup at 2669. Each leak is a full extracted repo/ZIP in the OS temp dir (not cleaned automatically on Windows/macOS).
@@ -1953,12 +2385,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses verified keep() at 2203/2691, timeout drops, early-return leaks and update_skill remove-then-copy, and both independently dropped the proposed SKILL_DIRECTORY_CONFLICT (would regress Unified mode) and the frontend/locale changes. Merged: design's per-branch TempDir, injectable copier, replace_dest_with_copy rename bug and install_from_zip coverage; evidence's extra leak sites and the dangling-symlink failure injection (chmod does not work as root). Ordering: lands before SYN-01.
 
+**Implementation outcome.** done (review added fixes) — batch B33; commits 5592e17; review fixes f2cce22.
+
+- Implementer: download_repo (a fresh TempDir for each branch attempt) and extract_local_zip now return tempfile::TempDir, so there are no keep() calls and no manual remove_dir_all(&temp_dir) cleanup. New install_dir_atomically(_with) (stage, move old aside, rename, restore on failure) is used by install, update_skill, install_from_zip and replace_dest_with_copy. install now only adopts a dest that has SKILL.md. The post-download part of update_skill moved into a new sync helper apply_skill_update so it can be unit-tested offline; it aborts if the backup fails while dest exists.
+- Reviewer: No functional defect found. I checked: no keep() calls; per-branch TempDir in download_repo; TempDir lifetimes cover every path use in install, check_updates, update_skill, fetch_repo_skills and install_from_zip; the skill_dir == temp_root root detection still works; download_and_extract has no spawn_blocking, so a timeout cannot leave a writer behind after the TempDir is dropped; install_dir_atomically_with handles stage, move old aside, rename, restore and cleanup, including symlink dests; replace_dest_with_copy keeps its signature and validation; apply_skill_update aborts when the backup fails while dest exists. One gap: the 'adopt a dest that has SKILL.md' half of acceptance criterion 3 had no test. I added an offline tokio unit test asserting install registers and links such a folder without downloading or modifying it. The re-download half still needs the network and is untested.
+
 #### SYN-04
 
 **sync_to_app: keep other tools' skill symlinks in Unified mode and continue past a broken skill**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B33 (L6_syn_app) · Status: planned
+- Batch: B33 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/src/services/skill.rs`, `src-tauri/src/lib.rs`, `src-tauri/tests/support.rs`, `src-tauri/tests/skill_sync.rs`
 
 **Problem.** 1) In Unified mode the SSOT is ~/.agents/skills (get_ssot_dir, skill.rs:475-486), the directory shared with the `skills` CLI whose lock file cc-switch itself parses (parse_agents_lock, 382-433). sync_to_app (1768-1812) removes every entry in an app's skills dir that is a symlink into the SSOT but has no DB row: `if Self::is_symlink_to_ssot(&path, &ssot_dir) { Self::remove_path(&path)?; }` (1799-1801). sync_to_app runs for every app on each sync_current_to_live (services/provider/live.rs:1297-1302: config import, WebDAV/S3 post-download sync) and after migrate_storage, so in Unified mode it silently unlinks every skill the other CLI linked into ~/.claude/skills, ~/.codex/skills, etc. (they then show up as 'unmanaged').
@@ -1981,12 +2418,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses verified the orphan branch at 1799-1801 and that sync_to_app runs for every app from live.rs. Merged the evidence lens's new SYN-R1 (first failing skill aborts the rest, `?` at 1807) into this ticket, as the design lens did, because both edit the same 40-line function; took R1's name-ordered failing test. Test support uses the lib.rs export + ~/.agents cleanup shared with SYN-03.
 
+**Implementation outcome.** done (review approved) — batch B33; commits 4423a8f.
+
+- Implementer: In Unified mode, sync_to_app now removes an orphan symlink into the SSOT only if it is dangling; CcSwitch mode behaves as before, and links of DB-known skills disabled for the app are removed in both modes. Both loops are best-effort and return one combined error, "N skill(s) failed to sync to X: dir: err; ...". It also exports SkillStorageLocation from lib.rs and adds .agents to reset_test_fs.
+- Reviewer: None. In Unified mode the orphan removal only touches dangling links; links of DB-known skills disabled for the app are removed in both modes; both loops are best-effort and return one combined error. The lib.rs re-export and support.rs .agents cleanup are present. reset_test_fs resets the in-memory settings, so the Unified setting does not leak into later tests. Tests cover every acceptance criterion.
+
 #### SYN-05
 
 **Preserve unmanaged skill folders when applying a WebDAV/S3 snapshot**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B32 (L6_syn_app) · Status: planned
+- Batch: B32 (L6_syn_app) · Status: done (review added fixes)
 - Files: `src-tauri/src/services/webdav_sync/archive.rs`, `src-tauri/src/services/sync_protocol.rs`
 
 **Problem.** apply_snapshot (sync_protocol.rs:309-339) calls `restore_skills_zip(skills_zip)?;` (324), which replaces the whole SSOT with the archive: `fs::rename(&ssot, &bak)` (archive.rs:149) -> `copy_dir_recursive(&extracted, &ssot)` (152) -> `let _ = fs::remove_dir_all(&bak);` (160). The SkillsBackup from backup_current_skills lives in a TempDir dropped at the end of apply_snapshot. Every top-level entry of the local SSOT that is missing from the remote zip is therefore permanently deleted - including folders cc-switch does not manage. Hidden top-level entries are always lost too: zip_dir_recursive never archives names starting with '.' (archive.rs:223-225), yet the whole SSOT is replaced. In Unified mode the SSOT is ~/.agents/skills, shared with the `skills` CLI, so downloading a snapshot (manually, or the one a second device uploaded) wipes every skill installed by that other tool on this machine, with no backup left.
@@ -2008,12 +2450,17 @@ No migration (lost values cannot be recovered); Database::update_proxy_config st
 
 **Review notes.** Both lenses confirmed real data loss (bak deleted, SkillsBackup TempDir dropped) for Unified-mode users. Took design's move-from-bak preservation (keeps symlinks, no copy cost) and fixture guidance, evidence's inclusion of hidden entries/files and removal of the hard SYN-06 dependency (different functions).
 
+**Implementation outcome.** done (review added fixes) — batch B32; commits fa7a2ae; review fixes 71fff2b.
+
+- Implementer: restore_skills_zip(raw, keep_local) moves kept top-level entries from skills.bak into the restored SSOT with fs::rename, falling back to a copy with a warning; archive names win, compared case-insensitively. If carrying an entry over fails, the entries already moved go back and the existing rollback runs. apply_snapshot reads the managed directories from the local DB before the import and computes keep_local with the new pure unmanaged_top_level_entries plus a new archive::ssot_top_level_names helper. Tests: unmanaged_top_level_entries unit tests, and archive tests for preserving foreign and hidden entries, archive content winning, a symlink staying a symlink, apply_snapshot success with a real DB, and DB-failure rollback.
+- Reviewer: No functional defects. apply_snapshot reads the managed directories from the local DB before the import. keep_local is computed case-insensitively and includes hidden entries and plain files. preserve_local_entries moves kept entries out of skills.bak with rename, so symlinks survive, and falls back to a copy if rename fails. Archive names win, compared case-insensitively. If carrying entries over fails, the entries already moved go back to bak before the existing rollback runs. The DB-failure rollback through restore_skills_from_backup still works. All 5 acceptance criteria are tested, including apply_snapshot with a real DB import. Mutation check: turning off preservation makes 3 tests fail. Fixed one inaccurate doc comment on unmanaged_top_level_entries: it said snapshots never carry plain files, but top-level plain files are archived; only hidden entries never are. By design, unmanaged folders now merge across devices: a foreign folder deleted on one device comes back from another device's upload.
+
 #### SYN-06
 
 **Name symlinked entries by their own path in skills.zip and skip dangling links (fixes sync upload failures)**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: accept)
-- Batch: B32 (L6_syn_app) · Status: planned
+- Batch: B32 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/src/services/webdav_sync/archive.rs`
 
 **Problem.** zip_dir_recursive (archive.rs:207-290) canonicalizes each entry and derives the ZIP name from the target, not the link: `let real_path = match fs::canonicalize(&path) {..}` (229) and `let rel = real_path.strip_prefix(root)` (241).
@@ -2037,12 +2484,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both verified naming from the canonical target and zip 2.4.2's 'Duplicate filename'. Merged design's common in-skill CLAUDE.md -> AGENTS.md example (makes the failure plausible, not exotic) with evidence's dangling-symlink abort (File::open ENOENT at 279), which is added to proposal/criteria/tests.
 
+**Implementation outcome.** done (review approved) — batch B32; commits c349616.
+
+- Implementer: zip_dir_recursive now takes a logical prefix and names entries by their path under the SSOT. In-root file and directory links are stored under the link's own name, cycles are caught by a recursion-stack set of canonical dirs, dangling links and links outside the root are skipped with a warning, and files are streamed with io::copy. Added #[cfg(unix)] #[serial] tests: in-skill, cross-skill and directory links, byte-identical output across two runs, a restore round-trip that yields regular files, and cycle, self, dangling and outside links being skipped.
+- Reviewer: No functional defects. zip_dir_recursive now names entries by their path under the SSOT. In-root file and directory links are stored under the link's own name. The recursion-stack set of canonical dirs makes the walk terminate, because each step adds a new canonical dir. Dangling links and symlink loops (canonicalize fails and the entry is a symlink) are skipped with a warning. Links outside the root are still skipped. Files are streamed with io::copy, and the fixed order and mtime keep the output deterministic. All 5 acceptance criteria are covered by tests. Mutation check: swapping the old zip_dir_recursive back in makes both new symlink tests fail. Accepted risk, noted: link expansion has no size limit. For example, a Python venv's lib64 -> lib is now stored twice, and pathological directory-link DAGs grow exponentially. This can push skills.zip toward the 10,000-entry restore limit or the 512 MB artifact limit.
+
 #### SYN-07
 
 **Auto-sync: refuse to overwrite a remote snapshot written by another device since the last sync**
 
 - Type: feature · Priority: P1 · Effort: M · Review value 4/5, confidence 3/5 (evidence lens: revise, design lens: revise)
-- Batch: B31 (L6_syn_app) · Status: planned
+- Batch: B31 (L6_syn_app) · Status: done (review added fixes)
 - Files: `src-tauri/src/services/sync_protocol.rs`, `src-tauri/src/services/webdav_sync.rs`, `src-tauri/src/services/s3_sync.rs`, `src-tauri/src/services/auto_sync.rs`, `src-tauri/src/services/webdav_auto_sync.rs`, `src-tauri/src/services/s3_auto_sync.rs`, `src/App.tsx`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`
 - Depends on: SYN-08
 
@@ -2066,12 +2518,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both verified the write-only status hashes and the hash semantics. Both moved the check before MKCOL/snapshot. Conflict on first-occurrence detection: evidence wanted an in-memory last-conflict hash, design compared the persisted last_error. Chose design's rule: AppError::Localized displays a deterministic '{zh} ({en})' string embedding device+createdAt (error.rs:49), so equality is exact, needs no new state and survives restarts. Kept evidence's deviceName in the payload/toast and legacy-layout note.
 
+**Implementation outcome.** done (review added fixes) — batch B31; commits 7267945; review fixes c3a2d3d.
+
+- Implementer: Added UploadMode, UploadDecision, classify_remote_for_upload and ensure_upload_allowed to sync_protocol.rs. upload() takes a mode: manual commands pass Force, and auto-sync passes IfRemoteUnchanged, which does one manifest GET before any MKCOL or snapshot work; the worker reads settings under the sync lock and emits status conflict with deviceName and firstOccurrence, and App.tsx shows a warning toast in 4 locales on first occurrence only. Deviation: the divergence is a new typed AppError::RemoteDiverged {device_name, created_at} (Display uses the '{zh} ({en})' style) instead of AppError::Localized with a REMOTE_DIVERGED_KEY, because the worker needs the device name for the payload and a Localized error cannot carry it.
+- Reviewer: The logic is correct. Upload with IfRemoteUnchanged does one manifest GET before any MKCOL, snapshot or PUT. The classify rules match the acceptance criteria. Manual commands pass Force. Settings are read under the shared lock. The firstOccurrence rule compares against the persisted last_error. The toast shows once per episode and is translated in all 4 locales. The deviation to a typed AppError::RemoteDiverged instead of a Localized REMOTE_DIVERGED_KEY is acceptable: its Display uses the same '{zh} ({en})' format, and the frontend never sees error keys. Fixed in review: (1) the device name and time come from the remote manifest, which can be up to 1 MiB of untrusted text, and were persisted as last_error and shown in the toast without bounds. They now go through normalize_device_name, which strips control characters and caps them at 64 chars; new test ensure_upload_allowed_bounds_remote_device_name. (2) The 'exactly one GET, no MKCOL/PUT' criterion was only tested through ensure_remote_unchanged directly, so moving the check after ensure_remote_directories would not have been caught. Added guarded_upload_sends_nothing_after_manifest_get_when_remote_diverged for WebDAV and S3; it calls upload(.., IfRemoteUnchanged) against the loopback server with a memory database. A mutation check confirmed the WebDAV test fails if the check is moved after MKCOL. Nit, not changed: an unknown device shows as '?' in the toast rather than common.unknown.
+
 #### SYN-08
 
 **Merge the duplicated WebDAV/S3 auto-sync workers into one generic module and share a single sync lock**
 
 - Type: refactor · Priority: P3 · Effort: M · Review value 2/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B31 (L6_syn_app) · Status: planned
+- Batch: B31 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/src/services/auto_sync.rs`, `src-tauri/src/services/webdav_auto_sync.rs`, `src-tauri/src/services/s3_auto_sync.rs`, `src-tauri/src/services/sync_protocol.rs`, `src-tauri/src/services/webdav_sync.rs`, `src-tauri/src/services/s3_sync.rs`, `src-tauri/src/services/mod.rs`, `src-tauri/src/commands/webdav_sync.rs`, `src-tauri/src/commands/s3_sync.rs`
 
 **Problem.** webdav_auto_sync.rs (274 lines) and s3_auto_sync.rs (270 lines) are line-for-line copies (a normalized diff differs only in the import alias and the formatting of the upload call): AutoSyncSuppressionGuard, should_trigger_for_table, enqueue_change_signal, auto_sync_wait_duration, should_run_auto_sync, persist_auto_sync_error, emit_auto_sync_status_updated, run_worker_loop and their tests, differing only in the settings getter/updater, upload fn, event name and log tag. Every auto-sync change (e.g. SYN-07) has to be made twice. Each transport also has its own lock (`pub fn sync_mutex()` in webdav_sync.rs:32 and s3_sync.rs:26) although both restore paths rename the same SSOT (restore_skills_zip, archive.rs:143-160). The UI enforces WebDAV/S3 mutual exclusion (WebdavSyncSection.tsx:865-915 disables the other type), so concurrent WebDAV+S3 operations are only reachable via hand-edited settings - the shared lock is cheap defense; maintainability is the main motivation.
@@ -2090,12 +2547,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Confirmed by normalized diff that the two worker modules are identical apart from naming. Design lens corrected the motivation: the cross-transport race is largely unreachable because the UI enforces mutual exclusion (verified WebdavSyncSection.tsx:865-915), so P3/value 2 maintainability refactor that makes SYN-07 a single change. Added evidence's #[serial] note for the shared lock.
 
+**Implementation outcome.** done (review approved) — batch B31; commits d2a3358.
+
+- Implementer: New services/auto_sync.rs holds the shared code: AutoSyncChannel (const new, notify, open), SuppressionGuard, the table filter, debounce, the generic run_worker_loop, an AutoSyncSettings trait with should_run_auto_sync, and finish_auto_upload for status reporting. webdav_auto_sync.rs and s3_auto_sync.rs are now ~65-line bindings with the same public API, sync_mutex/run_with_sync_lock moved to sync_protocol.rs and are re-exported by both transports, and sync_lock_is_shared_across_transports was added; the net change is only -57 lines (453+/510-), short of the ~150 target, because ~50 lines of new tests and the trait and descriptor were added.
+- Reviewer: No correctness defects found. services/auto_sync.rs holds the shared channel, suppression guard, debounce, worker loop and status reporting. The thin WebDAV and S3 modules keep the public API that database/mod.rs, lib.rs and the commands use. sync_mutex and run_with_sync_lock live in sync_protocol.rs, and both transports re-export them; sync_lock_is_shared_across_transports passes. Every original auto-sync test was moved into auto_sync.rs, and the command lock tests stay #[serial]. Lock nesting checked: no nested or re-entrant locking. A WebDAV restore that fires S3 change signals only makes the S3 worker wait for the lock, so it cannot deadlock. Shortfall: the net reduction is about 57 lines, not the ~150 the ticket hoped for. The extra lines are the AutoSyncSettings trait, the AutoSyncTarget descriptor and new tests. The 'no duplicated helper bodies' criterion is met, so this was left as is.
+
 #### SYN-10
 
 **WebDAV: only reuse the stored password when the server origin and username are unchanged**
 
 - Type: security · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B31 (L6_syn_app) · Status: planned
+- Batch: B31 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/src/commands/webdav_sync.rs`
 
 **Problem.** The UI never receives stored secrets (get_settings_for_frontend, settings.rs:735-745 clears them) and sends an empty password while the field is untouched (WebdavSyncSection.tsx:463 `password: passwordTouched ? form.password : ""`, 480 `webdavTestConnection(settings, !passwordTouched)`, 507 save with passwordTouched; the post-save auto-test at 532 always passes preserve=true). The backend then substitutes the stored password regardless of what else changed: `if preserve_empty_password && incoming.password.is_empty() { incoming.password = existing_settings.password; }` (resolve_password_for_request, commands/webdav_sync.rs:46-56). Editing only the server URL (or username) and pressing Test connection or Save therefore sends the old server's password in an HTTP Basic auth header (reversible base64) to the new - possibly mistyped or untrusted - host.
@@ -2117,12 +2579,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both lenses verified the reuse path end to end and both narrowed to WebDAV (S3 secret never leaves the machine) and corrected the 'existing tests pass unchanged' criterion. Took design's Result-returning resolver and no-stored-password edge case; evidence's error-is-backend-localized note (no locale files).
 
+**Implementation outcome.** done (review approved) — batch B31; commits 5603550.
+
+- Implementer: Added same_webdav_identity (scheme, lowercase host, port_or_known_default, trimmed username), and resolve_password_for_request now returns Result. It refuses with webdav.password.required_for_new_server when the preserve flag is set, the incoming password is empty, a stored password exists and the identity differs; test and save propagate the error before any request or save. The existing test was updated to share URL and username, and new tests cover path-only reuse, host/port/scheme/username changes, unparsable URLs, explicit passwords and the no-stored-password case.
+- Reviewer: No defects found. same_webdav_identity compares scheme, lowercase host, port_or_known_default and trimmed username, and a URL that fails to parse counts as a different identity. resolve_password_for_request returns Result; test and save propagate the error before any request or save. An explicit password, including an explicitly empty one, is used as-is. With no stored password there is no error. Checked against the frontend flows in WebdavSyncSection: test, save, the post-save auto-test with preserve=true, and the mutual-exclusion disable, which keeps the same URL. None of them breaks for an unchanged server. Tests cover every acceptance case.
+
 #### SYN-18
 
 **Run blocking skill commands off the UI thread (with a skill-filesystem lock)**
 
 - Type: perf · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B33 (L6_syn_app) · Status: planned
+- Batch: B33 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/src/commands/skill.rs`
 
 **Problem.** In Tauri 2, commands declared without `async` run on the main (UI) thread. Several skill commands do heavy filesystem work there: install_skills_from_zip (commands/skill.rs:327 -> install_from_zip: unzip + recursive copy + SHA-256 of every file), uninstall_skill_unified (69 -> full backup copy + recursive delete), restore_skill_backup (77), import_skills_from_apps (110 -> recursive copies + hashing), scan_unmanaged_skills (102 -> scans all app dirs, ~/.agents and the SSOT, parsing every SKILL.md), toggle_skill_app (89 -> full copy in Copy sync mode). migrate_skill_storage (162-166) is async but calls the synchronous SkillService::migrate_storage inline on a tokio worker. Large ZIPs or many skills freeze the window. The codebase already uses spawn_blocking for comparable commands (commands/import_export.rs:20-65).
@@ -2140,12 +2607,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both verified the sync commands and the inline migrate_storage call. Took design's tokio Mutex awaited before spawn_blocking (a std Mutex would block the main thread for toggle and needs poison handling), added toggle_skill_app and excluded network-bound commands from the lock.
 
+**Implementation outcome.** done (review approved) — batch B33; commits 226b176.
+
+- Implementer: The 7 listed commands are now async and run through run_skill_fs_task: it awaits a static tokio SKILL_FS_LOCK (Mutex::const_new), then calls spawn_blocking, mapping JoinError and anyhow errors to String. The network-bound commands and the unused legacy uninstall_skill/uninstall_skill_for_app were left as they were.
+- Reviewer: None. All 7 commands are async and await a tokio SKILL_FS_LOCK before calling spawn_blocking. A panic becomes a JoinError and is mapped to a String, and the lock is released. Command names, arguments and return types are unchanged, and the network-bound commands do not take the lock. A lock serialization test exists. Not in scope and left as is: profile.rs still calls SkillService::toggle_app directly without the lock, as it did before.
+
 #### SYN-19
 
 **Show localized messages for structured skill errors in ZIP install / update toasts**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B33 (L6_syn_app) · Status: planned
+- Batch: B33 (L6_syn_app) · Status: done (review added fixes)
 - Files: `src/lib/errors/skillErrorParser.ts`, `src/components/skills/UnifiedSkillsPanel.tsx`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/lib/skillErrorParser.test.ts`
 
 **Problem.** Backend skill errors are JSON strings produced by format_skill_error (error.rs:124-146), e.g. {"code":"NO_SKILLS_IN_ZIP","context":{},"suggestion":"checkZipContent"}. Only the discovery install path parses them (SkillsPage.tsx:262-272 via formatSkillError). UnifiedSkillsPanel shows the raw JSON: ZIP install `toast.error(t("skills.installFailed"), { description: String(error) })` (227-229), check updates (243-245), single update (254-256) and update-all (267-270), so users literally see JSON for NO_SKILLS_IN_ZIP / EMPTY_ARCHIVE / DOWNLOAD_TIMEOUT / SKILL_DIR_NOT_FOUND. In addition INVALID_SKILL_DIRECTORY, emitted by skill.rs at 578, 589, 694 and 2598, is missing from getErrorI18nKey (skillErrorParser.ts:31-43) and renders as 'Unknown error' even on the SkillsPage path. It carries different context keys: `directory` for repo installs (578, 589, 694) but `zip` (the ZIP path, when no usable install name can be derived) for ZIP installs (2596-2600).
@@ -2167,6 +2639,11 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both verified the raw String(error) toasts and the missing INVALID_SKILL_DIRECTORY mapping, and both caught the `zip` vs `directory` context mismatch. Chose evidence's frontend-only two-key fix over design's backend key rename: the message stays accurate for the ZIP case and the ticket no longer touches skill.rs (already edited by SYN-01/02). Kept design's check-updates handler and the drift-guard test (verified the regex finds all 17 call sites / 8 codes).
 
+**Implementation outcome.** done (review added fixes) — batch B33; commits 3b62ded; review fixes 342b140.
+
+- Implementer: getErrorI18nKey(code, context) is now exported and maps INVALID_SKILL_DIRECTORY to invalidSkillDirectory or invalidSkillInZip depending on the context keys; both keys were added to en/zh/zh-TW/ja. The UnifiedSkillsPanel ZIP install, check-updates, update and update-all catch blocks now go through formatSkillError via a local showSkillErrorToast helper (update-all keeps the `${name}: ` prefix). New tests/lib/skillErrorParser.test.ts includes a drift guard that finds all 8 backend codes and checks each has a translation in all 4 locales.
+- Reviewer: Defect: handleCheckUpdates awaited the useQuery refetch(), which in TanStack Query v5 never rejects by default. A failed check only set result.error, so the new formatSkillError catch block could never run and the user got a 'no updates' success toast instead of the translated error (acceptance criterion 3 not met). Fixed by calling refetch({ throwOnError: true }). Added UnifiedSkillsPanel tests asserting that a structured NO_SKILLS_IN_ZIP ZIP install error and a check-updates failure produce translated error toasts (no raw JSON, no success toast). The parser, the 2 new keys in all 4 locales and the drift guard (8 codes) are correct.
+
 ### FEP — Frontend: provider management
 
 #### FEP-01
@@ -2174,7 +2651,7 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 **Persist preset partner metadata (isPartner / partnerPromotionKey) for every new provider, not only when custom endpoints were added**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B35 (L7_fe) · Status: planned
+- Batch: B35 (L7_fe) · Status: done (review approved)
 - Files: `src/components/providers/forms/ProviderForm.tsx`, `src/components/providers/forms/helpers/providerMeta.ts (new)`, `tests/components/providerMeta.test.ts (new)`
 
 **Problem.** In ProviderForm.performSubmit the only code that copies the preset's partner flags into meta is nested inside `if (!isEditMode && draftCustomEndpoints.length > 0) { ... if (activePreset?.isPartner) {...isPartner: true} if (activePreset?.partnerPromotionKey) {...} }` (src/components/providers/forms/ProviderForm.tsx:1411-1451). `draftCustomEndpoints` only holds endpoints the user manually added in the speed-test panel (EndpointSpeedTest.tsx:199-216 forwards only `isCustom` entries), so the common path 'pick preset, paste key, save' never persists isPartner/partnerPromotionKey into meta. The top-level `payload.isPartner` set at ProviderForm.tsx:1396-1398 is dropped: AddProviderDialog.handleSubmit (AddProviderDialog.tsx:120-132) only copies name/notes/websiteUrl/settingsConfig/icon/iconColor/category/meta. Consequences: (a) backend Gemini auth detection reads `meta.partner_promotion_key` first (src-tauri/src/services/provider/gemini_auth.rs:38-50; preset `partnerPromotionKey: "google-official"` at src/config/geminiProviderPresets.ts:45) and otherwise falls back to name matching (`name == "google" || starts_with("google ")`), so a 'Google Official' provider the user renamed is treated as a generic API-key provider; (b) the partner star in ProviderCard.tsx:455-465 (`provider.category === "third_party" && provider.meta?.isPartner`) never shows for these providers. GrokBuildProviderForm.tsx:355-368 always persists both flags, so behaviour is inconsistent between forms. In the same block `hadEndpoints`/`needsClearEndpoints` (ProviderForm.tsx:1424-1429) are dead: add mode means initialData is undefined (`isEditMode = Boolean(initialData)`, line 272) and the block is already guarded by `draftCustomEndpoints.length > 0`.
@@ -2195,12 +2672,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both lenses verified (ProviderForm.tsx:1396-1451, AddProviderDialog drops top-level isPartner, EndpointSpeedTest only forwards custom URLs, gemini_auth.rs reads meta.partner_promotion_key first). Took the design lens's tightened helper signature (no edit-mode param; caller guards) and criteria.
 
+**Implementation outcome.** done (review approved) — batch B35; commits aac1a6c.
+
+- Implementer: New src/components/providers/forms/helpers/providerMeta.ts with applyPresetPartnerMeta. performSubmit now applies it to every new provider after the custom-endpoint merge, and the custom-endpoint block is cut down to mergeProviderMeta (the dead hadEndpoints/needsClearEndpoints code is gone). Tests: table tests in tests/components/providerMeta.test.ts, and the harness now covers the PatewayAI partner preset, Google Official -> partnerPromotionKey 'google-official', partner preset plus a custom endpoint added in the speed-test panel, and a non-partner preset (DeepSeek); the two fixed-behavior assertions were confirmed to fail against the old code.
+- Reviewer: No defects found. applyPresetPartnerMeta matches the spec: it returns the input by reference when the preset has neither flag and never writes isPartner:false. performSubmit applies it to every new provider after the custom-endpoint merge. Edit mode is untouched because activePreset is null there and the !isEditMode guard skips it. The dead hadEndpoints/needsClearEndpoints code is removed. Nothing downstream drops the partner keys: AddProviderDialog keeps values.meta and still merges preset endpointCandidates, and the Rust ProviderMeta field is renamed to partnerPromotionKey for serde. I confirmed that the PatewayAI and Google Official submit tests fail against the pre-FEP-01 ProviderForm. Table tests cover the helper's edge cases.
+
 #### FEP-02
 
 **Block Codex/Gemini saves when auth/config editors contain invalid JSON instead of silently saving the stale initial settingsConfig**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: accept)
-- Batch: B36 (L7_fe) · Status: planned
+- Batch: B36 (L7_fe) · Status: done (review approved)
 - Files: `src/components/providers/forms/ProviderForm.tsx`, `src/components/providers/forms/helpers/buildAppSettingsConfig.ts (new)`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/components/buildAppSettingsConfig.test.ts (new)`
 
 **Problem.** Codex submit: `try { const authJson = JSON.parse(codexAuth); ... settingsConfig = JSON.stringify(configObj); } catch (err) { settingsConfig = values.settingsConfig.trim(); }` (src/components/providers/forms/ProviderForm.tsx:1284-1324); Gemini is the same: `const configObj = geminiConfig.trim() ? JSON.parse(geminiConfig) : {}; ... } catch (err) { settingsConfig = values.settingsConfig.trim(); }` (1325-1336). The Codex/Gemini editors keep their own state (useCodexConfigState / useGeminiConfigState) and never write the full config back to the RHF `settingsConfig` field, which is only set from defaultValues (CODEX_DEFAULT_CONFIG / GEMINI_DEFAULT_CONFIG in add mode, lines 378-399) and on preset change (form.reset at 1721-1727; Gemini key/baseUrl/model are mirrored by updateGeminiEnvField 777-792 but other env lines and config are not). So when the Codex auth editor holds invalid JSON - or is emptied, since `JSON.parse("")` throws while validateCodexAuth treats empty as valid (useCodexConfigState.ts:171-182) - or the Gemini config editor holds invalid JSON, the user's TOML/env/config edits are silently discarded and the ORIGINAL (edit mode) or DEFAULT TEMPLATE (add mode) settingsConfig is saved with a success toast. handleSubmit (998-1257) never consults codexAuthError / geminiConfigError although the editors display them.
@@ -2222,12 +2704,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both lenses verified the catch fallbacks to the stale/default values.settingsConfig (ProviderForm.tsx:1284-1336) and that handleSubmit ignores codexAuthError/geminiConfigError. Merged design's typed builder spec and test matrix with the evidence lens's file correction (useCodexConfigState.ts removed) and scope notes (no TOML validation, FEP-11 reuses builders).
 
+**Implementation outcome.** done (review approved) — batch B36; commits 21db5b8.
+
+- Implementer: Added pure builders buildCodexSettingsConfig/buildGeminiSettingsConfig in forms/helpers/buildAppSettingsConfig.ts. normalizeCodexCatalogModelsForSave moved there and is re-exported from ProviderForm. handleSubmit now rejects invalid or non-object auth/config JSON with toast.error(t(errorKey)) before soft issues are collected. Both values.settingsConfig fallbacks were removed. A blank editor now counts as {}. Added providerForm.codexAuthInvalid/geminiConfigInvalid to all four locales. The FEP-12 characterization test that expected the stale save now asserts the block, and new cases cover empty auth and invalid Gemini config.
+- Reviewer: No defects found. The pure builders in forms/helpers/buildAppSettingsConfig.ts produce the same output as before for valid input: same key order (auth, config, modelCatalog), same wire_api handling and the same model fallback. A blank editor now counts as {}. Unparsable or non-object auth/config is rejected with toast.error(t(errorKey)) before soft issues are collected, so neither onSubmit nor the confirm dialog runs. Both values.settingsConfig fallbacks are gone for codex/gemini. normalizeCodexCatalogModelsForSave is re-exported from ProviderForm. The two keys exist in all 4 locales. The builder test matrix and the RTL submit cases cover every acceptance criterion.
+
 #### FEP-03
 
 **Apply Hermes provider-key renames in EditProviderDialog (currently silently dropped)**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B37 (L7_fe) · Status: planned
+- Batch: B37 (L7_fe) · Status: done (review approved)
 - Files: `src/components/providers/EditProviderDialog.tsx`, `tests/components/EditProviderDialog.test.tsx`
 
 **Problem.** ProviderForm renders an editable provider-key field for Hermes (ProviderForm.tsx:2020-2084; disabled only when the key is locked because it is already in Hermes' live config, `isProviderKeyLocked` 971-991), validates it (1115-1139) and submits `payload.providerKey = hermesForm.hermesProviderKey` (1383-1384). EditProviderDialog only honours the key for two of the three additive apps: `const nextProviderId = (appId === "opencode" || appId === "openclaw") && values.providerKey?.trim() ? values.providerKey.trim() : provider.id;` (src/components/providers/EditProviderDialog.tsx:191-195). The backend supports renames for every additive app: `AppType::is_additive_mode()` includes Hermes (src-tauri/src/app_config.rs:404-408) and `ProviderService::update` handles `original_id != provider.id` for additive apps (src-tauri/src/services/provider/mod.rs:2138-2224); originalId is already forwarded (EditProviderDialog.tsx:212-215 -> useProviderActions.ts:139-140 -> mutations.ts:150-155). Result: a Hermes user edits an unlocked key, clicks save, sees a success toast and the key is unchanged.
@@ -2246,12 +2733,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both lenses verified EditProviderDialog.tsx:191-195 hard-codes opencode|openclaw while the backend renames all additive apps incl. Hermes (app_config.rs:404-408, ProviderService::update). Merged design's PROVIDER_KEY_APPS proposal with the evidence lens's extra openclaw regression case. Value 3: silent no-op, but Hermes key renames are niche.
 
+**Implementation outcome.** done (review approved) — batch B37; commits b74925d.
+
+- Implementer: EditProviderDialog now takes the edited provider key for every app in a module-level PROVIDER_KEY_APPS set (opencode, openclaw, hermes) and still sends originalId. Added tests that use a hoisted formSubmitExtras: a Hermes rename, an unchanged Hermes key, an OpenClaw rename (regression check), and a Claude provider whose id never changes.
+- Reviewer: None. PROVIDER_KEY_APPS (opencode/openclaw/hermes) is used and originalId is still sent. I checked the backend: ProviderService::update handles the rename for additive apps including Hermes, and ProviderForm's Hermes duplicate check excludes the provider's own key. OMO is unaffected. Tests cover a Hermes rename, an unchanged Hermes key, an OpenClaw regression case, and Claude never renaming.
+
 #### FEP-04
 
 **Subscribe ProviderForm to settingsConfig with useWatch so field hooks stop overwriting JSON-editor edits with a stale snapshot**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B36 (L7_fe) · Status: planned
+- Batch: B36 (L7_fe) · Status: done (review added fixes)
 - Files: `src/components/providers/forms/ProviderForm.tsx`, `src/components/providers/forms/hooks/useApiKeyState.ts`, `src/components/providers/forms/hooks/useBaseUrlState.ts`, `src/components/providers/forms/hooks/useModelState.ts`, `src/components/providers/forms/hooks/useCommonConfigSnippet.ts`, `src/components/providers/forms/CommonConfigEditor.tsx`, `tests/components/ProviderForm.settingsSync.test.tsx (new)`, `tests/hooks/useApiKeyState.test.tsx`
 
 **Problem.** ProviderForm passes render-time snapshots of settingsConfig to the Claude field hooks: `useApiKeyState({ initialConfig: form.getValues("settingsConfig") })` (ProviderForm.tsx:449), `useBaseUrlState({ settingsConfig: form.getValues(...) })` (460), `useModelState({ settingsConfig: form.getValues(...) })` (479), plus useTemplateValues (716) and useCommonConfigSnippet (729). The JSON editors write with `form.setValue("settingsConfig", ...)` (2407, 2432, 2467; handleSettingsConfigChange 410-415). In react-hook-form 7.65 setValue only re-renders the root when the field is watched (node_modules/react-hook-form/dist/index.esm.mjs:1703 `isWatched(name, _names) && _subjects.state.next(...)`; the following `{name, values}` emission does not pass shouldRenderFormState for the root), and ProviderForm only watches websiteUrl/name (1582-1649, 2342). CommonConfigEditor.tsx:55-57 even documents it: 'parent uses form.getValues which doesn't trigger re-renders'. Therefore after a JSON edit the root does not re-render and the next change through any hook handler starts from the pre-edit snapshot and writes it back, silently reverting the JSON edit: API key `setApiKeyInConfig(initialConfig || "{}", ...)` (useApiKeyState.ts:57-67), base URL `JSON.parse(settingsConfig || "{}")` (useBaseUrlState.ts:88-112), model fields (useModelState.ts:147-149 latestConfigRef only refreshed on render), and the common-config toggle `updateCommonConfigSnippet(settingsConfig, ...)` (useCommonConfigSnippet.ts:204-227). Also the structured inputs never reflect values edited in the JSON (e.g. a token pasted into env).
@@ -2272,12 +2764,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both lenses verified RHF 7.65 setValue only re-renders the root for watched fields and that ProviderForm never watches settingsConfig, so hook handlers write back stale snapshots. Took design's version (adds the common-config toggle victim, keeps the CommonConfigEditor mirror, self-contained test) plus the evidence lens's getter-only fallback if useWatch causes editor churn.
 
+**Implementation outcome.** done (review added fixes) — batch B36; commits 2daff96; review fixes 6946d3a.
+
+- Implementer: ProviderForm now subscribes to settingsConfig with useWatch. It passes the watched value to the API key, base URL, model, template-values and common-config hooks, to the three JSON editors, and to the shouldShowApiKey checks. It also passes a stable getSettingsConfig getter that handlers read at call time; the getter is used in the API key, base URL (Claude/Gemini), model and common-config toggle/snippet handlers, and replaces the inline getters given to the opencode/openclaw/hermes hooks. Tests: new tests/components/ProviderForm.settingsSync.test.tsx (6 cases; I checked that 5 of them fail on the old code, and the render bound is about 2 per keystroke against a limit of 5) plus getter and sync cases in useApiKeyState.test.tsx.
+- Reviewer: The useWatch and getter wiring is correct, and handlers read the live value at call time. One regression was introduced: now that settingsConfig is watched, the useModelState and useCommonConfigSnippet sync effects run on every JSON-editor keystroke. When the JSON was half-typed and did not parse, parseModelsFromConfig returned blanks and hasCommonConfigSnippet returned false. Every model input emptied and the common-config checkbox unchecked until the JSON parsed again. useApiKeyState and useBaseUrlState already ignore unparsable JSON. Fixed by skipping those two syncs while the JSON does not parse. Added a ProviderForm settingsSync RTL case, which I confirmed fails without each guard, and a useModelState hook case.
+
 #### FEP-05
 
 **Make EditProviderDialog's live-config load total and mount ProviderForm only after it settles**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B37 (L7_fe) · Status: planned
+- Batch: B37 (L7_fe) · Status: done (review approved)
 - Files: `src/components/providers/EditProviderDialog.tsx`, `tests/components/EditProviderDialog.test.tsx`
 
 **Problem.** The live-load effect in src/components/providers/EditProviderDialog.tsx:45-132 has incomplete states: in the generic branch (100-126) a falsy/non-object live config never sets hasLoadedLive, and the outer `try { ... } finally { // no-op }` has no catch, so a rejected `providersApi.getCurrent` becomes an unhandled promise rejection (`void load()`). Meanwhile ProviderForm renders immediately with the DB config (234-249) and is re-initialised when `initialData` changes (useMemo 162-179 -> ProviderForm `form.reset(defaultValues)` effect at ProviderForm.tsx:649-651). Two consequences: (a) anything the user typed before the live read resolves is wiped by the reset; (b) hooks that only use useState initializers never re-sync - useOpenclawFormState.ts:70-103 - so for OpenClaw (which loads `openclawApi.getLiveProvider`, 80-97) the structured fields keep DB values while the JSON editor shows the live config, and a later field edit (handleOpenclawModelsChange, useOpenclawFormState.ts:145-153) writes DB-derived models over the live config. (Hermes/OpenCode never load live: getCurrent returns '' for additive apps, ProviderService::current mod.rs:2078-2082; OpenCode is skipped explicitly.)
@@ -2297,12 +2794,17 @@ Each file is also fully buffered (`file.read_to_end(&mut buf)`, 281). No test co
 
 **Review notes.** Both lenses verified the missing catch / unset hasLoadedLive (EditProviderDialog.tsx:100-126) and that OpenClaw's useState-only form state keeps DB values while the JSON shows the live config. Took design's precise loadState spec, Save-button disabling and four test cases. Value 3 (evidence 3 / design 2): besides the unhandled rejection it prevents DB-derived models being written over OpenClaw's live config.
 
+**Implementation outcome.** done (review approved) — batch B37; commits e976b5a.
+
+- Implementer: The live-config load is now a module-level loadLiveSettings() driven by a {status, liveSettings} state. Every path, including errors (console.warn, then fall back to the DB config) and null or non-object live configs, ends as ready. ProviderForm (key=provider.id) mounts only once ready; until then a Loader2 spinner shows (role=status, aria-label common.loading) and Save is disabled. Load-once-per-open is kept. Four new tests cover a rejected getCurrent, a null live config, OpenClaw live config as the first initialData, and the deferred state; three of them fail against the old code.
+- Reviewer: No defects. Every branch of loadLiveSettings now ends in 'ready', with a catch, console.warn and fallback to the DB config. Null and non-object live configs also fall back. ProviderForm (key=provider.id) mounts only once ready, Save is disabled while loading, and cancel guards are in place. Not fixed, same as before the change: if provider.id changed while the panel stayed open, the earlier live data would be reused. App can't do that today because the full-screen panel covers the list. Tests cover a rejected getCurrent, a null live config, OpenClaw live config as the first initialData, and the deferred state.
+
 #### FEP-08
 
 **Localize provider validation messages (zod schema, validateJsonConfig, Codex auth validation)**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 2/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B36 (L7_fe) · Status: planned
+- Batch: B36 (L7_fe) · Status: done (review approved)
 - Files: `src/lib/schemas/provider.ts`, `src/utils/providerConfigUtils.ts`, `src/components/providers/forms/hooks/useCommonConfigSnippet.ts`, `src/components/providers/forms/hooks/useCodexConfigState.ts`, `src/components/providers/forms/hooks/useGeminiConfigState.ts`, `src/components/providers/forms/ProviderForm.tsx (resolver line only)`, `src/components/providers/forms/ClaudeDesktopProviderForm.tsx (resolver line only)`, `src/components/providers/forms/GrokBuildProviderForm.tsx (resolver line only)`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/utils/providerSchema.test.ts (new)`, `src/utils/providerConfigUtils.test.ts`, `tests/hooks/useCodexConfigState.validation.test.ts (new)`
 
 **Problem.** User-facing validation strings bypass i18n. src/lib/schemas/provider.ts: parseJsonError builds Chinese messages (5-36), `websiteUrl: z.string().url("请输入有效的网址")` and `settingsConfig ... .min(1, "请填写配置内容")` (40-44); this schema is the zodResolver for ProviderForm (404), ClaudeDesktopProviderForm (345) and GrokBuildProviderForm (159), and the website-URL / Claude JSON errors are shown via FormMessage. src/utils/providerConfigUtils.ts: validateJsonConfig has a Chinese default fieldName and Chinese messages (73-88); updateCommonConfigSnippet returns '配置 JSON 解析失败，无法应用通用配置' (103) and calls validateJsonConfig(snippet, '通用配置片段') (114). useCommonConfigSnippet.ts:261 `validateJsonConfig(value, "通用配置片段")` and 340 `validateJsonConfig(extracted, "提取的配置")`. Conversely useCodexConfigState.validateCodexAuth returns English-only 'Auth JSON must be an object' / 'Invalid JSON format' (171-182) and useGeminiConfigState.validateGeminiConfig returns English-only strings (122-133). en/ja users see Chinese errors; zh users see English ones. Note: McpFormModal does NOT use this validateJsonConfig (it uses useMcpValidation's own, already-localized one).
@@ -2337,12 +2839,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses corrected the false McpFormModal claim (it uses useMcpValidation's own validator). Took design's key names and test plan, added useGeminiConfigState.ts (design added validateGeminiConfig but not the file), dropped the non-real FEP-07 dependency. i18n polish of error strings - value 2.
 
+**Implementation outcome.** done (review approved) — batch B36; commits 5246608.
+
+- Implementer: Follows the chair amendment (QA-06 lazy design): provider.ts uses the i18next singleton and lazy zod v4 { error: () => i18n.t(...) } messages, so the resolver lines in the three forms are untouched. validateJsonConfig/updateCommonConfigSnippet take an optional t and keep today's Chinese strings without it. Codex auth and Gemini config validators use useTranslation with t in their deps. Deviation: besides the QA-06 key list I added three keys (authMustBeObject, configMustBeObject, invalidJsonFormat) so the English text of those validators stays exactly as before. Tests added: tests/lib/providerSchema.test.ts (crafted SyntaxError variants, en and zh), providerConfigUtils cases with and without t, and tests/hooks/useCodexConfigState.validation.test.ts (Codex and Gemini).
+- Reviewer: No defects found. It follows the chair amendment: lazy zod v4 { error: () => i18n.t(...) } messages on the i18next singleton, so the resolver lines are untouched. An optional t was added to validateJsonConfig/updateCommonConfigSnippet, and the existing Chinese text is kept when t is absent. The Codex/Gemini validators use useTranslation with t in deps. The zh values match the old wording exactly. All 15 providerForm.validation keys exist in en/zh/zh-TW/ja with matching placeholder sets and no duplicate JSON keys. escapeValue is false, so the interpolated JSON detail is not escaped. Three updateCommonConfigSnippet calls in useCommonConfigSnippet still pass no t, but their error text is never shown. Remaining latent risk, kept because the spec requires t in the validator deps: a UI language change recreates resetCodexConfig, which re-runs ProviderForm's Codex custom-template effect and would reset an open Codex 'custom' add form. Language can only change from SettingsPage, which cannot be used while the provider dialog's overlay is open.
+
 #### FEP-12
 
 **Add a ProviderForm submit characterization test harness covering all six apps**
 
 - Type: test · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B35 (L7_fe) · Status: planned
+- Batch: B35 (L7_fe) · Status: done (review added fixes)
 - Files: `tests/components/ProviderForm.submit.test.tsx (new)`, `tests/components/helpers/renderProviderForm.tsx (new)`, `tests/msw/handlers.ts (optional: only if a missing handler is better added globally)`
 
 **Problem.** ProviderForm.tsx (2578 lines) has no end-to-end submit test: tests/components/AddProviderDialog.test.tsx:29 and EditProviderDialog.test.tsx:41 mock ProviderForm entirely, and tests/components/ProviderForm.codexCatalog.test.ts only covers the exported normalize helper. The submit pipeline (998-1567) builds per-app settingsConfig and meta with many branches (codex wire api/catalog 1284-1324, gemini env merge 1325-1336, provider keys 1056-1139, partner meta 1411-1451, nextMeta 1458-1560). Fixes FEP-01/02/04 and refactors FEP-10/11/13 have no characterization net.
@@ -2361,12 +2868,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses verified that no test renders the real ProviderForm. Merged design's harness/scenario spec with the evidence lens's correction that tests/msw/handlers.ts lacks several mount-time commands (get_common_config_snippet, toml snippet update, hermes live ids, auth status) which reject via a real fetch; acceptance now requires a handler for every triggered command. Enabler for FEP-01/02/04/10/11/13.
 
+**Implementation outcome.** done (review added fixes) — batch B35; commits 1ca0be9; review fixes 6c721ae.
+
+- Implementer: Added tests/components/helpers/renderProviderForm.tsx, tests/components/helpers/jsonEditorMock.tsx and tests/components/ProviderForm.submit.test.tsx with 11 scenarios across claude, codex, gemini, opencode, openclaw and hermes (13 after FEP-01); no production code changed. The helper exports registerProviderFormHandlers (adds the missing MSW handlers: common config snippets, hermes live ids, auth_get_status/list), renderProviderForm (registers those handlers itself, pre-confirms the common-config notice, and returns waitForReady), failOnUnhandledRequests (fails any test whose request has no handler), plus byId/nameInput/changeValue/clickSubmit/confirmSoftIssues/getSubmittedPayload; the codex invalid-auth case is marked TODO(FEP-02).
+- Reviewer: The harness renders the real ProviderForm and meets every acceptance criterion: 13 scenarios (14 after the fix) across claude, codex, gemini, opencode, openclaw and hermes; the file runs in about 7s; there are no MSW unhandled-request warnings, and failOnUnhandledRequests turns any unhandled request into a test failure; the helpers are exported for reuse; the ticket's commit changes no production code. The codex stale-fallback case is marked TODO(FEP-02). One defect: registerProviderFormHandlers answered get_hermes_live_provider_ids with a hard-coded [], so setLiveProviderIds("hermes", ...) did nothing. The global opencode/openclaw handlers read that shared state, so later tests could not exercise hermes duplicate-key rejection. Fixed: the handler now returns getLiveProviderIds("hermes"), and the duplicate-key test is parametrized over openclaw and hermes. I checked that the hermes case fails with the old handler.
+
 #### FEP-15
 
 **Fix ProviderList search: clear filter on close, disable drag-reorder while filtered, match endpoint URLs**
 
 - Type: fix · Priority: P2 · Effort: S · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: accept)
-- Batch: B37 (L7_fe) · Status: planned
+- Batch: B37 (L7_fe) · Status: done (review approved)
 - Files: `src/components/providers/ProviderList.tsx`, `tests/components/ProviderList.test.tsx`
 
 **Problem.** Pressing Escape only hides the search bar: `if (key === "escape") { setIsSearchOpen(false); }` (src/components/providers/ProviderList.tsx:261-263, a global keydown listener, so Escape pressed anywhere - e.g. closing another dialog - also triggers it), and the close button (~497-503) does the same, but filteredProviders (280-289) keeps applying `searchTerm`. The list stays filtered - or shows 'No providers match your search.' - with no visible search box or indicator, so providers appear to be missing. The matcher only checks `[provider.name, provider.notes, provider.websiteUrl]` (283), not the endpoint/base URL that the card displays when there are no notes/websiteUrl (ProviderCard.extractApiUrl 106-136), so searching for a host visible on a card can return nothing. DnD stays active on the filtered subset (SortableContext items = filteredProviders, 371-377) while useDragSort.handleDragEnd computes arrayMove over the full sortedProviders (src/hooks/useDragSort.ts:59-74), so reordering in a filtered view moves items relative to hidden ones.
@@ -2385,12 +2897,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses verified Escape/close only hide the bar while the filter persists (ProviderList.tsx:259-263, 501), the name/notes/websiteUrl-only matcher, and DnD over the filtered subset vs arrayMove on the full list. Evidence lens's corrections (card shows the endpoint only without notes/websiteUrl; filtered DnD is surprising, not incorrect) are already reflected in design's text; took design's concrete useSortable-disabled spec and tests.
 
+**Implementation outcome.** done (review approved) — batch B37; commits 9f8b3bb.
+
+- Implementer: Escape and the close button now also clear the search term. While the term is non-blank, cards call useSortable with disabled: true and their drag listeners are left out. Search also matches a local getSearchableEndpoints() helper (env ANTHROPIC_BASE_URL / GOOGLE_GEMINI_BASE_URL, Codex TOML via extractCodexBaseUrl, baseUrl, base_url, options.baseURL), because FEP-18's providerCredentials util has not landed; FEP-18 should replace this helper.
+- Reviewer: None. Escape and the close button clear the term. useSortable gets disabled:true and listeners are dropped while filtering. The endpoint matcher matches ProviderCard.extractApiUrl plus baseUrl/base_url/options.baseURL. Minor UX nit, not fixed: ProviderCard (outside this ticket's files) still shows a grab cursor on the disabled handle. FEP-18 should replace the local getSearchableEndpoints helper.
+
 #### FEP-17
 
 **Fix universal provider form: drop empty model overrides (FE+BE), make preview mirror backend conversion, dedupe build logic, handle sync failure after save**
 
 - Type: fix · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B37 (L7_fe) · Status: planned
+- Batch: B37 (L7_fe) · Status: done (review added fixes)
 - Files: `src/components/universal/UniversalProviderFormModal.tsx`, `src/components/universal/UniversalProviderPanel.tsx`, `src/components/universal/universalPreview.ts (new)`, `src-tauri/src/provider.rs`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/components/universalPreview.test.ts (new)`
 
 **Problem.** 1) updateModel stores "" when a model field is cleared (src/components/universal/UniversalProviderFormModal.tsx:115-126); the backend converters use `models.and_then(|m| m.model.clone()).unwrap_or_else(...)` (src-tauri/src/provider.rs:723-740, 770-781, 835-843), so `Some("")` is kept and an empty ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL / codex `model = ""` / GEMINI_MODEL is written to the app configs instead of the fallback. 2) The preview (129-185) uses different rules from the backend: haiku default 'claude-haiku-4-20250514' and sonnet/opus 'claude-sonnet-4-20250514' (backend falls back to the main model), codex default 'gpt-5.5' (backend 'gpt-4o'), and always appends /v1 (backend: keep if it ends with /v1, append only for origin-only URLs, provider.rs:783-795) - users are shown a config that is not what gets written. 3) handleSubmit (189-245) duplicates buildProvider (248-300). 4) UniversalProviderPanel.handleSave (54-86): a successful upsert followed by a failed sync shows the generic 'saveError' and skips loadProviders(), although the provider was saved (the modal already closed), inviting a re-add that creates a duplicate (new random id per submit).
@@ -2410,6 +2927,11 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses verified updateModel storing '' (UniversalProviderFormModal.tsx:115-126), provider.rs converters keeping Some('') (723-843), the preview/backend default and /v1 mismatches, handleSubmit/buildProvider duplication and the panel's upsert-then-sync handling. Took design's version: backend non_empty() also covers reasoning_effort, shared fixtures, and the a11y sub-item dropped to keep one concern per ticket.
 
+**Implementation outcome.** done (review added fixes) — batch B37; commits c7ab411; review fixes 073e993.
+
+- Implementer: Backend: non_empty() (trims; blank means unset) is now used for every model/tier/reasoning_effort lookup in provider.rs, with new Rust tests for blank fallbacks and full shared fixtures. Frontend: clearing a model field removes the key; the new src/components/universal/universalPreview.ts (buildUniversalPreview, resolveCodexBaseUrl) mirrors the backend and drives the preview and the input placeholders; handleSubmit reuses buildProvider. In the panel, upsert and sync are split so a sync failure reloads the list and shows toast.warning(savedButSyncFailed). Deviation: I also applied this to handleSaveAndSync and handleDuplicate, because the panel only opens the form in edit mode, so these are the paths where it actually happens.
+- Reviewer: Backend non_empty() and the TS mirror (buildUniversalPreview/resolveCodexBaseUrl) match the Rust rules exactly, including the empty-URL and trailing-slash cases. The handleSubmit/buildProvider duplication is gone. Fixed: the savedButSyncFailed toast passed extractErrorMessage(error) without a fallback, so an error with no message produced a message ending in a bare colon. It now falls back to t('common.unknown'), as other call sites do. Also tightened the panel tests: the mocked t now shows the interpolated error, the duplicate test checks that the reloaded list shows the new provider, a new test covers the empty-message case, and an afterEach restores the console spies, which used to leak across tests.
+
 ### FEA — Frontend: app shell & feature pages
 
 #### FEA-01
@@ -2417,7 +2939,7 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 **Handle failures in the provider remove/delete confirm flow so the dialog closes and the user sees an error**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B38 (L7_fe) · Status: planned
+- Batch: B38 (L7_fe) · Status: done (review approved)
 - Files: `src/App.tsx`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/integration/App.test.tsx`
 
 **Problem.** src/App.tsx:656-691 `handleConfirmAction` awaits two calls with no try/catch: `await providersApi.removeFromLiveConfig(provider.id, activeApp);` (L663) and `await deleteProvider(provider.id);` (L688), followed by `setConfirmAction(null);` (L690). It is wired as `onConfirm={() => void handleConfirmAction()}` (L1641). If the backend rejects (e.g. a locked or malformed OpenCode/OpenClaw/Hermes live config), (a) for 'remove' there is no error toast at all, only an unhandled promise rejection; (b) for 'delete', `useDeleteProviderMutation` (src/lib/query/mutations.ts:249-257) shows a toast but `mutateAsync` still rejects; in both cases `setConfirmAction(null)` never runs, so the confirm dialog stays open and clicking Confirm again repeats the failing call. No i18n key exists for a remove failure (only `notifications.removeFromConfigSuccess`, en.json:238).
@@ -2437,12 +2959,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses revise with the same corrections: ConfirmDialog has no loading prop (ref guard instead), test plan rewritten (ProviderList mock lacks delete/remove buttons, TAURI_ENDPOINT not exported, no default remove_provider_from_live_config handler), tests/msw/handlers.ts dropped from files. Merged: kept defaultValue per App.tsx convention so the toast assertion can check the backend message; noted openclaw must be seeded via setProviders and the remove button should not rely on currentProviderId.
 
+**Implementation outcome.** done (review approved) — batch B38; commits 1b7cf4a, 8898a66.
+
+- Implementer: handleConfirmAction now has a confirmInFlightRef guard and try/catch/finally: a failed remove shows a notifications.removeFromConfigFailed toast (new key in all 4 locales), a failed delete relies on the mutation's existing toast, and the dialog always closes. A follow-up commit closes the dialog only if it is still the one that was confirmed, so a dialog opened for another provider during the request is not closed; tests cover delete failure, remove failure, and repeated confirm clicks.
+- Reviewer: No defects found. handleConfirmAction has the confirmInFlightRef guard and try/catch/finally. A failed remove shows one removeFromConfigFailed toast that includes the backend message. A failed delete relies on the mutation's onError toast, so it toasts once with no unhandled rejection. The dialog always closes; the follow-up commit closes it only if it is still the dialog that was confirmed. I removed the ref guard as a check and the repeated-click test then failed (it timed out with 3 backend calls). Minor nit, not changed: the zh defaultValue uses a fullwidth colon, which matches the zh locale. A confirm click on a second dialog opened while the first request is still in flight is silently ignored; this is acceptable under the spec, which says not to add a loading prop.
+
 #### FEA-02
 
 **Stop masking provider-list load failures as an empty list; show an error state with retry**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B38 (L7_fe) · Status: planned
+- Batch: B38 (L7_fe) · Status: done (review approved)
 - Files: `src/lib/query/queries.ts`, `src/App.tsx`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/integration/App.test.tsx`
 
 **Problem.** src/lib/query/queries.ts:59-92 `useProvidersQuery` catches the list error and returns an empty object: `try { providers = await providersApi.getAll(appId); } catch (error) { console.error("获取供应商列表失败:", error); }` (L72-76). The query therefore never enters the error state; ProviderList receives `{}` and renders the first-run `ProviderEmptyState` (src/components/providers/ProviderList.tsx:361 `if (sortedProviders.length === 0)`), which invites users to import/add providers even though their data exists and only the DB read failed (e.g. locked DB, migration error). Because `retry: 1` (src/lib/query/queryClient.ts) never sees an error, no retry happens either, and the 10 s `refetchInterval` (L67) keeps silently replacing real data with an empty list on a transient failure.
@@ -2462,12 +2989,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses revise identically: drop the redundant isPlaceholderData clause (TanStack v5 placeholderData only applies while pending), add common.retry (does not exist), and disable retries in the test QueryClient (default retry 3 + backoff would time out). Merged evidence's background-refetch case with design's get_current_provider case. Real user impact: a DB read failure currently shows the first-run onboarding instead of an error.
 
+**Implementation outcome.** done (review approved) — batch B38; commits a345587.
+
+- Implementer: useProvidersQuery no longer catches get_providers errors (the soft-fail for getCurrent stays). App shows an inline error panel (AlertTriangle, provider.loadFailed, the backend message, a common.retry button that calls refetch) when isError && data === undefined; new keys added to all 4 locales, and tests cover a first-load failure plus retry, a failed background refetch that keeps the list, and a get_current_provider failure.
+- Reviewer: No defects found. getAll errors now reach the query and getCurrent still soft-fails. The panel shows only when isError && data === undefined, which is correct for TanStack v5: placeholderData only applies while pending, and a failed refetch keeps the existing data. All 3 test cases (first-load failure plus retry, failed background refetch keeps the list, get_current_provider failure) are present and assert real behaviour. The other useProvidersQuery consumers already read data?.providers safely, and there are no direct cache reads of the providers key. UX note, not fixed: while the proxy is running, refetchInterval (10 s) re-runs the failed query, so the error panel briefly becomes the loading skeleton every 10 s until the backend recovers.
+
 #### FEA-03
 
 **Prevent WorkspaceFileEditor from saving stale or empty content after a failed or racing file load**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B38 (L7_fe) · Status: planned
+- Batch: B38 (L7_fe) · Status: done (review approved)
 - Files: `src/components/workspace/WorkspaceFileEditor.tsx`, `tests/components/WorkspaceFileEditor.test.tsx`
 
 **Problem.** WorkspaceFileEditor is always mounted (src/components/workspace/WorkspaceFilesPanel.tsx:151-153 passes `filename={editingFile ?? ""} isOpen={!!editingFile}`), so its `content` state survives between files. The load effect (WorkspaceFileEditor.tsx:38-53) neither resets `content` when a new file opens nor records a failure: on `.catch` it only shows a toast. The Save button is `disabled={saving || loading}` (L73), so after a failed read (backend `read_workspace_file`, src-tauri/src/commands/workspace.rs:310-322, fails on e.g. non-UTF-8 or permission errors) the editor shows the previous file's text (or '') and Save writes it into the newly opened file, silently overwriting it: data loss. There is also no stale-response guard, so quickly opening file A then B can let A's slower response populate B's editor. DailyMemoryPanel.tsx:201-216 handles the same case correctly by closing the editor on load failure. The component additionally hand-rolls a dark-mode MutationObserver (L26-36) although `useDarkMode` exists.
@@ -2486,12 +3018,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses accept; data-loss path (failed read -> stale buffer -> Save overwrites the newly opened file) verified at WorkspaceFileEditor.tsx:38-53/L73 and WorkspaceFilesPanel.tsx:151-155. Took the design lens's concrete proposal/test mocks (workspaceApi.readFile/writeFile, request-id guard, useDarkMode).
 
+**Implementation outcome.** done (review approved) — batch B38; commits be6952e.
+
+- Implementer: WorkspaceFileEditor clears the buffer at the start of each load and uses a request-id guard so only the latest read is applied. A failed read records loadError and shows an inline workspace.loadFailed message with the error, Save is disabled and handleSave returns early, and the hand-written MutationObserver is replaced by useDarkMode; tests in tests/components/WorkspaceFileEditor.test.tsx cover 6 cases.
+- Reviewer: No defects found. Each load clears the buffer and the error, and a request-id guard ignores stale then/catch/finally results. loadError shows an inline workspace.loadFailed message, disables Save and makes handleSave return early. A null read result is treated as ''. useDarkMode behaves the same as the removed observer. All 6 tests are meaningful, including the stale A/B race, reopening after a failure, and the case where the previous file's content would otherwise carry over.
+
 #### FEA-04
 
 **Listen for the tray's proxy-flags-changed event so proxy/failover toggles in the UI stay in sync**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B38 (L7_fe) · Status: planned
+- Batch: B38 (L7_fe) · Status: done (review approved)
 - Files: `src/hooks/useProxyFlagsBridge.ts`, `src/App.tsx`, `tests/hooks/useProxyFlagsBridge.test.tsx`
 
 **Problem.** The backend emits `proxy-flags-changed` with payload `{ appType, proxyEnabled, autoFailoverEnabled, providerId }` when the user clicks the tray 'Auto' item (src-tauri/src/tray.rs:503-587: may add the current provider to the failover queue, starts the proxy server, enables takeover for the app and sets auto_failover=true; emitted at L581) and when the user clicks a provider in the tray (tray.rs:590-631: sets auto_failover=false; emitted at L625). Nothing in the frontend subscribes to it (`grep -rn proxy-flags-changed src` returns nothing). The companion `provider-switched` event only triggers a providers refetch for the active app (src/App.tsx:351-378). Meanwhile `useAutoFailoverEnabled` (src/lib/query/failover.ts:189-196) and the failover queue queries have no polling, the takeover status query in src/hooks/useProxyStatus.ts:34-38 has no polling, and proxyStatus only polls when it already believes the server is running (`refetchInterval: (query) => (query.state.data?.running ? 2000 : false)`, L28) - so after a tray 'Auto' that starts the proxy, the main window keeps showing the proxy as stopped and the Failover/Proxy switches stale until a window-focus refetch. Toggling a stale switch then sends the opposite of what the user expects.
@@ -2509,12 +3046,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses revise. Evidence lens corrected the trigger (tray 'Auto' item and tray provider clicks, not a plain proxy toggle) and payload shape; both added failoverQueue/availableProvidersForFailover keys. Lenses disagreed on invalidating providers: verified tray.rs emits provider-switched immediately after proxy-flags-changed at L585/L629 and App.tsx already refetches on it, so followed the design lens and dropped it.
 
+**Implementation outcome.** done (review approved) — batch B38; commits 1f83797.
+
+- Implementer: New src/hooks/useProxyFlagsBridge.ts listens for proxy-flags-changed and invalidates proxyStatus, proxyTakeoverStatus, and the app-scoped autoFailoverEnabled/failoverQueue/availableProvidersForFailover keys, using prefix keys when appType is missing. It does not refresh providers, and it is mounted in App next to useUsageCacheBridge; tests are in tests/hooks/useProxyFlagsBridge.test.tsx.
+- Reviewer: No defects found. The query keys match failover.ts and useProxyStatus.ts exactly, and the hook falls back to prefix keys when appType is missing. Providers are not invalidated, which is correct because tray.rs emits provider-switched right after. The only emitters are tray.rs:581 and :625. The bridge is mounted once in App, and the tests cover scoped keys, prefix keys, unmount and no emission.
+
 #### FEA-09
 
 **Only poll provider health when the proxy is running and the provider is in the failover queue**
 
 - Type: perf · Priority: P1 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B14 (L3_svp) · Status: planned
+- Batch: B14 (L3_svp) · Status: done (review approved)
 - Files: `src/lib/query/failover.ts`, `src/components/providers/ProviderCard.tsx`, `tests/hooks/useProviderHealth.test.tsx`
 
 **Problem.** src/lib/query/failover.ts:12-20 `useProviderHealth` polls unconditionally: `enabled: !!providerId && !!appType, refetchInterval: 5000`. It is called by every ProviderCard (src/components/providers/ProviderCard.tsx:176), but the card only displays the result when `isProxyRunning && isInFailoverQueue && health` (L442). With 30 providers and the proxy stopped (the default), the visible app issues ~6 get_provider_health IPC + SQLite calls per second (src-tauri/src/commands/proxy.rs:312-321) for data that is never shown, and each result re-renders the card.
@@ -2532,12 +3074,17 @@ Land after FEP-04 (both edit useCommonConfigSnippet.ts) and after FEA-13 (locale
 
 **Review notes.** Both lenses revise identically: ProxyPanel change is unnecessary (ProviderQueueItem only renders in the running branch, ProxyPanel.tsx:315). Took the evidence lens's problem (get_provider_health hits SQLite, polling only while visible) and the design lens's module-mocked hook test (more reliable than fake timers + MSW in jsdom).
 
+**Implementation outcome.** done (review approved) — batch B14; commits 3577b09.
+
+- Implementer: useProviderHealth now takes `{ enabled?: boolean }` (default true); when it is false the query is off and refetchInterval is false. ProviderCard passes `isProxyRunning && isInFailoverQueue`. ProxyPanel is unchanged, as the spec says. New test tests/hooks/useProviderHealth.test.tsx, which I confirmed fails against the old hook.
+- Reviewer: None. useProviderHealth now takes { enabled?: boolean } (default true). When enabled is false, both enabled and refetchInterval are off. ProviderCard gates the hook with isProxyRunning && isInFailoverQueue, the same condition that already decides whether the badge renders. ProxyPanel's ProviderQueueItem is unchanged and still enabled by default, and it only renders while the proxy is running. When the queue item and a disabled card share a query key, the enabled observer still drives polling. I checked that the new hook test fails against the base hook: 2 of its 4 tests fail there.
+
 #### FEA-13
 
 **Restore i18n key parity (30 missing zh-TW keys, 10 keys missing everywhere) and add a locale parity test**
 
 - Type: fix · Priority: P1 · Effort: M · Review value 4/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B34 (L7_fe) · Status: planned
+- Batch: B34 (L7_fe) · Status: done (review approved)
 - Files: `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/i18n/localeParity.test.ts`
 
 **Problem.** A key diff shows en/zh/ja have 2583 keys and zh-TW 2555. zh-TW lacks 30 `settings.*` keys used by the tool installer UI (AboutSection.tsx, ToolInstallRow.tsx, ToolUpgradeConfirmDialog.tsx): manualInstallCommands, updateAllTools, currentVersion, latestVersion, updateAvailableShort, toolInstall, toolUpdate, toolReady, toolActionDone/Partial/Failed, toolNotRunnable, toolActionVersionUnchangedTitle/VersionUnchanged, toolActionInstalledNotRunnable, installedNotRunnable, toolCheckEnv, toolDiagnose, toolDiagnosing, toolConflictTitle/Hint/Default/NotRunnable, toolDiagnoseNoConflict/Failed, toolUpgradeConfirmTitle/Hint/WillRun/ConfirmBtn, toolUpgradeUnanchoredHint; zh-TW users see English fallbacks. zh-TW also has an orphan `settings.oneClickInstall`. Ten keys are used in code but exist in no locale, so en/ja users see the Chinese defaultValue: provider.duplicateLiveIdsLoadFailed (App.tsx:757), usage.unpriced (RequestLogTable.tsx:280, RequestDetailPanel.tsx:289), proxy.server.stopped / proxy.server.stopFailed (useProxyStatus.ts:72,84), claudeDesktop.route.stopBlockedByTakeover (ClaudeDesktopRouteToggle.tsx:45), failover.tooltip.takeoverRequired (FailoverToggle.tsx:46), providerForm.requiredFields (GrokBuildProviderForm.tsx:304), providerForm.providerKeyStatusLoading (ProviderForm.tsx:1071), codexConfig.noCommonConfigToApply (useCodexCommonConfig.ts:324), notifications.proxyReasonClaudeDesktop (useProviderActions.ts:218). There is no automated parity check, which is how these regressions slipped in.
@@ -2572,12 +3119,17 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses accept and independently recomputed the key diff (en/zh/ja 2583, zh-TW 2555; exactly the 30 settings.* keys; 10 keys missing everywhere; zh-TW-only oneClickInstall unused and partnerPromotion.aicoding allowlisted; placeholders already consistent). Took the design lens's precise proposal (leaf-or-prefix rule) plus the evidence lens's scanner notes. Should land first: its parity test guards FEA-01/02/17/18/20 key additions.
 
+**Implementation outcome.** done (review approved) — batch B34; commits 6dfa504.
+
+- Implementer: zh-TW now has the 30 missing settings.* keys and the updated six-tool oneClickInstallHint, and the orphan oneClickInstall is gone. The 10 keys missing from every locale are now in en/zh/zh-TW/ja, FailoverToggle and useProxyStatus pass {{app}}/{{detail}} into their defaultValues, and tests/i18n/localeParity.test.ts covers all checks from the QA-04/05/07 and FEP-07 amendment. Deviations: (1) the `// @vitest-environment node` pragma was dropped because the shared setup file tests/setupGlobals.ts needs jsdom (`Element` is undefined in node); (2) zh proxy.server.stopped/stopFailed say 路由服务 to match the existing started/startFailed values, while the code defaultValue stays '停止代理服务失败: {{detail}}' as the spec requires.
+- Reviewer: No defects found. Verified: (1) zh-TW now has all 30 settings.* keys, in the same key order as zh.json, with the same {{placeholders}} and the terminology zh-TW already uses (命令/檢測/命令列/預設); the orphan settings.oneClickInstall is removed (no code references it) and oneClickInstallHint lists all six tools. (2) The 10 keys missing everywhere are in en/zh/zh-TW/ja under their existing namespace objects. codexConfig.noCommonConfigToApply copies geminiConfig wording in each locale, and en/ja wording follows existing takeover/provider-key terms. (3) FailoverToggle and useProxyStatus already passed app/detail; only the defaultValue changed to {{app}}/{{detail}}, which i18next interpolates, so behaviour is unchanged when the key is missing. (4) tests/i18n/localeParity.test.ts covers key parity, ALLOW_EXTRA (zh-TW partnerPromotion), node-type parity, placeholder parity, blank values except ALLOW_EMPTY (the 3 model placeholders, which are empty in every locale), and a whole-file comment-aware t()/i18n.t() scan with the leaf-or-object-prefix and _one/_other rules, plus a file:line in each report. Cross-check: a TypeScript-AST scan of every t()/i18n.t() call with a string-literal key gives exactly the same 2454 hits as the test's regex scan, with no misses or extras. The only hits blanked out are 2 calls inside comments in CodexConfigSections.tsx. Failure modes re-checked with temporary edits, since reverted: an extra zh key, a {{x}} placeholder only in zh, and a multi-line t(\n "does.not.exist") all fail with precise locale or file:line messages; t() inside comments and strings is ignored. Accepted deviations: the @vitest-environment node pragma was dropped because tests/setupGlobals.ts needs jsdom. The zh values for proxy.server.stopped/stopFailed say 路由服务 to match the existing started/startFailed/stoppedWithRestore; the code defaultValue stays '停止代理服务失败: {{detail}}' as specified.
+
 #### FEA-17
 
 **Open request details from the usage log table (wire up the unused RequestDetailPanel)**
 
 - Type: feature · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B40 (L7_fe) · Status: planned
+- Batch: B40 (L7_fe) · Status: done (review added fixes)
 - Files: `src/components/usage/RequestLogTable.tsx`, `src/components/usage/RequestDetailPanel.tsx`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/components/RequestLogTable.test.tsx`
 - Depends on: FEA-13
 
@@ -2600,12 +3152,17 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses revise: test file already exists (extend its module mocks, not MSW), panel is already a Dialog, usage.unpriced belongs to FEA-13. Lenses contradicted each other on focus return; evidence lens is right (Radix Dialog's onCloseAutoFocus focuses only triggerRef, which is null without a DialogTrigger), so onCloseAutoFocus handling was added. Also kept the evidence fact that firstTokenMs is already shown and the dark-mode error-box fix.
 
+**Implementation outcome.** done (review added fixes) — batch B40; commits d02cb22; review fixes 884bfdc.
+
+- Implementer: Log rows are now focusable role=button rows that open RequestDetailPanel on click, Enter or Space. The list row is passed as placeholderData (useRequestDetail gained an optional placeholder argument), and onCloseAutoFocus puts focus back on the originating row; a test confirms the focus test fails without it. The panel is now one Dialog with a Close button and padded body, uses the shared locale helper and dark-mode styles for the skeleton, status badge and error box, and shows TTFT, duration, response mode and data source. A failed logs query shows an error row with the message. New keys: usage.logsLoadFailed, firstTokenLatency, duration, responseMode. I used usage.responseMode with the existing stream/nonStream values instead of a 'usage.streaming' key, and the existing usage.source label because usage.dataSource is already an object of value names.
+- Reviewer: Implementation meets all acceptance criteria: rows are focusable role=button rows that open on click, Enter or Space; the dialog unmounts on Escape or Close and returns focus through onCloseAutoFocus; a failed logs query shows the logsLoadFailed row; the skeleton and error box have dark-mode styles; the new keys exist in all 4 locales. One defect: TanStack Query v5 drops placeholderData once a query errors, so a failed get_request_detail (after 1 retry) replaced the row's data with 'Request not found'. Fixed: RequestDetailPanel now uses data ?? initialData. Added a regression test, confirmed to fail without the fix. Also added a test for focus return via the Close button; before this only the Escape path was tested.
+
 #### FEA-18
 
 **Export filtered request logs to CSV via a native save dialog**
 
 - Type: feature · Priority: P3 · Effort: M · Review value 2/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B40 (L7_fe) · Status: planned
+- Batch: B40 (L7_fe) · Status: done (review added fixes)
 - Files: `src/lib/usageCsv.ts`, `src/components/usage/RequestLogTable.tsx`, `src/lib/api/usage.ts`, `src-tauri/src/commands/import_export.rs`, `src-tauri/src/lib.rs`, `src/i18n/locales/en.json`, `src/i18n/locales/zh.json`, `src/i18n/locales/zh-TW.json`, `src/i18n/locales/ja.json`, `tests/lib/usageCsv.test.ts`
 - Depends on: FEA-17
 
@@ -2625,12 +3182,17 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses revise with consistent facts (only an SQL-filtered save dialog exists, no fs plugin so a backend write command is required, get_request_logs has 0-based paging and no page-size clamp). Took the design lens's detailed proposal (columns, numeric cells not formula-guarded, write via config::write_text_file/atomic_write which exist at config.rs:289/297, registration next to save_file_dialog at lib.rs:1324) and its Rust tests; sequenced after FEA-17.
 
+**Implementation outcome.** done (review added fixes) — batch B40; commits 3ea9582; review fixes eb73b11.
+
+- Implementer: src/lib/usageCsv.ts adds buildRequestLogsCsv (RFC 4180 quoting, CRLF, BOM, formula guard on text cells; numeric columns written raw) and collectRequestLogs (0-based pages of 1000, stops on a short page, the reported total or 50,000 rows and flags truncation). The new Rust command save_text_export (50 MB limit, native CSV save dialog run in spawn_blocking, write_export_file via config::write_text_file, returns Ok(None) on cancel) is registered next to save_file_dialog and exposed as usageApi.saveTextExport. RequestLogTable has an Export CSV toolbar button with success, truncated, failed and cancel handling, and new keys usage.exportCsv, exportSuccess, exportTruncated, exportFailed. The command keeps the ticket's snake_case name save_text_export to match its neighbours in import_export.rs.
+- Reviewer: Matches the spec: RFC 4180 quoting, CRLF line endings, BOM, formula guard on text cells (numeric cells written raw), paging that stops on a short page, the reported total or 50k rows with a truncation toast, Ok(None) on cancel with no toast, a 50 MB limit, the save dialog run inside spawn_blocking, an atomic write, and registration in lib.rs. No correctness bugs found. Small fixes: (1) the UTF-8 BOM was an invisible U+FEFF literal in both src/lib/usageCsv.ts and the test; it is now the escape "﻿". (2) The provider column used providerName ?? providerId, so a blank name gave an empty cell; it now uses \|\| to match the table, with a new test. (3) The Rust size-limit test allocated about 100 MB of strings; ensure_text_export_size now takes a byte length, so the test allocates nothing.
+
 #### FEA-19
 
 **Add keyboard shortcuts for switching apps and adding a provider, extracted into a testable hook**
 
 - Type: feature · Priority: P3 · Effort: S · Review value 2/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B41 (L7_fe) · Status: planned
+- Batch: B41 (L7_fe) · Status: done (review approved)
 - Files: `src/hooks/useAppShortcuts.ts`, `src/App.tsx`, `src/components/AppSwitcher.tsx`, `tests/hooks/useAppShortcuts.test.tsx`
 
 **Problem.** App.tsx:600-625 has an inline keydown handler supporting only Cmd/Ctrl+, (settings) and Esc (back). Switching among up to 8 apps requires the mouse, and the logic is untested because it lives inside the 1,673-line component.
@@ -2649,6 +3211,11 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses revise: reuse isTextEditableTarget and the body-overflow dialog heuristic instead of a [role=dialog] query. Design lens additionally found that AppSwitcher persists 'cc-switch-last-app' only in its own click handler (verified AppSwitcher.tsx:39-42; App passes setActiveApp), so the shortcut path must persist too; it also dropped mandatory new i18n keys (design wins on proposal). Kept the evidence lens's Cmd/Ctrl+F non-shadowing note.
 
+**Implementation outcome.** done (review approved) — batch B41; commits 73caa41.
+
+- Implementer: New src/hooks/useAppShortcuts.ts holds a pure resolveAppShortcut() and the hook; App's inline keydown handler moved into it, and the shortcut path saves 'cc-switch-last-app' in App's onSwitchApp. AppSwitcher now uses APP_IDS directly and shows the shortcut in each button's title. Two deviations: app switching works only in the providers view, where the switcher is shown, to avoid an OpenClaw/Hermes-only view with a mismatched app. The open-dialog check also looks at Radix's body data-scroll-locked flag, because body overflow alone misses Radix dialogs such as the first-run notice. Tests: 31 unit and hook tests in tests/hooks/useAppShortcuts.test.tsx, plus 2 App integration tests (shortcuts end to end, and shortcuts ignored while a modal is open).
+- Reviewer: No defects. Both deviations are accepted. (a) Cmd/Ctrl+1..8 works only in the providers view. AppSwitcher is only rendered there, and other views depend on activeApp. (b) The dialog check also looks at the Radix body flag data-scroll-locked (react-remove-scroll-bar 2.3.8 sets it). This does not change Escape behaviour in practice: Radix's escape listener already calls preventDefault during the capture phase on document, so the old defaultPrevented check covered these cases. Other checks: Cmd/Ctrl+, behaves as before. The shortcut path saves 'cc-switch-last-app', using App's STORAGE_KEY. The APP_IDS order matches the old ALL_APPS order. Digits 9 and 0 and positions past the visible apps return null. Inputs, textareas, contenteditable (including CodeMirror's .cm-content), IME composition and alt/shift are all ignored. preventDefault is called only when a shortcut is handled. The tests cover the whole test plan, plus App integration cases.
+
 ### QA — Tooling, CI, i18n hygiene & build
 
 #### QA-01
@@ -2656,7 +3223,7 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 **Grant process:allow-exit so the DB-upgrade 'Quit' button works, and add a Tauri capability guard test**
 
 - Type: fix · Priority: P1 · Effort: S · Review value 4/5, confidence 5/5 (evidence lens: revise, design lens: accept)
-- Batch: B43 (L4_db) · Status: planned
+- Batch: B43 (L4_db) · Status: done (review added fixes)
 - Files: `src-tauri/capabilities/default.json`, `tests/config/tauriCapabilities.test.ts`
 
 **Problem.** src-tauri/capabilities/default.json:8-21 grants 'process:allow-restart' but NOT 'process:allow-exit' (tauri-plugin-process 2.3.1 permissions/default.toml: process:default = [allow-exit, allow-restart]; only the restart half is granted). @tauri-apps/plugin-process exit() is 'invoke("plugin:process|exit", {code})', which the ACL rejects. It is called in two places: (1) src/components/DatabaseUpgrade.tsx:292 'onClick={() => void exit(0)}' - the 'Quit' button of the recovery screen rendered when get_init_error returns kind 'db_version_too_new' (src/main.tsx:76-92); the rejection is swallowed by 'void', so the button does nothing and the user is stuck on a screen whose purpose is to let them quit/upgrade. (2) src/main.tsx:63 'await exit(1)' at the end of handleConfigLoadError: in bootstrap() (:94-97) the rejection escapes to the catch at :99-102 and the normal <App/> is rendered on top of a failed config load (the comment at :96 'exit(1) 会终止进程' is false); in the configLoadError event listener (:68-70) it becomes an unhandled rejection and the app keeps running. Nothing in the test suite checks that frontend plugin/window calls are permitted by the capability file, so this class of bug is invisible until runtime.
@@ -2675,12 +3242,17 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses verified: default.json lacks process:allow-exit (plugin default = [allow-exit, allow-restart]); exit() at DatabaseUpgrade.tsx:292 ('void exit(0)') and main.tsx:63 is ACL-denied, so the Quit button is dead and bootstrap falls through to <App/>. Took design lens's precise problem/proposal (explicit DEFAULT_SETS / PLUGIN_FN_PERMISSIONS / WINDOW_METHOD_PERMISSIONS tables) and evidence lens's corrected 'unmapped function' AC example (relaunch was already mapped). Reconciler re-verified plugin default.toml sets in the cargo registry and added the dialog init-script alert/confirm mapping (moved here from the evidence lens's QA-03 note because it belongs to the forward usage->permission direction).
 
+**Implementation outcome.** done (review added fixes) — batch B43; commits ed803ac; review fixes 2e90597.
+
+- Implementer: Added "process:allow-exit" to src-tauri/capabilities/default.json and nothing else. Added tests/config/tauriCapabilities.test.ts. It holds the DEFAULT_SETS, PLUGIN_FN_PERMISSIONS, GLOBAL_DIALOG_PERMISSIONS, WINDOW_METHOD_PERMISSIONS and CORE_DEFAULT_WINDOW_METHODS tables, and exported helpers that stay inside the test file. It has the three it() blocks the spec asks for plus a check that sources were scanned. Beyond the spec, it also fails with an actionable message on namespace/default plugin imports and on unknown '<plugin>:default' entries.
+- Reviewer: default.json change is correct and minimal: only process:allow-exit was added. I checked DEFAULT_SETS against the cargo registry copies of process 2.3.1, dialog 2.6.0, updater 2.10.0 and opener 2.5.3, and CORE_DEFAULT_WINDOW_METHODS against core:window:default and core:event:default in tauri 2.10.3. Both match. The dialog init-iife.js alert/confirm override is confirmed. Defect: the window-method scanner had false negatives that let missing permissions pass silently: getCurrentWindow()?.minimize(), win?.close(), typed handles (const win: Window = getCurrentWindow()), and any other use of the window (destructuring, passing it to a helper, ternary, later reassignment). Fix: ?. member access is now traced, typed and 'as'-cast declarations count as handles, and chained declarations are no longer double-counted. Any getCurrentWindow() call that cannot be traced is reported with an actionable message. I added a 'capability scanner' describe block with 4 self-tests of the helpers. collectWindowMethodCalls now returns {methods, untraced} instead of string[]. Known limitations, left as is: Window.getCurrent(), getAllWindows() and getCurrentWebviewWindow() from @tauri-apps/api/webviewWindow are not scanned, and none are used in src. Bare confirm(...) calls on a local function or method named confirm would be false positives; this only makes the test fail, never pass wrongly, and none exist today. I re-verified the AC failure modes with temporary edits. Removing process:allow-exit names src/components/DatabaseUpgrade.tsx and src/main.tsx. An unmapped ask import gives 'src/main.tsx: add plugin-dialog.ask to PLUGIN_FN_PERMISSIONS'. Destructuring getCurrentWindow() in App.tsx gives the untraced message.
+
 #### QA-02
 
 **Narrow Vite envPrefix from TAURI_ to TAURI_ENV_ so the updater signing key can never be inlined into the bundle**
 
 - Type: security · Priority: P2 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B43 (L4_db) · Status: planned
+- Batch: B43 (L4_db) · Status: done (review approved)
 - Files: `vite.config.ts`, `tests/config/viteConfig.test.ts`
 
 **Problem.** vite.config.ts:30 sets 'envPrefix: ["VITE_", "TAURI_"]'. The release workflow writes TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD into $GITHUB_ENV (.github/workflows/release.yml:183-185) before 'pnpm tauri build' (:245, :268-275), whose beforeBuildCommand runs 'pnpm run build:renderer' = 'vite build' (src-tauri/tauri.conf.json:10). With the bare 'TAURI_' prefix both secrets are part of the client env Vite exposes. Today only import.meta.env.DEV is referenced (src/components/settings/SettingsPage.tsx:162), so nothing leaks yet, but any future whole-object access (e.g. 'console.log(import.meta.env)' or spreading it) makes Vite inline the complete exposed env object, shipping the updater private key and its password inside the public JS of every release. Tauri v2 renamed its build vars to TAURI_ENV_* and recommends that prefix; no code reads any TAURI_* variable.
@@ -2698,12 +3270,17 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses accept; vite.config.ts:30 envPrefix ['VITE_','TAURI_'] and release.yml:183-185 secrets confirmed. Took design lens's explicit regex/test spec and canary AC (which also checks the old prefix leaks); recorded evidence lens's finding that nothing leaks today (latent hardening).
 
+**Implementation outcome.** done (review approved) — batch B43; commits 2f5daad.
+
+- Implementer: envPrefix is now ["VITE_", "TAURI_ENV_"]. Added tests/config/viteConfig.test.ts, which reads the config as text with a regex that tolerates whitespace and multi-line arrays. Canary build: with the old prefix, dist contained TAURI_SIGNING_PRIVATE_KEY:"LEAK_CANARY_123"; with the new prefix grep finds nothing. The result is in the commit message body, ready to copy into the PR description.
+- Reviewer: None. envPrefix is ["VITE_", "TAURI_ENV_"]. The test regex handles whitespace and multi-line arrays, and fails when the array is missing, which is fail-safe. With a temporary multi-line array containing "TAURI_" and "", all 3 tests failed. Canary build re-run: with a temporary console.log(import.meta.env), TAURI_SIGNING_PRIVATE_KEY=LEAK_CANARY_123, TAURI_SIGNING_PRIVATE_KEY_PASSWORD=LEAK_CANARY_PW and TAURI_ENV_PLATFORM=canaryplat set, build:renderer succeeded. grep finds no LEAK_CANARY in dist/, while canaryplat is inlined, which shows the canary build is valid. The release workflow has no other VITE_ or TAURI_ENV_ secrets. The commit message body records the canary result for the PR description.
+
 #### QA-08
 
 **Add a frontend<->backend IPC contract test and make the MSW Tauri mock fail on unhandled or stale commands**
 
 - Type: test · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B45 (final) · Status: planned
+- Batch: B45 (final) · Status: done (review added fixes)
 - Files: `tests/ipc/commandContract.test.ts`, `tests/msw/handlers.ts`, `tests/setupTests.ts`
 
 **Problem.** 1) ~270 distinct invoke("...") command names in src are matched to the 285 entries of tauri::generate_handler! (src-tauri/src/lib.rs:1201-1525) only by convention; a typo or a removed/renamed command only fails at runtime. 2) Tauri maps snake_case Rust params to camelCase JS keys (and a few commands use explicit camelCase params with #[allow(non_snake_case)], e.g. queryProviderUsage at commands/provider.rs:383-388); a wrong payload key yields a runtime 'missing required key' error. A prototype parser comparing #[tauri::command] signatures with literal invoke payloads found no mismatches today, so the guard can land green. 3) tests/msw/handlers.ts mocks five commands that no longer exist in the backend: import_mcp_from_claude / import_mcp_from_codex (:176-177), select_config_directory (:261), reorder_failover_queue / set_failover_item_enabled (:355-356). 4) tests/setupTests.ts:11 'server.listen({ onUnhandledRequest: "warn" })': a full vitest run prints 18 MSW 'request without a matching handler' warnings (get_installed_skills x14 from SettingsDialog tests, list_profiles x4); those invokes reject silently, so tests pass while exercising error paths nobody intended.
@@ -2723,12 +3300,17 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses verified: 285 generate_handler! entries, every literal invoke name is registered, 5 stale MSW handlers (handlers.ts:176-177, 261, 355-356) target unregistered commands, and a full vitest run prints exactly 18 unhandled warnings (14x get_installed_skills, 4x list_profiles) so the fail-on-unhandled switch lands green once those handlers exist. Took design lens's detailed parser spec (param-type skip list, Option, rename_all attribute form, spread/non-literal payloads) and evidence lens's corrected command count. Upper end of M (~300-400 lines). QA-20 extends this test file and must land after it.
 
+**Implementation outcome.** done (review added fixes) — batch B45; commits adb16e0; review fixes ad79f94.
+
+- Implementer: New tests/ipc/commandContract.test.ts reads lib.rs generate_handler! (278 entries at this HEAD; all 278 #[tauri::command] signatures parse), the 284 invoke() calls in src and the MSW tauri.local handlers in tests/**. It reports any problem with file:line and the command name. setupTests now rejects an unhandled tauri.local invoke at once and fails the test in afterEach. Deviations: the stale MSW handlers check covers every test file, not just handlers.ts; import_mcp_from_claude/codex were already gone after CFG-10, so only 3 stale handlers were removed; list_profiles returns the real {profiles, currentIds} shape instead of [].
+- Reviewer: The implementation is correct against the acceptance criteria. Parser output at this HEAD: 278 registered commands, 278 signatures resolved, none unparseable; 284 invoke() calls (all 320 'invoke' tokens in src are accounted for as 284 calls, 31 imports and 5 comments), so none are missed. One non-literal payload (extract_common_config_snippet) gets the name check only. MSW: 62 handler URLs, none stale. setupTests: an unhandled tauri.local invoke now rejects at once with a 500 response and the test fails in afterEach. A throwaway test confirmed this. The list_profiles and get_installed_skills handlers match the Rust and TS response shapes. One defect fixed: a comment inside an invoke() payload object (e.g. `{ // why\n id, app }`) made objectLiteralKeys give up and silently skip all key checks for that call. Payload comments now get stripped before the members are split. Members the parser still cannot read (computed keys, getters) are reported as blind spots instead of being dropped silently. Small extra fix: rename_all = "snake_case" now applies snake_case renaming instead of keeping the raw name (no such command exists today). Re-checked failure modes with temporary edits, all reverted: renaming switch_provider in generate_handler! made the test fail with providers.ts:95 and handlers.ts:82, and changing a key in a commented multi-line delete_provider payload made it fail with providers.ts:79 and provider.rs:61. A computed key was reported as a blind spot and did not fail the test. Known limits, not fixed: handlers registered through renderProviderForm's dynamic command("name") helper are outside the stale-handler check (they are all registered today). Unhandled invokes fired after a file's last test are not reported.
+
 #### QA-09
 
 **Load Prettier lazily in the usage-script editor instead of bundling ~600 KB into the startup chunk**
 
 - Type: perf · Priority: P2 · Effort: S · Review value 3/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B41 (L7_fe) · Status: planned
+- Batch: B41 (L7_fe) · Status: done (review approved)
 - Files: `src/components/UsageScriptModal.tsx`, `src/utils/formatUsageScript.ts`, `tests/utils/formatUsageScript.test.ts`
 
 **Problem.** src/components/UsageScriptModal.tsx:19-21 statically imports 'prettier/standalone', 'prettier/parser-babel' and 'prettier/plugins/estree'; they are used only inside handleFormat (:696-718) when the user clicks 'Format'. UsageScriptModal is itself statically imported by src/App.tsx:72, so Prettier lands in the single startup chunk. A production build (vite 7.3, 'vite build') emits one 4,180.63 kB entry chunk (gzip 1,236 kB) and warns 'Some chunks are larger than 500 kB'; sourcemap attribution shows prettier standalone.mjs (78 KB) + plugins/babel.js (327 KB) + plugins/estree.mjs (201 KB) = ~606 KB of source in it - the largest single npm contributor, larger than recharts (573 KB).
@@ -2746,12 +3328,17 @@ Land first: the parity test guards every other ticket that adds locale keys (FEP
 
 **Review notes.** Both lenses revise identically: static prettier imports at UsageScriptModal.tsx:19-21 used only in handleFormat, UsageScriptModal statically imported by App.tsx:72, prettier ~590-606 KB of the single 4,180 kB entry chunk; both dropped the devDependencies->dependencies move (no runtime effect, forces lockfile churn). Took design lens's exact helper/AC (baseline-relative size check). Independent of QA-10 (QA-10 does not lazy-load UsageScriptModal).
 
+**Implementation outcome.** done (review approved) — batch B41; commits 8a2c438.
+
+- Implementer: New src/utils/formatUsageScript.ts loads prettier/standalone, plugins/babel and plugins/estree on demand. UsageScriptModal's Format button calls it and keeps its toasts. There is now no static prettier import in src. The estree plugin needs an `as any` cast (with a comment) because its .d.ts declares no exports. Entry chunk went from 2,774.36 kB to 2,168.11 kB (-606 kB), and prettier now ships as separate standalone/babel/estree chunks; tests in tests/utils/formatUsageScript.test.ts.
+- Reviewer: No issues. The grep for `from "prettier` in src finds nothing. formatUsageScript uses `import("prettier/standalone")`, plugins/babel and plugins/estree (prettier 3.6.2 exports all three). Passing the namespace objects as plugins works, and the tests cover it. handleFormat keeps its success and error toasts, and a rejected chunk load also reaches its catch. Prettier ships as separate standalone (77 kB), babel (322 kB) and estree (198 kB) chunks.
+
 #### QA-10
 
 **Code-split the app: lazy-load non-default views, the usage dashboard (recharts) and CodeMirror editors**
 
 - Type: perf · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: revise, design lens: revise)
-- Batch: B41 (L7_fe) · Status: planned
+- Batch: B41 (L7_fe) · Status: done (review added fixes)
 - Files: `src/App.tsx`, `src/components/settings/SettingsPage.tsx`, `src/components/JsonEditor.tsx`, `src/components/JsonEditorImpl.tsx`, `src/components/MarkdownEditor.tsx`, `src/components/MarkdownEditorImpl.tsx`, `src/components/skills/SkillsPage.tsx`, `src/components/skills/skillsPageHeaderActions.ts`, `tests/components/JsonEditorLazy.test.tsx`, `tests/integration/App.test.tsx`
 
 **Problem.** There is no code splitting at all: grep finds no React.lazy / lazy( / dynamic component import in src, and vite.config.ts:16-19 has no chunking options, so 'vite build' produces one 4,180.63 kB entry chunk (gzip 1,236 kB) that WebKitGTK/WebView2 must parse before first paint. src/App.tsx:60-97 statically imports every view - SettingsPage (:66), UnifiedMcpPanel (:73), PromptPanel (:74), UnifiedSkillsPanel (:80), AgentsPanel (:83), UniversalProviderPanel (:84), SessionManagerPage (:87, pulls flexsearch via useSessionSearch), WorkspaceFilesPanel (:92), OpenClaw panels (:93-95), HermesMemoryPanel (:97) - although the switch at App.tsx:897-968 renders exactly one view at a time. SettingsPage.tsx:51 statically imports UsageDashboard -> UsageTrendChart (recharts, ~573 KB source in the bundle). JsonEditor/MarkdownEditor (CodeMirror: @codemirror/view 458 KB, state 141 KB, language 99 KB, autocomplete 86 KB, commands 79 KB, lezer markdown/javascript/html/css ...) are default-imported by ~17 forms and panels.
@@ -2777,12 +3364,17 @@ FEA-10's dependency on FEA-15 was ordering-only and lapses. Land after this phas
 
 **Review notes.** Both lenses revise and agree: no React.lazy anywhere, App.tsx:60-97 static view imports while one view renders, SettingsPage.tsx:51 -> UsageDashboard -> recharts, CodeMirror only via JsonEditor/MarkdownEditor. Conflicts resolved: size AC - evidence lens measured with a sourcemap that '>=40%' is unreachable and estimated ~800 kB movable; design lens proposed >=1,000 kB; evidence wins on facts (>=800 kB) combined with design lens's marker-string checks (reconciler verified 'cm-content' occurs only in the two editor files). SkillsPage: evidence lens's helper extraction made mandatory (reconciler verified the helper has no JSX -> .ts) so SkillsPage can be split. Added FEA-10's localStorage initial-view note. QA-11's reachability guard must follow the new dynamic imports.
 
+**Implementation outcome.** done (review added fixes) — batch B41; commits 3b0bef6; review fixes 30a3f84.
+
+- Implementer: Covers all four steps, with FEA-10 absorbed. App.tsx now lazy-loads 12 views behind one Suspense that shows a new common/ViewFallback. The skills header actions moved to skills/skillsPageHeaderActions.ts and are re-exported from SkillsPage. SettingsPage lazy-loads UsageDashboard (recharts). JsonEditor/MarkdownEditor are now thin lazy wrappers over JsonEditorImpl/MarkdownEditorImpl. New tests: JsonEditorLazy.test.tsx, plus App.test cases for a view restored from localStorage and a lazy view opened by navigation. One deviation: UniversalProviderPanel stays eager, with a comment, because AddProviderDialog imports it statically, so a lazy import would not split it. Entry chunk went from 4,182.47 kB to 2,774.36 kB minified (gzip 1,236.55 to 805.92 kB).
+- Reviewer: One defect, now fixed. tests/components/JsonEditorLazy.test.tsx failed in the full `wtpnpm test:unit` run (1 failed of 518). The first dynamic import of CodeMirror took longer than waitFor's default 1 s under parallel load, so the test timed out. The fix warms the JsonEditorImpl and MarkdownEditorImpl modules in beforeAll, gives the mount waits a 10 s timeout and the tests a 15 s timeout. The placeholder-first assertion still holds, because React.lazy suspends once even when the module is cached. Production code checked and found correct: (1) all 12 lazy views render only inside renderContent's Suspense; (2) the header ref actions use optional chaining; (3) skillsPageHeaderActions.ts imports SkillsPageHandle with `import type`, so there is no runtime import cycle, and SkillsPage re-exports it; (4) UsageDashboard is lazy with ViewFallback; (5) the JsonEditor/MarkdownEditor wrappers keep their default exports and props types, and only the `export` keyword changed in the Impl files. Keeping UniversalProviderPanel eager is justified, because AddProviderDialog imports it statically. My own build:renderer confirms the entry chunk (index-BGq2UGx2.js, from dist/index.html) is 2,171.75 kB, down from the ~4,182 kB baseline. It contains no 'recharts-wrapper', 'cm-content', 'prettier' or 'flexsearch'. recharts is only in the UsageDashboard chunk. CodeMirror is only in the JsonEditorImpl and MarkdownEditorImpl chunks and the shared vendor chunk index-DJ_2ztiI.js. The build gives no new warning about a module being imported both statically and dynamically.
+
 #### QA-11
 
 **Delete 15 unreferenced frontend modules (~1.9k LOC) and add a module-reachability guard test**
 
 - Type: refactor · Priority: P2 · Effort: M · Review value 2/5, confidence 5/5 (evidence lens: revise, design lens: accept)
-- Batch: B46 (final) · Status: planned
+- Batch: B46 (final) · Status: done (review added fixes)
 - Files: `src/components/ColorPicker.tsx`, `src/components/icons/TerminalIcons.tsx`, `src/components/mode-toggle.tsx`, `src/components/prompts/PromptFormModal.tsx`, `src/components/providers/HealthStatusIndicator.tsx`, `src/components/proxy/CircuitBreakerConfigPanel.tsx`, `src/components/skills/RepoManager.tsx`, `src/components/usage/DataSourceBar.tsx`, `src/components/usage/RequestDetailPanel.tsx`, `src/config/iconInference.ts`, `src/hooks/useDebouncedValue.ts`, `src/hooks/useProxyConfig.ts`, `src/lib/schemas/common.ts`, `src/lib/schemas/mcp.ts`, `src/lib/schemas/settings.ts`, `tests/repo/moduleReachability.test.ts`
 
 **Problem.** An import-graph walk from src/main.tsx plus all test files (resolving '@/', relative paths and index files; there is no import.meta.glob in src) shows 15 modules nothing imports: ColorPicker.tsx (79 lines), icons/TerminalIcons.tsx (190), mode-toggle.tsx (25), prompts/PromptFormModal.tsx (164; superseded by PromptFormPanel imported at prompts/PromptPanel.tsx:8), providers/HealthStatusIndicator.tsx (51), proxy/CircuitBreakerConfigPanel.tsx (356), skills/RepoManager.tsx (202; RepoManagerPanel is the live one), usage/DataSourceBar.tsx (125), usage/RequestDetailPanel.tsx (324), config/iconInference.ts (77), hooks/useDebouncedValue.ts (16), hooks/useProxyConfig.ts (48; duplicates useProxyConfig in src/lib/query/proxy.ts:137), lib/schemas/common.ts (98), lib/schemas/mcp.ts (42), lib/schemas/settings.ts (80) - 1,877 lines. They still cost maintenance (PromptFormModal and HealthStatusIndicator were edited by sweeping commits 1c0ee0c and 0603954), they contain hardcoded Chinese strings that pollute i18n audits, and tsc's noUnusedLocals cannot detect unreferenced files.
@@ -2814,12 +3406,17 @@ FEA-10's dependency on FEA-15 was ordering-only and lapses. Land after this phas
 
 **Review notes.** Both lenses independently walked the import graph (static, re-export, dynamic, vi.mock) and found exactly these 15 unreachable modules (~1.9k lines); live replacements exist. Took design lens's resolver spec (side-effect imports, test roots, extension probing) and evidence lens's cross-area coordination (FEA-14/FEP-19 overlapping deletions, FEA-17 resurrecting RequestDetailPanel). Value 2: zero-risk cleanup plus a cheap guard.
 
+**Implementation outcome.** done (review added fixes) — batch B46; commits 0b27a54; review fixes 3028d62.
+
+- Implementer: Added tests/repo/moduleReachability.test.ts. It walks imports with the TypeScript AST from main.tsx, the vitest setup files and all *.test.* files, following static, type-only, export-from, side-effect and dynamic import() edges. Before the deletions it flagged 14 modules, not 15, because RequestDetailPanel is now used via FEA-17 and stays; ALLOW_UNREACHABLE is empty. I deleted those 14 files plus useCustomEndpoints and its re-export. I also applied every FEA-14 amendment item: the dead proxy/failover/usage/useGlobalProxy hooks, ProxyPanel now reads takeoverStatus from useProxyStatus instead of polling every 2 s, the configLoadError listener is gone, and the stale McpPanel mock is removed. Two removals go slightly past the spec: useCircuitBreakerConfig/useUpdateCircuitBreakerConfig, whose only consumer was the deleted CircuitBreakerConfigPanel, and usageKeys.summary, plus the invalidations of query keys nothing reads any more (liveTakeoverActive, proxyConfig, circuitBreakerConfig, upstreamProxyStatus). useCircuitBreakerStats and useRequestDetail are kept.
+- Reviewer: The implementation is correct and complete. I checked it independently: running the new guard against BASE sources reports exactly the 14 expected files. RequestDetailPanel is correctly kept, because RequestLogTable imports it through FEA-17, so ALLOW_UNREACHABLE stays empty. I re-ran the AC3 probe myself. An unimported src .tsx fails the test and is named in the failure. Modules reached only through import('./x') or import('@/x') from main.tsx are not flagged. Every FEA-14 and FEP-19 amendment item is in place: the dead proxy, failover, usage and useGlobalProxy hooks are removed, useCircuitBreakerStats and useRequestDetail are kept, and ProxyPanel now reads takeoverStatus from useProxyStatus. The 2 s polling is replaced by mutation invalidation plus the FEA-04 proxy-flags-changed bridge, which is mounted in App.tsx. The configLoadError listener is removed; nothing in src-tauri emits that event, and handleConfigLoadError is kept for the get_init_error path. The stale McpPanel mock and useCustomEndpoints with its re-export are removed. Searching for every removed path, symbol and orphaned query key (liveTakeoverActive, proxyConfig, circuitBreakerConfig, upstreamProxyStatus, usageKeys.summary/limits) finds nothing. The remaining parseJsonError is the live copy in schemas/provider.ts. Two removals go past the spec, useCircuitBreakerConfig/useUpdateCircuitBreakerConfig and usageKeys.summary; both lost their only consumer, so I accept them. One defect I fixed: the guard only treated *.test.* files as roots, but vitest's default include also picks up *.spec.*. A future src/**/*.spec.ts would have been reported as an unreachable module, along with any module only it imports. I changed TEST_FILE_RE to /\.(test\|spec)\.[cm]?[jt]sx?$/ and checked it with a temporary spec-file probe.
+
 #### QA-12
 
 **Remove unused Rust dependencies (tower-http 0.5, http-body, objc2 0.5, objc2-app-kit 0.2) and replace once_cell with std**
 
 - Type: refactor · Priority: P2 · Effort: S · Review value 2/5, confidence 5/5 (evidence lens: accept, design lens: accept)
-- Batch: B27 (L2_pxc_app) · Status: planned
+- Batch: B27 (L2_pxc_app) · Status: done (review approved)
 - Files: `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/src/provider_defaults.rs`, `src-tauri/src/tray.rs`, `src-tauri/src/proxy/http_client.rs`, `src-tauri/src/commands/misc.rs`
 
 **Problem.** src-tauri/Cargo.toml:53 'tower-http = { version = "0.5", features = ["cors"] }' has zero references (grep tower_http / CorsLayer), and Cargo.lock shows tower-http 0.5.2 is depended on only by cc-switch while reqwest uses 0.6.8 - a whole duplicate crate compiled for nothing. :58 'http-body = "1"' has zero references (only http-body-util is used). :100-101 macOS-only 'objc2 = "0.5"' and 'objc2-app-kit = { version = "0.2", features = ["NSColor"] }' have zero references (no objc2/NSColor in src) and pull a second objc2 0.5 / objc2-foundation 0.2 / block2 0.5 / objc2-core-data/-core-image/-metal/-quartz-core 0.2 tree next to the 0.6/0.3 versions Tauri already uses (Cargo.lock: objc2 0.5.2 <- cc-switch, block2, objc2-app-kit 0.2.2 ...). :74 'once_cell' is used in only 4 files (provider_defaults.rs:1, tray.rs:5, proxy/http_client.rs:6, commands/misc.rs:6) while 46 other sites already use std LazyLock/OnceLock (rust-version 1.85 >= 1.80). :114 duplicates 'tempfile = "3"' in dev-dependencies although it is already a normal dependency at :71 (used by database/backup.rs:14).
@@ -2837,12 +3434,17 @@ FEA-10's dependency on FEA-15 was ordering-only and lapses. Land after this phas
 
 **Review notes.** Both lenses accept with Cargo.lock reverse-dependency checks: tower-http 0.5.2, http-body, objc2 0.5 / objc2-app-kit 0.2 tree exist only because of cc-switch's unused direct deps; once_cell used in exactly 4 files with only Lazy/OnceCell get/set; duplicate tempfile dev-dep; tower 0.4 still needed. Unchanged. Serialize with QA-03 (Cargo.toml/Cargo.lock); commands/misc.rs also touched by QA-19 (different function).
 
+**Implementation outcome.** done (review approved) — batch B27; commits 031cb8c.
+
+- Implementer: Removed tower-http 0.5, http-body, objc2 0.5, objc2-app-kit 0.2, once_cell and the duplicate tempfile dev-dependency; Cargo.lock only loses packages, with no version changes. once_cell::Lazy/OnceCell are replaced with std LazyLock/OnceLock in 4 files. In provider_defaults.rs I wrote the type as `HashMap<&str, ..>` so rustfmt doesn't reindent the whole map, and fixed a stale 'OnceCell' word in a usage_events.rs comment.
+- Reviewer: None. Cargo.lock only removes whole packages (tower-http 0.5.2, objc2 0.5.2, objc2-app-kit/core-data/core-image/metal/quartz-core/foundation 0.2.2, block2 0.5.1, objc-sys); the '+' lines just drop version qualifiers on dependency names that are now unique, and no versions change. Nothing in src-tauri references once_cell, tower_http, http_body or objc2. LazyLock/OnceLock are drop-in replacements. tempfile is still a normal dependency.
+
 #### QA-14
 
 **Harden CI: build the renderer, run clippy on all targets, enforce --locked, and use .node-version**
 
 - Type: dx · Priority: P2 · Effort: M · Review value 3/5, confidence 4/5 (evidence lens: accept, design lens: revise)
-- Batch: B30 (L6_syn_app) · Status: planned
+- Batch: B30 (L6_syn_app) · Status: done (review approved)
 - Files: `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `src-tauri/tests/*.rs (clippy fixes only)`, `src-tauri/src/** #[cfg(test)] modules (clippy fixes only)`
 
 **Problem.** (1) The frontend job (.github/workflows/ci.yml:44-54) runs typecheck, format:check and unit tests but never 'vite build', so bundling-only failures (unresolvable asset import, PostCSS/Tailwind errors, Rollup-only errors, broken dynamic imports from code splitting) are first discovered by release.yml at release time. (2) ci.yml:102 'cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings' lints only lib/bin targets; the 7.7k lines of integration tests in src-tauri/tests/*.rs and all #[cfg(test)] modules are never linted. (3) Neither clippy (:102) nor 'cargo test' (:105) uses --locked, so a Cargo.toml change without a matching committed Cargo.lock passes CI by silently re-resolving (the pnpm side already uses --frozen-lockfile, :45). (4) CI and release use 'node-version: "20"' (ci.yml:24, release.yml:38) while the repo pins 22.12.0 in .node-version - dev/CI drift.
@@ -2864,12 +3466,17 @@ Keep test-code clippy fixes mechanical: run cargo clippy --fix first, then add a
 
 **Review notes.** Both lenses verified ci.yml:44-54 never builds the renderer, clippy at :102 lints lib/bin only, no --locked on :102/:105, Node '20' vs .node-version 22.12.0; evidence lens confirmed Cargo.lock is in sync (cargo tree --locked --offline) and vite build works (~10 s). Took design lens's proposal restricting --all-targets to the Linux leg (Windows/macOS-only test code cannot be fixed or verified in this container) and its behaviour-preservation AC. Number of test-code clippy findings is unknown (confidence 4).
 
+**Implementation outcome.** done (review approved) — batch B30; commits a11e18d.
+
+- Implementer: ci.yml now builds the renderer, passes --locked to clippy and cargo test, and adds a Linux-only clippy --all-targets step; ci.yml and release.yml read Node from .node-version. clippy --all-targets --locked was already clean on Linux, so no test code needed changes.
+- Reviewer: No defects found. ci.yml now runs pnpm build:renderer after the unit tests, clippy --locked on all OSes, a Linux-only clippy --all-targets --locked step, and cargo test --locked. setup-node reads node-version-file: .node-version (22.12.0) in ci.yml and in release.yml, the only setup-node use there; checkout runs before setup-node in both. src-tauri/Cargo.lock is tracked, and --locked builds succeed. clippy --all-targets is already clean, so no test code changed.
+
 #### QA-18
 
 **Make Rust integration-test HOME isolation per-process and neutralize env vars that redirect app dirs**
 
 - Type: test · Priority: P1 · Effort: S · Review value 4/5, confidence 5/5 (evidence lens: revise, design lens: revise)
-- Batch: B30 (L6_syn_app) · Status: planned
+- Batch: B30 (L6_syn_app) · Status: done (review approved)
 - Files: `src-tauri/tests/support.rs`
 
 **Problem.** src-tauri/tests/support.rs:8-23 ensure_test_home() uses a fixed path 'std::env::temp_dir().join("cc-switch-test-home")' and remove_dir_all()s it on first use in every test process. All 10 integration-test binaries that include support.rs share that path, so any two concurrent test processes (two worktrees or CI jobs on one machine, re-running 'cargo test' while another run is active, or cargo-nextest which runs each test as its own process) wipe each other's live HOME mid-test -> flaky failures. It also only overrides HOME/USERPROFILE/CC_SWITCH_TEST_HOME, not variables that redirect app directories outside HOME: HERMES_HOME (src-tauri/src/hermes_config.rs:58), OPENCODE_DB and XDG_DATA_HOME (src-tauri/src/opencode_config.rs:53,69; session_manager/providers/opencode.rs:16-20). A developer with HERMES_HOME set runs integration tests against their real Hermes config; the lib unit-test helper already guards against exactly this (hermes_config.rs:1157-1176, test with_test_home_neutralizes_hermes_env_vars at :2410) but the integration support module does not. reset_test_fs() (:27-53) cleans .claude/.codex/.cc-switch/.gemini/.grok/.config/.openclaw/profiles but not .hermes (default Hermes dir) or .local (OpenCode data under ~/.local/share/opencode), so state leaks between tests inside one binary. On Windows (CI runs windows-latest) the default Hermes dir is derived from LOCALAPPDATA (hermes_config.rs default_hermes_dir -> windows_local_hermes_dir), which the support module also leaves untouched, while the lib helper (hermes_config.rs:1157-1176) neutralises it.
@@ -2886,6 +3493,11 @@ Keep test-code clippy fixes mechanical: run cargo clippy --fix first, then add a
 **Risks.** Per-pid directories are left in the temp dir after runs (same as today's single dir; a recycled pid's stale dir is wiped on init). Should land EARLY in the implementation phase: parallel worktrees on one machine share /tmp, so concurrent 'cargo test' runs currently wipe each other's HOME. src-tauri/tests files may also receive clippy-only edits from QA-14.
 
 **Review notes.** Both lenses verified support.rs:7-24 (fixed temp_dir()/cc-switch-test-home remove_dir_all'd by every process), missing HERMES_HOME/OPENCODE_DB/XDG_DATA_HOME neutralisation, and reset list lacking .hermes/.local; both added Windows LOCALAPPDATA neutralisation mirroring hermes_config.rs:1157-1176. Took design lens's concrete proposal/AC and evidence lens's problem text; reconciler corrected the binary count to 10 (grep 'mod support'). Raised to P1/value 4 per evidence lens: the upcoming multi-worktree implementation phase runs concurrent cargo test processes on one machine, which is exactly the collision scenario.
+
+**Implementation outcome.** done (review approved) — batch B30; commits 7a6d3da.
+
+- Implementer: support.rs now uses a test HOME named cc-switch-test-home-<pid> and clears HERMES_HOME, OPENCODE_DB and XDG_DATA_HOME (plus LOCALAPPDATA on Windows), listed in a pub const REDIRECTING_ENV_VARS. reset_test_fs also removes .hermes and .local (AppData on Windows), and a new hermes_roundtrip test checks the isolation, including that get_hermes_dir() resolves inside the test home.
+- Reviewer: No defects found. The test HOME is now cc-switch-test-home-<pid>. HERMES_HOME, OPENCODE_DB and XDG_DATA_HOME (plus LOCALAPPDATA under cfg(windows)) are removed inside the OnceLock init. reset_test_fs also cleans .hermes and .local (AppData on Windows). A grep of src-tauri/src finds no other env var that moves an app dir and is reached by the integration tests: CODEX_SQLITE_HOME is only reachable from the Tauri setup and the save_settings command, which no integration test calls. Clearing LOCALAPPDATA on Windows also keeps claude_desktop_config inside the test home. I checked that #[cfg] on array elements compiles in both cfg states with rustc. The new hermes_roundtrip test asserts the pid suffix, HOME and CC_SWITCH_TEST_HOME, that the vars are unset, and that get_hermes_dir() resolves inside the test home. The spec accepts that per-pid dirs are left in the temp dir after a run.
 
 ## Backlog for the following phase (accepted, not scheduled)
 
