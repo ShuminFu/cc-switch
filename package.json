@@ -3,6 +3,10 @@
   "version": "3.17.0",
   "description": "All-in-One Assistant for Claude Code, Codex & Gemini CLI",
   "type": "module",
+  "packageManager": "pnpm@10.12.3",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
   "scripts": {
     "dev": "pnpm tauri dev",
     "build": "pnpm tauri build",
