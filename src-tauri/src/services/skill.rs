@@ -1834,6 +1834,14 @@ impl SkillService {
     }
 
     /// 同步所有已启用的 Skills 到指定应用
+    ///
+    /// 应用目录中的清理遵循 SSOT 所有权规则：
+    /// - 数据库中已知、但未对该应用启用的 Skill：两种存储模式下都会移除；
+    /// - 指向 SSOT 但数据库中没有记录的符号链接：CcSwitch 模式下 SSOT
+    ///   (`~/.cc-switch/skills`) 归 CC Switch 独占，直接移除；Unified 模式下 SSOT
+    ///   (`~/.agents/skills`) 与 `skills` CLI 等其他工具共享，仅移除目标已不存在的悬空链接。
+    ///
+    /// 单个 Skill 的失败不会中断其余 Skill 的同步；所有失败汇总为一个错误返回。
     pub fn sync_to_app(db: &Arc<Database>, app: &AppType) -> Result<()> {
         if matches!(app, AppType::ClaudeDesktop) {
             return Ok(());
@@ -1842,15 +1850,25 @@ impl SkillService {
         let skills = db.get_all_installed_skills()?;
         let ssot_dir = Self::get_ssot_dir()?;
         let app_dir = Self::get_app_skills_dir(app)?;
+        let ssot_shared =
+            crate::settings::get_skill_storage_location() == SkillStorageLocation::Unified;
 
         let indexed_skills: HashMap<String, &InstalledSkill> = skills
             .values()
             .map(|skill| (skill.directory.to_lowercase(), skill))
             .collect();
 
+        let mut errors: Vec<String> = Vec::new();
+
         if app_dir.exists() {
             for entry in fs::read_dir(&app_dir)? {
-                let entry = entry?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(err) => {
+                        errors.push(format!("{}: {err:#}", app_dir.display()));
+                        continue;
+                    }
+                };
                 let path = entry.path();
                 let dir_name = entry.file_name().to_string_lossy().to_string();
 
@@ -1858,26 +1876,39 @@ impl SkillService {
                     continue;
                 }
 
-                if let Some(skill) = indexed_skills.get(&dir_name.to_lowercase()) {
-                    if !skill.apps.is_enabled_for(app) {
-                        Self::remove_path(&path)?;
+                let should_remove = match indexed_skills.get(&dir_name.to_lowercase()) {
+                    Some(skill) => !skill.apps.is_enabled_for(app),
+                    None => {
+                        Self::is_symlink_to_ssot(&path, &ssot_dir)
+                            && (!ssot_shared || !path.exists())
                     }
-                    continue;
-                }
+                };
 
-                if Self::is_symlink_to_ssot(&path, &ssot_dir) {
-                    Self::remove_path(&path)?;
+                if should_remove {
+                    if let Err(err) = Self::remove_path(&path) {
+                        errors.push(format!("{dir_name}: {err:#}"));
+                    }
                 }
             }
         }
 
         for skill in skills.values() {
             if skill.apps.is_enabled_for(app) {
-                Self::sync_to_app_dir(&skill.directory, app)?;
+                if let Err(err) = Self::sync_to_app_dir(&skill.directory, app) {
+                    errors.push(format!("{}: {err:#}", skill.directory));
+                }
             }
         }
 
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "{} skill(s) failed to sync to {app:?}: {}",
+                errors.len(),
+                errors.join("; ")
+            ))
+        }
     }
 
     // ========== 发现功能（保留原有逻辑）==========
