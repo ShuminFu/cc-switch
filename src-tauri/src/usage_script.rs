@@ -1,9 +1,18 @@
 use rquickjs::{Context, Function, Runtime};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 use crate::error::AppError;
+
+/// Wall-clock budget for each JS phase (config evaluation, extractor call).
+const JS_EXEC_TIMEOUT: Duration = Duration::from_secs(5);
+/// Heap limit for each QuickJS runtime. A parsed 4 MiB JSON response alone can
+/// exceed 32 MiB, so this leaves headroom for legitimate extractors.
+const JS_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+/// Largest response body handed to the extractor.
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// 执行用量查询脚本
 pub async fn execute_usage_script(
@@ -29,26 +38,105 @@ pub async fn execute_usage_script(
         validate_base_url(base_url)?;
     }
 
-    // 3. 在独立作用域中提取 request 配置（确保 Runtime/Context 在 await 前释放）
-    let request_config = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
-        let context = Context::full(&runtime).map_err(|e| {
-            AppError::localized(
-                "usage_script.context_create_failed",
-                format!("创建 JS 上下文失败: {e}"),
-                format!("Failed to create JS context: {e}"),
-            )
-        })?;
+    // 3. 在阻塞线程池中提取 request 配置（受时间/内存限制，Runtime 在该线程内创建并释放）
+    let config_script = script_with_vars.clone();
+    let request = run_js_blocking(move || {
+        eval_request_config(&config_script, Instant::now() + JS_EXEC_TIMEOUT)
+    })
+    .await?;
 
-        context.with(|ctx| {
+    // 4. 验证请求 URL（HTTPS 强制 + 同源检查）
+    validate_request_url(&request.url, base_url, is_custom_template)?;
+
+    // 5. 发送 HTTP 请求
+    let response_data = send_http_request(&request, timeout_secs).await?;
+
+    // 6. 在阻塞线程池中执行 extractor（同样受时间/内存限制）
+    let result = run_js_blocking(move || {
+        run_extractor(
+            &script_with_vars,
+            &response_data,
+            Instant::now() + JS_EXEC_TIMEOUT,
+        )
+    })
+    .await?;
+
+    // 7. 验证返回值格式
+    validate_result(&result)?;
+
+    Ok(result)
+}
+
+/// Run a JS phase on the blocking pool so a busy script never pins an async
+/// worker. The QuickJS runtime must be created inside `job` (it is `!Send`, and
+/// its stack-limit baseline is taken on the creating thread).
+async fn run_js_blocking<T, F>(job: F) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(job).await.map_err(|e| {
+        AppError::localized(
+            "usage_script.js_task_failed",
+            format!("脚本执行任务失败: {e}"),
+            format!("Script execution task failed: {e}"),
+        )
+    })?
+}
+
+/// Create a QuickJS runtime with a heap limit and an interrupt handler that
+/// aborts execution once `deadline` has passed. The default 256 KiB stack
+/// limit is kept as is.
+fn sandboxed_runtime(deadline: Instant) -> Result<Runtime, AppError> {
+    let runtime = Runtime::new().map_err(|e| {
+        AppError::localized(
+            "usage_script.runtime_create_failed",
+            format!("创建 JS 运行时失败: {e}"),
+            format!("Failed to create JS runtime: {e}"),
+        )
+    })?;
+    runtime.set_memory_limit(JS_MEMORY_LIMIT);
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+    Ok(runtime)
+}
+
+fn create_context(runtime: &Runtime) -> Result<Context, AppError> {
+    Context::full(runtime).map_err(|e| {
+        AppError::localized(
+            "usage_script.context_create_failed",
+            format!("创建 JS 上下文失败: {e}"),
+            format!("Failed to create JS context: {e}"),
+        )
+    })
+}
+
+fn js_timeout_error() -> AppError {
+    AppError::localized(
+        "usage_script.js_timeout",
+        "脚本执行超时",
+        "Script execution timed out",
+    )
+}
+
+/// A JS error raised at or after the deadline was caused by the interrupt
+/// handler (or by work cut short by it): report it as a timeout.
+fn map_js_error(err: AppError, deadline: Instant) -> AppError {
+    if Instant::now() >= deadline {
+        js_timeout_error()
+    } else {
+        err
+    }
+}
+
+/// Evaluate the usage script and extract its `request` config.
+fn eval_request_config(script: &str, deadline: Instant) -> Result<RequestConfig, AppError> {
+    let runtime = sandboxed_runtime(deadline)?;
+    let context = create_context(&runtime)?;
+
+    let request_json = context
+        .with(|ctx| {
             // 执行用户代码，获取配置对象
-            let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
+            let config: rquickjs::Object = ctx.eval(script).map_err(|e| {
                 AppError::localized(
                     "usage_script.config_parse_failed",
                     format!("解析配置失败: {e}"),
@@ -92,44 +180,28 @@ pub async fn execute_usage_script(
                 })?;
 
             Ok::<_, AppError>(request_json)
-        })?
-    }; // Runtime 和 Context 在这里被 drop
+        })
+        .map_err(|e| map_js_error(e, deadline))?;
 
-    // 4. 解析 request 配置
-    let request: RequestConfig = serde_json::from_str(&request_config).map_err(|e| {
+    // 解析 request 配置
+    serde_json::from_str(&request_json).map_err(|e| {
         AppError::localized(
             "usage_script.request_format_invalid",
             format!("request 配置格式错误: {e}"),
             format!("Invalid request config format: {e}"),
         )
-    })?;
+    })
+}
 
-    // 5. 验证请求 URL（HTTPS 强制 + 同源检查）
-    validate_request_url(&request.url, base_url, is_custom_template)?;
+/// Re-evaluate the usage script and call `extractor(response)`.
+fn run_extractor(script: &str, response_json: &str, deadline: Instant) -> Result<Value, AppError> {
+    let runtime = sandboxed_runtime(deadline)?;
+    let context = create_context(&runtime)?;
 
-    // 6. 发送 HTTP 请求
-    let response_data = send_http_request(&request, timeout_secs).await?;
-
-    // 7. 在独立作用域中执行 extractor（确保 Runtime/Context 在函数结束前释放）
-    let result: Value = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
-        let context = Context::full(&runtime).map_err(|e| {
-            AppError::localized(
-                "usage_script.context_create_failed",
-                format!("创建 JS 上下文失败: {e}"),
-                format!("Failed to create JS context: {e}"),
-            )
-        })?;
-
-        context.with(|ctx| {
+    context
+        .with(|ctx| {
             // 重新 eval 获取配置对象
-            let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
+            let config: rquickjs::Object = ctx.eval(script).map_err(|e| {
                 AppError::localized(
                     "usage_script.config_reparse_failed",
                     format!("重新解析配置失败: {e}"),
@@ -147,14 +219,13 @@ pub async fn execute_usage_script(
             })?;
 
             // 将响应数据转换为 JS 值
-            let response_js: rquickjs::Value =
-                ctx.json_parse(response_data.as_str()).map_err(|e| {
-                    AppError::localized(
-                        "usage_script.response_parse_failed",
-                        format!("解析响应 JSON 失败: {e}"),
-                        format!("Failed to parse response JSON: {e}"),
-                    )
-                })?;
+            let response_js: rquickjs::Value = ctx.json_parse(response_json).map_err(|e| {
+                AppError::localized(
+                    "usage_script.response_parse_failed",
+                    format!("解析响应 JSON 失败: {e}"),
+                    format!("Failed to parse response JSON: {e}"),
+                )
+            })?;
 
             // 调用 extractor(response)
             let result_js: rquickjs::Value = extractor.call((response_js,)).map_err(|e| {
@@ -199,13 +270,8 @@ pub async fn execute_usage_script(
                     format!("JSON parse failed: {e}"),
                 )
             })
-        })?
-    }; // Runtime 和 Context 在这里被 drop
-
-    // 8. 验证返回值格式
-    validate_result(&result)?;
-
-    Ok(result)
+        })
+        .map_err(|e| map_js_error(e, deadline))
 }
 
 /// 请求配置结构
@@ -250,7 +316,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     }
 
     // 发送请求
-    let resp = req.send().await.map_err(|e| {
+    let mut resp = req.send().await.map_err(|e| {
         AppError::localized(
             "usage_script.request_failed",
             format!("请求失败: {e}"),
@@ -259,13 +325,24 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     })?;
 
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| {
+
+    // 分块读取响应体，超过 MAX_RESPONSE_BYTES 即停止（时长已由请求超时约束）
+    let mut body: Vec<u8> = Vec::new();
+    let mut too_large = false;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
         AppError::localized(
             "usage_script.read_response_failed",
             format!("读取响应失败: {e}"),
             format!("Failed to read response: {e}"),
         )
-    })?;
+    })? {
+        if !append_capped(&mut body, &chunk, MAX_RESPONSE_BYTES) {
+            too_large = true;
+            break;
+        }
+    }
+    // 与 `Response::text()` 一致：按 UTF-8 有损解码
+    let text = String::from_utf8_lossy(&body).into_owned();
 
     if !status.is_success() {
         let preview = if text.len() > 200 {
@@ -284,7 +361,29 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
         ));
     }
 
+    if too_large {
+        let limit_mib = MAX_RESPONSE_BYTES / (1024 * 1024);
+        return Err(AppError::localized(
+            "usage_script.response_too_large",
+            format!("响应体过大（超过 {limit_mib} MiB）"),
+            format!("Response body is too large (over {limit_mib} MiB)"),
+        ));
+    }
+
     Ok(text)
+}
+
+/// Append `chunk` to `body` unless that would make it exceed `max_bytes`.
+/// Returns `false` (leaving the first `max_bytes` bytes in `body`) when the
+/// cap is exceeded.
+fn append_capped(body: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> bool {
+    let room = max_bytes.saturating_sub(body.len());
+    if chunk.len() > room {
+        body.extend_from_slice(&chunk[..room]);
+        return false;
+    }
+    body.extend_from_slice(chunk);
+    true
 }
 
 /// 验证脚本返回值（支持单对象或数组）
@@ -662,5 +761,211 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn deadline_in(ms: u64) -> Instant {
+        Instant::now() + Duration::from_millis(ms)
+    }
+
+    fn error_key(err: &AppError) -> Option<&'static str> {
+        match err {
+            AppError::Localized { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
+    const SAMPLE_SCRIPT: &str = r#"({
+        request: {
+            url: "https://api.example.com/v1/usage",
+            method: "GET",
+            headers: { "Authorization": "Bearer test-key" }
+        },
+        extractor: function (response) {
+            return { isValid: true, remaining: response.balance, unit: "USD" };
+        }
+    })"#;
+
+    #[test]
+    fn eval_request_config_and_run_extractor_keep_working() {
+        let request = eval_request_config(SAMPLE_SCRIPT, deadline_in(5_000)).expect("config");
+        assert_eq!(request.url, "https://api.example.com/v1/usage");
+        assert_eq!(request.method, "GET");
+        assert_eq!(
+            request.headers.get("Authorization").map(String::as_str),
+            Some("Bearer test-key")
+        );
+
+        let result = run_extractor(SAMPLE_SCRIPT, r#"{"balance": 12.5}"#, deadline_in(5_000))
+            .expect("extractor");
+        assert_eq!(
+            result,
+            serde_json::json!({ "isValid": true, "remaining": 12.5, "unit": "USD" })
+        );
+        validate_result(&result).expect("valid usage result");
+    }
+
+    #[test]
+    fn eval_config_infinite_loop_times_out() {
+        for script in ["while(true){}", "try { while(true){} } catch (e) {} ({})"] {
+            let started = Instant::now();
+            let err = eval_request_config(script, deadline_in(200))
+                .expect_err("an infinite loop must not succeed");
+            assert_eq!(error_key(&err), Some("usage_script.js_timeout"), "{script}");
+            assert!(started.elapsed() < Duration::from_secs(2), "{script}");
+        }
+    }
+
+    #[test]
+    fn extractor_infinite_loop_times_out() {
+        let script = r#"({
+            request: { url: "https://api.example.com", method: "GET" },
+            extractor: function (response) { while (true) {} }
+        })"#;
+        let started = Instant::now();
+        let err = run_extractor(script, "{}", deadline_in(200))
+            .expect_err("an infinite extractor must not succeed");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn memory_bomb_is_rejected() {
+        let started = Instant::now();
+        let result = eval_request_config(
+            "let a=[]; while(true) a.push(new Array(1e6).fill(1))",
+            deadline_in(2_000),
+        );
+        assert!(
+            result.is_err(),
+            "memory bomb must fail (out of memory or timeout)"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // The process (and a fresh runtime) still work afterwards.
+        eval_request_config(SAMPLE_SCRIPT, deadline_in(5_000)).expect("runtime still usable");
+    }
+
+    #[test]
+    fn js_error_before_deadline_keeps_its_own_key() {
+        let err = eval_request_config("this is not javascript (", deadline_in(5_000))
+            .expect_err("syntax error");
+        assert_eq!(error_key(&err), Some("usage_script.config_parse_failed"));
+
+        let err = run_extractor(
+            r#"({ request: {}, extractor: function () { throw new Error("boom"); } })"#,
+            "{}",
+            deadline_in(5_000),
+        )
+        .expect_err("throwing extractor");
+        assert_eq!(error_key(&err), Some("usage_script.extractor_exec_failed"));
+    }
+
+    #[test]
+    fn append_capped_stops_past_the_limit() {
+        let mut body = Vec::new();
+        assert!(append_capped(&mut body, b"abcd", 6));
+        assert!(
+            append_capped(&mut body, b"ef", 6),
+            "exactly at the limit is fine"
+        );
+        assert!(!append_capped(&mut body, b"g", 6));
+        assert_eq!(body, b"abcdef");
+
+        let mut body = Vec::new();
+        assert!(!append_capped(&mut body, b"0123456789", 4));
+        assert_eq!(body, b"0123");
+    }
+
+    /// Ensure loopback requests are never routed through a system proxy.
+    fn ensure_no_proxy_for_loopback() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+            std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        });
+    }
+
+    /// Serve one HTTP response with a body of `body_len` bytes on 127.0.0.1.
+    fn spawn_body_server(
+        status_line: &'static str,
+        body_len: usize,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let head = format!(
+                    "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {body_len}\r\nconnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                // The client may hang up once it has read enough; ignore write errors.
+                let _ = stream.write_all(&vec![b' '; body_len]);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/usage"), handle)
+    }
+
+    fn get_request(url: String) -> RequestConfig {
+        RequestConfig {
+            url,
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn send_http_request_rejects_response_over_limit() {
+        ensure_no_proxy_for_loopback();
+        let (url, handle) = spawn_body_server("200 OK", MAX_RESPONSE_BYTES + 1);
+
+        let err = send_http_request(&get_request(url), 10)
+            .await
+            .expect_err("oversized body must be rejected");
+        assert_eq!(error_key(&err), Some("usage_script.response_too_large"));
+        handle.join().expect("server thread");
+    }
+
+    #[tokio::test]
+    async fn send_http_request_accepts_response_at_limit() {
+        ensure_no_proxy_for_loopback();
+        let (url, handle) = spawn_body_server("200 OK", MAX_RESPONSE_BYTES);
+
+        let text = send_http_request(&get_request(url), 10)
+            .await
+            .expect("a body of exactly the limit is accepted");
+        assert_eq!(text.len(), MAX_RESPONSE_BYTES);
+        handle.join().expect("server thread");
+    }
+
+    #[tokio::test]
+    async fn send_http_request_reports_http_error_even_when_body_is_huge() {
+        ensure_no_proxy_for_loopback();
+        let (url, handle) = spawn_body_server("500 Internal Server Error", MAX_RESPONSE_BYTES + 1);
+
+        let err = send_http_request(&get_request(url), 10)
+            .await
+            .expect_err("HTTP 500");
+        assert_eq!(error_key(&err), Some("usage_script.http_error"));
+        handle.join().expect("server thread");
+    }
+
+    /// End-to-end through the public entry point. Network-free: with a custom
+    /// template and an empty base_url nothing is validated up front, and the
+    /// config phase fails before any HTTP request. Takes about JS_EXEC_TIMEOUT
+    /// (5 s) because the production deadline is used.
+    #[tokio::test]
+    async fn execute_usage_script_rejects_infinite_loop() {
+        let started = Instant::now();
+        let err = execute_usage_script("while(true){}", "", "", 10, None, None, Some("custom"))
+            .await
+            .expect_err("an infinite loop must not hang");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < JS_EXEC_TIMEOUT + Duration::from_secs(5));
     }
 }
