@@ -204,7 +204,7 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for line_result in reader.lines() {
+    for line in complete_lines(reader) {
         line_offset += 1;
 
         // 跳过已处理的行
@@ -212,9 +212,8 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
             continue;
         }
 
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
+        let Some(line) = line else {
+            continue;
         };
 
         if line.trim().is_empty() {
@@ -354,6 +353,33 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     update_sync_state(db, &file_path_str, file_modified, line_offset)?;
 
     Ok((imported, skipped))
+}
+
+/// 逐行读取 JSONL，只产出以 `\n` 结尾的完整行。
+///
+/// 会话日志由外部进程持续追加，后台同步可能恰好读到写了一半的最后一行；
+/// `BufRead::lines` 会把这段残片当作完整行返回，使行游标越过它，补全后
+/// 便再也不会被导入。这里在 EOF 处丢弃没有换行符的残片（也不计入行号），
+/// 等下次同步它写完整后再读取。
+///
+/// 每个完整行产出一项：去掉结尾 `\n` / `\r\n` 后的文本；字节不是合法
+/// UTF-8 时产出 `None`（仍占一个行号）。遇到 I/O 错误时停止。
+pub(crate) fn complete_lines<R: BufRead>(mut reader: R) -> impl Iterator<Item = Option<String>> {
+    let mut buf = Vec::new();
+    std::iter::from_fn(move || {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => None,
+            Ok(_) if buf.last() != Some(&b'\n') => None,
+            Ok(_) => {
+                buf.pop();
+                if buf.last() == Some(&b'\r') {
+                    buf.pop();
+                }
+                Some(std::str::from_utf8(&buf).ok().map(str::to_owned))
+            }
+        }
+    })
 }
 
 /// 获取 session_log_sync 表中某条目的同步进度。
@@ -564,6 +590,123 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::time::Duration;
+
+    fn collect_lines(bytes: &[u8]) -> Vec<Option<String>> {
+        complete_lines(bytes).collect()
+    }
+
+    fn assistant_line(msg_id: &str, output_tokens: u32, stop_reason: Option<&str>) -> String {
+        serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": msg_id,
+                "model": "claude-sonnet-4-5",
+                "usage": {
+                    "input_tokens": 3,
+                    "output_tokens": output_tokens,
+                    "cache_read_input_tokens": 5000,
+                    "cache_creation_input_tokens": 10000
+                },
+                "stop_reason": stop_reason
+            },
+            "timestamp": "2026-06-07T13:01:23Z",
+            "sessionId": "session-partial"
+        })
+        .to_string()
+    }
+
+    fn append(path: &Path, contents: &str) {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+    }
+
+    /// 文件系统 mtime 精度有限，显式把 mtime 推到未来，确保下一次同步不会被
+    /// 「文件未变化」短路。
+    fn bump_mtime(path: &Path, secs: u64) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn stored_output_tokens(db: &Database, request_id: &str) -> Result<Vec<i64>, AppError> {
+        let conn = lock_conn!(db.conn);
+        let mut stmt =
+            conn.prepare("SELECT output_tokens FROM proxy_request_logs WHERE request_id = ?1")?;
+        let rows = stmt
+            .query_map([request_id], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    #[test]
+    fn complete_lines_empty_input() {
+        assert!(collect_lines(b"").is_empty());
+    }
+
+    #[test]
+    fn complete_lines_strips_lf_and_crlf() {
+        assert_eq!(
+            collect_lines(b"first\r\nsecond\n\n"),
+            vec![
+                Some("first".to_string()),
+                Some("second".to_string()),
+                Some(String::new())
+            ]
+        );
+    }
+
+    #[test]
+    fn complete_lines_skips_unterminated_last_line() {
+        assert_eq!(
+            collect_lines(b"done\n{\"type\":\"assis"),
+            vec![Some("done".to_string())]
+        );
+        assert!(collect_lines(b"no newline at all").is_empty());
+    }
+
+    #[test]
+    fn complete_lines_yields_none_for_invalid_utf8() {
+        assert_eq!(
+            collect_lines(b"a\n\xff\xfe\nb\n"),
+            vec![Some("a".to_string()), None, Some("b".to_string())]
+        );
+    }
+
+    #[test]
+    fn test_sync_does_not_consume_partial_trailing_line() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+
+        let first = assistant_line("msg_first", 40, Some("end_turn"));
+        let second = assistant_line("msg_second", 77, Some("end_turn"));
+        let (head, tail) = second.split_at(second.len() / 2);
+        fs::write(&file, format!("{first}\n{head}")).unwrap();
+
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 1);
+        assert!(stored_output_tokens(&db, "session:msg_second")?.is_empty());
+
+        append(&file, &format!("{tail}\n"));
+        bump_mtime(&file, 10);
+
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 2);
+        assert_eq!(stored_output_tokens(&db, "session:msg_second")?, vec![77]);
+        assert_eq!(stored_output_tokens(&db, "session:msg_first")?, vec![40]);
+
+        Ok(())
+    }
 
     #[test]
     fn test_parse_usage_from_jsonl_line() {

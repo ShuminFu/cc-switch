@@ -19,12 +19,12 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    complete_lines, get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -100,8 +100,8 @@ fn parse_codex_session_identity(payload: &serde_json::Value) -> Option<CodexSess
 fn read_codex_session_identity(file_path: &Path) -> Option<CodexSessionIdentity> {
     let file = fs::File::open(file_path).ok()?;
 
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else {
+    for line in complete_lines(BufReader::new(file)) {
+        let Some(line) = line else {
             continue;
         };
         if !line.contains("\"session_meta\"") {
@@ -132,8 +132,8 @@ fn codex_history_replay_boundary(
     }
 
     let file = fs::File::open(file_path).ok()?;
-    for (index, line) in BufReader::new(file).lines().enumerate() {
-        let Ok(line) = line else {
+    for (index, line) in complete_lines(BufReader::new(file)).enumerate() {
+        let Some(line) = line else {
             continue;
         };
         if !line.contains("\"thread_settings_applied\"")
@@ -419,12 +419,11 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
 
-    for line_result in reader.lines() {
+    for line in complete_lines(reader) {
         line_offset += 1;
 
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
+        let Some(line) = line else {
+            continue;
         };
 
         if line.trim().is_empty() {
@@ -1023,6 +1022,70 @@ mod tests {
         assert_eq!(usage, (100, 50, 10));
         drop(conn);
         assert_eq!(get_sync_state(&db, &archived_file.to_string_lossy())?.1, 4);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_partial_trailing_event_imported_after_completion() -> Result<(), AppError> {
+        use std::io::Write;
+        use std::time::Duration;
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-partial.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(100, 50, 10),
+            ],
+        );
+        let last = token_count(300, 120, 25).to_string();
+        let (head, tail) = last.split_at(last.len() / 2);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(head.as_bytes())
+            .unwrap();
+
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file.to_string_lossy())?.1, 3);
+
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(format!("{tail}\n").as_bytes())
+            .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(10))
+            .unwrap();
+
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file.to_string_lossy())?.1, 4);
+
+        let conn = lock_conn!(db.conn);
+        let second: (i64, i64, i64) = conn.query_row(
+            "SELECT input_tokens, cache_read_tokens, output_tokens
+             FROM proxy_request_logs
+             WHERE request_id = 'codex_session:thread-v1:parent:2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(second, (200, 70, 15));
+        let totals: (i64, i64, i64) = conn.query_row(
+            "SELECT SUM(input_tokens), SUM(cache_read_tokens), SUM(output_tokens)
+             FROM proxy_request_logs WHERE data_source = 'codex_session'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(totals, (300, 120, 25));
 
         Ok(())
     }
