@@ -1,4 +1,4 @@
-use crate::config::{get_home_dir, write_text_file};
+use crate::config::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -172,21 +172,9 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
         }
     }
 
+    // 文件自创建起即为 600（仅所有者可读写）
     let content = serialize_env_file(map);
-    write_text_file(&path, &content)?;
-
-    // 设置文件权限为 600（仅所有者可读写）
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&path)
-            .map_err(|e| AppError::io(&path, e))?
-            .permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(&path, perms).map_err(|e| AppError::io(&path, e))?;
-    }
-
-    Ok(())
+    atomic_write_private(&path, content.as_bytes())
 }
 
 /// 从 .env 格式转换为 Provider.settings_config (JSON Value)
@@ -373,6 +361,41 @@ pub fn write_google_oauth_settings() -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn write_gemini_env_atomic_creates_owner_only_env_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreTestHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreTestHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+
+        let env_path = get_gemini_env_path();
+        assert_eq!(env_path, temp.path().join(".gemini").join(".env"));
+
+        let mut map = HashMap::new();
+        map.insert("GEMINI_API_KEY".to_string(), "k".to_string());
+        write_gemini_env_atomic(&map).expect("write gemini env");
+
+        let mode = fs::metadata(&env_path)
+            .expect(".env metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(read_gemini_env().expect("read env"), map);
+    }
 
     #[test]
     fn test_parse_env_file() {
