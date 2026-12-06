@@ -35,7 +35,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version-file: .node-version
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -86,7 +86,7 @@ jobs:
         if: runner.os != 'Windows' || matrix.arch != 'arm64'
         uses: pnpm/action-setup@v6
         with:
-          version: 10.12.3
+          # Version comes from "packageManager" in package.json.
           run_install: false
 
       - name: Setup pnpm (Windows ARM64)
@@ -95,7 +95,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           corepack enable
-          corepack prepare pnpm@10.12.3 --activate
+          # Installs the pnpm version pinned by "packageManager" in package.json.
+          corepack install
           node --version
           pnpm --version
 
