@@ -4322,6 +4322,19 @@ pub struct ProviderSortUpdate {
 use crate::provider::UniversalProvider;
 use std::collections::HashMap;
 
+/// Apps a universal provider projects child providers into. Each builder returns
+/// `None` when the app is disabled for the universal provider.
+const UNIVERSAL_CHILD_APPS: [(AppType, fn(&UniversalProvider) -> Option<Provider>); 3] = [
+    (AppType::Claude, UniversalProvider::to_claude_provider),
+    (AppType::Codex, UniversalProvider::to_codex_provider),
+    (AppType::Gemini, UniversalProvider::to_gemini_provider),
+];
+
+/// Id of the child provider generated for `app` (matches `UniversalProvider::to_*_provider`).
+fn universal_child_id(app: &AppType, id: &str) -> String {
+    format!("universal-{}-{id}", app.as_str())
+}
+
 impl ProviderService {
     /// 获取所有统一供应商
     pub fn list_universal(
@@ -4350,83 +4363,119 @@ impl ProviderService {
     }
 
     /// 删除统一供应商
+    ///
+    /// 已启用应用的子供应商随之删除；若其中任一子供应商正被使用，则拒绝并且不做任何改动。
     pub fn delete_universal(state: &AppState, id: &str) -> Result<bool, AppError> {
-        // 获取统一供应商（用于删除生成的子供应商）
         let provider = state.db.get_universal_provider(id)?;
 
-        // 删除统一供应商
+        let children: Vec<(AppType, String)> = provider
+            .as_ref()
+            .map(|p| {
+                UNIVERSAL_CHILD_APPS
+                    .iter()
+                    .filter(|(_, build)| build(p).is_some())
+                    .map(|(app, _)| (app.clone(), universal_child_id(app, id)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (app, child_id) in &children {
+            Self::ensure_universal_child_not_current(state, app, child_id)?;
+        }
+
         state.db.delete_universal_provider(id)?;
 
-        // 删除生成的子供应商
-        if let Some(p) = provider {
-            if p.apps.claude {
-                let claude_id = format!("universal-claude-{id}");
-                let _ = state.db.delete_provider("claude", &claude_id);
-            }
-            if p.apps.codex {
-                let codex_id = format!("universal-codex-{id}");
-                let _ = state.db.delete_provider("codex", &codex_id);
-            }
-            if p.apps.gemini {
-                let gemini_id = format!("universal-gemini-{id}");
-                let _ = state.db.delete_provider("gemini", &gemini_id);
-            }
+        for (app, child_id) in &children {
+            let _ = state.db.delete_provider(app.as_str(), child_id);
         }
 
         Ok(true)
     }
 
     /// 同步统一供应商到各应用
+    ///
+    /// 为启用的应用写入/合并子供应商，为禁用的应用删除子供应商。若某个子供应商是该应用
+    /// 当前生效的供应商，则重新投影其 live 配置（接管时更新恢复备份），否则用户修改的
+    /// key / 地址 / 模型要等到手动重新切换才会生效。
     pub fn sync_universal_to_apps(state: &AppState, id: &str) -> Result<bool, AppError> {
         let provider = state
             .db
             .get_universal_provider(id)?
             .ok_or_else(|| AppError::Message(format!("统一供应商 {id} 不存在")))?;
 
-        // 同步到 Claude
-        if let Some(mut claude_provider) = provider.to_claude_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&claude_provider.id, "claude")? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &claude_provider.settings_config);
-                claude_provider.settings_config = merged;
+        let children: Vec<(AppType, String, Option<Provider>)> = UNIVERSAL_CHILD_APPS
+            .iter()
+            .map(|(app, build)| (app.clone(), universal_child_id(app, id), build(&provider)))
+            .collect();
+
+        // Children of now-disabled apps are deleted below: refuse before any write if one is in use.
+        for (app, child_id, child) in &children {
+            if child.is_none() {
+                Self::ensure_universal_child_not_current(state, app, child_id)?;
             }
-            state.db.save_provider("claude", &claude_provider)?;
-        } else {
-            // 如果禁用了 Claude，删除对应的子供应商
-            let claude_id = format!("universal-claude-{id}");
-            let _ = state.db.delete_provider("claude", &claude_id);
         }
 
-        // 同步到 Codex
-        if let Some(mut codex_provider) = provider.to_codex_provider() {
+        let mut refresh_failures = Vec::new();
+        for (app, child_id, child) in children {
+            let Some(mut child) = child else {
+                let _ = state.db.delete_provider(app.as_str(), &child_id);
+                continue;
+            };
+
             // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&codex_provider.id, "codex")? {
+            if let Some(existing) = state.db.get_provider_by_id(&child_id, app.as_str())? {
                 let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &codex_provider.settings_config);
-                codex_provider.settings_config = merged;
+                Self::merge_json(&mut merged, &child.settings_config);
+                child.settings_config = merged;
             }
-            state.db.save_provider("codex", &codex_provider)?;
-        } else {
-            let codex_id = format!("universal-codex-{id}");
-            let _ = state.db.delete_provider("codex", &codex_id);
+            state.db.save_provider(app.as_str(), &child)?;
+
+            let is_current = crate::settings::get_effective_current_provider(&state.db, &app)?
+                .as_deref()
+                == Some(child_id.as_str());
+            if is_current {
+                if let Err(e) = Self::sync_current_provider_for_app(state, app.clone()) {
+                    log::warn!(
+                        "Failed to refresh {} live config for universal child '{child_id}': {e}",
+                        app.as_str()
+                    );
+                    refresh_failures.push(format!("{}: {e}", app.as_str()));
+                }
+            }
         }
 
-        // 同步到 Gemini
-        if let Some(mut gemini_provider) = provider.to_gemini_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&gemini_provider.id, "gemini")? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &gemini_provider.settings_config);
-                gemini_provider.settings_config = merged;
-            }
-            state.db.save_provider("gemini", &gemini_provider)?;
-        } else {
-            let gemini_id = format!("universal-gemini-{id}");
-            let _ = state.db.delete_provider("gemini", &gemini_id);
+        if !refresh_failures.is_empty() {
+            let joined = refresh_failures.join("; ");
+            return Err(AppError::localized(
+                "universal.live_refresh_failed",
+                format!("统一供应商已同步，但刷新正在使用的子供应商配置失败: {joined}"),
+                format!(
+                    "Universal provider synced, but refreshing the in-use child provider config failed: {joined}"
+                ),
+            ));
         }
 
         Ok(true)
+    }
+
+    /// 与 `ProviderService::delete` 相同的规则：本地或数据库任一端正在使用该子供应商时拒绝删除。
+    fn ensure_universal_child_not_current(
+        state: &AppState,
+        app: &AppType,
+        child_id: &str,
+    ) -> Result<(), AppError> {
+        let local_current = crate::settings::get_current_provider(app);
+        let db_current = state.db.get_current_provider(app.as_str())?;
+        if local_current.as_deref() == Some(child_id) || db_current.as_deref() == Some(child_id) {
+            let app_name = app.as_str();
+            return Err(AppError::localized(
+                "universal.child_in_use",
+                format!("统一供应商的子供应商 {child_id} 正在被 {app_name} 使用，请先切换到其他供应商"),
+                format!(
+                    "Child provider {child_id} of this universal provider is currently used by {app_name}; switch to another provider first"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// 递归合并 JSON：base 为底，patch 覆盖同名字段
