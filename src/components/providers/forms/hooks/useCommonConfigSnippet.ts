@@ -335,6 +335,14 @@ export function useCommonConfigSnippet({
     if (isUpdatingFromCommonConfig.current || isLoading) {
       return;
     }
+    // While the JSON is mid-edit and does not parse, keep the checkbox as is.
+    if (settingsConfig.trim()) {
+      try {
+        JSON.parse(settingsConfig);
+      } catch {
+        return;
+      }
+    }
     const hasCommon = hasCommonConfigSnippet(
       settingsConfig,
       commonConfigSnippet,

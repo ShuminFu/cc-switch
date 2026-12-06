@@ -40,6 +40,17 @@ export function setClaudeOneMMarker(model: string, enabled: boolean): string {
   return enabled ? `${base}${CLAUDE_ONE_M_MARKER}` : base;
 }
 
+/** True for non-empty text that is not valid JSON (e.g. a half-typed edit). */
+function isUnparsableConfig(settingsConfig: string): boolean {
+  if (!settingsConfig) return false;
+  try {
+    JSON.parse(settingsConfig);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Parse model values from settings config JSON
  */
@@ -164,6 +175,11 @@ export function useModelState({
     if (isUserEditingRef.current) {
       isUserEditingRef.current = false;
       lastConfigRef.current = settingsConfig;
+      return;
+    }
+    // While the JSON is mid-edit and does not parse, keep the last values
+    // instead of blanking every model input until it parses again.
+    if (isUnparsableConfig(settingsConfig)) {
       return;
     }
     lastConfigRef.current = settingsConfig;

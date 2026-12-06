@@ -132,6 +132,30 @@ describe("useModelState", () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
   });
 
+  it("keeps the last values while the config is half-typed JSON", () => {
+    const { result, rerender } = renderHook(
+      ({ config }: { config: string }) =>
+        useModelState({ settingsConfig: config, onConfigChange: vi.fn() }),
+      {
+        initialProps: {
+          config: JSON.stringify({ env: { ANTHROPIC_MODEL: "relay-model" } }),
+        },
+      },
+    );
+    expect(result.current.claudeModel).toBe("relay-model");
+
+    rerender({ config: '{ "env": { "ANTHROPIC_MODEL": "' });
+    expect(result.current.claudeModel).toBe("relay-model");
+    expect(result.current.defaultSonnetModel).toBe("relay-model");
+
+    rerender({ config: JSON.stringify({ env: { ANTHROPIC_MODEL: "next" } }) });
+    expect(result.current.claudeModel).toBe("next");
+
+    // An emptied config still clears the fields.
+    rerender({ config: "" });
+    expect(result.current.claudeModel).toBe("");
+  });
+
   it("normalizes Claude Code 1M markers for UI toggles", () => {
     expect(hasClaudeOneMMarker("deepseek-v4-pro[1m]")).toBe(true);
     expect(hasClaudeOneMMarker("deepseek-v4-pro [1M]  ")).toBe(true);

@@ -164,6 +164,36 @@ describe("ProviderForm settingsConfig sync (claude)", () => {
     });
   });
 
+  it("keeps the structured inputs while the JSON is half-typed", async () => {
+    const { container, user } = await renderClaudeForm();
+    await user.click(
+      screen.getByRole("button", {
+        name: /providerForm\.advancedOptionsToggle/,
+      }),
+    );
+
+    editJson({
+      env: {
+        ANTHROPIC_AUTH_TOKEN: "sk-json",
+        ANTHROPIC_BASE_URL: "https://json.example.com",
+        ANTHROPIC_MODEL: "relay-model",
+      },
+      includeCoAuthoredBy: false,
+    });
+    await waitFor(() => {
+      expect(byId(container, "claudeModel")).toHaveValue("relay-model");
+    });
+    expect(byId(container, "useCommonConfig")).toBeChecked();
+
+    // Mid-edit the JSON does not parse; the inputs keep their last values.
+    changeValue(claudeJsonEditor(), '{\n  "env": {\n    "ANTHROPIC_MODEL": "');
+
+    expect(byId(container, "claudeModel")).toHaveValue("relay-model");
+    expect(byId(container, "apiKey")).toHaveValue("sk-json");
+    expect(byId(container, "baseUrl")).toHaveValue("https://json.example.com");
+    expect(byId(container, "useCommonConfig")).toBeChecked();
+  });
+
   it("re-renders a bounded number of times per API key keystroke", async () => {
     const { container, user } = await renderClaudeForm();
     const input = byId(container, "apiKey");
