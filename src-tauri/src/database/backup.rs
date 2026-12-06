@@ -46,13 +46,17 @@ impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, &[])
+        Self::dump_sql(&snapshot, &[], true)
     }
 
-    /// Export SQL for sync (WebDAV), skipping local-only tables' data
+    /// Export SQL for sync (WebDAV/S3), skipping local-only tables' data.
+    ///
+    /// The generation timestamp is omitted so that exporting an unchanged
+    /// database yields identical bytes (same device, same DB), which keeps the
+    /// sync `snapshot_id` stable and lets auto-sync skip no-op uploads.
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES, false)
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -384,16 +388,26 @@ impl Database {
     }
 
     /// 导出数据库为 SQL 文本
-    fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
+    ///
+    /// `include_timestamp` controls the `-- 生成时间` header line; sync exports
+    /// omit it so the output is deterministic for an unchanged database.
+    fn dump_sql(
+        conn: &Connection,
+        skip_tables: &[&str],
+        include_timestamp: bool,
+    ) -> Result<String, AppError> {
         let mut output = String::new();
-        let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let user_version: i64 = conn
             .query_row("PRAGMA user_version;", [], |row| row.get(0))
             .unwrap_or(0);
 
-        output.push_str(&format!(
-            "-- CC Switch SQLite 导出\n-- 生成时间: {timestamp}\n-- user_version: {user_version}\n"
-        ));
+        output.push_str(CC_SWITCH_SQL_EXPORT_HEADER);
+        output.push('\n');
+        if include_timestamp {
+            let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            output.push_str(&format!("-- 生成时间: {timestamp}\n"));
+        }
+        output.push_str(&format!("-- user_version: {user_version}\n"));
         output.push_str("PRAGMA foreign_keys=OFF;\n");
         output.push_str(&format!("PRAGMA user_version={user_version};\n"));
         output.push_str("BEGIN TRANSACTION;\n");
@@ -778,6 +792,46 @@ mod tests {
             "local stream check logs should be preserved"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn sync_export_is_deterministic_for_unchanged_db() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p1', 'claude', 'Provider One', '{}', '{}')",
+                [],
+            )?;
+        }
+
+        let first = db.export_sql_string_for_sync()?;
+        let second = db.export_sql_string_for_sync()?;
+
+        assert_eq!(first, second, "sync export must be byte-identical");
+        assert!(
+            first.starts_with("-- CC Switch SQLite 导出\n"),
+            "sync export must keep the CC Switch header"
+        );
+        assert!(
+            !first.contains("生成时间"),
+            "sync export must not contain the generation timestamp"
+        );
+        assert!(
+            Database::validate_cc_switch_sql_export(&first).is_ok(),
+            "sync export must still be accepted as a CC Switch export"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn full_export_keeps_timestamp_header() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let sql = db.export_sql_string()?;
+        assert!(sql.starts_with("-- CC Switch SQLite 导出\n-- 生成时间: "));
+        assert!(sql.contains("-- user_version: "));
         Ok(())
     }
 

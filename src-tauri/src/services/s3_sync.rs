@@ -15,9 +15,10 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort,
-    run_blocking, sha256_hex, validate_artifact_size_limit, validate_manifest_compat,
-    verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION,
+    apply_snapshot, build_local_snapshot, decide_upload_from_remote_bytes, localized,
+    persist_sync_success_best_effort, remote_changed_error, run_blocking, sha256_hex,
+    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
+    LocalSnapshot, RemoteLayout, SyncManifest, UploadDecision, DB_COMPAT_VERSION,
     MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
     REMOTE_SKILLS_ZIP,
 };
@@ -43,16 +44,70 @@ pub async fn upload(db: Arc<Database>, settings: &mut S3SyncSettings) -> Result<
 
     let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
 
+    put_snapshot(settings, &creds, snapshot).await
+}
+
+/// Automatic upload with a pull-before-push guard.
+///
+/// Used by the auto-sync worker instead of [`upload`]: it first fetches the
+/// remote manifest and only uploads when the remote is absent or is exactly
+/// what this device last synced (see `sync_protocol::decide_upload`). If another
+/// device uploaded in the meantime, nothing is written and a
+/// `sync.remote_changed` error tells the user to download first or upload
+/// manually. Manual uploads keep using [`upload`].
+///
+/// Must not take the sync lock: the caller (the auto-sync worker) already holds it.
+///
+/// Known limitation: there is a TOCTOU window between the manifest GET and the
+/// PUTs; another device uploading in that window can still be overwritten.
+/// Conditional (`If-Match`) PUTs are out of scope.
+pub async fn upload_auto(
+    db: Arc<Database>,
+    settings: &mut S3SyncSettings,
+) -> Result<Value, AppError> {
+    settings.validate()?;
+    let creds = creds_for(settings);
+
+    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
+
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let remote = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await?;
+    let decision = decide_upload_from_remote_bytes(
+        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+        &snapshot.snapshot_id,
+        &settings.status,
+    );
+
+    match decision {
+        UploadDecision::Proceed => put_snapshot(settings, &creds, snapshot).await,
+        UploadDecision::SkipUnchanged { remote_hash } => {
+            let etag = remote.and_then(|(_, etag)| etag);
+            let _persisted =
+                persist_sync_success_best_effort(settings, remote_hash, etag, persist_sync_success);
+            Ok(serde_json::json!({ "status": "unchanged" }))
+        }
+        UploadDecision::RemoteChanged { device, created_at } => {
+            Err(remote_changed_error(&device, &created_at))
+        }
+    }
+}
+
+/// PUT a built snapshot and persist the sync status.
+async fn put_snapshot(
+    settings: &mut S3SyncSettings,
+    creds: &S3Credentials,
+    snapshot: LocalSnapshot,
+) -> Result<Value, AppError> {
     // Upload order: artifacts first, manifest last (best-effort consistency)
     let db_key = s3_key(settings, REMOTE_DB_SQL);
-    s3::put_object(&creds, &db_key, snapshot.db_sql, "application/sql").await?;
+    s3::put_object(creds, &db_key, snapshot.db_sql, "application/sql").await?;
 
     let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
-    s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
+    s3::put_object(creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
 
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
     s3::put_object(
-        &creds,
+        creds,
         &manifest_key,
         snapshot.manifest_bytes,
         "application/json",
@@ -60,7 +115,7 @@ pub async fn upload(db: Arc<Database>, settings: &mut S3SyncSettings) -> Result<
     .await?;
 
     // Fetch etag (best-effort, don't fail the upload)
-    let etag = match s3::head_object(&creds, &manifest_key).await {
+    let etag = match s3::head_object(creds, &manifest_key).await {
         Ok(e) => e,
         Err(e) => {
             log::debug!("[S3] Failed to fetch ETag after upload: {e}");

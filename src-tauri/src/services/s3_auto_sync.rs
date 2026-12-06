@@ -117,8 +117,9 @@ async fn run_auto_sync_upload(
         None => return Ok(()),
     };
 
+    // Pull-before-push: never blindly overwrite a remote changed by another device.
     let result =
-        s3_sync::run_with_sync_lock(s3_sync::upload(Arc::clone(db), &mut sync_settings)).await;
+        s3_sync::run_with_sync_lock(s3_sync::upload_auto(Arc::clone(db), &mut sync_settings)).await;
     match result {
         Ok(_) => {
             emit_auto_sync_status_updated(app, "success", None);
