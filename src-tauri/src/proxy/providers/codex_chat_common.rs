@@ -226,16 +226,195 @@ pub(crate) fn split_leading_think_block(text: &str) -> Option<(String, String)> 
     ))
 }
 
-pub(crate) fn strip_leading_think_open_tag(text: &str) -> Option<String> {
-    let leading_ws_len = text.len() - text.trim_start().len();
-    let after_ws = &text[leading_ws_len..];
-    after_ws
-        .strip_prefix(THINK_OPEN_TAG)
-        .map(|value| value.trim().to_string())
-}
-
 fn strip_think_answer_separator(text: &str) -> &str {
     text.trim_start_matches(['\r', '\n', '\t', ' '])
+}
+
+enum ThinkPrefixDecision {
+    NeedMore,
+    Reasoning,
+    Text,
+}
+
+fn leading_think_prefix_decision(buffer: &str) -> ThinkPrefixDecision {
+    let trimmed = buffer.trim_start();
+    if trimmed.is_empty() {
+        return ThinkPrefixDecision::NeedMore;
+    }
+
+    if trimmed.starts_with(THINK_OPEN_TAG) {
+        return ThinkPrefixDecision::Reasoning;
+    }
+
+    if THINK_OPEN_TAG.starts_with(trimmed) {
+        return ThinkPrefixDecision::NeedMore;
+    }
+
+    ThinkPrefixDecision::Text
+}
+
+/// Length of the longest suffix of `text` that is a proper prefix of `</think>`.
+/// Such a suffix starts with the ASCII `<`, so cutting there is always a char
+/// boundary.
+fn partial_think_close_tag_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let tag = THINK_CLOSE_TAG.as_bytes();
+    (1..tag.len())
+        .rev()
+        .find(|&len| bytes.ends_with(&tag[..len]))
+        .unwrap_or(0)
+}
+
+/// A classified piece of streamed Chat `content`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ThinkPiece {
+    Reasoning(String),
+    Text(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum InlineThinkState {
+    #[default]
+    Detecting,
+    Reasoning,
+    AfterClose,
+    Text,
+}
+
+/// Incrementally splits a leading `<think>...</think>` block out of streamed
+/// Chat `content` deltas (MiniMax, or vLLM/Ollama without a reasoning parser).
+///
+/// Reasoning is emitted as soon as it arrives. Only a possible partial
+/// `</think>` (at most 7 bytes) and trailing whitespace are held back, so the
+/// concatenated reasoning equals the trimmed body [`split_leading_think_block`]
+/// returns for the full text, and each delta is scanned once. The answer
+/// separator after `</think>` is stripped even when it arrives in later deltas.
+/// Content that does not open with `<think>` passes through unchanged once the
+/// prefix is decided.
+#[derive(Debug, Default)]
+pub(crate) struct InlineThinkSplitter {
+    state: InlineThinkState,
+    /// Detecting: the undecided prefix. Reasoning: a possible partial close tag.
+    buf: String,
+    /// Reasoning whitespace held until more reasoning follows (dropped at close).
+    held_ws: String,
+    reasoning_started: bool,
+}
+
+impl InlineThinkSplitter {
+    pub(crate) fn push(&mut self, delta: &str) -> Vec<ThinkPiece> {
+        let mut pieces = Vec::new();
+        match self.state {
+            InlineThinkState::Detecting => {
+                self.buf.push_str(delta);
+                match leading_think_prefix_decision(&self.buf) {
+                    ThinkPrefixDecision::NeedMore => {}
+                    ThinkPrefixDecision::Text => {
+                        self.state = InlineThinkState::Text;
+                        pieces.push(ThinkPiece::Text(std::mem::take(&mut self.buf)));
+                    }
+                    ThinkPrefixDecision::Reasoning => {
+                        self.state = InlineThinkState::Reasoning;
+                        let buffered = std::mem::take(&mut self.buf);
+                        let body_start =
+                            buffered.len() - buffered.trim_start().len() + THINK_OPEN_TAG.len();
+                        self.push_reasoning(&buffered[body_start..], &mut pieces);
+                    }
+                }
+            }
+            InlineThinkState::Reasoning => self.push_reasoning(delta, &mut pieces),
+            InlineThinkState::AfterClose => self.push_after_close(delta, &mut pieces),
+            InlineThinkState::Text => {
+                if !delta.is_empty() {
+                    pieces.push(ThinkPiece::Text(delta.to_string()));
+                }
+            }
+        }
+        pieces
+    }
+
+    /// Flushes held content at a boundary (tool calls, end of stream). An
+    /// unclosed think block is emitted as reasoning; later content passes
+    /// through as text.
+    pub(crate) fn finish(&mut self) -> Vec<ThinkPiece> {
+        let mut pieces = Vec::new();
+        match self.state {
+            InlineThinkState::Detecting => {
+                let text = std::mem::take(&mut self.buf);
+                if !text.is_empty() {
+                    pieces.push(ThinkPiece::Text(text));
+                }
+            }
+            InlineThinkState::Reasoning => {
+                let rest = std::mem::take(&mut self.buf);
+                self.emit_reasoning(&rest, &mut pieces);
+                self.held_ws.clear();
+            }
+            InlineThinkState::AfterClose | InlineThinkState::Text => {}
+        }
+        self.state = InlineThinkState::Text;
+        pieces
+    }
+
+    /// True until any content has been pushed.
+    pub(crate) fn is_untouched(&self) -> bool {
+        self.state == InlineThinkState::Detecting && self.buf.is_empty()
+    }
+
+    /// True when non-whitespace content is held back and not yet emitted.
+    pub(crate) fn has_pending_content(&self) -> bool {
+        !self.buf.trim().is_empty()
+    }
+
+    fn push_reasoning(&mut self, delta: &str, pieces: &mut Vec<ThinkPiece>) {
+        self.buf.push_str(delta);
+        if let Some(close) = self.buf.find(THINK_CLOSE_TAG) {
+            let buffered = std::mem::take(&mut self.buf);
+            self.emit_reasoning(&buffered[..close], pieces);
+            self.held_ws.clear();
+            self.state = InlineThinkState::AfterClose;
+            self.push_after_close(&buffered[close + THINK_CLOSE_TAG.len()..], pieces);
+            return;
+        }
+
+        let ready_len = self.buf.len() - partial_think_close_tag_len(&self.buf);
+        if ready_len == 0 {
+            return;
+        }
+        let partial_tag = self.buf.split_off(ready_len);
+        let ready = std::mem::replace(&mut self.buf, partial_tag);
+        self.emit_reasoning(&ready, pieces);
+    }
+
+    /// Emits reasoning text without the block's leading whitespace, holding
+    /// trailing whitespace until more reasoning follows.
+    fn emit_reasoning(&mut self, text: &str, pieces: &mut Vec<ThinkPiece>) {
+        let core = text.trim_end();
+        if core.is_empty() {
+            if self.reasoning_started {
+                self.held_ws.push_str(text);
+            }
+            return;
+        }
+
+        let mut out = std::mem::take(&mut self.held_ws);
+        if self.reasoning_started {
+            out.push_str(core);
+        } else {
+            out.push_str(core.trim_start());
+            self.reasoning_started = true;
+        }
+        pieces.push(ThinkPiece::Reasoning(out));
+        self.held_ws.push_str(&text[core.len()..]);
+    }
+
+    fn push_after_close(&mut self, delta: &str, pieces: &mut Vec<ThinkPiece>) {
+        let answer = strip_think_answer_separator(delta);
+        if !answer.is_empty() {
+            self.state = InlineThinkState::Text;
+            pieces.push(ThinkPiece::Text(answer.to_string()));
+        }
+    }
 }
 
 const CHAT_SSE_ERROR_FALLBACK_MESSAGE: &str = "upstream error event in SSE stream";
@@ -385,6 +564,175 @@ mod tests {
         assert_eq!(
             chat_sse_error(Some("error"), &json!({"error": {}, "detail": "denied"})),
             Some(("denied".to_string(), None))
+        );
+    }
+
+    fn reasoning(text: &str) -> ThinkPiece {
+        ThinkPiece::Reasoning(text.to_string())
+    }
+
+    fn text(text: &str) -> ThinkPiece {
+        ThinkPiece::Text(text.to_string())
+    }
+
+    /// Feeds `deltas`, then `finish()`, returning (reasoning, text) concatenations.
+    fn split_streamed(deltas: &[&str]) -> (String, String) {
+        let mut splitter = InlineThinkSplitter::default();
+        let mut pieces = Vec::new();
+        for delta in deltas {
+            pieces.extend(splitter.push(delta));
+        }
+        pieces.extend(splitter.finish());
+
+        let mut reasoning = String::new();
+        let mut text = String::new();
+        for piece in pieces {
+            match piece {
+                ThinkPiece::Reasoning(value) => {
+                    assert!(!value.is_empty(), "empty reasoning piece for {deltas:?}");
+                    reasoning.push_str(&value);
+                }
+                ThinkPiece::Text(value) => {
+                    assert!(!value.is_empty(), "empty text piece for {deltas:?}");
+                    text.push_str(&value);
+                }
+            }
+        }
+        (reasoning, text)
+    }
+
+    fn char_boundaries(input: &str) -> Vec<usize> {
+        (0..=input.len())
+            .filter(|&offset| input.is_char_boundary(offset))
+            .collect()
+    }
+
+    #[test]
+    fn splitter_streams_reasoning_before_close() {
+        let mut splitter = InlineThinkSplitter::default();
+
+        assert_eq!(splitter.push("<thi"), vec![]);
+        assert_eq!(splitter.push("nk>\nAB"), vec![reasoning("AB")]);
+        assert_eq!(splitter.push("C</th"), vec![reasoning("C")]);
+        assert_eq!(splitter.push("ink>\n\nanswer"), vec![text("answer")]);
+        assert_eq!(splitter.push(" more"), vec![text(" more")]);
+        assert_eq!(splitter.finish(), vec![]);
+    }
+
+    #[test]
+    fn splitter_close_tag_split_at_every_offset() {
+        let inputs = [
+            "<think>\n  Need context.\n plan  \n</think>\n\n answer",
+            "  <think>推理过程</think>答案",
+            "<think></think>\r\n\tok",
+            "<think> a <b> </thi c < /think </think>x",
+            "<think>x <</think>",
+            "<think>a</think></think>tail",
+            "<think>\u{3000}全角空白\u{3000}</think>\n结果",
+        ];
+
+        for input in inputs {
+            let expected = split_leading_think_block(input).expect(input);
+            let boundaries = char_boundaries(input);
+            for &first in &boundaries {
+                for &second in boundaries.iter().filter(|&&offset| offset >= first) {
+                    let deltas = [&input[..first], &input[first..second], &input[second..]];
+                    assert_eq!(
+                        split_streamed(&deltas),
+                        expected,
+                        "input {input:?} split as {deltas:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn splitter_multibyte_adjacent_to_tag() {
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(splitter.push("<think>思考"), vec![reasoning("思考")]);
+        assert_eq!(splitter.push("中文</"), vec![reasoning("中文")]);
+        assert_eq!(splitter.push("think>回答"), vec![text("回答")]);
+
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(splitter.push("<think>中文<"), vec![reasoning("中文")]);
+        assert_eq!(splitter.push("思"), vec![reasoning("<思")]);
+        assert_eq!(splitter.push("</think>"), vec![]);
+        assert_eq!(splitter.push("答"), vec![text("答")]);
+
+        let input = "<think>思考中文</think>回答";
+        for offset in char_boundaries(input) {
+            assert_eq!(
+                split_streamed(&[&input[..offset], &input[offset..]]),
+                ("思考中文".to_string(), "回答".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn splitter_strips_separator_across_deltas() {
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(splitter.push("<think>x</think>"), vec![reasoning("x")]);
+        assert_eq!(splitter.push("\n"), vec![]);
+        assert_eq!(splitter.push("\r\n\t "), vec![]);
+        assert_eq!(splitter.push("answer"), vec![text("answer")]);
+        assert_eq!(splitter.push("\n\nnext"), vec![text("\n\nnext")]);
+    }
+
+    #[test]
+    fn splitter_non_think_text_passthrough() {
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(splitter.push("<thi"), vec![]);
+        assert_eq!(splitter.push("s is text"), vec![text("<this is text")]);
+        assert_eq!(
+            splitter.push(" <think>x</think>"),
+            vec![text(" <think>x</think>")]
+        );
+        assert_eq!(splitter.finish(), vec![]);
+
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(splitter.push("Hello"), vec![text("Hello")]);
+
+        for input in [
+            "plain answer",
+            " <thx",
+            "\n\n<thinking>no</thinking>",
+            "答案",
+        ] {
+            for offset in char_boundaries(input) {
+                assert_eq!(
+                    split_streamed(&[&input[..offset], &input[offset..]]),
+                    (String::new(), input.to_string())
+                );
+            }
+        }
+
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(splitter.push("<th"), vec![]);
+        assert!(splitter.has_pending_content());
+        assert_eq!(splitter.finish(), vec![text("<th")]);
+        assert_eq!(splitter.push("after"), vec![text("after")]);
+    }
+
+    #[test]
+    fn splitter_unclosed_think_flushes_as_reasoning_on_finish() {
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(
+            splitter.push("<think> thinking  "),
+            vec![reasoning("thinking")]
+        );
+        assert_eq!(splitter.push("more </thi"), vec![reasoning("  more")]);
+        assert!(splitter.has_pending_content());
+        assert_eq!(splitter.finish(), vec![reasoning(" </thi")]);
+        assert_eq!(splitter.push("tail"), vec![text("tail")]);
+
+        assert_eq!(
+            split_streamed(&["<think>\nabc  ", " \n"]),
+            ("abc".to_string(), String::new())
+        );
+        assert_eq!(
+            split_streamed(&["<think>", "  "]),
+            (String::new(), String::new())
         );
     }
 }

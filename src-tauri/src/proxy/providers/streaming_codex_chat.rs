@@ -3,8 +3,8 @@
 use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
-        chat_sse_error, extract_reasoning_field_text, is_empty_value, split_leading_think_block,
-        strip_leading_think_open_tag,
+        chat_sse_error, extract_reasoning_field_text, is_empty_value, InlineThinkSplitter,
+        ThinkPiece,
     },
     transform_codex_chat::{
         chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
@@ -38,20 +38,6 @@ struct ReasoningItemState {
     done: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum InlineThinkMode {
-    #[default]
-    Detecting,
-    Reasoning,
-    Text,
-}
-
-#[derive(Debug, Default)]
-struct InlineThinkState {
-    mode: InlineThinkMode,
-    buffer: String,
-}
-
 #[derive(Debug, Default)]
 struct ToolCallState {
     output_index: Option<u32>,
@@ -74,7 +60,7 @@ struct ChatToResponsesState {
     next_output_index: u32,
     text: TextItemState,
     reasoning: ReasoningItemState,
-    inline_think: InlineThinkState,
+    inline_think: InlineThinkSplitter,
     tools: BTreeMap<usize, ToolCallState>,
     next_tool_index_to_add: usize,
     output_items: Vec<(u32, Value)>,
@@ -94,7 +80,7 @@ impl Default for ChatToResponsesState {
             next_output_index: 0,
             text: TextItemState::default(),
             reasoning: ReasoningItemState::default(),
-            inline_think: InlineThinkState::default(),
+            inline_think: InlineThinkSplitter::default(),
             tools: BTreeMap::new(),
             next_tool_index_to_add: 0,
             output_items: Vec::new(),
@@ -203,100 +189,35 @@ impl ChatToResponsesState {
         !self.text.added
             && !self.reasoning.added
             && self.tools.is_empty()
-            && self.inline_think.mode == InlineThinkMode::Detecting
-            && self.inline_think.buffer.is_empty()
+            && self.inline_think.is_untouched()
     }
 
     fn push_content_delta(&mut self, delta: &str) -> Vec<Bytes> {
-        match self.inline_think.mode {
-            InlineThinkMode::Text => {
-                let mut events = self.finalize_reasoning();
-                events.extend(self.push_text_delta(delta));
-                events
-            }
-            InlineThinkMode::Detecting => {
-                self.inline_think.buffer.push_str(delta);
-                match leading_think_prefix_decision(&self.inline_think.buffer) {
-                    ThinkPrefixDecision::NeedMore => Vec::new(),
-                    ThinkPrefixDecision::Reasoning => {
-                        self.inline_think.mode = InlineThinkMode::Reasoning;
-                        self.drain_complete_inline_think()
-                    }
-                    ThinkPrefixDecision::Text => {
-                        self.inline_think.mode = InlineThinkMode::Text;
-                        let text = std::mem::take(&mut self.inline_think.buffer);
-                        let mut events = self.finalize_reasoning();
-                        events.extend(self.push_text_delta(&text));
-                        events
-                    }
-                }
-            }
-            InlineThinkMode::Reasoning => {
-                self.inline_think.buffer.push_str(delta);
-                self.drain_complete_inline_think()
-            }
-        }
+        let pieces = self.inline_think.push(delta);
+        self.push_think_pieces(pieces)
     }
 
-    fn drain_complete_inline_think(&mut self) -> Vec<Bytes> {
-        let Some((reasoning, answer)) = split_leading_think_block(&self.inline_think.buffer) else {
-            return Vec::new();
-        };
-
-        self.inline_think.mode = InlineThinkMode::Text;
-        self.inline_think.buffer.clear();
-
-        let mut events = Vec::new();
-        if !reasoning.is_empty() {
-            events.extend(self.push_reasoning_delta(&reasoning));
-            events.extend(self.finalize_reasoning());
-        }
-        if !answer.is_empty() {
-            events.extend(self.push_text_delta(&answer));
-        }
-
-        events
-    }
-
+    /// Flushes inline-think content held back by the splitter before a tool
+    /// call or the end of the response. Callers finalize the reasoning item.
     fn flush_inline_think_at_boundary(&mut self) -> Vec<Bytes> {
-        match self.inline_think.mode {
-            InlineThinkMode::Text => Vec::new(),
-            InlineThinkMode::Detecting => {
-                self.inline_think.mode = InlineThinkMode::Text;
-                let text = std::mem::take(&mut self.inline_think.buffer);
-                if text.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut events = self.finalize_reasoning();
-                    events.extend(self.push_text_delta(&text));
-                    events
-                }
-            }
-            InlineThinkMode::Reasoning => {
-                let buffered = std::mem::take(&mut self.inline_think.buffer);
-                self.inline_think.mode = InlineThinkMode::Text;
-                if let Some((reasoning, answer)) = split_leading_think_block(&buffered) {
-                    let mut events = Vec::new();
-                    if !reasoning.is_empty() {
-                        events.extend(self.push_reasoning_delta(&reasoning));
-                        events.extend(self.finalize_reasoning());
-                    }
-                    if !answer.is_empty() {
-                        events.extend(self.push_text_delta(&answer));
-                    }
-                    return events;
-                }
+        let pieces = self.inline_think.finish();
+        self.push_think_pieces(pieces)
+    }
 
-                let reasoning = strip_leading_think_open_tag(&buffered).unwrap_or(buffered);
-                if reasoning.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut events = self.push_reasoning_delta(&reasoning);
+    fn push_think_pieces(&mut self, pieces: Vec<ThinkPiece>) -> Vec<Bytes> {
+        let mut events = Vec::new();
+        for piece in pieces {
+            match piece {
+                ThinkPiece::Reasoning(reasoning) => {
+                    events.extend(self.push_reasoning_delta(&reasoning));
+                }
+                ThinkPiece::Text(text) => {
                     events.extend(self.finalize_reasoning());
-                    events
+                    events.extend(self.push_text_delta(&text));
                 }
             }
         }
+        events
     }
 
     fn ensure_response_started(&mut self) -> Vec<Bytes> {
@@ -515,7 +436,7 @@ impl ChatToResponsesState {
     fn has_substantive_output(&self) -> bool {
         !self.text.text.trim().is_empty()
             || !self.reasoning.text.trim().is_empty()
-            || !self.inline_think.buffer.trim().is_empty()
+            || self.inline_think.has_pending_content()
             || !self.output_items.is_empty()
             || self.tools.values().any(|state| {
                 state.added
@@ -732,29 +653,6 @@ impl ChatToResponsesState {
 
 fn chat_delta_reasoning_text(delta: &Value) -> Option<String> {
     extract_reasoning_field_text(delta)
-}
-
-enum ThinkPrefixDecision {
-    NeedMore,
-    Reasoning,
-    Text,
-}
-
-fn leading_think_prefix_decision(buffer: &str) -> ThinkPrefixDecision {
-    let trimmed = buffer.trim_start();
-    if trimmed.is_empty() {
-        return ThinkPrefixDecision::NeedMore;
-    }
-
-    if trimmed.starts_with("<think>") {
-        return ThinkPrefixDecision::Reasoning;
-    }
-
-    if "<think>".starts_with(trimmed) {
-        return ThinkPrefixDecision::NeedMore;
-    }
-
-    ThinkPrefixDecision::Text
 }
 
 /// Create a stream that converts Chat Completions SSE chunks into Responses SSE events.
@@ -1422,5 +1320,98 @@ mod tests {
         .await;
         assert!(truncated.contains("event: response.failed"));
         assert!(truncated.contains("stream_truncated"));
+    }
+
+    fn events_text(events: Vec<Bytes>) -> String {
+        String::from_utf8(events.concat()).unwrap()
+    }
+
+    fn content_chunk(content: &str) -> Value {
+        json!({
+            "id": "chatcmpl_think",
+            "model": "MiniMax-M2.7",
+            "choices": [{ "index": 0, "delta": { "content": content } }]
+        })
+    }
+
+    #[test]
+    fn inline_think_reasoning_streams_incrementally() {
+        let mut state = ChatToResponsesState::default();
+        let mut output = String::new();
+
+        output.push_str(&events_text(
+            state.handle_chat_chunk(&content_chunk("<thi")),
+        ));
+        assert!(!output.contains("event: response.reasoning_summary_text.delta"));
+
+        let second = events_text(state.handle_chat_chunk(&content_chunk("nk>\nAB")));
+        assert!(second.contains("event: response.reasoning_summary_text.delta"));
+        assert!(second.contains("\"delta\":\"AB\""));
+        output.push_str(&second);
+
+        let third = events_text(state.handle_chat_chunk(&content_chunk("C</th")));
+        assert!(third.contains("\"delta\":\"C\""));
+        output.push_str(&third);
+
+        output.push_str(&events_text(
+            state.handle_chat_chunk(&content_chunk("ink>\n\nanswer")),
+        ));
+        state.finish_reason = Some("stop".to_string());
+        output.push_str(&events_text(state.finalize()));
+
+        assert!(!output.contains("<think>"));
+        assert!(!output.contains("</think>"));
+        assert!(!output.contains("<thi"));
+
+        let events = parse_sse_events(&output);
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .unwrap();
+        let items = completed["response"]["output"].as_array().unwrap();
+        assert_eq!(items[0]["type"], "reasoning");
+        assert_eq!(items[0]["summary"][0]["text"], "ABC");
+        assert_eq!(completed_output_text(&output), "answer");
+
+        let reasoning_pos = output.find("\"type\":\"reasoning\"").unwrap();
+        let message_pos = output.find("\"type\":\"message\"").unwrap();
+        assert!(reasoning_pos < message_pos);
+    }
+
+    #[tokio::test]
+    async fn inline_think_answer_separator_stripped_across_deltas() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"<think>x</think>\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"\\n\\nanswer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert!(output.contains("\"text\":\"x\""));
+        assert_eq!(completed_output_text(&output), "answer");
+        assert!(!output.contains("</think>"));
+    }
+
+    #[tokio::test]
+    async fn unclosed_inline_think_before_tool_call_becomes_reasoning() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"<think>need file \"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .unwrap();
+        let items = completed["response"]["output"].as_array().unwrap();
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], "reasoning");
+        assert_eq!(items[0]["summary"][0]["text"], "need file");
+        assert_eq!(items[1]["type"], "function_call");
+        assert_eq!(items[1]["reasoning_content"], "need file");
+        assert!(!output.contains("<think>"));
     }
 }
