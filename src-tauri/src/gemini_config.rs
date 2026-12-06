@@ -1,4 +1,4 @@
-use crate::config::{get_home_dir, write_text_file};
+use crate::config::{get_home_dir, write_text_file_with_options, OWNER_ONLY_FILE};
 use crate::error::AppError;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -173,20 +173,9 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
     }
 
     let content = serialize_env_file(map);
-    write_text_file(&path, &content)?;
-
-    // 设置文件权限为 600（仅所有者可读写）
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&path)
-            .map_err(|e| AppError::io(&path, e))?
-            .permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(&path, perms).map_err(|e| AppError::io(&path, e))?;
-    }
-
-    Ok(())
+    // 文件权限始终为 600（仅所有者可读写）：在 rename 之前设置在临时文件上，
+    // 新建与已存在的 .env 都会收紧，且不存在可被他人读取的窗口期。
+    write_text_file_with_options(&path, &content, OWNER_ONLY_FILE)
 }
 
 /// 从 .env 格式转换为 Provider.settings_config (JSON Value)
@@ -647,5 +636,66 @@ KEY_WITH-DASH=value";
         });
 
         assert!(validate_gemini_settings(&settings).is_err());
+    }
+
+    /// Point `CC_SWITCH_TEST_HOME` at a fresh temp dir for the duration of `f`.
+    #[cfg(unix)]
+    fn with_temp_test_home<T>(f: impl FnOnce() -> T) -> T {
+        let temp = tempfile::tempdir().expect("create temp home");
+        let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        match old {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn gemini_env_created_0600() {
+        with_temp_test_home(|| {
+            let path = get_gemini_env_path();
+            assert!(!path.exists());
+
+            let mut map = HashMap::new();
+            map.insert("GEMINI_API_KEY".to_string(), "sk-test".to_string());
+            write_gemini_env_atomic(&map).expect("write .env");
+
+            assert_eq!(mode_of(&path), 0o600);
+            assert_eq!(mode_of(path.parent().unwrap()), 0o700);
+            assert_eq!(read_gemini_env().unwrap(), map);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn gemini_env_existing_0644_is_tightened_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        with_temp_test_home(|| {
+            let path = get_gemini_env_path();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "GEMINI_API_KEY=old\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+            let mut map = HashMap::new();
+            map.insert("GEMINI_API_KEY".to_string(), "sk-new".to_string());
+            write_gemini_env_atomic(&map).expect("write .env");
+
+            assert_eq!(mode_of(&path), 0o600);
+            assert_eq!(
+                read_gemini_env().unwrap().get("GEMINI_API_KEY"),
+                Some(&"sk-new".to_string())
+            );
+        });
     }
 }

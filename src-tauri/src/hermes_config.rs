@@ -30,7 +30,10 @@
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::config::{
+    atomic_write, atomic_write_with_options, create_private_dir_all, get_app_config_dir,
+    OWNER_ONLY_FILE, PRIVATE_NEW_FILE,
+};
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
 use chrono::Local;
@@ -362,7 +365,8 @@ fn replace_yaml_section(
 
 fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
     let backup_dir = get_app_config_dir().join("backups").join("hermes");
-    fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+    // Backups hold every provider's key: owner-only dir and files.
+    create_private_dir_all(&backup_dir)?;
 
     let base_id = format!("hermes_{}", Local::now().format("%Y%m%d_%H%M%S"));
     let mut filename = format!("{base_id}.yaml");
@@ -375,7 +379,7 @@ fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write(&backup_path, source.as_bytes())?;
+    atomic_write_with_options(&backup_path, source.as_bytes(), OWNER_ONLY_FILE)?;
     cleanup_hermes_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -456,7 +460,8 @@ fn write_yaml_section_to_config_locked(
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
-    atomic_write(&config_path, new_raw.as_bytes())?;
+    // config.yaml holds provider API keys: create it owner-only.
+    atomic_write_with_options(&config_path, new_raw.as_bytes(), PRIVATE_NEW_FILE)?;
 
     log::debug!(
         "Hermes config section '{}' written to {:?}",
@@ -2403,6 +2408,68 @@ user_profile_enabled: false
             windows_local_hermes_dir(Some(padded.as_os_str()), home),
             PathBuf::from("C:\\Custom\\Local").join("hermes"),
         );
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn hermes_config_created_0600() {
+        with_test_home(|| {
+            let config_path = get_hermes_config_path();
+            assert!(!config_path.exists());
+
+            set_provider(
+                "acme",
+                serde_json::json!({
+                    "base_url": "https://api.example.com/v1",
+                    "api_key": "sk-new"
+                }),
+            )
+            .unwrap();
+
+            assert_eq!(mode_of(&config_path), 0o600);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn hermes_backup_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        with_test_home(|| {
+            let yaml = "\
+custom_providers:
+  - name: acme
+    base_url: https://old.example.com
+    api_key: sk-old
+";
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, yaml).unwrap();
+            fs::set_permissions(&config_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+            let outcome = write_yaml_section_to_config(
+                "custom_providers",
+                &serde_yaml::from_str::<serde_yaml::Value>(
+                    "- name: acme\n  base_url: https://new.example.com\n  api_key: sk-new\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+            let backup_path = PathBuf::from(outcome.backup_path.expect("backup taken"));
+            assert_eq!(mode_of(&backup_path), 0o600);
+            assert_eq!(mode_of(backup_path.parent().unwrap()), 0o700);
+            assert_eq!(fs::read_to_string(&backup_path).unwrap(), yaml);
+            // The live config is not ours to tighten: it keeps its mode.
+            assert_eq!(mode_of(&config_path), 0o644);
+        });
     }
 
     #[test]
