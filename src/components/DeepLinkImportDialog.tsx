@@ -49,31 +49,52 @@ export function DeepLinkImportDialog() {
   };
 
   useEffect(() => {
-    // Listen for deep link import events
+    let disposed = false;
+
+    // Show one request: merge its config (if any), then open the dialog.
+    const processRequest = async (req: DeepLinkImportRequest) => {
+      // If config is present, merge it to get the complete configuration
+      if (req.config || req.configUrl) {
+        try {
+          const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(req);
+          setRequest(mergedRequest);
+        } catch (error) {
+          console.error("Failed to merge config:", error);
+          toast.error(t("deeplink.configMergeError"), {
+            description: error instanceof Error ? error.message : String(error),
+          });
+          // Fall back to original request
+          setRequest(req);
+        }
+      } else {
+        setRequest(req);
+      }
+
+      setIsOpen(true);
+    };
+
+    // The backend queues every parsed link before emitting `deeplink-import`;
+    // pulling the queue delivers each request exactly once, including links
+    // that arrived before this listener existed (cold start, lightweight mode).
+    const drainPending = async () => {
+      let pending: DeepLinkImportRequest[];
+      try {
+        pending = (await deeplinkApi.takePendingDeeplinks()) ?? [];
+      } catch (error) {
+        console.error("Failed to take pending deep links:", error);
+        return;
+      }
+      for (const req of pending) {
+        await processRequest(req);
+      }
+    };
+
+    // The event is only a signal: its payload is ignored, the queue is the
+    // source of truth.
     const unlistenImport = listen<DeepLinkImportRequest>(
       "deeplink-import",
-      async (event) => {
-        // If config is present, merge it to get the complete configuration
-        if (event.payload.config || event.payload.configUrl) {
-          try {
-            const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
-              event.payload,
-            );
-            setRequest(mergedRequest);
-          } catch (error) {
-            console.error("Failed to merge config:", error);
-            toast.error(t("deeplink.configMergeError"), {
-              description:
-                error instanceof Error ? error.message : String(error),
-            });
-            // Fall back to original request
-            setRequest(event.payload);
-          }
-        } else {
-          setRequest(event.payload);
-        }
-
-        setIsOpen(true);
+      () => {
+        void drainPending();
       },
     );
 
@@ -85,7 +106,15 @@ export function DeepLinkImportDialog() {
       });
     });
 
+    // Pick up requests queued before the listeners were registered.
+    void Promise.all([unlistenImport, unlistenError]).then(() => {
+      if (!disposed) {
+        void drainPending();
+      }
+    });
+
     return () => {
+      disposed = true;
       unlistenImport.then((fn) => fn());
       unlistenError.then((fn) => fn());
     };

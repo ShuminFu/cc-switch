@@ -122,6 +122,10 @@ fn handle_deeplink_url(
                 request.name
             );
 
+            // 先入队再发事件：事件只是信号，前端始终通过 take_pending_deeplinks 拉取，
+            // 这样 webview 尚未监听时（冷启动 / 轻量模式重建窗口）请求也不会丢失。
+            crate::deeplink::push_pending(request.clone());
+
             if let Err(e) = app.emit("deeplink-import", &request) {
                 log::error!("✗ Failed to emit deeplink-import event: {e}");
             } else {
@@ -1167,6 +1171,21 @@ pub fn run() {
                 }
             }
 
+            // 冷启动深链接：deep-link 插件在 Builder::build() 阶段（早于 setup）就处理了
+            // 启动参数（Windows/Linux），macOS 在 Ready 前到达的 Opened 也只记录在
+            // `current` 中；此时上面的 on_open_url 尚未注册，事件已丢失。
+            // 必须放在静默启动处理之后，否则窗口会被重新隐藏（用户点了链接，应当显示）。
+            match app.deep_link().get_current() {
+                Ok(Some(urls)) => {
+                    for url in &urls {
+                        if handle_deeplink_url(app.handle(), url.as_str(), true, "cold_start") {
+                            break; // Process only first ccswitch:// URL
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("读取冷启动深链接失败: {e}"),
+            }
 
             Ok(())
         })
@@ -1304,6 +1323,7 @@ pub fn run() {
             commands::sync_current_providers_live,
             // Deep link import
             commands::parse_deeplink,
+            commands::take_pending_deeplinks,
             commands::merge_deeplink_config,
             commands::import_from_deeplink,
             commands::import_from_deeplink_unified,
