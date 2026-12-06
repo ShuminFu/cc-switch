@@ -611,6 +611,14 @@ pub fn run() {
                         Ok(outcome) => {
                             if let Some(reason) = outcome.skipped_reason {
                                 log::debug!("○ Codex history provider bucket migration skipped: {reason}");
+                            } else if outcome.is_incomplete() {
+                                log::warn!(
+                                    "⚠ Codex history provider bucket migration incomplete, will retry on next startup: jsonl_files={}, state_rows={}, skipped_files={}, failed_files={}",
+                                    outcome.migrated_jsonl_files,
+                                    outcome.migrated_state_rows,
+                                    outcome.skipped_files,
+                                    outcome.failed_files
+                                );
                             } else {
                                 log::info!(
                                     "✓ Codex history provider bucket migration completed: sources={}, jsonl_files={}, state_rows={}",
@@ -649,6 +657,14 @@ pub fn run() {
                         Ok(outcome) => {
                             if let Some(reason) = outcome.skipped_reason {
                                 log::debug!("○ Codex official history unify migration skipped: {reason}");
+                            } else if outcome.is_incomplete() {
+                                log::warn!(
+                                    "⚠ Codex official history unify migration incomplete, will retry on next startup: jsonl_files={}, state_rows={}, skipped_files={}, failed_files={}",
+                                    outcome.migrated_jsonl_files,
+                                    outcome.migrated_state_rows,
+                                    outcome.skipped_files,
+                                    outcome.failed_files
+                                );
                             } else {
                                 log::info!(
                                     "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",

@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::app_config::AppType;
+use crate::config::{atomic_write_with_options, AtomicWriteOptions, FileMode};
 use crate::error::AppError;
 use crate::services::skill::{SkillStorageLocation, SyncMethod};
 
@@ -594,6 +595,35 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// The device-level current provider id stored for `app_type`.
+    pub fn current_provider_for(&self, app_type: &AppType) -> Option<&String> {
+        match app_type {
+            AppType::Claude => self.current_provider_claude.as_ref(),
+            AppType::ClaudeDesktop => self.current_provider_claude_desktop.as_ref(),
+            AppType::Codex => self.current_provider_codex.as_ref(),
+            AppType::Gemini => self.current_provider_gemini.as_ref(),
+            AppType::GrokBuild => self.current_provider_grokbuild.as_ref(),
+            AppType::OpenCode => self.current_provider_opencode.as_ref(),
+            AppType::OpenClaw => self.current_provider_openclaw.as_ref(),
+            AppType::Hermes => self.current_provider_hermes.as_ref(),
+        }
+    }
+
+    /// Set (or clear) the device-level current provider id for `app_type`.
+    pub fn set_current_provider_for(&mut self, app_type: &AppType, id: Option<String>) {
+        let slot = match app_type {
+            AppType::Claude => &mut self.current_provider_claude,
+            AppType::ClaudeDesktop => &mut self.current_provider_claude_desktop,
+            AppType::Codex => &mut self.current_provider_codex,
+            AppType::Gemini => &mut self.current_provider_gemini,
+            AppType::GrokBuild => &mut self.current_provider_grokbuild,
+            AppType::OpenCode => &mut self.current_provider_opencode,
+            AppType::OpenClaw => &mut self.current_provider_openclaw,
+            AppType::Hermes => &mut self.current_provider_hermes,
+        };
+        *slot = id;
+    }
+
     fn settings_path() -> Option<PathBuf> {
         // settings.json 保留用于旧版本迁移和无数据库场景
         Some(
@@ -679,69 +709,281 @@ impl AppSettings {
         let Some(path) = Self::settings_path() else {
             return Self::default();
         };
-        if let Ok(content) = fs::read_to_string(&path) {
-            match serde_json::from_str::<AppSettings>(&content) {
-                Ok(mut settings) => {
-                    settings.normalize_paths();
-                    settings
-                }
-                Err(err) => {
+        Self::load_from_path(&path)
+    }
+
+    /// Load settings from `path`, tolerating damaged content.
+    ///
+    /// - missing/unreadable file → defaults;
+    /// - empty or whitespace-only file → defaults, no backup;
+    /// - top-level keys that fail to parse are dropped (the rest is kept) and
+    ///   the original file is preserved as `<name>.invalid-<ts>`;
+    /// - syntax errors / non-object roots → `<name>.corrupt-<ts>` + defaults.
+    ///
+    /// Dropped values are never logged: they may hold credentials.
+    fn load_from_path(path: &Path) -> Self {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
                     log::warn!(
-                        "解析设置文件失败，将使用默认设置。路径: {}, 错误: {}",
+                        "读取设置文件失败，将使用默认设置。路径: {}, 错误: {}",
                         path.display(),
                         err
                     );
-                    Self::default()
                 }
+                return Self::default();
             }
-        } else {
-            Self::default()
+        };
+
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(err) => {
+                let backup = backup_unparseable_settings_file(path, err.as_bytes(), "corrupt");
+                log::error!(
+                    "设置文件不是有效的 UTF-8，将使用默认设置。路径: {}, 备份: {}",
+                    path.display(),
+                    describe_backup(&backup)
+                );
+                return Self::default();
+            }
+        };
+
+        if content.trim().is_empty() {
+            log::warn!("设置文件为空，将使用默认设置。路径: {}", path.display());
+            return Self::default();
+        }
+
+        match parse_settings_lenient(&content) {
+            Ok((mut settings, dropped)) => {
+                if !dropped.is_empty() {
+                    let backup =
+                        backup_unparseable_settings_file(path, content.as_bytes(), "invalid");
+                    log::warn!(
+                        "设置文件中以下字段无法解析，已忽略并保留其余设置: {:?}。路径: {}, 原文件备份: {}",
+                        dropped,
+                        path.display(),
+                        describe_backup(&backup)
+                    );
+                }
+                settings.normalize_paths();
+                settings
+            }
+            Err(err) => {
+                let backup = backup_unparseable_settings_file(path, content.as_bytes(), "corrupt");
+                // Only the error category and position: serde messages may quote values.
+                log::error!(
+                    "解析设置文件失败，将使用默认设置。路径: {}, 错误: {:?} (line {}, column {}), 原文件备份: {}",
+                    path.display(),
+                    err.classify(),
+                    err.line(),
+                    err.column(),
+                    describe_backup(&backup)
+                );
+                Self::default()
+            }
         }
     }
 }
 
+/// Parse settings, dropping only the top-level keys that fail to deserialize.
+///
+/// Returns the settings and the names of the dropped keys. Fails on a JSON
+/// syntax error or when the root is not an object. Every `AppSettings` field
+/// has a serde default, so each key can be checked on its own (O(k)).
+fn parse_settings_lenient(content: &str) -> Result<(AppSettings, Vec<String>), serde_json::Error> {
+    let strict_err = match serde_json::from_str::<AppSettings>(content) {
+        Ok(settings) => return Ok((settings, Vec::new())),
+        Err(err) => err,
+    };
+
+    let value: serde_json::Value = serde_json::from_str(content)?;
+    let serde_json::Value::Object(map) = value else {
+        return Err(strict_err);
+    };
+
+    let mut kept = serde_json::Map::new();
+    let mut dropped = Vec::new();
+    for (key, value) in map {
+        let mut single = serde_json::Map::new();
+        single.insert(key.clone(), value);
+        if serde_json::from_value::<AppSettings>(serde_json::Value::Object(single.clone())).is_ok()
+        {
+            kept.extend(single);
+        } else {
+            dropped.push(key);
+        }
+    }
+
+    let settings = serde_json::from_value::<AppSettings>(serde_json::Value::Object(kept))?;
+    Ok((settings, dropped))
+}
+
+fn describe_backup(backup: &Option<PathBuf>) -> String {
+    backup
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<备份失败>".to_string())
+}
+
+/// Preserve the bytes of a settings file that could not be fully parsed as
+/// `<name>.<kind>-<YYYYmmdd_HHMMSS>` next to it (mode 0600, never overwriting
+/// an existing file). When an earlier `<name>.{invalid,corrupt}-*` backup has
+/// identical bytes, no new copy is made and that backup is returned.
+fn backup_unparseable_settings_file(path: &Path, bytes: &[u8], kind: &str) -> Option<PathBuf> {
+    let file_name = path.file_name()?.to_string_lossy().to_string();
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+
+    if let Some(existing) = find_identical_settings_backup(&dir, &file_name, bytes) {
+        return Some(existing);
+    }
+
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    for attempt in 0..100u32 {
+        let candidate = if attempt == 0 {
+            dir.join(format!("{file_name}.{kind}-{ts}"))
+        } else {
+            dir.join(format!("{file_name}.{kind}-{ts}-{attempt}"))
+        };
+        match create_owner_only_file(&candidate) {
+            Ok(mut file) => {
+                use std::io::Write;
+                if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+                    log::warn!("写入设置备份失败 {}: {err}", candidate.display());
+                    drop(file);
+                    let _ = fs::remove_file(&candidate);
+                    return None;
+                }
+                return Some(candidate);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                log::warn!("创建设置备份失败 {}: {err}", candidate.display());
+                return None;
+            }
+        }
+    }
+    log::warn!(
+        "创建设置备份失败: {} 的备份文件名均已被占用",
+        path.display()
+    );
+    None
+}
+
+fn find_identical_settings_backup(dir: &Path, file_name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let prefixes = [
+        format!("{file_name}.invalid-"),
+        format!("{file_name}.corrupt-"),
+    ];
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            prefixes
+                .iter()
+                .any(|prefix| name.starts_with(prefix.as_str()))
+        })
+        .filter(|entry| {
+            entry
+                .metadata()
+                .map(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+                .unwrap_or(false)
+        })
+        .map(|entry| entry.path())
+        .find(|candidate| fs::read(candidate).is_ok_and(|existing| existing == bytes))
+}
+
+/// Create a new file (failing if it exists) readable only by the owner.
+fn create_owner_only_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The umask can only narrow the mode; make it exactly 0600.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
-    let mut normalized = settings.clone();
-    normalized.normalize_paths();
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));
     };
+    save_settings_to_path(&path, settings)
+}
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
+/// Atomically write `settings` (normalized) to `path` with mode 0600.
+fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<(), AppError> {
+    let mut normalized = settings.clone();
+    normalized.normalize_paths();
 
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
-    #[cfg(unix)]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| AppError::io(&path, e))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| AppError::io(&path, e))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(&path, json).map_err(|e| AppError::io(&path, e))?;
-    }
-
-    Ok(())
+    atomic_write_with_options(
+        path,
+        json.as_bytes(),
+        AtomicWriteOptions {
+            mode: FileMode::Force(0o600),
+            durable: true,
+        },
+    )
 }
 
 static SETTINGS_STORE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
 
 fn settings_store() -> &'static RwLock<AppSettings> {
     SETTINGS_STORE.get_or_init(|| RwLock::new(AppSettings::load_from_file()))
+}
+
+/// Read access to the settings store, recovering from a poisoned lock.
+///
+/// A poisoned lock must not turn into "no settings": that would silently send
+/// every `*_config_dir` override back to the default directory.
+fn read_store() -> RwLockReadGuard<'static, AppSettings> {
+    settings_store().read().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    })
+}
+
+fn write_store_of(store: &RwLock<AppSettings>) -> RwLockWriteGuard<'_, AppSettings> {
+    store.write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    })
+}
+
+/// Compute, persist and publish the next settings under one write lock.
+///
+/// `f` sees the state under the lock; the result is normalized, saved with
+/// `save` and only then stored in memory, so file and memory never diverge
+/// and concurrent writers cannot interleave. Returns `(previous, saved)`.
+fn update_store_with<F, S>(
+    store: &RwLock<AppSettings>,
+    save: S,
+    f: F,
+) -> Result<(AppSettings, AppSettings), AppError>
+where
+    F: FnOnce(&AppSettings) -> AppSettings,
+    S: FnOnce(&AppSettings) -> Result<(), AppError>,
+{
+    let mut guard = write_store_of(store);
+    let mut next = f(&guard);
+    next.normalize_paths();
+    save(&next)?;
+    let previous = std::mem::replace(&mut *guard, next.clone());
+    Ok((previous, next))
 }
 
 fn resolve_override_path(raw: &str) -> PathBuf {
@@ -784,32 +1026,34 @@ pub fn get_settings_for_frontend() -> AppSettings {
     settings
 }
 
-pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
-    new_settings.normalize_paths();
-    save_settings_file(&new_settings)?;
+/// Replace the settings. The write lock is held across the file write and
+/// the memory update.
+pub fn update_settings(new_settings: AppSettings) -> Result<(), AppError> {
+    update_store_with(settings_store(), save_settings_file, |_| new_settings).map(|_| ())
+}
 
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
-    *guard = new_settings;
-    Ok(())
+/// Compute the next settings from the current ones under the write lock,
+/// persist them and update memory. Returns `(previous, saved)`.
+///
+/// Use this instead of `get_settings()` + `update_settings()` whenever the
+/// new value depends on the current one (no TOCTOU window).
+pub fn update_settings_with<F>(f: F) -> Result<(AppSettings, AppSettings), AppError>
+where
+    F: FnOnce(&AppSettings) -> AppSettings,
+{
+    update_store_with(settings_store(), save_settings_file, f)
 }
 
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
-    let mut next = guard.clone();
-    mutator(&mut next);
-    next.normalize_paths();
-    save_settings_file(&next)?;
-    *guard = next;
-    Ok(())
+    update_settings_with(|current| {
+        let mut next = current.clone();
+        mutator(&mut next);
+        next
+    })
+    .map(|_| ())
 }
 
 pub fn is_codex_third_party_history_provider_bucket_migrated() -> bool {
@@ -908,16 +1152,12 @@ pub fn clear_codex_unify_migrate_existing() -> Result<(), AppError> {
 /// 用于导入配置等场景，确保内存缓存与文件同步
 pub fn reload_settings() -> Result<(), AppError> {
     let fresh_settings = AppSettings::load_from_file();
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
-    *guard = fresh_settings;
+    *write_store_of(settings_store()) = fresh_settings;
     Ok(())
 }
 
 pub fn get_claude_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .claude_config_dir
         .as_ref()
@@ -925,7 +1165,7 @@ pub fn get_claude_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_codex_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .codex_config_dir
         .as_ref()
@@ -933,7 +1173,7 @@ pub fn get_codex_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_gemini_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .gemini_config_dir
         .as_ref()
@@ -941,7 +1181,7 @@ pub fn get_gemini_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_grok_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .grok_config_dir
         .as_ref()
@@ -949,7 +1189,7 @@ pub fn get_grok_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_opencode_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .opencode_config_dir
         .as_ref()
@@ -957,7 +1197,7 @@ pub fn get_opencode_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_openclaw_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .openclaw_config_dir
         .as_ref()
@@ -965,7 +1205,7 @@ pub fn get_openclaw_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_hermes_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .hermes_config_dir
         .as_ref()
@@ -999,17 +1239,7 @@ pub fn unify_codex_session_history() -> bool {
 /// 这是设备级别的设置，不随数据库同步。
 /// 如果本地没有设置，调用者应该 fallback 到数据库的 `is_current` 字段。
 pub fn get_current_provider(app_type: &AppType) -> Option<String> {
-    let settings = settings_store().read().ok()?;
-    match app_type {
-        AppType::Claude => settings.current_provider_claude.clone(),
-        AppType::ClaudeDesktop => settings.current_provider_claude_desktop.clone(),
-        AppType::Codex => settings.current_provider_codex.clone(),
-        AppType::Gemini => settings.current_provider_gemini.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild.clone(),
-        AppType::OpenCode => settings.current_provider_opencode.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw.clone(),
-        AppType::Hermes => settings.current_provider_hermes.clone(),
-    }
+    read_store().current_provider_for(app_type).cloned()
 }
 
 /// 设置指定应用类型的当前供应商 ID（保存到本地 settings）
@@ -1018,16 +1248,7 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
 /// 传入 `None` 会清除当前供应商设置。
 pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), AppError> {
     let id_owned = id.map(|s| s.to_string());
-    mutate_settings(|settings| match app_type {
-        AppType::Claude => settings.current_provider_claude = id_owned.clone(),
-        AppType::ClaudeDesktop => settings.current_provider_claude_desktop = id_owned.clone(),
-        AppType::Codex => settings.current_provider_codex = id_owned.clone(),
-        AppType::Gemini => settings.current_provider_gemini = id_owned.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild = id_owned.clone(),
-        AppType::OpenCode => settings.current_provider_opencode = id_owned.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw = id_owned.clone(),
-        AppType::Hermes => settings.current_provider_hermes = id_owned.clone(),
-    })
+    mutate_settings(|settings| settings.set_current_provider_for(app_type, id_owned))
 }
 
 /// 获取有效的当前供应商 ID（验证存在性）
@@ -1044,10 +1265,23 @@ pub fn get_effective_current_provider(
     app_type: &AppType,
 ) -> Result<Option<String>, AppError> {
     // 1. 从本地 settings 读取
-    if let Some(local_id) = get_current_provider(app_type) {
+    resolve_effective_current_provider(db, app_type, get_current_provider(app_type), || {
+        let _ = set_current_provider(app_type, None);
+    })
+}
+
+/// Validate `local_id` against the database (a cheap `EXISTS` query, no JSON
+/// parsing), clearing it through `clear_local` when it is stale, and fall back
+/// to the database `is_current` flag.
+fn resolve_effective_current_provider(
+    db: &crate::database::Database,
+    app_type: &AppType,
+    local_id: Option<String>,
+    clear_local: impl FnOnce(),
+) -> Result<Option<String>, AppError> {
+    if let Some(local_id) = local_id {
         // 2. 验证该 ID 在数据库中存在
-        let providers = db.get_all_providers(app_type.as_str())?;
-        if providers.contains_key(&local_id) {
+        if db.provider_exists(&local_id, app_type.as_str())? {
             // 存在，直接返回
             return Ok(Some(local_id));
         }
@@ -1058,7 +1292,7 @@ pub fn get_effective_current_provider(
             local_id,
             app_type.as_str()
         );
-        let _ = set_current_provider(app_type, None);
+        clear_local();
     }
 
     // Fallback 到数据库的 is_current
@@ -1143,7 +1377,7 @@ pub fn get_preferred_terminal() -> Option<String> {
 
 /// 获取 WebDAV 同步设置
 pub fn get_webdav_sync_settings() -> Option<WebDavSyncSettings> {
-    settings_store().read().ok()?.webdav_sync.clone()
+    read_store().webdav_sync.clone()
 }
 
 /// 保存 WebDAV 同步设置
@@ -1165,7 +1399,7 @@ pub fn update_webdav_sync_status(status: WebDavSyncStatus) -> Result<(), AppErro
 // ===== S3 同步设置管理函数 =====
 
 pub fn get_s3_sync_settings() -> Option<S3SyncSettings> {
-    settings_store().read().ok()?.s3_sync.clone()
+    read_store().s3_sync.clone()
 }
 
 pub fn set_s3_sync_settings(settings: Option<S3SyncSettings>) -> Result<(), AppError> {
@@ -1313,5 +1547,365 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    fn backups_in(dir: &Path, kind: &str) -> Vec<PathBuf> {
+        let prefix = format!("settings.json.{kind}-");
+        let mut found: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|entry| entry.path())
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn temp_files_in(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp") || name.contains(".tmp."))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn lenient_parse_drops_only_invalid_field() {
+        let content = serde_json::json!({
+            "skillSyncMethod": "hardlink",
+            "currentProviderClaude": "a",
+            "showInTray": false
+        })
+        .to_string();
+
+        let (settings, dropped) = parse_settings_lenient(&content).expect("lenient parse");
+
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("a"));
+        assert!(!settings.show_in_tray);
+        assert_eq!(settings.skill_sync_method, SyncMethod::default());
+        assert_eq!(dropped, vec!["skillSyncMethod".to_string()]);
+    }
+
+    #[test]
+    fn lenient_parse_keeps_everything_when_valid() {
+        let content = r#"{"currentProviderCodex":"x","language":"ja"}"#;
+        let (settings, dropped) = parse_settings_lenient(content).expect("parse");
+        assert_eq!(settings.current_provider_codex.as_deref(), Some("x"));
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn lenient_parse_rejects_syntax_error() {
+        assert!(parse_settings_lenient(r#"{"currentProviderClaude": "a",,}"#).is_err());
+        assert!(parse_settings_lenient(r#"{"currentProviderClaude": "a""#).is_err());
+        // A non-object root is rejected as well.
+        assert!(parse_settings_lenient("[1, 2]").is_err());
+        assert!(parse_settings_lenient("\"text\"").is_err());
+    }
+
+    #[test]
+    fn load_backs_up_file_with_dropped_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let content = serde_json::to_string_pretty(&serde_json::json!({
+            "skillStorageLocation": "somewhere_new",
+            "currentProviderClaude": "a",
+            "currentProviderCodex": "b",
+            "webdavSync": {
+                "enabled": true,
+                "baseUrl": "https://dav.example.com",
+                "username": "user",
+                "password": "secret"
+            }
+        }))
+        .unwrap();
+        fs::write(&path, &content).unwrap();
+
+        let settings = AppSettings::load_from_path(&path);
+
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("a"));
+        assert_eq!(settings.current_provider_codex.as_deref(), Some("b"));
+        let webdav = settings.webdav_sync.expect("webdav settings kept");
+        assert_eq!(webdav.base_url, "https://dav.example.com");
+        assert_eq!(webdav.password, "secret");
+        assert_eq!(
+            settings.skill_storage_location,
+            SkillStorageLocation::default()
+        );
+
+        let backups = backups_in(dir.path(), "invalid");
+        assert_eq!(backups.len(), 1, "exactly one backup: {backups:?}");
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
+        assert!(backups_in(dir.path(), "corrupt").is_empty());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&backups[0]), 0o600);
+        // The original file itself is left untouched by loading.
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+
+    #[test]
+    fn load_backs_up_corrupt_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let content = r#"{"currentProviderClaude": "a", "webdavSync": {"password": "#;
+        fs::write(&path, content).unwrap();
+
+        let first = AppSettings::load_from_path(&path);
+        let second = AppSettings::load_from_path(&path);
+
+        assert!(first.current_provider_claude.is_none());
+        assert!(second.current_provider_claude.is_none());
+        let backups = backups_in(dir.path(), "corrupt");
+        assert_eq!(backups.len(), 1, "only one backup: {backups:?}");
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
+        #[cfg(unix)]
+        assert_eq!(mode_of(&backups[0]), 0o600);
+
+        // A different broken content gets its own backup, never overwriting the first.
+        fs::write(&path, "{ broken").unwrap();
+        AppSettings::load_from_path(&path);
+        let backups = backups_in(dir.path(), "corrupt");
+        assert_eq!(backups.len(), 2, "{backups:?}");
+        assert!(backups
+            .iter()
+            .any(|p| fs::read_to_string(p).unwrap() == content));
+    }
+
+    #[test]
+    fn load_empty_file_makes_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        for content in ["", "  \n\t"] {
+            fs::write(&path, content).unwrap();
+            let settings = AppSettings::load_from_path(&path);
+            assert!(settings.show_in_tray, "defaults expected");
+        }
+
+        assert!(backups_in(dir.path(), "corrupt").is_empty());
+        assert!(backups_in(dir.path(), "invalid").is_empty());
+    }
+
+    #[test]
+    fn load_missing_file_returns_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = AppSettings::load_from_path(&dir.path().join("settings.json"));
+        assert!(settings.show_in_tray);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn load_normalizes_paths_on_lenient_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"skillSyncMethod": "hardlink", "codexConfigDir": "  /tmp/codex  ", "language": "xx"}"#,
+        )
+        .unwrap();
+
+        let settings = AppSettings::load_from_path(&path);
+
+        assert_eq!(settings.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        assert!(settings.language.is_none());
+    }
+
+    #[test]
+    fn update_settings_with_passes_locked_state_to_closure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = RwLock::new(AppSettings {
+            current_provider_claude: Some("b".to_string()),
+            ..AppSettings::default()
+        });
+
+        let (previous, saved) = update_store_with(
+            &store,
+            |next| save_settings_to_path(&path, next),
+            |current| {
+                // The write lock is held while the closure runs.
+                assert!(store.try_read().is_err(), "closure must run under the lock");
+                assert_eq!(current.current_provider_claude.as_deref(), Some("b"));
+                AppSettings {
+                    current_provider_claude: current.current_provider_claude.clone(),
+                    codex_config_dir: Some("  /tmp/codex  ".to_string()),
+                    ..AppSettings::default()
+                }
+            },
+        )
+        .unwrap();
+
+        assert_eq!(previous.current_provider_claude.as_deref(), Some("b"));
+        assert!(previous.codex_config_dir.is_none());
+        // Saved value is normalized, persisted and published.
+        assert_eq!(saved.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        let in_memory = store.read().unwrap().clone();
+        assert_eq!(in_memory.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        assert_eq!(in_memory.current_provider_claude.as_deref(), Some("b"));
+        let on_disk = AppSettings::load_from_path(&path);
+        assert_eq!(on_disk.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        assert_eq!(on_disk.current_provider_claude.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn update_settings_with_keeps_memory_when_save_fails() {
+        let store = RwLock::new(AppSettings {
+            current_provider_codex: Some("a".to_string()),
+            ..AppSettings::default()
+        });
+
+        let result = update_store_with(
+            &store,
+            |_| Err(AppError::Message("disk full".to_string())),
+            |_| AppSettings {
+                current_provider_codex: Some("b".to_string()),
+                ..AppSettings::default()
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(
+            store.read().unwrap().current_provider_codex.as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn current_provider_accessors_cover_every_app() {
+        let mut settings = AppSettings::default();
+        for (index, app) in AppType::all().enumerate() {
+            settings.set_current_provider_for(&app, Some(format!("id-{index}")));
+        }
+        for (index, app) in AppType::all().enumerate() {
+            assert_eq!(
+                settings.current_provider_for(&app).cloned(),
+                Some(format!("id-{index}"))
+            );
+        }
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("id-0"));
+        assert_eq!(settings.current_provider_hermes.as_deref(), Some("id-7"));
+    }
+
+    fn provider_db(
+        app_type: &AppType,
+        ids: &[&str],
+        current: Option<&str>,
+    ) -> crate::database::Database {
+        let db = crate::database::Database::memory().expect("memory db");
+        for id in ids {
+            let provider = crate::provider::Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                serde_json::json!({}),
+                None,
+            );
+            db.save_provider(app_type.as_str(), &provider)
+                .expect("save provider");
+        }
+        if let Some(current) = current {
+            db.set_current_provider(app_type.as_str(), current)
+                .expect("set current");
+        }
+        db
+    }
+
+    #[test]
+    fn effective_current_provider_prefers_valid_local_id() {
+        let app = AppType::Codex;
+        let db = provider_db(&app, &["local", "db-current"], Some("db-current"));
+        let mut cleared = false;
+
+        let effective =
+            resolve_effective_current_provider(&db, &app, Some("local".to_string()), || {
+                cleared = true;
+            })
+            .expect("resolve");
+
+        assert_eq!(effective.as_deref(), Some("local"));
+        assert!(!cleared, "a valid local id must not be cleared");
+    }
+
+    #[test]
+    fn effective_current_provider_clears_stale_local_id_and_falls_back_to_db() {
+        let app = AppType::Claude;
+        let db = provider_db(&app, &["db-current"], Some("db-current"));
+        // The same id under another app does not make the local id valid.
+        let other = crate::provider::Provider::with_id(
+            "stale".to_string(),
+            "stale".to_string(),
+            serde_json::json!({}),
+            None,
+        );
+        db.save_provider(AppType::Codex.as_str(), &other)
+            .expect("save other app provider");
+        let mut cleared = false;
+
+        let effective =
+            resolve_effective_current_provider(&db, &app, Some("stale".to_string()), || {
+                cleared = true;
+            })
+            .expect("resolve");
+
+        assert_eq!(effective.as_deref(), Some("db-current"));
+        assert!(cleared, "a stale local id must be cleared");
+    }
+
+    #[test]
+    fn effective_current_provider_without_local_id_uses_db() {
+        let app = AppType::Gemini;
+        let db = provider_db(&app, &["a", "b"], Some("b"));
+        let mut cleared = false;
+
+        let effective = resolve_effective_current_provider(&db, &app, None, || cleared = true)
+            .expect("resolve");
+        assert_eq!(effective.as_deref(), Some("b"));
+        assert!(!cleared);
+
+        let empty = provider_db(&app, &[], None);
+        let effective =
+            resolve_effective_current_provider(&empty, &app, None, || {}).expect("resolve empty");
+        assert!(effective.is_none());
+    }
+
+    #[test]
+    fn save_settings_is_atomic_and_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = AppSettings {
+            current_provider_claude: Some("a".to_string()),
+            ..AppSettings::default()
+        };
+
+        // New file.
+        save_settings_to_path(&path, &settings).unwrap();
+        let loaded = AppSettings::load_from_path(&path);
+        assert_eq!(loaded.current_provider_claude.as_deref(), Some("a"));
+        assert!(temp_files_in(dir.path()).is_empty());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path), 0o600);
+
+        // Pre-existing, more permissive file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let updated = AppSettings {
+            current_provider_claude: Some("b".to_string()),
+            ..AppSettings::default()
+        };
+        save_settings_to_path(&path, &updated).unwrap();
+        let loaded = AppSettings::load_from_path(&path);
+        assert_eq!(loaded.current_provider_claude.as_deref(), Some("b"));
+        assert!(temp_files_in(dir.path()).is_empty());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path), 0o600);
     }
 }

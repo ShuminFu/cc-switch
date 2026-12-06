@@ -24,6 +24,10 @@ export interface CodexUnifyHistoryRestoreResult {
   restoredStateRows: number;
   /** 还原被跳过的原因（如当前目录没有账本）；存在时不应报成功 */
   skippedReason?: string;
+  /** 正在使用（近期修改）而暂未改写的会话文件数 */
+  skippedFiles?: number;
+  /** 读取/备份/写入失败的会话文件数 */
+  failedFiles?: number;
 }
 
 export interface WebDavSyncResult {

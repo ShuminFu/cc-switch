@@ -43,12 +43,30 @@ fn merge_settings_for_save(
         }
         _ => {}
     }
-    // local_migrations 是纯后端状态（迁移完成标记），前端没有合法的修改场景，
-    // 无条件取现有值。若按 incoming 透传：后端清掉 marker（如关闭统一会话
-    // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
-    // 重新开启时被"复活"的标记挡住而漏迁。
-    incoming.local_migrations = existing.local_migrations.clone();
+    preserve_backend_owned_fields(&mut incoming, existing);
     incoming
+}
+
+/// Copy the backend-owned fields of `current` into `target`.
+///
+/// These fields are written only by backend code, and the frontend has no
+/// legitimate reason to change them; it only echoes a cached copy back:
+/// - `current_provider_*`: the device-level "active provider" source of truth,
+///   changed by `ProviderService::switch` and the proxy hot-switch/failover.
+///   Persisting a stale cached value would revert a switch that happened while
+///   the settings view was open (and later backfill the live config into the
+///   wrong provider).
+/// - `local_migrations`: migration completion markers. Replaying an old marker
+///   after the backend cleared it (e.g. turning the unified Codex history off)
+///   would block the migration when the toggle is turned on again.
+fn preserve_backend_owned_fields(
+    target: &mut crate::settings::AppSettings,
+    current: &crate::settings::AppSettings,
+) {
+    for app in crate::app_config::AppType::all() {
+        target.set_current_provider_for(&app, current.current_provider_for(&app).cloned());
+    }
+    target.local_migrations = current.local_migrations.clone();
 }
 
 /// 获取设置
@@ -63,12 +81,15 @@ pub async fn save_settings(
     state: tauri::State<'_, crate::store::AppState>,
     settings: crate::settings::AppSettings,
 ) -> Result<bool, String> {
-    let existing = crate::settings::get_settings();
-    let merged = merge_settings_for_save(settings, &existing);
+    // Merge under the settings write lock so the backend-owned fields come from
+    // the state that is actually replaced (no TOCTOU window).
+    let (existing, merged) = crate::settings::update_settings_with(|existing| {
+        merge_settings_for_save(settings, existing)
+    })
+    .map_err(|e| e.to_string())?;
     let unify_codex_changed =
         merged.unify_codex_session_history != existing.unify_codex_session_history;
     let unify_codex_enabled = merged.unify_codex_session_history;
-    crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
 
     // 统一会话开关变更时立即重写当前官方 Codex 供应商的 live 配置，
     // 不必等下一次切换才生效。
@@ -82,7 +103,13 @@ pub async fn save_settings(
             crate::services::provider::reapply_current_codex_official_live(state.inner())
         {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
-            if let Err(rollback_err) = crate::settings::update_settings(existing) {
+            // Roll back to the previous settings, but keep backend-owned state
+            // (current providers, migration markers) that changed meanwhile.
+            if let Err(rollback_err) = crate::settings::update_settings_with(|current| {
+                let mut restored = existing.clone();
+                preserve_backend_owned_fields(&mut restored, current);
+                restored
+            }) {
                 log::error!("回滚统一会话开关设置失败: {rollback_err}");
             }
             return Err(format!(
@@ -99,6 +126,14 @@ pub async fn save_settings(
                     Ok(outcome) => {
                         if let Some(reason) = outcome.skipped_reason {
                             log::debug!("○ Codex official history unify migration skipped: {reason}");
+                        } else if outcome.is_incomplete() {
+                            log::warn!(
+                                "⚠ Codex official history unify migration incomplete, will retry on next startup: jsonl_files={}, state_rows={}, skipped_files={}, failed_files={}",
+                                outcome.migrated_jsonl_files,
+                                outcome.migrated_state_rows,
+                                outcome.skipped_files,
+                                outcome.failed_files
+                            );
                         } else {
                             log::info!(
                                 "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",
@@ -134,6 +169,10 @@ pub struct CodexUnifyHistoryRestoreResult {
     /// 还原被跳过的原因（如当前目录没有账本），前端据此提示而非报"成功 0 项"。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_reason: Option<String>,
+    /// 正在使用（近期修改、需整文件替换）而未改写的会话文件数。
+    pub skipped_files: usize,
+    /// 读取/备份/写入失败的会话文件数。
+    pub failed_files: usize,
 }
 
 /// 是否存在统一会话开关的迁移备份（决定关闭弹窗里是否显示"恢复备份"勾选）。
@@ -157,9 +196,11 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
         log::debug!("○ Codex official history restore skipped: {reason}");
     } else {
         log::info!(
-            "✓ Codex official history restored from backups: jsonl_files={}, state_rows={}",
+            "✓ Codex official history restored from backups: jsonl_files={}, state_rows={}, skipped_files={}, failed_files={}",
             outcome.restored_jsonl_files,
-            outcome.restored_state_rows
+            outcome.restored_state_rows,
+            outcome.skipped_files,
+            outcome.failed_files
         );
     }
 
@@ -167,6 +208,8 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
         restored_jsonl_files: outcome.restored_jsonl_files,
         restored_state_rows: outcome.restored_state_rows,
         skipped_reason: outcome.skipped_reason,
+        skipped_files: outcome.skipped_files,
+        failed_files: outcome.failed_files,
     })
 }
 
@@ -316,7 +359,8 @@ pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::merge_settings_for_save;
+    use super::{merge_settings_for_save, preserve_backend_owned_fields};
+    use crate::app_config::AppType;
     use crate::settings::{
         AppSettings, CodexOfficialHistoryUnifyMigration, CodexProviderTemplateMigration,
         CodexThirdPartyHistoryProviderBucketMigration, LocalMigrations, S3SyncSettings,
@@ -619,6 +663,120 @@ mod tests {
         let merged = merge_settings_for_save(incoming, &existing);
 
         assert!(merged.local_migrations.is_none());
+    }
+
+    fn all_current_providers(settings: &AppSettings) -> [Option<String>; 8] {
+        [
+            settings.current_provider_claude.clone(),
+            settings.current_provider_claude_desktop.clone(),
+            settings.current_provider_codex.clone(),
+            settings.current_provider_gemini.clone(),
+            settings.current_provider_grokbuild.clone(),
+            settings.current_provider_opencode.clone(),
+            settings.current_provider_openclaw.clone(),
+            settings.current_provider_hermes.clone(),
+        ]
+    }
+
+    fn settings_with_current_provider(app: &AppType, id: Option<&str>) -> AppSettings {
+        let mut settings = AppSettings::default();
+        settings.set_current_provider_for(app, id.map(str::to_string));
+        settings
+    }
+
+    /// The current provider is backend-owned (switch / proxy failover); a save
+    /// carrying a stale cached copy (or none) must never change it.
+    #[test]
+    fn merge_keeps_existing_current_providers() {
+        for app in AppType::all() {
+            let existing = settings_with_current_provider(&app, Some("b"));
+            for incoming_id in [Some("stale"), None] {
+                let incoming = settings_with_current_provider(&app, incoming_id);
+                let merged = merge_settings_for_save(incoming, &existing);
+                assert_eq!(
+                    merged.current_provider_for(&app).map(String::as_str),
+                    Some("b"),
+                    "app {} with incoming {incoming_id:?}",
+                    app.as_str()
+                );
+            }
+
+            // An existing "none" also wins over an incoming value.
+            let merged = merge_settings_for_save(
+                settings_with_current_provider(&app, Some("stale")),
+                &AppSettings::default(),
+            );
+            assert!(merged.current_provider_for(&app).is_none());
+        }
+    }
+
+    #[test]
+    fn merge_still_applies_frontend_owned_fields() {
+        let existing = AppSettings {
+            current_provider_claude: Some("b".to_string()),
+            ..AppSettings::default()
+        };
+        let incoming = AppSettings {
+            show_in_tray: false,
+            language: Some("ja".to_string()),
+            current_provider_claude: Some("a".to_string()),
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(incoming, &existing);
+
+        assert!(!merged.show_in_tray);
+        assert_eq!(merged.language.as_deref(), Some("ja"));
+        assert_eq!(merged.current_provider_claude.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn preserve_backend_owned_fields_copies_all_current_providers() {
+        let current = AppSettings {
+            current_provider_claude: Some("claude-b".to_string()),
+            current_provider_claude_desktop: Some("desktop-b".to_string()),
+            current_provider_codex: Some("codex-b".to_string()),
+            current_provider_gemini: Some("gemini-b".to_string()),
+            current_provider_grokbuild: Some("grok-b".to_string()),
+            current_provider_opencode: Some("opencode-b".to_string()),
+            current_provider_openclaw: Some("openclaw-b".to_string()),
+            current_provider_hermes: Some("hermes-b".to_string()),
+            local_migrations: Some(LocalMigrations {
+                codex_provider_template_v1: Some(CodexProviderTemplateMigration {
+                    completed_at: "2026-06-01T00:00:00Z".to_string(),
+                    migrated_provider_ids: Vec::new(),
+                }),
+                ..LocalMigrations::default()
+            }),
+            ..AppSettings::default()
+        };
+        let mut target = AppSettings {
+            current_provider_claude: Some("stale".to_string()),
+            current_provider_codex: Some("stale".to_string()),
+            current_provider_hermes: Some("stale".to_string()),
+            show_in_tray: false,
+            ..AppSettings::default()
+        };
+
+        preserve_backend_owned_fields(&mut target, &current);
+
+        assert_eq!(
+            all_current_providers(&target),
+            all_current_providers(&current)
+        );
+        assert!(all_current_providers(&target).iter().all(Option::is_some));
+        assert!(target
+            .local_migrations
+            .as_ref()
+            .and_then(|m| m.codex_provider_template_v1.as_ref())
+            .is_some());
+        // Non backend-owned fields are untouched.
+        assert!(!target.show_in_tray);
+
+        // Clearing works too: an absent current provider is copied as absent.
+        preserve_backend_owned_fields(&mut target, &AppSettings::default());
+        assert!(all_current_providers(&target).iter().all(Option::is_none));
+        assert!(target.local_migrations.is_none());
     }
 }
 
