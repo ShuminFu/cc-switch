@@ -890,6 +890,35 @@ mod tests {
     }
 
     #[test]
+    fn extract_credentials_unquotes_legacy_gemini_key() {
+        let provider = Provider::with_id(
+            "gemini".into(),
+            "Gemini".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "\"sk-1\"",
+                    "GOOGLE_GEMINI_BASE_URL": "'https://gemini.example'"
+                }
+            }),
+            None,
+        );
+        let (api_key, base_url) =
+            ProviderService::extract_credentials(&provider, &AppType::Gemini).unwrap();
+        assert_eq!(api_key, "sk-1");
+        assert_eq!(base_url, "https://gemini.example");
+
+        // The usage-credential resolver applies the same normalization.
+        let (base_url, api_key) = provider.resolve_usage_credentials(&AppType::Gemini);
+        assert_eq!(api_key, "sk-1");
+        assert_eq!(base_url, "https://gemini.example");
+
+        // And the `.env` writer emits the bare value.
+        let env = crate::gemini_config::json_to_env(&provider.settings_config).unwrap();
+        let serialized = crate::gemini_config::serialize_env_file(&env);
+        assert!(serialized.contains("GEMINI_API_KEY=sk-1"), "{serialized}");
+    }
+
+    #[test]
     fn extract_codex_common_config_strips_provider_fields_and_injected_artifacts() {
         // 顶层 experimental_bearer_token 模拟无活跃路由时的 fallback 注入；
         // web_search = "disabled" 是 cc-switch 对黑名单网关注入的哨兵；
@@ -3802,21 +3831,25 @@ impl ProviderService {
                 Ok((api_key, base_url))
             }
             AppType::Gemini => {
-                use crate::gemini_config::json_to_env;
+                use crate::gemini_config::{json_to_env, unquote_legacy_env_value};
 
                 let env_map = json_to_env(&provider.settings_config)?;
 
-                let api_key = env_map.get("GEMINI_API_KEY").cloned().ok_or_else(|| {
-                    AppError::localized(
-                        "gemini.missing_api_key",
-                        "缺少 GEMINI_API_KEY",
-                        "Missing GEMINI_API_KEY",
-                    )
-                })?;
+                // Older imports stored `.env` values with their quotes; normalize them.
+                let api_key = env_map
+                    .get("GEMINI_API_KEY")
+                    .map(|v| unquote_legacy_env_value(v).to_string())
+                    .ok_or_else(|| {
+                        AppError::localized(
+                            "gemini.missing_api_key",
+                            "缺少 GEMINI_API_KEY",
+                            "Missing GEMINI_API_KEY",
+                        )
+                    })?;
 
                 let base_url = env_map
                     .get("GOOGLE_GEMINI_BASE_URL")
-                    .cloned()
+                    .map(|v| unquote_legacy_env_value(v).to_string())
                     .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
 
                 Ok((api_key, base_url))
