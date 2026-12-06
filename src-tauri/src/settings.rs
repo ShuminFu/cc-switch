@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::app_config::AppType;
 use crate::config::{atomic_write_with_options, AtomicWriteOptions, FileMode};
@@ -556,6 +556,35 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// The device-level current provider id stored for `app_type`.
+    pub fn current_provider_for(&self, app_type: &AppType) -> Option<&String> {
+        match app_type {
+            AppType::Claude => self.current_provider_claude.as_ref(),
+            AppType::ClaudeDesktop => self.current_provider_claude_desktop.as_ref(),
+            AppType::Codex => self.current_provider_codex.as_ref(),
+            AppType::Gemini => self.current_provider_gemini.as_ref(),
+            AppType::GrokBuild => self.current_provider_grokbuild.as_ref(),
+            AppType::OpenCode => self.current_provider_opencode.as_ref(),
+            AppType::OpenClaw => self.current_provider_openclaw.as_ref(),
+            AppType::Hermes => self.current_provider_hermes.as_ref(),
+        }
+    }
+
+    /// Set (or clear) the device-level current provider id for `app_type`.
+    pub fn set_current_provider_for(&mut self, app_type: &AppType, id: Option<String>) {
+        let slot = match app_type {
+            AppType::Claude => &mut self.current_provider_claude,
+            AppType::ClaudeDesktop => &mut self.current_provider_claude_desktop,
+            AppType::Codex => &mut self.current_provider_codex,
+            AppType::Gemini => &mut self.current_provider_gemini,
+            AppType::GrokBuild => &mut self.current_provider_grokbuild,
+            AppType::OpenCode => &mut self.current_provider_opencode,
+            AppType::OpenClaw => &mut self.current_provider_openclaw,
+            AppType::Hermes => &mut self.current_provider_hermes,
+        };
+        *slot = id;
+    }
+
     fn settings_path() -> Option<PathBuf> {
         // settings.json 保留用于旧版本迁移和无数据库场景
         Some(
@@ -878,6 +907,46 @@ fn settings_store() -> &'static RwLock<AppSettings> {
     SETTINGS_STORE.get_or_init(|| RwLock::new(AppSettings::load_from_file()))
 }
 
+/// Read access to the settings store, recovering from a poisoned lock.
+///
+/// A poisoned lock must not turn into "no settings": that would silently send
+/// every `*_config_dir` override back to the default directory.
+fn read_store() -> RwLockReadGuard<'static, AppSettings> {
+    settings_store().read().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    })
+}
+
+fn write_store_of(store: &RwLock<AppSettings>) -> RwLockWriteGuard<'_, AppSettings> {
+    store.write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    })
+}
+
+/// Compute, persist and publish the next settings under one write lock.
+///
+/// `f` sees the state under the lock; the result is normalized, saved with
+/// `save` and only then stored in memory, so file and memory never diverge
+/// and concurrent writers cannot interleave. Returns `(previous, saved)`.
+fn update_store_with<F, S>(
+    store: &RwLock<AppSettings>,
+    save: S,
+    f: F,
+) -> Result<(AppSettings, AppSettings), AppError>
+where
+    F: FnOnce(&AppSettings) -> AppSettings,
+    S: FnOnce(&AppSettings) -> Result<(), AppError>,
+{
+    let mut guard = write_store_of(store);
+    let mut next = f(&guard);
+    next.normalize_paths();
+    save(&next)?;
+    let previous = std::mem::replace(&mut *guard, next.clone());
+    Ok((previous, next))
+}
+
 fn resolve_override_path(raw: &str) -> PathBuf {
     if raw == "~" {
         if let Some(home) = dirs::home_dir() {
@@ -918,32 +987,34 @@ pub fn get_settings_for_frontend() -> AppSettings {
     settings
 }
 
-pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
-    new_settings.normalize_paths();
-    save_settings_file(&new_settings)?;
+/// Replace the settings. The write lock is held across the file write and
+/// the memory update.
+pub fn update_settings(new_settings: AppSettings) -> Result<(), AppError> {
+    update_store_with(settings_store(), save_settings_file, |_| new_settings).map(|_| ())
+}
 
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
-    *guard = new_settings;
-    Ok(())
+/// Compute the next settings from the current ones under the write lock,
+/// persist them and update memory. Returns `(previous, saved)`.
+///
+/// Use this instead of `get_settings()` + `update_settings()` whenever the
+/// new value depends on the current one (no TOCTOU window).
+pub fn update_settings_with<F>(f: F) -> Result<(AppSettings, AppSettings), AppError>
+where
+    F: FnOnce(&AppSettings) -> AppSettings,
+{
+    update_store_with(settings_store(), save_settings_file, f)
 }
 
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
-    let mut next = guard.clone();
-    mutator(&mut next);
-    next.normalize_paths();
-    save_settings_file(&next)?;
-    *guard = next;
-    Ok(())
+    update_settings_with(|current| {
+        let mut next = current.clone();
+        mutator(&mut next);
+        next
+    })
+    .map(|_| ())
 }
 
 pub fn is_codex_third_party_history_provider_bucket_migrated() -> bool {
@@ -1042,16 +1113,12 @@ pub fn clear_codex_unify_migrate_existing() -> Result<(), AppError> {
 /// 用于导入配置等场景，确保内存缓存与文件同步
 pub fn reload_settings() -> Result<(), AppError> {
     let fresh_settings = AppSettings::load_from_file();
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
-    *guard = fresh_settings;
+    *write_store_of(settings_store()) = fresh_settings;
     Ok(())
 }
 
 pub fn get_claude_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .claude_config_dir
         .as_ref()
@@ -1059,7 +1126,7 @@ pub fn get_claude_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_codex_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .codex_config_dir
         .as_ref()
@@ -1067,7 +1134,7 @@ pub fn get_codex_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_gemini_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .gemini_config_dir
         .as_ref()
@@ -1075,7 +1142,7 @@ pub fn get_gemini_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_grok_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .grok_config_dir
         .as_ref()
@@ -1083,7 +1150,7 @@ pub fn get_grok_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_opencode_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .opencode_config_dir
         .as_ref()
@@ -1091,7 +1158,7 @@ pub fn get_opencode_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_openclaw_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .openclaw_config_dir
         .as_ref()
@@ -1099,7 +1166,7 @@ pub fn get_openclaw_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_hermes_override_dir() -> Option<PathBuf> {
-    let settings = settings_store().read().ok()?;
+    let settings = read_store();
     settings
         .hermes_config_dir
         .as_ref()
@@ -1133,17 +1200,7 @@ pub fn unify_codex_session_history() -> bool {
 /// 这是设备级别的设置，不随数据库同步。
 /// 如果本地没有设置，调用者应该 fallback 到数据库的 `is_current` 字段。
 pub fn get_current_provider(app_type: &AppType) -> Option<String> {
-    let settings = settings_store().read().ok()?;
-    match app_type {
-        AppType::Claude => settings.current_provider_claude.clone(),
-        AppType::ClaudeDesktop => settings.current_provider_claude_desktop.clone(),
-        AppType::Codex => settings.current_provider_codex.clone(),
-        AppType::Gemini => settings.current_provider_gemini.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild.clone(),
-        AppType::OpenCode => settings.current_provider_opencode.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw.clone(),
-        AppType::Hermes => settings.current_provider_hermes.clone(),
-    }
+    read_store().current_provider_for(app_type).cloned()
 }
 
 /// 设置指定应用类型的当前供应商 ID（保存到本地 settings）
@@ -1152,16 +1209,7 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
 /// 传入 `None` 会清除当前供应商设置。
 pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), AppError> {
     let id_owned = id.map(|s| s.to_string());
-    mutate_settings(|settings| match app_type {
-        AppType::Claude => settings.current_provider_claude = id_owned.clone(),
-        AppType::ClaudeDesktop => settings.current_provider_claude_desktop = id_owned.clone(),
-        AppType::Codex => settings.current_provider_codex = id_owned.clone(),
-        AppType::Gemini => settings.current_provider_gemini = id_owned.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild = id_owned.clone(),
-        AppType::OpenCode => settings.current_provider_opencode = id_owned.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw = id_owned.clone(),
-        AppType::Hermes => settings.current_provider_hermes = id_owned.clone(),
-    })
+    mutate_settings(|settings| settings.set_current_provider_for(app_type, id_owned))
 }
 
 /// 获取有效的当前供应商 ID（验证存在性）
@@ -1277,7 +1325,7 @@ pub fn get_preferred_terminal() -> Option<String> {
 
 /// 获取 WebDAV 同步设置
 pub fn get_webdav_sync_settings() -> Option<WebDavSyncSettings> {
-    settings_store().read().ok()?.webdav_sync.clone()
+    read_store().webdav_sync.clone()
 }
 
 /// 保存 WebDAV 同步设置
@@ -1299,7 +1347,7 @@ pub fn update_webdav_sync_status(status: WebDavSyncStatus) -> Result<(), AppErro
 // ===== S3 同步设置管理函数 =====
 
 pub fn get_s3_sync_settings() -> Option<S3SyncSettings> {
-    settings_store().read().ok()?.s3_sync.clone()
+    read_store().s3_sync.clone()
 }
 
 pub fn set_s3_sync_settings(settings: Option<S3SyncSettings>) -> Result<(), AppError> {
@@ -1518,6 +1566,82 @@ mod tests {
 
         assert_eq!(settings.codex_config_dir.as_deref(), Some("/tmp/codex"));
         assert!(settings.language.is_none());
+    }
+
+    #[test]
+    fn update_settings_with_passes_locked_state_to_closure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = RwLock::new(AppSettings {
+            current_provider_claude: Some("b".to_string()),
+            ..AppSettings::default()
+        });
+
+        let (previous, saved) = update_store_with(
+            &store,
+            |next| save_settings_to_path(&path, next),
+            |current| {
+                // The write lock is held while the closure runs.
+                assert!(store.try_read().is_err(), "closure must run under the lock");
+                assert_eq!(current.current_provider_claude.as_deref(), Some("b"));
+                AppSettings {
+                    current_provider_claude: current.current_provider_claude.clone(),
+                    codex_config_dir: Some("  /tmp/codex  ".to_string()),
+                    ..AppSettings::default()
+                }
+            },
+        )
+        .unwrap();
+
+        assert_eq!(previous.current_provider_claude.as_deref(), Some("b"));
+        assert!(previous.codex_config_dir.is_none());
+        // Saved value is normalized, persisted and published.
+        assert_eq!(saved.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        let in_memory = store.read().unwrap().clone();
+        assert_eq!(in_memory.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        assert_eq!(in_memory.current_provider_claude.as_deref(), Some("b"));
+        let on_disk = AppSettings::load_from_path(&path);
+        assert_eq!(on_disk.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        assert_eq!(on_disk.current_provider_claude.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn update_settings_with_keeps_memory_when_save_fails() {
+        let store = RwLock::new(AppSettings {
+            current_provider_codex: Some("a".to_string()),
+            ..AppSettings::default()
+        });
+
+        let result = update_store_with(
+            &store,
+            |_| Err(AppError::Message("disk full".to_string())),
+            |_| AppSettings {
+                current_provider_codex: Some("b".to_string()),
+                ..AppSettings::default()
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(
+            store.read().unwrap().current_provider_codex.as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn current_provider_accessors_cover_every_app() {
+        let mut settings = AppSettings::default();
+        for (index, app) in AppType::all().enumerate() {
+            settings.set_current_provider_for(&app, Some(format!("id-{index}")));
+        }
+        for (index, app) in AppType::all().enumerate() {
+            assert_eq!(
+                settings.current_provider_for(&app).cloned(),
+                Some(format!("id-{index}"))
+            );
+        }
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("id-0"));
+        assert_eq!(settings.current_provider_hermes.as_deref(), Some("id-7"));
     }
 
     #[test]
