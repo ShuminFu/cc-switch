@@ -148,14 +148,24 @@ fn handle_deeplink_url(
     }
 
     // 无论解析成功与否都显示窗口：失败时的错误提示也需要可见
+    // 与托盘“显示主窗口”一致：静默启动 / 最小化到托盘时窗口已被移出任务栏（Windows）
+    // 或隐藏了 Dock 图标（macOS），这里一并恢复（冷启动深链接会在静默启动之后显示窗口）。
     if focus_main_window {
         if let Some(window) = app.get_webview_window("main") {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = window.set_skip_taskbar(false);
+            }
             let _ = window.unminimize();
             let _ = window.show();
             let _ = window.set_focus();
             #[cfg(target_os = "linux")]
             {
                 linux_fix::nudge_main_window(window.clone());
+            }
+            #[cfg(target_os = "macos")]
+            {
+                tray::apply_tray_policy(app, true);
             }
             log::info!("✓ Window shown and focused");
         }
