@@ -5,20 +5,22 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use chrono::Utc;
 use serde_json::Value;
 
+use crate::database::Database;
 use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort,
+    run_blocking, sha256_hex, validate_artifact_size_limit, validate_manifest_compat,
+    verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION,
+    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -46,14 +48,11 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 }
 
 /// Upload local snapshot (db + skills) to remote S3.
-pub async fn upload(
-    db: &crate::database::Database,
-    settings: &mut S3SyncSettings,
-) -> Result<Value, AppError> {
+pub async fn upload(db: Arc<Database>, settings: &mut S3SyncSettings) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
-    let snapshot = build_local_snapshot(db)?;
+    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
 
     // Upload order: artifacts first, manifest last (best-effort consistency)
     let db_key = s3_key(settings, REMOTE_DB_SQL);
@@ -90,10 +89,7 @@ pub async fn upload(
 }
 
 /// Download remote snapshot and apply to local database + skills.
-pub async fn download(
-    db: &crate::database::Database,
-    settings: &mut S3SyncSettings,
-) -> Result<Value, AppError> {
+pub async fn download(db: Arc<Database>, settings: &mut S3SyncSettings) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
@@ -121,8 +117,8 @@ pub async fn download(
     let skills_zip =
         download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
 
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    // Apply snapshot (off the async workers: unzip, skills backup and SQL import block)
+    run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);
     let _persisted =

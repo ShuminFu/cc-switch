@@ -106,7 +106,7 @@ pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, Str
     let db = state.db.clone();
     let mut settings = require_enabled_webdav_settings()?;
 
-    let result = run_with_webdav_lock(webdav_sync_service::upload(&db, &mut settings)).await;
+    let result = run_with_webdav_lock(webdav_sync_service::upload(db, &mut settings)).await;
     map_sync_result(result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })
@@ -119,7 +119,7 @@ pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, S
     let mut settings = require_enabled_webdav_settings()?;
     let _auto_sync_suppression = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
 
-    let sync_result = run_with_webdav_lock(webdav_sync_service::download(&db, &mut settings)).await;
+    let sync_result = run_with_webdav_lock(webdav_sync_service::download(db, &mut settings)).await;
     let mut result = map_sync_result(sync_result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })?;

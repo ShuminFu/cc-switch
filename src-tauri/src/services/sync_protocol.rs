@@ -100,6 +100,34 @@ impl RemoteLayout {
     }
 }
 
+// ─── Blocking work ───────────────────────────────────────────
+
+/// Run CPU/IO-heavy sync work (snapshot build/apply) on the blocking thread pool.
+///
+/// `upload`/`download` run on the shared Tauri tokio runtime, which also hosts the
+/// local proxy and IPC. Building a snapshot (DB copy, SQL dump, skills zip) or
+/// applying one (unzip, skills backup, SQL import) can take seconds, so it must not
+/// occupy an async worker thread.
+///
+/// Note on cancellation: if the awaiting future is dropped (e.g. the caller is
+/// cancelled), the blocking closure keeps running to completion, possibly after the
+/// sync-lock guard has been released. Sync commands and auto-sync workers are never
+/// cancelled today, so this is acceptable.
+pub(crate) async fn run_blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(f).await {
+        Ok(result) => result,
+        Err(err) => Err(localized(
+            "sync.blocking_task_failed",
+            format!("后台同步任务异常终止: {err}"),
+            format!("Background sync task failed: {err}"),
+        )),
+    }
+}
+
 // ─── Snapshot building ───────────────────────────────────────
 
 pub(crate) fn build_local_snapshot(
@@ -424,6 +452,40 @@ mod tests {
             sha256: sha256.to_string(),
             size,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_blocking_executes_on_a_different_thread() {
+        let caller = std::thread::current().id();
+        let inner = run_blocking(|| Ok(std::thread::current().id()))
+            .await
+            .expect("blocking task should succeed");
+        assert_ne!(caller, inner, "closure must not run on the caller thread");
+    }
+
+    #[tokio::test]
+    async fn run_blocking_propagates_closure_errors() {
+        let err = run_blocking(|| Err::<(), AppError>(AppError::Config("boom".to_string())))
+            .await
+            .expect_err("closure error should propagate");
+        assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn run_blocking_maps_panics_to_error() {
+        let err = run_blocking(|| -> Result<(), AppError> { panic!("snapshot exploded") })
+            .await
+            .expect_err("panic should be mapped to an error");
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "sync.blocking_task_failed",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
