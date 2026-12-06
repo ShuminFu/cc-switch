@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Table,
@@ -22,10 +22,13 @@ import {
   getFreshInputTokens,
   isUnpricedUsage,
   type LogFilters,
+  type RequestLog,
   type UsageRangeSelection,
 } from "@/types/usage";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
+import { RequestDetailPanel } from "./RequestDetailPanel";
 import {
   fmtInt,
   fmtUsd,
@@ -60,6 +63,8 @@ export function RequestLogTable({
   const [page, setPage] = useState(0);
   const [pageInput, setPageInput] = useState("");
   const pageSize = 20;
+  const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
+  const activeRowRef = useRef<HTMLTableRowElement | null>(null);
 
   const effectiveFilters: LogFilters = {
     appType:
@@ -71,7 +76,12 @@ export function RequestLogTable({
     statusCode,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const {
+    data: result,
+    isLoading,
+    isError,
+    error,
+  } = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -107,6 +117,21 @@ export function RequestLogTable({
 
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const locale = getLocaleFromLanguage(language);
+
+  const loadErrorDetail = isError ? extractErrorMessage(error) : "";
+
+  const openDetail = (log: RequestLog, row: HTMLTableRowElement) => {
+    activeRowRef.current = row;
+    setSelectedLog(log);
+  };
+
+  const restoreRowFocus = (event: Event) => {
+    const row = activeRowRef.current;
+    if (row?.isConnected) {
+      event.preventDefault();
+      row.focus();
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -147,7 +172,7 @@ export function RequestLogTable({
       </div>
 
       {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+        <div className="h-[400px] animate-pulse rounded bg-muted" />
       ) : (
         <>
           <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">
@@ -186,28 +211,53 @@ export function RequestLogTable({
               <TableBody>
                 {logs.length === 0 ? (
                   <TableRow>
-                    <TableCell
-                      colSpan={9}
-                      className="text-center text-muted-foreground"
-                    >
-                      {t("usage.noData")}
-                    </TableCell>
+                    {isError ? (
+                      <TableCell
+                        colSpan={9}
+                        className="text-center text-red-600 dark:text-red-400"
+                        role="alert"
+                      >
+                        {t("usage.logsLoadFailed")}
+                        {loadErrorDetail && `: ${loadErrorDetail}`}
+                      </TableCell>
+                    ) : (
+                      <TableCell
+                        colSpan={9}
+                        className="text-center text-muted-foreground"
+                      >
+                        {t("usage.noData")}
+                      </TableCell>
+                    )}
                   </TableRow>
                 ) : (
                   logs.map((log) => {
                     const unpriced = isUnpricedUsage(log);
+                    const timeLabel = new Date(
+                      log.createdAt * 1000,
+                    ).toLocaleString(locale, {
+                      month: "2-digit",
+                      day: "2-digit",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    });
                     return (
-                      <TableRow key={log.requestId}>
+                      <TableRow
+                        key={log.requestId}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`${t("usage.requestDetail")}: ${timeLabel}, ${log.model}`}
+                        className="cursor-pointer focus-visible:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        onClick={(e) => openDetail(log, e.currentTarget)}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openDetail(log, e.currentTarget);
+                          }
+                        }}
+                      >
                         <TableCell className="text-center whitespace-nowrap text-xs px-1.5">
-                          {new Date(log.createdAt * 1000).toLocaleString(
-                            locale,
-                            {
-                              month: "2-digit",
-                              day: "2-digit",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            },
-                          )}
+                          {timeLabel}
                         </TableCell>
                         <TableCell className="text-center">
                           {log.providerName || t("usage.unknownProvider")}
@@ -398,6 +448,15 @@ export function RequestLogTable({
             </div>
           </div>
         </>
+      )}
+
+      {selectedLog && (
+        <RequestDetailPanel
+          requestId={selectedLog.requestId}
+          initialData={selectedLog}
+          onClose={() => setSelectedLog(null)}
+          onCloseAutoFocus={restoreRowFocus}
+        />
       )}
     </div>
   );

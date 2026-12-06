@@ -3,6 +3,7 @@ import { usageApi } from "@/lib/api/usage";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
   LogFilters,
+  RequestLog,
   UsageRangeSelection,
   UsageScopeFilters,
 } from "@/types/usage";
@@ -331,11 +332,12 @@ export function useRequestLogs({
   });
 }
 
-export function useRequestDetail(requestId: string) {
+export function useRequestDetail(requestId: string, placeholder?: RequestLog) {
   return useQuery({
     queryKey: usageKeys.detail(requestId),
     queryFn: () => usageApi.getRequestDetail(requestId),
     enabled: !!requestId,
+    placeholderData: placeholder,
   });
 }
 
