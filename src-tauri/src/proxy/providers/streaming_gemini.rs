@@ -5,8 +5,8 @@
 
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
-    build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
-    synthesize_tool_call_id, AnthropicToolSchemaHints,
+    build_anthropic_usage, gemini_stop_reason, is_synthesized_tool_call_id,
+    rectify_tool_call_parts, synthesize_tool_call_id, AnthropicToolSchemaHints, GeminiStop,
 };
 use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
 use bytes::Bytes;
@@ -15,21 +15,24 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
-    if blocked {
-        return "refusal";
-    }
-
-    match reason {
-        Some("MAX_TOKENS") => "max_tokens",
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => "refusal",
-        _ if has_tool_use => "tool_use",
-        _ => "end_turn",
-    }
+/// Maps an in-band Gemini `{"error": {...}}` payload onto an Anthropic error
+/// type and message.
+fn gemini_inband_error(error: &Value) -> (&'static str, String) {
+    let status = error.get("status").and_then(Value::as_str).unwrap_or("");
+    let code = error.get("code").and_then(Value::as_u64);
+    let error_type = match (status, code) {
+        ("RESOURCE_EXHAUSTED", _) | (_, Some(429)) => "rate_limit_error",
+        ("UNAVAILABLE", _) | (_, Some(503)) => "overloaded_error",
+        _ => "api_error",
+    };
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .filter(|message| !message.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("Gemini upstream error: {error}"));
+    (error_type, message)
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
@@ -234,6 +237,19 @@ fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
     ))
 }
 
+fn encode_error(error_type: &str, message: &str) -> Bytes {
+    encode_sse(
+        "error",
+        &json!({
+            "type": "error",
+            "error": {
+                "type": error_type,
+                "message": message
+            }
+        }),
+    )
+}
+
 pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     shadow_store: Option<Arc<GeminiShadowStore>>,
@@ -256,6 +272,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut latest_usage: Option<Value> = None;
         let mut latest_finish_reason: Option<String> = None;
         let mut blocked_text: Option<String> = None;
+        let mut upstream_done = false;
         tokio::pin!(stream);
 
         while let Some(chunk) = stream.next().await {
@@ -281,6 +298,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
 
                         let data = data_lines.join("\n");
                         if data.trim() == "[DONE]" {
+                            upstream_done = true;
                             break;
                         }
 
@@ -288,6 +306,15 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                             Ok(value) => value,
                             Err(_) => continue,
                         };
+
+                        // An in-band error ends the turn; it must not be
+                        // finalized as a successful (empty) message.
+                        if let Some(error) = chunk_json.get("error").filter(|error| !error.is_null()) {
+                            let (error_type, message) = gemini_inband_error(error);
+                            log::warn!("[Claude/Gemini] Upstream stream error ({error_type}): {message}");
+                            yield Ok(encode_error(error_type, &message));
+                            return;
+                        }
 
                         if message_id.is_none() {
                             message_id = chunk_json
@@ -301,8 +328,8 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                                 .and_then(|value| value.as_str())
                                 .map(ToString::to_string);
                         }
-                        if latest_usage.is_none() {
-                            latest_usage = chunk_json.get("usageMetadata").cloned();
+                        if let Some(usage) = chunk_json.get("usageMetadata") {
+                            latest_usage = Some(usage.clone());
                         }
 
                         if !has_sent_message_start {
@@ -335,9 +362,6 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         {
                             if let Some(reason) = candidate.get("finishReason").and_then(|value| value.as_str()) {
                                 latest_finish_reason = Some(reason.to_string());
-                            }
-                            if let Some(usage) = chunk_json.get("usageMetadata") {
-                                latest_usage = Some(usage.clone());
                             }
                             if let Some(parts) = candidate
                                 .get("content")
@@ -401,13 +425,60 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                             }
                         }
                     }
+
+                    if upstream_done {
+                        break;
+                    }
                 }
                 Err(error) => {
-                    yield Err(std::io::Error::other(error.to_string()));
+                    log::error!("[Claude/Gemini] Stream error: {error}");
+                    yield Ok(encode_error("stream_error", &format!("Stream error: {error}")));
                     return;
                 }
             }
         }
+
+        let has_tool_calls = !tool_call_snapshots.is_empty();
+        let has_visible_text = !accumulated_text.is_empty();
+        let blocked = blocked_text.is_some();
+        let outcome = if latest_finish_reason.is_none() && !blocked {
+            // Gemini always sends a finishReason on the final candidate chunk,
+            // so EOF without one means the stream was cut short. Only partial
+            // text can be finalized (as max_tokens); tool-call arguments may
+            // be incomplete and an empty turn carries nothing usable.
+            if has_visible_text && !has_tool_calls {
+                log::warn!("[Claude/Gemini] Stream ended without finishReason; reporting partial text as max_tokens");
+                Ok("max_tokens")
+            } else {
+                let detail = if has_tool_calls {
+                    "tool call arguments may be incomplete"
+                } else {
+                    "no output was produced"
+                };
+                Err((
+                    "stream_truncated",
+                    format!("Gemini stream ended before a finishReason; {detail}"),
+                ))
+            }
+        } else {
+            match gemini_stop_reason(
+                latest_finish_reason.as_deref(),
+                has_tool_calls,
+                has_visible_text || has_tool_calls,
+                blocked,
+            ) {
+                GeminiStop::Reason(reason) => Ok(reason),
+                GeminiStop::Failure(message) => Err(("api_error", message)),
+            }
+        };
+        let stop_reason = match outcome {
+            Ok(reason) => reason,
+            Err((error_type, message)) => {
+                log::warn!("[Claude/Gemini] Stream failed ({error_type}): {message}");
+                yield Ok(encode_error(error_type, &message));
+                return;
+            }
+        };
 
         if !has_sent_message_start {
             let event = json!({
@@ -552,11 +623,6 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             yield Ok(encode_sse("content_block_stop", &stop_event));
         }
 
-        let stop_reason = map_finish_reason(
-            latest_finish_reason.as_deref(),
-            !tool_calls.is_empty(),
-            blocked_text.is_some(),
-        );
         let usage = build_anthropic_usage(latest_usage.as_ref());
         let message_delta = json!({
             "type": "message_delta",
@@ -627,6 +693,228 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("")
         })
+    }
+
+    fn event_payloads(output: &str, event_name: &str) -> Vec<Value> {
+        let header = format!("event: {event_name}");
+        output
+            .split("\n\n")
+            .filter(|block| block.lines().next() == Some(header.as_str()))
+            .filter_map(|block| {
+                block
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .and_then(|data| serde_json::from_str(data).ok())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn truncated_text_stream_reports_max_tokens() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"rt\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hel\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":6}}\n\n",
+        ]);
+
+        assert!(output.contains("\"text\":\"Hel\""));
+        assert!(output.contains("event: content_block_stop"));
+        assert!(
+            output.contains("\"stop_reason\":\"max_tokens\""),
+            "{output}"
+        );
+        assert!(!output.contains("\"stop_reason\":\"end_turn\""));
+        assert!(output.contains("event: message_stop"));
+        assert!(!output.contains("event: error"));
+    }
+
+    #[test]
+    fn empty_truncated_stream_reports_error() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"re\",\"modelVersion\":\"gemini-2.5-pro\",\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":4}}\n\n",
+        ]);
+
+        let errors = event_payloads(&output, "error");
+        assert_eq!(errors.len(), 1, "{output}");
+        assert_eq!(errors[0]["error"]["type"], "stream_truncated");
+        assert!(!output.contains("event: message_delta"));
+        assert!(!output.contains("event: message_stop"));
+
+        let empty = collect_stream_output(vec![]);
+        assert_eq!(event_payloads(&empty, "error").len(), 1, "{empty}");
+        assert!(!empty.contains("event: message_stop"));
+    }
+
+    #[test]
+    fn truncated_tool_call_stream_reports_error_without_shadow() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_stream_output_with_shadow(
+            vec![
+                "data: {\"responseId\":\"rtt\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Running\"},{\"functionCall\":{\"id\":\"call_1\",\"name\":\"Bash\",\"args\":{\"command\":\"ls\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":6}}\n\n",
+            ],
+            store.clone(),
+            "provider-t",
+            "session-t",
+        );
+
+        let errors = event_payloads(&output, "error");
+        assert_eq!(errors.len(), 1, "{output}");
+        assert_eq!(errors[0]["error"]["type"], "stream_truncated");
+        assert!(!output.contains("\"type\":\"tool_use\""));
+        assert!(!output.contains("event: message_stop"));
+        assert!(store
+            .latest_assistant_content("provider-t", "session-t")
+            .is_none());
+    }
+
+    #[test]
+    fn blocked_prompt_without_candidates_still_refuses() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"rb\",\"modelVersion\":\"gemini-2.5-pro\",\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":4}}\n\n",
+        ]);
+
+        assert!(output.contains("Request blocked by Gemini safety filters: SAFETY"));
+        assert!(output.contains("\"stop_reason\":\"refusal\""));
+        assert!(output.contains("event: message_stop"));
+        assert!(!output.contains("event: error"));
+    }
+
+    #[test]
+    fn inband_error_payload_emits_error_event() {
+        let output = collect_stream_output(vec![
+            "data: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"m\"}}\n\n",
+        ]);
+        let errors = event_payloads(&output, "error");
+        assert_eq!(errors.len(), 1, "{output}");
+        assert_eq!(errors[0]["error"]["type"], "overloaded_error");
+        assert_eq!(errors[0]["error"]["message"], "m");
+        assert!(!output.contains("event: message_start"));
+        assert!(!output.contains("event: message_stop"));
+
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_stream_output_with_shadow(
+            vec![
+                "data: {\"responseId\":\"ri\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":6}}\n\n",
+                "data: {\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"quota\"}}\n\n",
+                "data: {\"responseId\":\"ri\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"partial text\"}]}}]}\n\n",
+            ],
+            store.clone(),
+            "provider-i",
+            "session-i",
+        );
+        let errors = event_payloads(&output, "error");
+        assert_eq!(errors.len(), 1, "{output}");
+        assert_eq!(errors[0]["error"]["type"], "rate_limit_error");
+        assert!(!output.contains(" text"));
+        assert!(!output.contains("event: message_stop"));
+        assert!(store
+            .latest_assistant_content("provider-i", "session-i")
+            .is_none());
+    }
+
+    #[test]
+    fn inband_error_types_map_to_anthropic_errors() {
+        assert_eq!(
+            gemini_inband_error(&json!({ "code": 429, "message": "slow down" })),
+            ("rate_limit_error", "slow down".to_string())
+        );
+        assert_eq!(
+            gemini_inband_error(&json!({ "status": "UNAVAILABLE", "message": "busy" })).0,
+            "overloaded_error"
+        );
+        let (error_type, message) =
+            gemini_inband_error(&json!({ "code": 400, "status": "INVALID_ARGUMENT" }));
+        assert_eq!(error_type, "api_error");
+        assert!(message.contains("INVALID_ARGUMENT"));
+    }
+
+    #[test]
+    fn transport_error_emits_error_event() {
+        let stream = futures::stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from(
+                "data: {\"responseId\":\"rx\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}\n\n",
+            )),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let items = futures::executor::block_on(
+            create_anthropic_sse_stream_from_gemini(stream, None, None, None, None)
+                .collect::<Vec<_>>(),
+        );
+
+        assert!(items.iter().all(Result::is_ok));
+        let output = items
+            .into_iter()
+            .map(|item| String::from_utf8(item.unwrap().to_vec()).unwrap())
+            .collect::<String>();
+        let errors = event_payloads(&output, "error");
+        assert_eq!(errors.len(), 1, "{output}");
+        assert_eq!(errors[0]["error"]["type"], "stream_error");
+        assert!(errors[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("connection reset"));
+        assert!(!output.contains("event: message_stop"));
+    }
+
+    #[test]
+    fn trailing_usage_only_chunk_updates_usage() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"ru\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"totalTokenCount\":12}}\n\n",
+            "data: {\"responseId\":\"ru\",\"modelVersion\":\"gemini-2.5-pro\",\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":25,\"totalTokenCount\":35}}\n\n",
+        ]);
+
+        let deltas = event_payloads(&output, "message_delta");
+        assert_eq!(deltas.len(), 1, "{output}");
+        assert_eq!(deltas[0]["delta"]["stop_reason"], "end_turn");
+        assert_eq!(deltas[0]["usage"]["output_tokens"], 25);
+        assert_eq!(deltas[0]["usage"]["input_tokens"], 10);
+    }
+
+    #[test]
+    fn malformed_function_call_reports_error() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_stream_output_with_shadow(
+            vec![
+                "data: {\"responseId\":\"rm\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"MALFORMED_FUNCTION_CALL\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":4}}\n\n",
+            ],
+            store.clone(),
+            "provider-m",
+            "session-m",
+        );
+
+        let errors = event_payloads(&output, "error");
+        assert_eq!(errors.len(), 1, "{output}");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
+        assert!(errors[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("MALFORMED_FUNCTION_CALL"));
+        assert!(!output.contains("event: message_stop"));
+        assert!(store
+            .latest_assistant_content("provider-m", "session-m")
+            .is_none());
+    }
+
+    #[test]
+    fn other_finish_reason_with_tool_call_maps_to_tool_use() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"ro\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"OTHER\",\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"call_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"Tokyo\"}}}]}}]}\n\n",
+        ]);
+
+        assert!(output.contains("\"type\":\"tool_use\""));
+        assert!(output.contains("\"stop_reason\":\"tool_use\""), "{output}");
+    }
+
+    #[test]
+    fn done_sentinel_stops_reading() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"rd\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}\n\n",
+            "data: [DONE]\n\ndata: {\"responseId\":\"rd\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi there\"}]}}]}\n\n",
+            "data: {\"responseId\":\"rd\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi there again\"}]}}]}\n\n",
+        ]);
+
+        assert!(output.contains("\"text\":\"Hi\""));
+        assert!(!output.contains("there"), "{output}");
+        assert!(output.contains("\"stop_reason\":\"end_turn\""));
+        assert!(output.contains("event: message_stop"));
     }
 
     #[test]

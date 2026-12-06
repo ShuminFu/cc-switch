@@ -237,12 +237,17 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         }
     }
 
-    let stop_reason = map_finish_reason(
+    let stop_reason = match gemini_stop_reason(
         candidate
             .get("finishReason")
             .and_then(|value| value.as_str()),
         has_tool_use,
-    );
+        !content.is_empty(),
+        false,
+    ) {
+        GeminiStop::Reason(reason) => reason,
+        GeminiStop::Failure(message) => return Err(ProxyError::TransformError(message)),
+    };
 
     let anthropic_response = json!({
         "id": body.get("responseId").and_then(|value| value.as_str()).unwrap_or(""),
@@ -1139,30 +1144,54 @@ pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
     result
 }
 
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool) -> Value {
-    let mapped = match reason {
-        Some("MAX_TOKENS") => Some("max_tokens"),
-        Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => {
-            if has_tool_use {
-                Some("tool_use")
-            } else {
-                Some("end_turn")
-            }
-        }
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => Some("refusal"),
-        Some(other) => {
-            log::warn!("[Claude/Gemini] Unknown Gemini finishReason `{other}`, using end_turn");
-            Some("end_turn")
-        }
-    };
+/// Result of mapping a Gemini `finishReason` onto the Anthropic turn outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GeminiStop {
+    /// The turn completed; the value is the Anthropic `stop_reason`.
+    Reason(&'static str),
+    /// Gemini ended the turn with a failure and produced no usable output.
+    Failure(String),
+}
 
-    match mapped {
-        Some(value) => json!(value),
-        None => Value::Null,
+/// Single `finishReason` mapper shared by the streaming and non-streaming
+/// Gemini → Anthropic paths so both report the same `stop_reason`.
+///
+/// `has_output` means the candidate produced visible text or tool calls; a
+/// tool-call failure reason without any output is surfaced as a failure
+/// instead of an empty successful turn.
+pub(crate) fn gemini_stop_reason(
+    reason: Option<&str>,
+    has_tool_use: bool,
+    has_output: bool,
+    blocked: bool,
+) -> GeminiStop {
+    if blocked {
+        return GeminiStop::Reason("refusal");
+    }
+
+    let completed = if has_tool_use { "tool_use" } else { "end_turn" };
+    match reason {
+        Some("MAX_TOKENS") => GeminiStop::Reason("max_tokens"),
+        Some(
+            "SAFETY"
+            | "RECITATION"
+            | "SPII"
+            | "BLOCKLIST"
+            | "PROHIBITED_CONTENT"
+            | "IMAGE_SAFETY"
+            | "IMAGE_PROHIBITED_CONTENT"
+            | "IMAGE_RECITATION",
+        ) => GeminiStop::Reason("refusal"),
+        Some("STOP" | "FINISH_REASON_UNSPECIFIED") | None => GeminiStop::Reason(completed),
+        Some(
+            reason @ ("MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" | "TOO_MANY_TOOL_CALLS"),
+        ) if !has_output => GeminiStop::Failure(format!("Gemini finished with {reason}")),
+        Some(other) => {
+            log::warn!(
+                "[Claude/Gemini] Unhandled Gemini finishReason `{other}`, using {completed}"
+            );
+            GeminiStop::Reason(completed)
+        }
     }
 }
 
@@ -1540,6 +1569,89 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("SAFETY"));
+    }
+
+    #[test]
+    fn stop_reason_parity_for_other_with_tool() {
+        assert_eq!(
+            gemini_stop_reason(Some("OTHER"), true, true, false),
+            GeminiStop::Reason("tool_use")
+        );
+        assert_eq!(
+            gemini_stop_reason(Some("OTHER"), false, true, false),
+            GeminiStop::Reason("end_turn")
+        );
+
+        let input = json!({
+            "responseId": "resp_other",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{
+                "finishReason": "OTHER",
+                "content": {
+                    "parts": [{
+                        "functionCall": {
+                            "id": "call_1",
+                            "name": "get_weather",
+                            "args": { "city": "Tokyo" }
+                        }
+                    }]
+                }
+            }]
+        });
+
+        let result = gemini_to_anthropic(input).unwrap();
+        assert_eq!(result["content"][0]["type"], "tool_use");
+        assert_eq!(result["stop_reason"], "tool_use");
+    }
+
+    #[test]
+    fn image_safety_maps_refusal() {
+        assert_eq!(
+            gemini_stop_reason(Some("IMAGE_SAFETY"), false, false, false),
+            GeminiStop::Reason("refusal")
+        );
+        assert_eq!(
+            gemini_stop_reason(Some("STOP"), true, true, true),
+            GeminiStop::Reason("refusal")
+        );
+
+        let input = json!({
+            "responseId": "resp_image_safety",
+            "modelVersion": "gemini-2.5-flash-image",
+            "candidates": [{ "finishReason": "IMAGE_SAFETY" }]
+        });
+        let result = gemini_to_anthropic(input).unwrap();
+        assert_eq!(result["stop_reason"], "refusal");
+    }
+
+    #[test]
+    fn malformed_function_call_non_stream_errors() {
+        let input = json!({
+            "responseId": "resp_malformed",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{
+                "finishReason": "MALFORMED_FUNCTION_CALL",
+                "content": { "role": "model" }
+            }]
+        });
+
+        match gemini_to_anthropic(input) {
+            Err(ProxyError::TransformError(message)) => {
+                assert!(message.contains("MALFORMED_FUNCTION_CALL"), "{message}");
+            }
+            other => panic!("expected TransformError, got {other:?}"),
+        }
+
+        assert!(matches!(
+            gemini_stop_reason(Some("TOO_MANY_TOOL_CALLS"), false, false, false),
+            GeminiStop::Failure(_)
+        ));
+        // Partial output survives a tool-call failure reason instead of being
+        // discarded.
+        assert_eq!(
+            gemini_stop_reason(Some("MALFORMED_FUNCTION_CALL"), false, true, false),
+            GeminiStop::Reason("end_turn")
+        );
     }
 
     #[test]
