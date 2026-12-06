@@ -27,9 +27,75 @@ fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) ->
         | Some("SPII")
         | Some("BLOCKLIST")
         | Some("PROHIBITED_CONTENT") => "refusal",
+        // Gemini delivers complete `functionCall.args`, so tool calls seen
+        // before a missing finishReason are still whole calls.
         _ if has_tool_use => "tool_use",
+        // The stream ended (EOF) before Gemini sent any finishReason: the
+        // output was cut off, so never report it as a successful `end_turn`.
+        // The caller only reaches this with visible text; an empty truncated
+        // stream is reported as a `stream_truncated` error instead.
+        None => "max_tokens",
         _ => "end_turn",
     }
+}
+
+/// Map a Gemini (`google.rpc.Status`-shaped) error object to an Anthropic
+/// error type. `status` wins when it is a known value; otherwise a numeric
+/// HTTP `code` is mapped like the Chat Completions converter does.
+fn gemini_error_type(error: &Value) -> &'static str {
+    let from_status = match error.get("status").and_then(Value::as_str) {
+        Some("RESOURCE_EXHAUSTED") => Some("rate_limit_error"),
+        Some("UNAVAILABLE") => Some("overloaded_error"),
+        Some("INVALID_ARGUMENT") | Some("FAILED_PRECONDITION") => Some("invalid_request_error"),
+        Some("PERMISSION_DENIED") => Some("permission_error"),
+        Some("UNAUTHENTICATED") => Some("authentication_error"),
+        _ => None,
+    };
+    if let Some(error_type) = from_status {
+        return error_type;
+    }
+
+    let code = error.get("code").and_then(|code| {
+        code.as_u64().or_else(|| {
+            code.as_str()
+                .and_then(|code| code.trim().parse::<u64>().ok())
+        })
+    });
+    match code {
+        Some(429) => "rate_limit_error",
+        Some(401) => "authentication_error",
+        Some(403) => "permission_error",
+        Some(400) | Some(422) => "invalid_request_error",
+        Some(503) | Some(529) => "overloaded_error",
+        _ => "api_error",
+    }
+}
+
+/// Human-readable message for a Gemini error object: `error.message`,
+/// prefixed with `error.status` when present.
+fn gemini_error_message(error: &Value) -> String {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| serde_json::to_string(error).unwrap_or_default());
+    match error
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|status| !status.is_empty())
+    {
+        Some(status) => format!("{status}: {message}"),
+        None => message,
+    }
+}
+
+/// Top-level `error` object of a parsed Gemini stream chunk, if any.
+fn extract_gemini_stream_error(chunk: &Value) -> Option<&Value> {
+    chunk.get("error").filter(|error| !error.is_null())
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
@@ -234,6 +300,19 @@ fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
     ))
 }
 
+fn encode_anthropic_error(error_type: &str, message: &str) -> Bytes {
+    encode_sse(
+        "error",
+        &json!({
+            "type": "error",
+            "error": {
+                "type": error_type,
+                "message": message
+            }
+        }),
+    )
+}
+
 pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     shadow_store: Option<Arc<GeminiShadowStore>>,
@@ -288,6 +367,19 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                             Ok(value) => value,
                             Err(_) => continue,
                         };
+
+                        // An upstream error chunk ends the turn: emit exactly one
+                        // Anthropic `error` event and stop. No `message_start`
+                        // (when none was sent yet), no `message_delta` /
+                        // `message_stop`, and no shadow turn, because the client
+                        // does not keep a message for a failed request.
+                        if let Some(error) = extract_gemini_stream_error(&chunk_json) {
+                            let error_type = gemini_error_type(error);
+                            let message = gemini_error_message(error);
+                            log::warn!("[Gemini] upstream stream error ({error_type}): {message}");
+                            yield Ok(encode_anthropic_error(error_type, &message));
+                            return;
+                        }
 
                         if message_id.is_none() {
                             message_id = chunk_json
@@ -403,10 +495,35 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                     }
                 }
                 Err(error) => {
-                    yield Err(std::io::Error::other(error.to_string()));
+                    // Surface transport failures as an Anthropic `error` event
+                    // instead of aborting the client body. Returning here also
+                    // skips the shadow turn and the success terminal events.
+                    log::error!("[Gemini] stream error: {error}");
+                    yield Ok(encode_anthropic_error(
+                        "stream_error",
+                        &format!("Stream error: {error}"),
+                    ));
                     return;
                 }
             }
+        }
+
+        // EOF without any finishReason, without visible text, without tool
+        // calls and without a prompt block: the upstream produced nothing
+        // usable. Report a truncation error instead of an empty successful
+        // message (and record no shadow turn). Text-only truncation falls
+        // through and finishes as `max_tokens` via `map_finish_reason`.
+        if latest_finish_reason.is_none()
+            && blocked_text.is_none()
+            && accumulated_text.is_empty()
+            && tool_call_snapshots.is_empty()
+        {
+            log::warn!("[Gemini] stream ended before any finishReason or content");
+            yield Ok(encode_anthropic_error(
+                "stream_truncated",
+                "Gemini stream ended before a finishReason was received and produced no content",
+            ));
+            return;
         }
 
         if !has_sent_message_start {
@@ -1050,5 +1167,317 @@ mod tests {
             shadow["parts"][0]["thoughtSignature"], "sig-keep",
             "prior thoughtSignature must survive a later chunk that omits it: {shadow}"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Terminal-state handling: upstream error chunks, transport errors and
+    // streams that end without a finishReason.
+    // ------------------------------------------------------------------
+
+    /// Drive the converter over raw stream items and assert that every
+    /// emitted item is `Ok` (the converter must never abort the client body).
+    fn collect_items_all_ok(
+        items: Vec<Result<Bytes, std::io::Error>>,
+        shadow: Option<(Arc<GeminiShadowStore>, &str, &str)>,
+    ) -> String {
+        let (store, provider_id, session_id) = match shadow {
+            Some((store, provider_id, session_id)) => (
+                Some(store),
+                Some(provider_id.to_string()),
+                Some(session_id.to_string()),
+            ),
+            None => (None, None, None),
+        };
+        let stream = futures::stream::iter(items);
+        let converted =
+            create_anthropic_sse_stream_from_gemini(stream, store, provider_id, session_id, None);
+        futures::executor::block_on(async move {
+            converted
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .map(|item| {
+                    let bytes = item.expect("converter must only yield Ok items");
+                    String::from_utf8(bytes.to_vec()).unwrap()
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        })
+    }
+
+    fn ok_chunks(chunks: &[&str]) -> Vec<Result<Bytes, std::io::Error>> {
+        chunks
+            .iter()
+            .map(|chunk| Ok(Bytes::from(chunk.to_string())))
+            .collect()
+    }
+
+    /// Parse the converter output into `(event_name, data)` pairs.
+    fn parse_events(output: &str) -> Vec<(String, Value)> {
+        output
+            .split("\n\n")
+            .filter(|block| !block.trim().is_empty())
+            .map(|block| {
+                let mut event_name = String::new();
+                let mut data = Value::Null;
+                for line in block.lines() {
+                    if let Some(name) = line.strip_prefix("event: ") {
+                        event_name = name.to_string();
+                    } else if let Some(payload) = line.strip_prefix("data: ") {
+                        data = serde_json::from_str(payload).unwrap();
+                    }
+                }
+                (event_name, data)
+            })
+            .collect()
+    }
+
+    fn event_names(events: &[(String, Value)]) -> Vec<&str> {
+        events.iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    const TEXT_CHUNK_NO_FINISH: &str = "data: {\"responseId\":\"resp_t\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Partial answer\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":7}}\n\n";
+
+    #[test]
+    fn error_chunk_emits_anthropic_error_without_success_events() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                TEXT_CHUNK_NO_FINISH,
+                "data: {\"error\":{\"code\":429,\"message\":\"Quota exceeded\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n",
+            ]),
+            None,
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert_eq!(names.iter().filter(|name| **name == "error").count(), 1);
+        assert_eq!(
+            names.last(),
+            Some(&"error"),
+            "error must be last: {names:?}"
+        );
+        assert!(!names.contains(&"message_delta"));
+        assert!(!names.contains(&"message_stop"));
+
+        let (_, error) = events.last().unwrap();
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["error"]["type"], "rate_limit_error");
+        assert_eq!(
+            error["error"]["message"],
+            "RESOURCE_EXHAUSTED: Quota exceeded"
+        );
+    }
+
+    #[test]
+    fn error_chunk_before_content_emits_no_message_start() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"error\":{\"code\":503,\"message\":\"The model is overloaded.\",\"status\":\"UNAVAILABLE\"}}\n\n",
+            ]),
+            None,
+        );
+        let events = parse_events(&output);
+
+        assert_eq!(event_names(&events), vec!["error"]);
+        assert_eq!(events[0].1["error"]["type"], "overloaded_error");
+        assert_eq!(
+            events[0].1["error"]["message"],
+            "UNAVAILABLE: The model is overloaded."
+        );
+    }
+
+    #[test]
+    fn error_chunk_does_not_record_shadow_turn() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                TEXT_CHUNK_NO_FINISH,
+                "data: {\"error\":{\"code\":500,\"message\":\"Internal error\",\"status\":\"INTERNAL\"}}\n\n",
+            ]),
+            Some((store.clone(), "provider-err", "session-err")),
+        );
+
+        assert!(output.contains("event: error"));
+        assert!(
+            store
+                .latest_assistant_content("provider-err", "session-err")
+                .is_none(),
+            "a failed turn must not be recorded as a shadow turn"
+        );
+    }
+
+    #[test]
+    fn error_status_and_numeric_code_map_to_anthropic_error_types() {
+        let cases = [
+            (json!({"status": "RESOURCE_EXHAUSTED"}), "rate_limit_error"),
+            (json!({"status": "UNAVAILABLE"}), "overloaded_error"),
+            (
+                json!({"status": "INVALID_ARGUMENT"}),
+                "invalid_request_error",
+            ),
+            (
+                json!({"status": "FAILED_PRECONDITION"}),
+                "invalid_request_error",
+            ),
+            (json!({"status": "PERMISSION_DENIED"}), "permission_error"),
+            (json!({"status": "UNAUTHENTICATED"}), "authentication_error"),
+            (json!({"status": "INTERNAL", "code": 500}), "api_error"),
+            (json!({"code": 429}), "rate_limit_error"),
+            (json!({"code": 401}), "authentication_error"),
+            (json!({"code": 403}), "permission_error"),
+            (json!({"code": 400}), "invalid_request_error"),
+            (json!({"code": 422}), "invalid_request_error"),
+            (json!({"code": 503}), "overloaded_error"),
+            (json!({"code": 529}), "overloaded_error"),
+            (json!({"code": "429"}), "rate_limit_error"),
+            (json!({"code": 500}), "api_error"),
+            (json!({"message": "boom"}), "api_error"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(gemini_error_type(&error), expected, "error: {error}");
+        }
+
+        assert_eq!(gemini_error_message(&json!({"message": "boom"})), "boom");
+        assert_eq!(
+            gemini_error_message(&json!("plain failure")),
+            "plain failure"
+        );
+        assert_eq!(
+            gemini_error_message(&json!({"code": 500})),
+            "{\"code\":500}"
+        );
+    }
+
+    #[test]
+    fn text_stream_without_finish_reason_ends_as_max_tokens() {
+        let output = collect_items_all_ok(ok_chunks(&[TEXT_CHUNK_NO_FINISH]), None);
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert_eq!(
+            names,
+            vec![
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "content_block_stop",
+                "message_delta",
+                "message_stop"
+            ]
+        );
+        let (_, message_delta) = &events[4];
+        assert_eq!(message_delta["delta"]["stop_reason"], "max_tokens");
+        assert!(!output.contains("\"stop_reason\":\"end_turn\""));
+        assert!(output.contains("Partial answer"));
+    }
+
+    #[test]
+    fn truncated_text_stream_still_records_shadow_turn() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[TEXT_CHUNK_NO_FINISH]),
+            Some((store.clone(), "provider-trunc", "session-trunc")),
+        );
+
+        assert!(output.contains("\"stop_reason\":\"max_tokens\""));
+        let shadow = store
+            .latest_assistant_content("provider-trunc", "session-trunc")
+            .expect("the client keeps a max_tokens message, so the shadow turn must be recorded");
+        assert_eq!(shadow["parts"][0]["text"], "Partial answer");
+    }
+
+    #[test]
+    fn tool_call_stream_without_finish_reason_stays_tool_use() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_tool\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"call_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"Tokyo\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":5,\"totalTokenCount\":8}}\n\n",
+            ]),
+            None,
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert!(output.contains("\"type\":\"tool_use\""));
+        assert!(!names.contains(&"error"));
+        assert_eq!(names.last(), Some(&"message_stop"));
+        assert!(output.contains("\"stop_reason\":\"tool_use\""));
+    }
+
+    #[test]
+    fn empty_stream_emits_stream_truncated_error() {
+        // No bytes at all.
+        let output = collect_items_all_ok(Vec::new(), None);
+        let events = parse_events(&output);
+        assert_eq!(event_names(&events), vec!["error"]);
+        assert_eq!(events[0].1["error"]["type"], "stream_truncated");
+
+        // A metadata-only chunk sends `message_start` but produces no content
+        // and no finishReason: still a truncation error, no success events.
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_empty\",\"modelVersion\":\"gemini-2.5-pro\",\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":4}}\n\n",
+            ]),
+            Some((store.clone(), "provider-empty", "session-empty")),
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+        assert_eq!(names.last(), Some(&"error"));
+        assert_eq!(
+            events.last().unwrap().1["error"]["type"],
+            "stream_truncated"
+        );
+        assert!(!names.contains(&"message_delta"));
+        assert!(!names.contains(&"message_stop"));
+        assert!(store
+            .latest_assistant_content("provider-empty", "session-empty")
+            .is_none());
+    }
+
+    #[test]
+    fn prompt_block_reason_still_emits_refusal() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_block\",\"modelVersion\":\"gemini-2.5-pro\",\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":4}}\n\n",
+            ]),
+            None,
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert!(!names.contains(&"error"));
+        assert!(output.contains("Request blocked by Gemini safety filters: SAFETY"));
+        assert!(output.contains("\"stop_reason\":\"refusal\""));
+        assert_eq!(names.last(), Some(&"message_stop"));
+    }
+
+    #[test]
+    fn transport_error_becomes_error_event() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let items: Vec<Result<Bytes, std::io::Error>> = vec![
+            Ok(Bytes::from(TEXT_CHUNK_NO_FINISH)),
+            Err(std::io::Error::other("connection reset")),
+            Ok(Bytes::from(
+                "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Partial answer, more\"}]}}]}\n\n",
+            )),
+        ];
+        let output =
+            collect_items_all_ok(items, Some((store.clone(), "provider-io", "session-io")));
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert_eq!(names.last(), Some(&"error"));
+        let (_, error) = events.last().unwrap();
+        assert_eq!(error["error"]["type"], "stream_error");
+        assert_eq!(error["error"]["message"], "Stream error: connection reset");
+        assert!(!names.contains(&"message_delta"));
+        assert!(!names.contains(&"message_stop"));
+        assert!(
+            !output.contains("more"),
+            "input after the error must be ignored"
+        );
+        assert!(store
+            .latest_assistant_content("provider-io", "session-io")
+            .is_none());
     }
 }
