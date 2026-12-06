@@ -729,8 +729,58 @@ async fn get_single_tool_version_impl(
     // 使用全局 HTTP 客户端（已包含代理配置）
     let client = crate::proxy::http_client::get();
 
-    // 1. 获取本地版本
-    let probe = if let Some(distro) = wsl_distro.as_deref() {
+    // 1. 本地探测与远程查询并发进行。本地探测全是阻塞的子进程调用（可能启动交互式
+    //    登录 shell），放进 blocking 线程池，避免占住 tokio worker 拖慢同一运行时上的
+    //    代理服务。
+    let probe_task = {
+        let tool = tool.to_string();
+        let wsl_distro = wsl_distro.clone();
+        let wsl_shell = wsl_shell.map(str::to_string);
+        let wsl_shell_flag = wsl_shell_flag.map(str::to_string);
+        tokio::task::spawn_blocking(move || {
+            probe_local_tool_version(
+                &tool,
+                wsl_distro.as_deref(),
+                wsl_shell.as_deref(),
+                wsl_shell_flag.as_deref(),
+            )
+        })
+    };
+    let (probe, remote) = tokio::join!(probe_task, fetch_remote_version_info(&client, tool));
+    let probe =
+        probe.unwrap_or_else(|e| ShellProbe::NotFound(format!("version probe task failed: {e}")));
+    let (local_version, local_error, installed_but_broken) = match probe {
+        ShellProbe::Found(v) => (Some(v), None, false),
+        ShellProbe::FoundButFailed(e) => (None, Some(e), true),
+        ShellProbe::NotFound(e) => (None, Some(e), false),
+    };
+
+    // 2. 结合本地版本确定要展示的最新版本（npm 工具在本地领先 latest 时按预发布通道
+    //    补选，见 npm_prerelease_tags）；opencode 的 npm 查询失败时回退 GitHub Releases。
+    let mut latest_version = remote.select_latest(tool, local_version.as_deref());
+    if latest_version.is_none() && tool == "opencode" {
+        latest_version = fetch_github_latest_version(&client, "anomalyco/opencode").await;
+    }
+
+    ToolVersion {
+        name: tool.to_string(),
+        version: local_version,
+        latest_version,
+        error: local_error,
+        installed_but_broken,
+        env_type,
+        wsl_distro,
+    }
+}
+
+/// 探测本地安装的版本。内部全是阻塞的子进程调用，须在 blocking 线程中执行。
+fn probe_local_tool_version(
+    tool: &str,
+    wsl_distro: Option<&str>,
+    wsl_shell: Option<&str>,
+    wsl_shell_flag: Option<&str>,
+) -> ShellProbe {
+    if let Some(distro) = wsl_distro {
         try_get_version_wsl(tool, distro, wsl_shell, wsl_shell_flag)
     } else {
         #[cfg(target_os = "windows")]
@@ -748,45 +798,38 @@ async fn get_single_tool_version_impl(
                 found => found,
             }
         }
-    };
-    let (local_version, local_error, installed_but_broken) = match probe {
-        ShellProbe::Found(v) => (Some(v), None, false),
-        ShellProbe::FoundButFailed(e) => (None, Some(e), true),
-        ShellProbe::NotFound(e) => (None, Some(e), false),
-    };
+    }
+}
 
-    // 2. 获取远程最新版本（npm 工具在本地领先 latest 时会按预发布通道补查，见
-    //    fetch_npm_latest_for_tool / npm_prerelease_tags）
-    let local = local_version.as_deref();
-    let latest_version = match tool {
-        "claude" => {
-            fetch_npm_latest_for_tool(&client, "@anthropic-ai/claude-code", tool, local).await
-        }
-        "codex" => fetch_npm_latest_for_tool(&client, "@openai/codex", tool, local).await,
-        "gemini" => fetch_npm_latest_for_tool(&client, "@google/gemini-cli", tool, local).await,
-        "grok" => fetch_npm_latest_for_tool(&client, "@xai-official/grok", tool, local).await,
-        "opencode" => {
-            if let Some(version) =
-                fetch_npm_latest_for_tool(&client, "opencode-ai", tool, local).await
-            {
-                Some(version)
-            } else {
-                fetch_github_latest_version(&client, "anomalyco/opencode").await
-            }
-        }
-        "openclaw" => fetch_npm_latest_for_tool(&client, "openclaw", tool, local).await,
-        "hermes" => fetch_pypi_latest_version(&client, "hermes-agent").await,
-        _ => None,
-    };
+/// 远程版本来源的原始查询结果。npm 保留完整 dist-tags：展示哪个版本要等本地探测
+/// 出版本号后再挑（见 `pick_latest_version`），因此网络请求可以与本地探测并发。
+enum RemoteVersionInfo {
+    NpmDistTags(Option<serde_json::Map<String, serde_json::Value>>),
+    Resolved(Option<String>),
+}
 
-    ToolVersion {
-        name: tool.to_string(),
-        version: local_version,
-        latest_version,
-        error: local_error,
-        installed_but_broken,
-        env_type,
-        wsl_distro,
+impl RemoteVersionInfo {
+    /// 结合本地探测到的版本，得出要展示的"最新版本"。
+    fn select_latest(&self, tool: &str, local_version: Option<&str>) -> Option<String> {
+        match self {
+            Self::NpmDistTags(dist_tags) => dist_tags.as_ref().and_then(|dist_tags| {
+                pick_latest_version(dist_tags, npm_prerelease_tags(tool), local_version)
+            }),
+            Self::Resolved(version) => version.clone(),
+        }
+    }
+}
+
+/// 查询工具的远程版本信息：hermes 走 PyPI，其余走 npm（单次请求拿全 dist-tags）。
+async fn fetch_remote_version_info(client: &reqwest::Client, tool: &str) -> RemoteVersionInfo {
+    if tool == "hermes" {
+        return RemoteVersionInfo::Resolved(
+            fetch_pypi_latest_version(client, "hermes-agent").await,
+        );
+    }
+    match npm_package_for(tool) {
+        Some(package) => RemoteVersionInfo::NpmDistTags(fetch_npm_dist_tags(client, package).await),
+        None => RemoteVersionInfo::Resolved(None),
     }
 }
 
@@ -907,18 +950,6 @@ async fn fetch_npm_dist_tags(
     json.get("dist-tags")?.as_object().cloned()
 }
 
-/// 查询某 npm 工具要展示的"最新版本":取 `latest`,并在本地版本领先时按工具的
-/// 预发布通道(见 `npm_prerelease_tags`)补查 —— 复用同一次 registry 响应,无额外请求。
-async fn fetch_npm_latest_for_tool(
-    client: &reqwest::Client,
-    package: &str,
-    tool: &str,
-    local_version: Option<&str>,
-) -> Option<String> {
-    let dist_tags = fetch_npm_dist_tags(client, package).await?;
-    pick_latest_version(&dist_tags, npm_prerelease_tags(tool), local_version)
-}
-
 /// Helper function to fetch latest version from GitHub releases
 async fn fetch_github_latest_version(client: &reqwest::Client, repo: &str) -> Option<String> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
@@ -991,6 +1022,90 @@ enum ShellProbe {
     NotFound(String),
 }
 
+/// 经用户登录 shell（`$SHELL -lic`，会加载完整 rc 文件）执行探测的超时时间。
+/// rc 文件里的 nvm / oh-my-zsh 等可能要好几秒，故给得宽松。
+#[cfg_attr(windows, allow(dead_code))]
+const LOGIN_SHELL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 直接执行已定位到的可执行文件 `--version` 的超时时间。
+#[cfg_attr(windows, allow(dead_code))]
+const CLI_VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 带超时地运行子进程并收集输出（`Command::output` 的有界版本）。
+///
+/// - stdin 固定为 null：交互式 shell 或等待输入的 CLI 会立即读到 EOF，而不是挂起；
+/// - stdout/stderr 各由一个线程持续读空，避免输出填满管道后子进程阻塞；
+/// - 到期仍未结束则 kill 并回收直接子进程，返回 `ErrorKind::TimedOut`。此时不 join
+///   读线程：`$SHELL -lic` 拉起的孙进程可能仍持有管道写端，读线程会在最后一个写端
+///   关闭时自行退出。直接子进程已退出、但孙进程迟迟不关管道导致输出读不完时同样按
+///   超时处理。
+#[cfg_attr(windows, allow(dead_code))]
+fn output_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout_reader = drain(child.stdout.take());
+    let stderr_reader = drain(child.stderr.take());
+
+    let mut exit_status = None;
+    loop {
+        if exit_status.is_none() {
+            exit_status = match child.try_wait() {
+                Ok(status) => status,
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+            };
+        }
+        if let Some(status) = exit_status {
+            if stdout_reader.is_finished() && stderr_reader.is_finished() {
+                return Ok(std::process::Output {
+                    status,
+                    stdout: stdout_reader.join().unwrap_or_default(),
+                    stderr: stderr_reader.join().unwrap_or_default(),
+                });
+            }
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            if exit_status.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("timed out after {}s", timeout.as_secs_f32()),
+            ));
+        }
+        std::thread::sleep(POLL_INTERVAL.min(deadline - now));
+    }
+}
+
 /// 在非 Windows 平台用用户 shell 执行 `{tool} --version` 探测版本。
 ///
 /// Windows 不走此路径：`cmd /C {tool}` 可能误触发 App Execution Alias /
@@ -1006,10 +1121,12 @@ fn try_get_version(tool: &str) -> ShellProbe {
             .filter(|s| is_valid_shell(s))
             .unwrap_or_else(|| "sh".to_string());
         let flag = default_flag_for_shell(&shell);
-        Command::new(shell)
-            .arg(flag)
-            .arg(format!("{tool} --version"))
-            .output()
+        output_with_timeout(
+            Command::new(shell)
+                .arg(flag)
+                .arg(format!("{tool} --version")),
+            LOGIN_SHELL_PROBE_TIMEOUT,
+        )
     };
 
     match output {
@@ -1033,6 +1150,12 @@ fn try_get_version(tool: &str) -> ShellProbe {
                     ShellProbe::FoundButFailed(last_lines(err.trim(), 4))
                 }
             }
+        }
+        // 登录 shell 超时（rc 文件卡住等）不代表工具不存在：按 NotFound 处理，
+        // 让调用方继续走目录扫描兜底。
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            log::warn!("[ToolVersion] `{tool} --version` via login shell {e}; falling back to directory scan");
+            ShellProbe::NotFound(NOT_INSTALLED.to_string())
         }
         Err(_) => ShellProbe::NotFound(NOT_INSTALLED.to_string()),
     }
@@ -1704,28 +1827,37 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
             let output = run_windows_tool_version_command(&tool_path, &new_path);
 
             #[cfg(not(target_os = "windows"))]
-            let output = {
+            let output = output_with_timeout(
                 Command::new(&tool_path)
                     .arg("--version")
-                    .env("PATH", &new_path)
-                    .output()
-            };
+                    .env("PATH", &new_path),
+                CLI_VERSION_PROBE_TIMEOUT,
+            );
 
-            if let Ok(out) = output {
-                let stdout = decode_command_output(&out.stdout).trim().to_string();
-                let stderr = decode_command_output(&out.stderr).trim().to_string();
-                if out.status.success() {
-                    let raw = if stdout.is_empty() { &stderr } else { &stdout };
-                    if !raw.is_empty() {
-                        return ShellProbe::Found(extract_version(raw));
-                    }
-                } else if exec_diagnostic.is_none() {
-                    let detail = if stderr.is_empty() { stdout } else { stderr };
-                    let detail = detail.trim();
-                    if !detail.is_empty() {
-                        exec_diagnostic = Some(last_lines(detail, 4));
+            match output {
+                Ok(out) => {
+                    let stdout = decode_command_output(&out.stdout).trim().to_string();
+                    let stderr = decode_command_output(&out.stderr).trim().to_string();
+                    if out.status.success() {
+                        let raw = if stdout.is_empty() { &stderr } else { &stdout };
+                        if !raw.is_empty() {
+                            return ShellProbe::Found(extract_version(raw));
+                        }
+                    } else if exec_diagnostic.is_none() {
+                        let detail = if stderr.is_empty() { stdout } else { stderr };
+                        let detail = detail.trim();
+                        if !detail.is_empty() {
+                            exec_diagnostic = Some(last_lines(detail, 4));
+                        }
                     }
                 }
+                // 可执行文件存在但 `--version` 卡住：作为诊断信息上报，继续尝试其它候选。
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    if exec_diagnostic.is_none() {
+                        exec_diagnostic = Some(format!("--version {e}"));
+                    }
+                }
+                Err(_) => {}
             }
         }
     }
@@ -1817,11 +1949,13 @@ fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
         .filter(|s| is_valid_shell(s))
         .unwrap_or_else(|| "sh".to_string());
     let flag = default_flag_for_shell(&shell);
-    let out = Command::new(shell)
-        .arg(flag)
-        .arg(format!("command -v {tool}"))
-        .output()
-        .ok()?;
+    let out = output_with_timeout(
+        Command::new(shell)
+            .arg(flag)
+            .arg(format!("command -v {tool}")),
+        LOGIN_SHELL_PROBE_TIMEOUT,
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -1891,10 +2025,12 @@ fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> {
             #[cfg(target_os = "windows")]
             let output = run_windows_tool_version_command(&tool_path, &new_path);
             #[cfg(not(target_os = "windows"))]
-            let output = Command::new(&tool_path)
-                .arg("--version")
-                .env("PATH", &new_path)
-                .output();
+            let output = output_with_timeout(
+                Command::new(&tool_path)
+                    .arg("--version")
+                    .env("PATH", &new_path),
+                CLI_VERSION_PROBE_TIMEOUT,
+            );
 
             let (version, runnable, error) = match output {
                 Ok(out) if out.status.success() => {
@@ -1914,6 +2050,9 @@ fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> {
                         Some(last_lines(detail, 4))
                     };
                     (None, false, error)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    (None, false, Some(format!("--version {e}")))
                 }
                 Err(e) => (None, false, Some(e.to_string())),
             };
@@ -3774,6 +3913,145 @@ mod tests {
             pick_latest_version(map, &["beta"], Some("0.200.0")),
             Some("0.135.0".to_string())
         );
+    }
+
+    #[test]
+    fn remote_version_info_selects_with_local_version() {
+        use serde_json::json;
+        let tags = json!({ "latest": "2.1.154", "next": "2.1.156" });
+        let remote = RemoteVersionInfo::NpmDistTags(tags.as_object().cloned());
+
+        // 本地在 claude 的 next 通道 → 选到 next；本地落后/未知 → 只看 latest
+        assert_eq!(
+            remote.select_latest("claude", Some("2.1.156")),
+            Some("2.1.156".to_string())
+        );
+        assert_eq!(
+            remote.select_latest("claude", Some("2.1.150")),
+            Some("2.1.154".to_string())
+        );
+        assert_eq!(
+            remote.select_latest("claude", None),
+            Some("2.1.154".to_string())
+        );
+        // 未配置预发布通道的工具永远只看 latest
+        assert_eq!(
+            remote.select_latest("codex", Some("2.1.156")),
+            Some("2.1.154".to_string())
+        );
+
+        assert_eq!(
+            RemoteVersionInfo::NpmDistTags(None).select_latest("opencode", None),
+            None
+        );
+        assert_eq!(
+            RemoteVersionInfo::Resolved(Some("1.2.3".to_string()))
+                .select_latest("hermes", Some("9.9.9")),
+            Some("1.2.3".to_string())
+        );
+    }
+
+    #[cfg(unix)]
+    mod output_with_timeout_cases {
+        use super::super::output_with_timeout;
+        use std::io::ErrorKind;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        fn sh(script: &str) -> Command {
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c").arg(script);
+            cmd
+        }
+
+        #[test]
+        fn output_with_timeout_returns_output() {
+            let out = output_with_timeout(
+                &mut sh("echo hi; echo err >&2; exit 3"),
+                Duration::from_secs(10),
+            )
+            .expect("command should finish");
+            assert_eq!(out.stdout, b"hi\n");
+            assert_eq!(out.stderr, b"err\n");
+            assert_eq!(out.status.code(), Some(3));
+        }
+
+        #[test]
+        fn output_with_timeout_kills_on_deadline() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let pid_file = dir.path().join("pid");
+            let mut cmd = sh(&format!(
+                "echo $$ > '{}'; exec sleep 30",
+                pid_file.display()
+            ));
+            let started = Instant::now();
+            let err = output_with_timeout(&mut cmd, Duration::from_millis(300))
+                .expect_err("sleeping child must time out");
+            assert_eq!(err.kind(), ErrorKind::TimedOut);
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "took {:?}",
+                started.elapsed()
+            );
+
+            // `kill -0` 对僵尸进程同样成功：失败即说明直接子进程已被杀死并回收
+            let pid = std::fs::read_to_string(&pid_file).expect("child should record its pid");
+            let alive = sh(&format!("kill -0 {} 2>/dev/null", pid.trim()))
+                .status()
+                .expect("kill -0 should run")
+                .success();
+            assert!(!alive, "timed-out child {} is still alive", pid.trim());
+        }
+
+        #[test]
+        fn output_with_timeout_returns_even_if_grandchild_holds_pipe() {
+            let started = Instant::now();
+            let err =
+                output_with_timeout(&mut sh("sleep 30 & sleep 30"), Duration::from_millis(300))
+                    .expect_err("sleeping child must time out");
+            assert_eq!(err.kind(), ErrorKind::TimedOut);
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "took {:?}",
+                started.elapsed()
+            );
+        }
+
+        #[test]
+        fn output_with_timeout_bounds_exited_child_whose_grandchild_holds_pipe() {
+            // 直接子进程立即退出，但后台孙进程继承了 stdout，输出永远读不到 EOF
+            let started = Instant::now();
+            let err =
+                output_with_timeout(&mut sh("sleep 30 & echo hi"), Duration::from_millis(300))
+                    .expect_err("unfinished output must time out");
+            assert_eq!(err.kind(), ErrorKind::TimedOut);
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "took {:?}",
+                started.elapsed()
+            );
+        }
+
+        #[test]
+        fn output_with_timeout_handles_large_output() {
+            let out = output_with_timeout(
+                &mut sh("head -c 1048576 /dev/zero"),
+                Duration::from_secs(10),
+            )
+            .expect("command should finish");
+            assert!(out.status.success());
+            assert_eq!(out.stdout.len(), 1_048_576);
+        }
+
+        #[test]
+        fn output_with_timeout_stdin_is_null() {
+            let started = Instant::now();
+            let out = output_with_timeout(&mut sh("cat"), Duration::from_secs(10))
+                .expect("cat on null stdin should finish");
+            assert!(out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(started.elapsed() < Duration::from_secs(3));
+        }
     }
 
     /// `parent_dir` 是锚定层"由 bin 路径推导同目录绝对路径"的基石,跨平台共用——
