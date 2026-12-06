@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { describe, expect, it } from "vitest";
 import {
   codexApiFormatFromWireApi,
@@ -6,7 +7,17 @@ import {
   isCodexRemoteCompactionEnabled,
   setCodexModelName,
   setCodexRemoteCompaction,
+  updateCommonConfigSnippet,
+  validateJsonConfig,
 } from "./providerConfigUtils";
+
+// Renders "T:<key>" plus the interpolation values, e.g. "T:k{field=X}".
+const fakeT = ((key: string, options?: Record<string, unknown>) => {
+  const values = Object.entries(options ?? {})
+    .map(([name, value]) => `${name}=${String(value)}`)
+    .join(",");
+  return values ? `T:${key}{${values}}` : `T:${key}`;
+}) as unknown as TFunction;
 
 describe("Codex wire API helpers", () => {
   it("recognizes Anthropic Messages aliases", () => {
@@ -171,5 +182,66 @@ name = "Example"
 
     const singleQuoted = `model = 'kimi-k2.7'\n`;
     expect(extractCodexModelName(singleQuoted)).toBe("kimi-k2.7");
+  });
+});
+
+describe("validateJsonConfig", () => {
+  it("accepts blank input and JSON objects", () => {
+    expect(validateJsonConfig("")).toBe("");
+    expect(validateJsonConfig("   ", "X", fakeT)).toBe("");
+    expect(validateJsonConfig('{"a":1}', "X", fakeT)).toBe("");
+  });
+
+  it("keeps the Chinese messages when no t is given", () => {
+    expect(validateJsonConfig("[1]", "X")).toBe("X必须是 JSON 对象");
+    expect(validateJsonConfig("{bad", "X")).toBe("XJSON格式错误，请检查语法");
+    expect(validateJsonConfig("[]")).toBe("配置必须是 JSON 对象");
+  });
+
+  it("translates the messages and the default field label with t", () => {
+    expect(validateJsonConfig("[1]", "X", fakeT)).toBe(
+      "T:providerForm.validation.mustBeObject{field=X}",
+    );
+    expect(validateJsonConfig("{bad", "X", fakeT)).toBe(
+      "T:providerForm.validation.jsonSyntax{field=X}",
+    );
+    expect(validateJsonConfig("null", undefined, fakeT)).toBe(
+      "T:providerForm.validation.mustBeObject{field=T:providerForm.validation.fieldConfig}",
+    );
+  });
+});
+
+describe("updateCommonConfigSnippet errors", () => {
+  it("reports an unparsable config", () => {
+    expect(updateCommonConfigSnippet("{bad", '{"a":1}', true)).toEqual({
+      updatedConfig: "{bad",
+      error: "配置 JSON 解析失败，无法应用通用配置",
+    });
+    expect(
+      updateCommonConfigSnippet("{bad", '{"a":1}', true, fakeT).error,
+    ).toBe("T:providerForm.validation.commonConfigParseFailed");
+  });
+
+  it("reports an invalid snippet with the snippet label", () => {
+    expect(updateCommonConfigSnippet("{}", "[1]", true).error).toBe(
+      "通用配置片段必须是 JSON 对象",
+    );
+    expect(updateCommonConfigSnippet("{}", "{bad", true, fakeT).error).toBe(
+      "T:providerForm.validation.jsonSyntax{field=T:providerForm.validation.fieldCommonSnippet}",
+    );
+  });
+
+  it("still merges a valid snippet when t is given", () => {
+    const { updatedConfig, error } = updateCommonConfigSnippet(
+      '{"env":{"A":"1"}}',
+      '{"includeCoAuthoredBy":false}',
+      true,
+      fakeT,
+    );
+    expect(error).toBeUndefined();
+    expect(JSON.parse(updatedConfig)).toEqual({
+      env: { A: "1" },
+      includeCoAuthoredBy: false,
+    });
   });
 });

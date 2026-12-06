@@ -1,5 +1,6 @@
 // 供应商配置处理工具函数
 
+import type { TFunction } from "i18next";
 import type { TemplateValueConfig } from "../config/claudeProviderPresets";
 import type { CodexApiFormat } from "@/types";
 import { deepClone } from "@/utils/deepClone";
@@ -70,29 +71,39 @@ export interface UpdateCommonConfigResult {
 }
 
 // 验证JSON配置格式
+// 传入 t 时返回当前界面语言的提示（fieldName 缺省为翻译后的"配置"）；
+// 不传 t 时保留原有中文提示。
 export const validateJsonConfig = (
   value: string,
-  fieldName: string = "配置",
+  fieldName?: string,
+  t?: TFunction,
 ): string => {
   if (!value.trim()) {
     return "";
   }
+  const field =
+    fieldName ?? (t ? t("providerForm.validation.fieldConfig") : "配置");
   try {
     const parsed = JSON.parse(value);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return `${fieldName}必须是 JSON 对象`;
+      return t
+        ? t("providerForm.validation.mustBeObject", { field })
+        : `${field}必须是 JSON 对象`;
     }
     return "";
   } catch {
-    return `${fieldName}JSON格式错误，请检查语法`;
+    return t
+      ? t("providerForm.validation.jsonSyntax", { field })
+      : `${field}JSON格式错误，请检查语法`;
   }
 };
 
-// 将通用配置片段写入/移除 settingsConfig
+// 将通用配置片段写入/移除 settingsConfig（传入 t 时错误提示随界面语言）
 export const updateCommonConfigSnippet = (
   jsonString: string,
   snippetString: string,
   enabled: boolean,
+  t?: TFunction,
 ): UpdateCommonConfigResult => {
   let config: Record<string, any>;
   try {
@@ -100,7 +111,9 @@ export const updateCommonConfigSnippet = (
   } catch (err) {
     return {
       updatedConfig: jsonString,
-      error: "配置 JSON 解析失败，无法应用通用配置",
+      error: t
+        ? t("providerForm.validation.commonConfigParseFailed")
+        : "配置 JSON 解析失败，无法应用通用配置",
     };
   }
 
@@ -111,7 +124,11 @@ export const updateCommonConfigSnippet = (
   }
 
   // 使用统一的验证函数
-  const snippetError = validateJsonConfig(snippetString, "通用配置片段");
+  const snippetError = validateJsonConfig(
+    snippetString,
+    t ? t("providerForm.validation.fieldCommonSnippet") : "通用配置片段",
+    t,
+  );
   if (snippetError) {
     return {
       updatedConfig: JSON.stringify(config, null, 2),

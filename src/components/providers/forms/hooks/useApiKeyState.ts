@@ -8,6 +8,11 @@ import {
 
 interface UseApiKeyStateProps {
   initialConfig?: string;
+  /**
+   * Reads the current config when the key changes, so the edit is applied to
+   * the latest JSON even if `initialConfig` is a stale render snapshot.
+   */
+  getSettingsConfig?: () => string;
   onConfigChange: (config: string) => void;
   selectedPresetId: string | null;
   category?: ProviderCategory;
@@ -21,6 +26,7 @@ interface UseApiKeyStateProps {
  */
 export function useApiKeyState({
   initialConfig,
+  getSettingsConfig,
   onConfigChange,
   selectedPresetId,
   category,
@@ -57,7 +63,7 @@ export function useApiKeyState({
       setApiKey(key);
 
       const configString = setApiKeyInConfig(
-        initialConfig || "{}",
+        (getSettingsConfig?.() ?? initialConfig) || "{}",
         key.trim(),
         {
           // 最佳实践：仅在"非官方/非云厂商类别"时补齐缺失字段
@@ -75,6 +81,7 @@ export function useApiKeyState({
     },
     [
       initialConfig,
+      getSettingsConfig,
       selectedPresetId,
       category,
       appType,

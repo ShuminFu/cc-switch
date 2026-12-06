@@ -1172,7 +1172,26 @@
     "fetchModelsAuthFailed": "API Key 無效或無權限",
     "fetchModelsNotSupported": "該供應商不支援取得模型清單",
     "fetchModelsEndpointNotFound": "未找到可用的模型清單端點，請檢查 Base URL 或確認供應商是否開放該 API",
-    "fetchModelsTimeout": "請求逾時，請檢查網路連線"
+    "fetchModelsTimeout": "請求逾時，請檢查網路連線",
+    "codexAuthInvalid": "auth.json 必須是有效的 JSON 物件，請修正後再儲存",
+    "geminiConfigInvalid": "config.json 必須是有效的 JSON 物件，請修正後再儲存",
+    "validation": {
+      "invalidUrl": "請輸入有效的網址",
+      "configRequired": "請填寫設定內容",
+      "jsonInvalid": "設定 JSON 格式錯誤",
+      "jsonInvalidAtPosition": "JSON 格式錯誤：{{detail}}（位置：{{position}}）",
+      "jsonInvalidAtLine": "JSON 格式錯誤：第 {{line}} 行，第 {{column}} 列",
+      "jsonInvalidDetail": "JSON 格式錯誤：{{detail}}",
+      "mustBeObject": "{{field}}必須是 JSON 物件",
+      "jsonSyntax": "{{field}}JSON 格式錯誤，請檢查語法",
+      "commonConfigParseFailed": "設定 JSON 解析失敗，無法套用通用設定",
+      "fieldConfig": "設定",
+      "fieldCommonSnippet": "通用設定片段",
+      "fieldExtractedConfig": "擷取的設定",
+      "authMustBeObject": "Auth JSON 必須是物件",
+      "configMustBeObject": "設定必須是 JSON 物件",
+      "invalidJsonFormat": "JSON 格式無效"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 驗證",

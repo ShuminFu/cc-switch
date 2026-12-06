@@ -2,6 +2,11 @@ import { useState, useCallback, useEffect, useRef } from "react";
 
 interface UseModelStateProps {
   settingsConfig: string;
+  /**
+   * Reads the current config when a model field changes, so the edit is
+   * applied to the latest JSON even if `settingsConfig` is a stale snapshot.
+   */
+  getSettingsConfig?: () => string;
   onConfigChange: (config: string) => void;
 }
 
@@ -33,6 +38,17 @@ export function setClaudeOneMMarker(model: string, enabled: boolean): string {
   const base = stripClaudeOneMMarker(model).trim();
   if (!base) return "";
   return enabled ? `${base}${CLAUDE_ONE_M_MARKER}` : base;
+}
+
+/** True for non-empty text that is not valid JSON (e.g. a half-typed edit). */
+function isUnparsableConfig(settingsConfig: string): boolean {
+  if (!settingsConfig) return false;
+  try {
+    JSON.parse(settingsConfig);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -121,6 +137,7 @@ function parseModelsFromConfig(settingsConfig: string) {
  */
 export function useModelState({
   settingsConfig,
+  getSettingsConfig,
   onConfigChange,
 }: UseModelStateProps) {
   const initial = useState(() => parseModelsFromConfig(settingsConfig))[0];
@@ -158,6 +175,11 @@ export function useModelState({
     if (isUserEditingRef.current) {
       isUserEditingRef.current = false;
       lastConfigRef.current = settingsConfig;
+      return;
+    }
+    // While the JSON is mid-edit and does not parse, keep the last values
+    // instead of blanking every model input until it parses again.
+    if (isUnparsableConfig(settingsConfig)) {
       return;
     }
     lastConfigRef.current = settingsConfig;
@@ -198,8 +220,9 @@ export function useModelState({
       if (field === "CLAUDE_CODE_SUBAGENT_MODEL") setSubagentModel(value);
 
       try {
-        const currentConfig = latestConfigRef.current
-          ? JSON.parse(latestConfigRef.current)
+        const sourceConfig = getSettingsConfig?.() ?? latestConfigRef.current;
+        const currentConfig = sourceConfig
+          ? JSON.parse(sourceConfig)
           : { env: {} };
         if (!currentConfig.env) currentConfig.env = {};
         const env = currentConfig.env as Record<string, unknown>;
@@ -221,7 +244,7 @@ export function useModelState({
         console.error("Failed to update model config:", err);
       }
     },
-    [onConfigChange],
+    [getSettingsConfig, onConfigChange],
   );
 
   return {

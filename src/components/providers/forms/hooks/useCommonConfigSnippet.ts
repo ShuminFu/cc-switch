@@ -14,6 +14,11 @@ const DEFAULT_COMMON_CONFIG_SNIPPET = `{
 
 interface UseCommonConfigSnippetProps {
   settingsConfig: string;
+  /**
+   * Reads the current config when the toggle or snippet changes, so the
+   * snippet is merged into the latest JSON even if `settingsConfig` is stale.
+   */
+  getSettingsConfig?: () => string;
   onConfigChange: (config: string) => void;
   initialData?: {
     settingsConfig?: Record<string, unknown>;
@@ -30,6 +35,7 @@ interface UseCommonConfigSnippetProps {
  */
 export function useCommonConfigSnippet({
   settingsConfig,
+  getSettingsConfig,
   onConfigChange,
   initialData,
   initialEnabled,
@@ -203,9 +209,10 @@ export function useCommonConfigSnippet({
   const handleCommonConfigToggle = useCallback(
     (checked: boolean) => {
       const { updatedConfig, error: snippetError } = updateCommonConfigSnippet(
-        settingsConfig,
+        getSettingsConfig?.() ?? settingsConfig,
         commonConfigSnippet,
         checked,
+        t,
       );
 
       if (snippetError) {
@@ -224,13 +231,14 @@ export function useCommonConfigSnippet({
         isUpdatingFromCommonConfig.current = false;
       }, 0);
     },
-    [settingsConfig, commonConfigSnippet, onConfigChange],
+    [settingsConfig, getSettingsConfig, commonConfigSnippet, onConfigChange, t],
   );
 
   // 处理通用配置片段变化
   const handleCommonConfigSnippetChange = useCallback(
     (value: string) => {
       const previousSnippet = commonConfigSnippet;
+      const currentConfig = getSettingsConfig?.() ?? settingsConfig;
       setCommonConfigSnippetState(value);
 
       if (!value.trim()) {
@@ -247,7 +255,7 @@ export function useCommonConfigSnippet({
 
         if (useCommonConfig) {
           const { updatedConfig } = updateCommonConfigSnippet(
-            settingsConfig,
+            currentConfig,
             previousSnippet,
             false,
           );
@@ -258,7 +266,11 @@ export function useCommonConfigSnippet({
       }
 
       // 验证JSON格式
-      const validationError = validateJsonConfig(value, "通用配置片段");
+      const validationError = validateJsonConfig(
+        value,
+        t("providerForm.validation.fieldCommonSnippet"),
+        t,
+      );
       if (validationError) {
         setCommonConfigError(validationError);
       } else {
@@ -277,9 +289,10 @@ export function useCommonConfigSnippet({
       // 若当前启用通用配置且格式正确，需要替换为最新片段
       if (useCommonConfig && !validationError) {
         const removeResult = updateCommonConfigSnippet(
-          settingsConfig,
+          currentConfig,
           previousSnippet,
           false,
+          t,
         );
         if (removeResult.error) {
           setCommonConfigError(removeResult.error);
@@ -289,6 +302,7 @@ export function useCommonConfigSnippet({
           removeResult.updatedConfig,
           value,
           true,
+          t,
         );
 
         if (addResult.error) {
@@ -305,7 +319,14 @@ export function useCommonConfigSnippet({
         }, 0);
       }
     },
-    [commonConfigSnippet, settingsConfig, useCommonConfig, onConfigChange],
+    [
+      commonConfigSnippet,
+      settingsConfig,
+      getSettingsConfig,
+      useCommonConfig,
+      onConfigChange,
+      t,
+    ],
   );
 
   // 当配置变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）
@@ -313,6 +334,14 @@ export function useCommonConfigSnippet({
     if (!enabled) return;
     if (isUpdatingFromCommonConfig.current || isLoading) {
       return;
+    }
+    // While the JSON is mid-edit and does not parse, keep the checkbox as is.
+    if (settingsConfig.trim()) {
+      try {
+        JSON.parse(settingsConfig);
+      } catch {
+        return;
+      }
     }
     const hasCommon = hasCommonConfigSnippet(
       settingsConfig,
@@ -337,7 +366,11 @@ export function useCommonConfigSnippet({
       }
 
       // 验证 JSON 格式
-      const validationError = validateJsonConfig(extracted, "提取的配置");
+      const validationError = validateJsonConfig(
+        extracted,
+        t("providerForm.validation.fieldExtractedConfig"),
+        t,
+      );
       if (validationError) {
         setCommonConfigError(validationError);
         return;
