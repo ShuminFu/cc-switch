@@ -3802,4 +3802,34 @@ model_catalog_json = "cc-switch-model-catalog.json"
             assert_eq!(auth["OPENAI_API_KEY"], "sk-test");
         });
     }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn write_codex_live_atomic_survives_failed_chmod_on_existing_files() {
+        with_temp_test_home(|_| {
+            let auth_path = get_codex_auth_path();
+            let config_path = get_codex_config_path();
+            fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+            fs::write(&auth_path, "{}").unwrap();
+            fs::write(&config_path, "").unwrap();
+
+            // File systems without unix permissions (SMB/CIFS, vfat, some FUSE
+            // mounts) reject chmod; keeping the existing mode is best effort.
+            crate::config::with_failing_final_chmod(|| {
+                write_codex_live_atomic(
+                    &json!({ "OPENAI_API_KEY": "sk-test" }),
+                    Some("model = \"gpt-5\"\n"),
+                )
+                .expect("provider switch must not fail on a chmod-less file system");
+            });
+
+            let auth: Value = read_json_file(&auth_path).unwrap();
+            assert_eq!(auth["OPENAI_API_KEY"], "sk-test");
+            assert_eq!(
+                fs::read_to_string(&config_path).unwrap(),
+                "model = \"gpt-5\"\n"
+            );
+        });
+    }
 }
