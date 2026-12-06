@@ -2,7 +2,10 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
-use super::codex_chat_common::{extract_reasoning_field_text, InlineThinkSplitter, ThinkSegment};
+use super::codex_chat_common::{
+    chat_error_is_reportable, chat_error_text, extract_reasoning_field_text, InlineThinkSplitter,
+    ThinkSegment,
+};
 use super::transform::{
     anthropic_safe_tool_id, openai_usage_to_anthropic, promote_end_turn_for_tool_use,
 };
@@ -90,11 +93,15 @@ fn anthropic_error_type_for_status(code: u64) -> &'static str {
 
 /// Detect an in-band error carried by a Chat Completions SSE payload.
 ///
-/// An error is signalled by an `event: error` SSE block, a top-level `error`
-/// object, or OpenRouter's `choices[0].finish_reason == "error"`. Returns the
-/// Anthropic `(error_type, message)` pair.
+/// An error is signalled by an `event: error` SSE block, a reportable
+/// top-level `error` (see [`chat_error_is_reportable`]; placeholder shapes such
+/// as `{}` or `false` that some gateways attach to every chunk are ignored), or
+/// OpenRouter's `choices[0].finish_reason == "error"`. Returns the Anthropic
+/// `(error_type, message)` pair.
 fn detect_chat_stream_error(event_name: Option<&str>, value: &Value) -> Option<(String, String)> {
-    let error = value.get("error").filter(|error| !error.is_null());
+    let error = value
+        .get("error")
+        .filter(|error| chat_error_is_reportable(error));
     let finish_error = value
         .pointer("/choices/0/finish_reason")
         .and_then(Value::as_str)
@@ -104,20 +111,13 @@ fn detect_chat_stream_error(event_name: Option<&str>, value: &Value) -> Option<(
     }
 
     let source = error.unwrap_or(value);
-    let message = source
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| source.get("detail").and_then(Value::as_str))
-        .or_else(|| source.as_str())
-        .filter(|message| !message.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            if error.is_none() && finish_error {
-                "Upstream stream finished with finish_reason \"error\"".to_string()
-            } else {
-                serde_json::to_string(source).unwrap_or_default()
-            }
-        });
+    let message = chat_error_text(source).unwrap_or_else(|| {
+        if error.is_none() && finish_error {
+            "Upstream stream finished with finish_reason \"error\"".to_string()
+        } else {
+            serde_json::to_string(source).unwrap_or_default()
+        }
+    });
 
     let code = source.get("code");
     let error_type = source
@@ -1441,6 +1441,97 @@ mod tests {
             Some("Provider disconnected")
         );
         assert_eq!(event_type(&events[0]), Some("message_start"));
+    }
+
+    #[tokio::test]
+    async fn placeholder_error_fields_do_not_end_the_stream() {
+        // Some OpenAI-compatible gateways attach a placeholder `error` to every
+        // chunk; the non-stream SSE aggregator tolerates the same shapes.
+        for placeholder in ["{}", "false", "\"\"", "{\"message\":\"\"}"] {
+            let input = format!(
+                "data: {{\"id\":\"c1\",\"model\":\"m\",\"error\":{placeholder},\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
+data: {{\"id\":\"c1\",\"model\":\"m\",\"error\":{placeholder},\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+            );
+            let events = collect_anthropic_events(&input).await;
+            let types: Vec<_> = events.iter().filter_map(event_type).collect();
+            assert!(
+                !types.contains(&"error"),
+                "placeholder error={placeholder} ended the stream: {events:?}"
+            );
+            assert_eq!(types.first(), Some(&"message_start"), "{placeholder}");
+            assert!(
+                events.iter().any(|event| {
+                    event.pointer("/delta/text").and_then(|v| v.as_str()) == Some("hi")
+                }),
+                "text lost for placeholder error={placeholder}: {events:?}"
+            );
+            let deltas = events_of_type(&events, "message_delta");
+            assert_eq!(deltas.len(), 1, "{placeholder}");
+            assert_eq!(
+                deltas[0]
+                    .pointer("/delta/stop_reason")
+                    .and_then(|v| v.as_str()),
+                Some("end_turn")
+            );
+            assert_eq!(types.last(), Some(&"message_stop"), "{placeholder}");
+        }
+
+        for placeholder in [
+            json!(null),
+            json!(false),
+            json!(""),
+            json!("   "),
+            json!({}),
+            json!({"message": ""}),
+            json!({"message": "", "code": null, "type": ""}),
+            json!({"code": 0}),
+            json!([]),
+        ] {
+            assert!(
+                detect_chat_stream_error(
+                    None,
+                    &json!({"error": placeholder, "choices": [{"delta": {"content": "x"}}]})
+                )
+                .is_none(),
+                "placeholder {placeholder} must not be treated as an error"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn code_only_error_object_still_ends_the_stream() {
+        let input = concat!(
+            "data: {\"id\":\"gen-5\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"gen-5\",\"model\":\"x\",\"error\":{\"code\":429},\"choices\":[{\"index\":0,\"delta\":{}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_single_terminal_error(&events, "rate_limit_error");
+        assert_eq!(
+            events_of_type(&events, "error")[0]
+                .pointer("/error/message")
+                .and_then(|v| v.as_str()),
+            Some("{\"code\":429}")
+        );
+
+        // A placeholder error does not mask finish_reason "error".
+        let input = concat!(
+            "data: {\"id\":\"gen-6\",\"model\":\"x\",\"error\":{},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"gen-6\",\"model\":\"x\",\"error\":{},\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"error\"}]}\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_single_terminal_error(&events, "api_error");
+        assert_eq!(
+            events_of_type(&events, "error")[0]
+                .pointer("/error/message")
+                .and_then(|v| v.as_str()),
+            Some("Upstream stream finished with finish_reason \"error\"")
+        );
+
+        // An `event: error` block stays fatal even with a placeholder payload.
+        let events = collect_anthropic_events("event: error\ndata: {\"error\":{}}\n\n").await;
+        assert_single_terminal_error(&events, "api_error");
     }
 
     #[tokio::test]

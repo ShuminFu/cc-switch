@@ -20,7 +20,9 @@ use super::{
     },
     handler_context::RequestContext,
     providers::{
-        codex_chat_common::extract_reasoning_field_text,
+        codex_chat_common::{
+            chat_error_is_reportable, chat_error_text, extract_reasoning_field_text,
+        },
         codex_chat_history::record_responses_sse_stream,
         get_adapter, get_claude_api_format,
         streaming::create_anthropic_sse_stream,
@@ -1982,17 +1984,16 @@ fn body_diagnostics_suffix(headers: &axum::http::HeaderMap, body: &str) -> Strin
     )
 }
 
-/// 从 SSE chunk 的 error 字段提取可报告的错误消息。占位形状（空对象、空消息、
-/// false、空字符串等，常见于 OpenAI 兼容网关每 chunk 附带的 error 字段）返回
-/// None——不应据此判定整条流失败（否则会把成功流误杀成 422，C12/C2234 目标人群）。
+/// 从 SSE chunk 的 error 字段提取可报告的错误消息。是否可报告与流式转换器
+/// （providers/streaming.rs）共用 chat_error_is_reportable 判定，两条路径对同一
+/// 形状给出同一结论。占位形状（空对象、空消息、false、空字符串、code 0 等，常见于
+/// OpenAI 兼容网关每 chunk 附带的 error 字段）返回 None——不应据此判定整条流失败
+/// （否则会把成功流误杀成 422，C12/C2234 目标人群）。只有 code/type 没有消息的
+/// 真实错误（如 {"code":429}）以紧凑 JSON 作消息。
 fn error_event_message(error: &Value) -> Option<String> {
-    if let Some(msg) = error.get("message").and_then(|m| m.as_str()) {
-        return (!msg.is_empty()).then(|| msg.to_string());
-    }
-    if let Some(s) = error.as_str() {
-        return (!s.is_empty()).then(|| s.to_string());
-    }
-    None
+    chat_error_is_reportable(error).then(|| {
+        chat_error_text(error).unwrap_or_else(|| serde_json::to_string(error).unwrap_or_default())
+    })
 }
 
 /// 取 body 前 `max_chars` 个字符的单行摘要：\r 丢弃、\n 折叠为字面 \n、
@@ -2095,14 +2096,11 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                     .unwrap_or_else(|| "upstream error event in SSE stream".to_string());
                 return Err(ProxyError::TransformError(message));
             }
-            // 网关把错误作为普通 data chunk 下发（{"error":{...}}）：仅在 error 含
-            // 可报告消息时判失败。空对象 / 空消息 / null / false 等占位形状（部分
-            // OpenAI 兼容网关每 chunk 都带）不能据此误杀成功流（C12）。
-            if let Some(message) = chunk
-                .get("error")
-                .filter(|e| !e.is_null())
-                .and_then(error_event_message)
-            {
+            // 网关把错误作为普通 data chunk 下发（{"error":{...}}）：仅在 error 可报告
+            // （非空消息，或带 code/type）时判失败，与流式转换器同一判定。空对象 /
+            // 空消息 / null / false 等占位形状（部分 OpenAI 兼容网关每 chunk 都带）
+            // 不能据此误杀成功流（C12）。
+            if let Some(message) = chunk.get("error").and_then(error_event_message) {
                 return Err(ProxyError::TransformError(message));
             }
 
@@ -3038,6 +3036,26 @@ data: {\"message\":\"insufficient_user_quota\",\"code\":429}\n\n";
 
         let response = chat_sse_to_response_value(sse).unwrap();
         assert_eq!(response["choices"][0]["message"]["content"], "hi");
+
+        for placeholder in ["false", "\"\"", "{\"message\":\"\"}", "{\"code\":0}"] {
+            let sse = format!(
+                "data: {{\"id\":\"c1\",\"model\":\"m\",\"error\":{placeholder},\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}},\"finish_reason\":\"stop\"}}]}}\n\n"
+            );
+            let response = chat_sse_to_response_value(&sse)
+                .unwrap_or_else(|e| panic!("placeholder {placeholder} failed the stream: {e}"));
+            assert_eq!(response["choices"][0]["message"]["content"], "hi");
+        }
+    }
+
+    #[test]
+    fn chat_sse_to_response_value_fails_on_code_only_error() {
+        // 与流式转换器同一判定：只有 code 没有 message 的 error 也是真实错误
+        let sse = "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{\"code\":429},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n";
+
+        match chat_sse_to_response_value(sse).unwrap_err() {
+            ProxyError::TransformError(msg) => assert!(msg.contains("429"), "{msg}"),
+            other => panic!("expected TransformError, got {other:?}"),
+        }
     }
 
     #[test]

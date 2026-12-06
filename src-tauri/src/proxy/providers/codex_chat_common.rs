@@ -198,6 +198,56 @@ pub(crate) fn response_item_call_id(item: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Whether a Chat Completions chunk's top-level `error` value reports a real
+/// failure.
+///
+/// Some OpenAI-compatible gateways attach a placeholder `error` to every chunk
+/// of a successful stream (`null`, `false`, `""`, `{}`, `{"message":""}`,
+/// `{"code":0}`). Only a non-empty string, or an object with a non-empty
+/// `message`/`detail`, a non-empty string `type`, or a non-zero `code`, counts.
+/// Shared by the streaming converter and the non-stream SSE aggregator so both
+/// paths fail on the same shapes.
+pub(crate) fn chat_error_is_reportable(error: &Value) -> bool {
+    match error {
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Object(fields) => {
+            let non_empty_text = |key: &str| {
+                fields
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty())
+            };
+            let meaningful_code = match fields.get("code") {
+                Some(Value::String(code)) => !code.trim().is_empty() && code.trim() != "0",
+                Some(Value::Number(code)) => code.as_f64() != Some(0.0),
+                _ => false,
+            };
+            non_empty_text("message")
+                || non_empty_text("detail")
+                || non_empty_text("type")
+                || meaningful_code
+        }
+        _ => false,
+    }
+}
+
+/// Human-readable text of a Chat error value: `message`, then `detail`, then
+/// the value itself when it is a string. Blank text counts as absent.
+pub(crate) fn chat_error_text(error: &Value) -> Option<String> {
+    error
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| {
+            error
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+        })
+        .or_else(|| error.as_str().filter(|text| !text.trim().is_empty()))
+        .map(ToString::to_string)
+}
+
 pub(crate) fn is_empty_value(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -390,6 +440,56 @@ impl InlineThinkSplitter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_error_reportability_ignores_placeholders() {
+        for placeholder in [
+            json!(null),
+            json!(false),
+            json!(true),
+            json!(0),
+            json!(""),
+            json!("  "),
+            json!([]),
+            json!({}),
+            json!({"message": ""}),
+            json!({"message": " ", "detail": ""}),
+            json!({"message": null, "code": null, "type": ""}),
+            json!({"code": 0}),
+            json!({"code": "0"}),
+            json!({"code": ""}),
+        ] {
+            assert!(
+                !chat_error_is_reportable(&placeholder),
+                "{placeholder} must be a placeholder"
+            );
+        }
+        for real in [
+            json!("upstream failed"),
+            json!({"message": "Rate limit exceeded"}),
+            json!({"detail": "bad gateway"}),
+            json!({"code": 429}),
+            json!({"code": "server_error"}),
+            json!({"type": "overloaded_error"}),
+            json!({"message": "", "code": 500}),
+        ] {
+            assert!(chat_error_is_reportable(&real), "{real} must be reportable");
+        }
+    }
+
+    #[test]
+    fn chat_error_text_prefers_message_then_detail_then_string() {
+        assert_eq!(
+            chat_error_text(&json!({"message": "m", "detail": "d"})).as_deref(),
+            Some("m")
+        );
+        assert_eq!(
+            chat_error_text(&json!({"message": "", "detail": "d"})).as_deref(),
+            Some("d")
+        );
+        assert_eq!(chat_error_text(&json!("plain")).as_deref(), Some("plain"));
+        assert_eq!(chat_error_text(&json!({"code": 429})), None);
+    }
 
     /// Concatenate the splitter output into `(reasoning, text)` and check that
     /// no segment is empty.
