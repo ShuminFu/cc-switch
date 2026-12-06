@@ -92,7 +92,7 @@ fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
     }
 }
 
-fn redact_url_for_log(url_str: &str) -> String {
+pub(crate) fn redact_url_for_log(url_str: &str) -> String {
     match url::Url::parse(url_str) {
         Ok(url) => {
             let mut output = format!("{}://", url.scheme());
@@ -127,7 +127,7 @@ fn redact_url_for_log(url_str: &str) -> String {
 ///
 /// - 解析 URL
 /// - 向前端发射 `deeplink-import` / `deeplink-error` 事件
-/// - 可选：在成功时聚焦主窗口
+/// - 可选：聚焦主窗口（成功与失败均会聚焦，确保错误提示可见）
 fn handle_deeplink_url(
     app: &tauri::AppHandle,
     url_str: &str,
@@ -140,7 +140,6 @@ fn handle_deeplink_url(
 
     let redacted_url = redact_url_for_log(url_str);
     log::info!("✓ Deep link URL detected from {source}: {redacted_url}");
-    log::debug!("Deep link URL (raw) from {source}: {url_str}");
 
     match crate::deeplink::parse_deeplink_url(url_str) {
         Ok(request) => {
@@ -156,19 +155,6 @@ fn handle_deeplink_url(
             } else {
                 log::info!("✓ Emitted deeplink-import event to frontend");
             }
-
-            if focus_main_window {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    #[cfg(target_os = "linux")]
-                    {
-                        linux_fix::nudge_main_window(window.clone());
-                    }
-                    log::info!("✓ Window shown and focused");
-                }
-            }
         }
         Err(e) => {
             log::error!("✗ Failed to parse deep link URL: {e}");
@@ -182,6 +168,19 @@ fn handle_deeplink_url(
             ) {
                 log::error!("✗ Failed to emit deeplink-error event: {emit_err}");
             }
+        }
+    }
+
+    if focus_main_window {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            #[cfg(target_os = "linux")]
+            {
+                linux_fix::nudge_main_window(window.clone());
+            }
+            log::info!("✓ Window shown and focused");
         }
     }
 
@@ -370,6 +369,10 @@ pub fn run() {
                         .timezone_strategy(TimezoneStrategy::UseLocal)
                         .build(),
                 )?;
+
+                // 持久化的日志级别要等数据库就绪后才能读取；在此之前先限制为 Info，
+                // 避免启动早期的 debug/trace 日志（可能包含敏感细节）写入日志文件
+                log::set_max_level(log::LevelFilter::Info);
             }
 
             // 注入 AppHandle 给 usage_events，让无 AppHandle 持有的写日志路径
@@ -465,6 +468,16 @@ pub fn run() {
                     }
                 }
             };
+
+            // 从数据库加载日志配置并应用（需早于首次启动导入等阶段）
+            if let Ok(log_config) = db.get_log_config() {
+                log::set_max_level(log_config.to_level_filter());
+                log::info!(
+                    "已加载日志配置: enabled={}, level={}",
+                    log_config.enabled,
+                    log_config.level
+                );
+            }
 
             // 如果有预加载的配置，执行迁移
             if let Some(config) = migration_config {
@@ -964,19 +977,6 @@ pub fn run() {
             );
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
-
-            // 从数据库加载日志配置并应用
-            {
-                let db = &app.state::<AppState>().db;
-                if let Ok(log_config) = db.get_log_config() {
-                    log::set_max_level(log_config.to_level_filter());
-                    log::info!(
-                        "已加载日志配置: enabled={}, level={}",
-                        log_config.enabled,
-                        log_config.level
-                    );
-                }
-            }
 
             // 初始化 SkillService
             let skill_service = SkillService::new();
@@ -1587,86 +1587,26 @@ pub fn run() {
             return;
         }
 
+        // ccswitch:// 链接触发的 RunEvent::Opened 由 deep-link 插件转为 `deep-link://new-url`
+        // 事件，统一经 on_open_url -> handle_deeplink_url 处理，这里无需重复解析
         #[cfg(target_os = "macos")]
         {
-            match event {
-                // macOS 在 Dock 图标被点击并重新激活应用时会触发 Reopen 事件，这里手动恢复主窗口
-                RunEvent::Reopen { .. } => {
-                    if let Some(window) = app_handle.get_webview_window("main") {
-                        #[cfg(target_os = "windows")]
-                        {
-                            let _ = window.set_skip_taskbar(false);
-                        }
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                        tray::apply_tray_policy(app_handle, true);
-                    } else if crate::lightweight::is_lightweight_mode() {
-                        if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
-                            log::error!("退出轻量模式重建窗口失败: {e}");
-                        }
+            // macOS 在 Dock 图标被点击并重新激活应用时会触发 Reopen 事件，这里手动恢复主窗口
+            if let RunEvent::Reopen { .. } = event {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = window.set_skip_taskbar(false);
+                    }
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                    tray::apply_tray_policy(app_handle, true);
+                } else if crate::lightweight::is_lightweight_mode() {
+                    if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
+                        log::error!("退出轻量模式重建窗口失败: {e}");
                     }
                 }
-                // 处理通过自定义 URL 协议触发的打开事件（例如 ccswitch://...）
-                RunEvent::Opened { urls } => {
-                    if let Some(url) = urls.first() {
-                        let url_str = url.to_string();
-                        log::info!("RunEvent::Opened with URL: {url_str}");
-
-                        if url_str.starts_with("ccswitch://") {
-                            if crate::lightweight::is_lightweight_mode() {
-                                if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle)
-                                {
-                                    log::error!("退出轻量模式重建窗口失败: {e}");
-                                }
-                            }
-
-                            // 解析并广播深链接事件，复用与 single_instance 相同的逻辑
-                            match crate::deeplink::parse_deeplink_url(&url_str) {
-                                Ok(request) => {
-                                    log::info!(
-                                        "Successfully parsed deep link from RunEvent::Opened: resource={}, app={:?}",
-                                        request.resource,
-                                        request.app
-                                    );
-
-                                    if let Err(e) =
-                                        app_handle.emit("deeplink-import", &request)
-                                    {
-                                        log::error!(
-                                            "Failed to emit deep link event from RunEvent::Opened: {e}"
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    log::error!(
-                                        "Failed to parse deep link URL from RunEvent::Opened: {e}"
-                                    );
-
-                                    if let Err(emit_err) = app_handle.emit(
-                                        "deeplink-error",
-                                        serde_json::json!({
-                                            "url": url_str,
-                                            "error": e.to_string()
-                                        }),
-                                    ) {
-                                        log::error!(
-                                            "Failed to emit deep link error event from RunEvent::Opened: {emit_err}"
-                                        );
-                                    }
-                                }
-                            }
-
-                            // 确保主窗口可见
-                            if let Some(window) = app_handle.get_webview_window("main") {
-                                let _ = window.unminimize();
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -2087,8 +2027,36 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_exit_request, enabled_proxy_apps_on_startup, ExitRequestAction};
+    use super::{
+        classify_exit_request, enabled_proxy_apps_on_startup, redact_url_for_log, ExitRequestAction,
+    };
     use crate::database::Database;
+
+    #[test]
+    fn redact_url_hides_query_values() {
+        let redacted =
+            redact_url_for_log("ccswitch://v1/import?resource=provider&apiKey=sk-secret&name=x");
+
+        assert_eq!(redacted, "ccswitch://v1/import?[keys:apiKey,name,resource]");
+        assert!(!redacted.contains("sk-secret"));
+    }
+
+    #[test]
+    fn redact_url_handles_unparseable_input() {
+        assert_eq!(
+            redact_url_for_log("not a url?apiKey=sk"),
+            "not a url?[redacted]"
+        );
+    }
+
+    #[test]
+    fn redact_url_strips_fragment() {
+        assert_eq!(redact_url_for_log("not a url#frag"), "not a url");
+
+        let redacted = redact_url_for_log("ccswitch://v1/import#apiKey=sk");
+        assert!(!redacted.contains("sk"), "fragment leaked: {redacted}");
+        assert!(!redacted.contains('#'), "fragment leaked: {redacted}");
+    }
 
     #[test]
     fn no_code_keeps_app_alive_in_tray() {
