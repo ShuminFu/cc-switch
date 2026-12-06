@@ -342,8 +342,9 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], private: bool) -> Result<(),
     }
 
     if let Some(target) = resolve_symlink_destination(path) {
-        match create_temp_file(&target, private) {
-            Ok((file, guard)) => return commit_temp_file(&target, file, guard, data, private),
+        let mode = final_file_mode(&target, private);
+        match create_temp_file(&target, mode) {
+            Ok((file, guard)) => return commit_temp_file(&target, file, guard, data, mode),
             Err(e) => log::warn!(
                 "无法在符号链接目标目录中创建临时文件（{}），将直接替换链接 {}: {e}",
                 target.display(),
@@ -352,8 +353,29 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], private: bool) -> Result<(),
         }
     }
 
-    let (file, guard) = create_temp_file(path, private)?;
-    commit_temp_file(path, file, guard, data, private)
+    let mode = final_file_mode(path, private);
+    let (file, guard) = create_temp_file(path, mode)?;
+    commit_temp_file(path, file, guard, data, mode)
+}
+
+/// 写入后文件应具有的权限（仅 unix）：私有文件固定 0600；普通文件沿用已存在目标的权限；
+/// 新的普通文件返回 None，沿用 umask 决定的默认权限。
+fn final_file_mode(dest: &Path, private: bool) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if private {
+            return Some(0o600);
+        }
+        fs::metadata(dest)
+            .ok()
+            .map(|meta| meta.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dest, private);
+        None
+    }
 }
 
 /// 若 `path` 是符号链接，返回其最终指向的路径（悬空链接返回将要创建的目标路径）
@@ -384,8 +406,11 @@ fn resolve_symlink_destination(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// 在目标文件同目录下以 `create_new` 创建唯一的临时文件（unix 下创建时即带最终权限上限）
-fn create_temp_file(dest: &Path, private: bool) -> Result<(fs::File, TempFileGuard), AppError> {
+/// 在目标文件同目录下以 `create_new` 创建唯一的临时文件。
+///
+/// unix 下创建时即使用最终权限（再经 umask 收窄），使临时文件在任何时刻都不比
+/// 目标文件更宽松，其他用户也无法趁 fchmod 之前打开它。
+fn create_temp_file(dest: &Path, mode: Option<u32>) -> Result<(fs::File, TempFileGuard), AppError> {
     let parent = dest
         .parent()
         .ok_or_else(|| AppError::Config("无效的路径".to_string()))?;
@@ -401,10 +426,10 @@ fn create_temp_file(dest: &Path, private: bool) -> Result<(fs::File, TempFileGua
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(if private { 0o600 } else { 0o666 });
+        options.mode(mode.map_or(0o666, |mode| mode & 0o777));
     }
     #[cfg(not(unix))]
-    let _ = private;
+    let _ = mode;
 
     let mut last_err = None;
     for _ in 0..MAX_TEMP_FILE_ATTEMPTS {
@@ -435,29 +460,20 @@ fn commit_temp_file(
     mut file: fs::File,
     mut guard: TempFileGuard,
     data: &[u8],
-    private: bool,
+    mode: Option<u32>,
 ) -> Result<(), AppError> {
     let tmp = guard.path.clone();
 
-    // 在写入任何内容之前通过 fchmod 设定最终权限
+    // 在写入任何内容之前通过 fchmod 设定精确的最终权限（创建时的权限可能被 umask 收窄）
     #[cfg(unix)]
-    {
+    if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
-        let mode = if private {
-            Some(0o600)
-        } else {
-            fs::metadata(dest)
-                .ok()
-                .map(|meta| meta.permissions().mode() & 0o7777)
-        };
-        if let Some(mode) = mode {
-            if let Err(e) = file.set_permissions(fs::Permissions::from_mode(mode)) {
-                log::warn!("设置临时文件权限失败 {}: {e}", tmp.display());
-            }
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(mode)) {
+            log::warn!("设置临时文件权限失败 {}: {e}", tmp.display());
         }
     }
     #[cfg(not(unix))]
-    let _ = private;
+    let _ = mode;
 
     file.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
     file.sync_all().map_err(|e| AppError::io(&tmp, e))?;
@@ -776,6 +792,23 @@ mod tests {
             assert_eq!(file_mode(&path), mode);
             assert_eq!(fs::read(&path).expect("read"), b"new");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_file_is_created_with_existing_target_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"{\"token\":\"secret\"}").expect("seed");
+        set_file_mode(&path, 0o600);
+
+        // 临时文件刚创建（尚未 fchmod、尚未写入）时就不能比目标更宽松
+        let (_file, guard) =
+            create_temp_file(&path, final_file_mode(&path, false)).expect("create temp file");
+
+        assert_eq!(file_mode(&guard.path), 0o600);
+        drop(guard);
+        assert!(temp_entries(dir.path()).is_empty());
     }
 
     #[cfg(unix)]
