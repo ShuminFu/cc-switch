@@ -215,11 +215,20 @@ fn inherit_argv_deeplink_consumed_marker() {
 /// 让新进程跳过它。未处理过（例如数据库版本过新时 setup 提前返回）则不设置，
 /// 升级重启后的新进程仍会处理该链接。
 ///
-/// Windows 更新由安装器以 `RunAsUser` 重新拉起应用，不继承本进程环境，因此不覆盖。
+/// Windows 自更新时安装器（NSIS `/ARGS`、MSI `LAUNCHAPPARGS`）同样转发 argv 并
+/// 重新拉起应用，安装前也会设置此标记；只有安装器链路继承本进程环境时才生效，
+/// 否则该链接可能在更新后重放一次。
 pub(crate) fn mark_argv_deeplink_consumed_for_restart() {
     if ARGV_DEEPLINK_CONSUMED.load(Ordering::SeqCst) {
         std::env::set_var(ARGV_DEEPLINK_CONSUMED_ENV, "1");
     }
+}
+
+/// 撤回 [`mark_argv_deeplink_consumed_for_restart`] 设置的标记：重启没有发生、本进程
+/// 继续运行时调用（如 Windows 更新安装失败），避免标记泄漏给之后启动的子进程。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn clear_argv_deeplink_restart_marker() {
+    std::env::remove_var(ARGV_DEEPLINK_CONSUMED_ENV);
 }
 
 /// 处理冷启动 argv 中的深链接（只处理第一个 `ccswitch://` 链接），返回是否由深链接
@@ -2174,7 +2183,7 @@ mod tests {
 
     fn reset_argv_deeplink_state() {
         super::ARGV_DEEPLINK_CONSUMED.store(false, Ordering::SeqCst);
-        std::env::remove_var(super::ARGV_DEEPLINK_CONSUMED_ENV);
+        super::clear_argv_deeplink_restart_marker();
     }
 
     #[test]
