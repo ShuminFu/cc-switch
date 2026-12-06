@@ -3,7 +3,7 @@
 //! 定义各 API 处理器的配置结构和使用量解析器
 
 use crate::app_config::AppType;
-use crate::proxy::usage::parser::TokenUsage;
+use crate::proxy::usage::parser::{codex_terminal_event_type, TokenUsage};
 use serde_json::Value;
 
 /// 使用量解析器类型别名
@@ -48,7 +48,10 @@ fn openai_stream_usage_event_filter(data: &str) -> bool {
 }
 
 pub fn codex_stream_usage_event_filter(data: &str) -> bool {
-    data.contains("\"response.completed\"") || data.contains("\"usage\"")
+    data.contains("\"response.completed\"")
+        || data.contains("\"response.incomplete\"")
+        || data.contains("\"response.failed\"")
+        || data.contains("\"usage\"")
 }
 
 fn gemini_stream_usage_event_filter(data: &str) -> bool {
@@ -97,18 +100,15 @@ fn codex_auto_model_extractor(events: &[Value], fallback_model: &str) -> String 
             return model;
         }
     }
-    // 回退：从 response.completed 事件中提取
+    // 回退：从 Responses 终止事件（completed / incomplete / failed）中提取
     events
         .iter()
         .find_map(|e| {
-            if e.get("type")?.as_str()? == "response.completed" {
-                e.get("response")?
-                    .get("model")?
-                    .as_str()
-                    .filter(|m| !m.is_empty())
-            } else {
-                None
-            }
+            codex_terminal_event_type(e)?;
+            e.get("response")?
+                .get("model")?
+                .as_str()
+                .filter(|m| !m.is_empty())
         })
         .or_else(|| {
             // 再回退：从 OpenAI 格式事件中提取
@@ -226,3 +226,47 @@ pub const GEMINI_HANDLER_CONFIG: HandlerConfig = HandlerConfig {
     app_type_str: "gemini",
     parser_config: &GEMINI_PARSER_CONFIG,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_stream_usage_event_filter_accepts_terminal_events() {
+        let incomplete = r#"{"type":"response.incomplete","response":{"model":"gpt-5","usage":{"input_tokens":100,"output_tokens":50}}}"#;
+        let failed = r#"{"type":"response.failed","response":{"model":"gpt-5","usage":{"input_tokens":100,"output_tokens":50}}}"#;
+        assert!(codex_stream_usage_event_filter(incomplete));
+        assert!(codex_stream_usage_event_filter(failed));
+
+        // Terminal events are kept even when the line carries no usage key.
+        assert!(codex_stream_usage_event_filter(
+            r#"{"type":"response.incomplete","response":{"model":"gpt-5"}}"#
+        ));
+        assert!(codex_stream_usage_event_filter(
+            r#"{"type":"response.failed","response":{"model":"gpt-5"}}"#
+        ));
+        assert!(!codex_stream_usage_event_filter(
+            r#"{"type":"response.output_text.delta","delta":"hi"}"#
+        ));
+    }
+
+    #[test]
+    fn codex_auto_model_extractor_reads_model_from_incomplete_event() {
+        let events = vec![
+            json!({
+                "type": "response.created",
+                "response": {"id": "resp_123", "usage": null}
+            }),
+            json!({
+                "type": "response.incomplete",
+                "response": {"model": "gpt-5", "usage": null}
+            }),
+        ];
+
+        assert_eq!(
+            codex_auto_model_extractor(&events, "fallback-model"),
+            "gpt-5"
+        );
+    }
+}

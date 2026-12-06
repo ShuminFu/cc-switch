@@ -233,7 +233,9 @@ impl ProxyResponse {
 ///    (from `OriginalHeaderCases` captured by peek in server.rs), then hand off to
 ///    hyper for response parsing.
 /// 2. Fallback: hyper-util Client with `title_case_headers(true)` when raw write
-///    isn't feasible (e.g., missing original cases).
+///    isn't feasible (e.g., missing original cases) or failed before the full
+///    request was written. Once the request has been written and flushed, a
+///    failure is returned as-is so the upstream never receives it twice.
 ///
 /// The caller is expected to include `Host` in the supplied `headers` at the
 /// correct position.
@@ -279,7 +281,15 @@ pub async fn send_request(
 
         match result {
             Ok(resp) => return Ok(resp),
-            Err(e) => {
+            Err(RawSendError::AfterWrite(e)) => {
+                // The upstream may already be processing the request; sending it
+                // again would duplicate a (billable) generation.
+                log::warn!(
+                    "[HyperClient] Raw request already written, not retrying via hyper-util: {e}"
+                );
+                return Err(e);
+            }
+            Err(RawSendError::BeforeWrite(e)) => {
                 if proxy_url.is_some() {
                     // Don't bypass configured proxy with direct connect fallback
                     return Err(e);
@@ -365,6 +375,19 @@ impl tokio::io::AsyncWrite for ProxyStream {
     }
 }
 
+/// Failure of the raw write path, classified by whether the upstream may have
+/// received the complete request.
+enum RawSendError {
+    /// Failed before the full request was written and flushed (connect, TLS,
+    /// CONNECT tunnel, or the write itself). The upstream cannot have processed
+    /// a complete request, so retrying through another path is safe.
+    BeforeWrite(ProxyError),
+    /// Failed after the full request was written and flushed (e.g. while
+    /// reading the response). The upstream may already be processing it, so it
+    /// must not be sent again.
+    AfterWrite(ProxyError),
+}
+
 /// Send request via raw TCP/TLS with exact original header casing.
 ///
 /// When `proxy_url` is provided, establishes an HTTP CONNECT tunnel through
@@ -377,13 +400,13 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
-) -> Result<ProxyResponse, ProxyError> {
-    use tokio::io::AsyncWriteExt;
+) -> Result<ProxyResponse, RawSendError> {
+    use RawSendError::{AfterWrite, BeforeWrite};
 
     let scheme = uri.scheme_str().unwrap_or("https");
     let host = uri
         .host()
-        .ok_or_else(|| ProxyError::ForwardFailed("URI has no host".into()))?;
+        .ok_or_else(|| BeforeWrite(ProxyError::ForwardFailed("URI has no host".into())))?;
     let port = uri
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
@@ -394,49 +417,84 @@ async fn send_raw_request(
 
     // Establish TCP connection — either direct or through HTTP CONNECT proxy
     let stream = if let Some(proxy) = proxy_url {
-        connect_via_proxy(proxy, host, port).await?
+        connect_via_proxy(proxy, host, port)
+            .await
+            .map_err(BeforeWrite)?
     } else {
         ProxyStream::Tcp(
             tokio::net::TcpStream::connect((host, port))
                 .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
+                .map_err(|e| {
+                    BeforeWrite(ProxyError::ForwardFailed(format!(
+                        "TCP connect failed: {e}"
+                    )))
+                })?,
         )
     };
 
     if scheme == "https" {
         let tls_connector = global_tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
+        let server_name =
+            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| {
+                BeforeWrite(ProxyError::ForwardFailed(format!(
+                    "Invalid server name: {e}"
+                )))
+            })?;
         let mut tls_stream = tls_connector
             .connect(server_name, stream)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+            .map_err(|e| {
+                BeforeWrite(ProxyError::ForwardFailed(format!(
+                    "TLS handshake failed: {e}"
+                )))
+            })?;
 
-        tls_stream
-            .write_all(&raw)
+        write_raw_request(&mut tls_stream, &raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        tls_stream
-            .flush()
+            .map_err(BeforeWrite)?;
+        do_hyper_response(WriteFilter::new(tls_stream), method.clone())
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
-
-        let filtered = WriteFilter::new(tls_stream);
-        do_hyper_response(filtered, method.clone()).await
+            .map_err(AfterWrite)
     } else {
         let mut stream = stream;
-        stream
-            .write_all(&raw)
+        write_raw_request(&mut stream, &raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        stream
-            .flush()
+            .map_err(BeforeWrite)?;
+        do_hyper_response(WriteFilter::new(stream), method.clone())
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
-
-        let filtered = WriteFilter::new(stream);
-        do_hyper_response(filtered, method.clone()).await
+            .map_err(AfterWrite)
     }
+}
+
+/// Write and flush the complete raw request.
+///
+/// A failure here means the upstream cannot have received the whole request
+/// (its Content-Length body is incomplete), so it is safe to retry elsewhere.
+async fn write_raw_request<S>(stream: &mut S, raw: &[u8]) -> Result<(), ProxyError>
+where
+    S: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+
+    stream
+        .write_all(raw)
+        .await
+        .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))
+}
+
+/// Parse the status code of a CONNECT response status line, accepting lines
+/// with or without a reason phrase (`HTTP/1.1 200 Connection established`,
+/// `HTTP/1.1 200`).
+fn parse_connect_status(status_line: &str) -> Option<u16> {
+    let mut parts = status_line.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    parts.next()?.parse().ok()
 }
 
 /// Establish a connection through an HTTP CONNECT proxy tunnel.
@@ -519,18 +577,20 @@ async fn connect_via_proxy(
         .await
         .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT read failed: {e}")))?;
 
-    // Expect "HTTP/1.1 200 ..." or "HTTP/1.0 200 ..."
-    if !status_line.contains(" 200 ") {
-        if status_line.contains(" 407 ") {
+    match parse_connect_status(&status_line) {
+        Some(200) => {}
+        Some(407) => {
             return Err(ProxyError::AuthError(format!(
                 "Proxy authentication required (407): {}",
                 status_line.trim()
             )));
         }
-        return Err(ProxyError::ForwardFailed(format!(
-            "Proxy CONNECT rejected: {}",
-            status_line.trim()
-        )));
+        _ => {
+            return Err(ProxyError::ForwardFailed(format!(
+                "Proxy CONNECT rejected: {}",
+                status_line.trim()
+            )));
+        }
     }
 
     // Drain remaining response headers (until empty line)
@@ -774,5 +834,156 @@ mod tests {
         assert!(buffered_with_content_type(Some("application/problem+json")).is_json());
         assert!(!buffered_with_content_type(Some("text/event-stream")).is_json());
         assert!(!buffered_with_content_type(None).is_json());
+    }
+
+    /// The hyper-util fallback builds an HTTPS connector, which needs the
+    /// process-level rustls provider that the app installs at startup.
+    fn install_crypto_provider() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    fn raw_path_extensions() -> http::Extensions {
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases {
+            cases: vec![("content-type".into(), b"Content-Type".to_vec())],
+        });
+        extensions
+    }
+
+    fn json_headers() -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// Read one complete request (header block plus Content-Length body).
+    async fn read_full_request(socket: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            if let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let header_block = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let content_length = header_block
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= header_end + 4 + content_length {
+                    return;
+                }
+            }
+            match socket.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn post_write_failure_is_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                server_hits.fetch_add(1, Ordering::SeqCst);
+                read_full_request(&mut socket).await;
+                drop(socket);
+            }
+        });
+
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+        let result = send_request(
+            uri,
+            http::Method::POST,
+            json_headers(),
+            raw_path_extensions(),
+            b"{}".to_vec(),
+            std::time::Duration::from_secs(5),
+            None,
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(ProxyError::ForwardFailed(_))),
+            "expected ForwardFailed after the upstream closed without responding"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn pre_write_failure_still_falls_back() {
+        install_crypto_provider();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+        let result = send_request(
+            uri,
+            http::Method::POST,
+            json_headers(),
+            raw_path_extensions(),
+            b"{}".to_vec(),
+            std::time::Duration::from_secs(5),
+            None,
+        )
+        .await;
+
+        let err = match result {
+            Ok(_) => panic!("expected connection to a closed port to fail"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, ProxyError::ForwardFailed(ref m) if m.contains("上游请求失败")),
+            "expected the hyper-util fallback error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_connect_status_accepts_missing_reason_phrase() {
+        assert_eq!(parse_connect_status("HTTP/1.1 200\r\n"), Some(200));
+    }
+
+    #[test]
+    fn parse_connect_status_accepts_reason_phrase() {
+        assert_eq!(
+            parse_connect_status("HTTP/1.0 200 Connection established\r\n"),
+            Some(200)
+        );
+    }
+
+    #[test]
+    fn parse_connect_status_reports_proxy_auth_required() {
+        assert_eq!(
+            parse_connect_status("HTTP/1.1 407 Proxy Authentication Required\r\n"),
+            Some(407)
+        );
+    }
+
+    #[test]
+    fn parse_connect_status_rejects_garbage() {
+        assert_eq!(parse_connect_status("garbage"), None);
     }
 }
