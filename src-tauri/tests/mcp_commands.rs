@@ -1161,3 +1161,75 @@ fn gemini_sync_preserves_native_timeout_and_injects_no_default() {
         "no default timeout should be injected: {managed}"
     );
 }
+
+#[test]
+fn opencode_sync_preserves_user_owned_fields_on_managed_server() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let opencode_dir = home.join(".config").join("opencode");
+    fs::create_dir_all(&opencode_dir).expect("create opencode dir");
+    let config_path = opencode_dir.join("opencode.json");
+    fs::write(
+        &config_path,
+        serde_json::to_string_pretty(&json!({
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": {
+                "srv": {
+                    "type": "remote",
+                    "url": "https://old.example.com/mcp",
+                    "enabled": false,
+                    "timeout": 9000,
+                    "oauth": { "clientId": "c" }
+                }
+            }
+        }))
+        .expect("serialize opencode config"),
+    )
+    .expect("seed opencode.json");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_mcp_server(&McpServer {
+            id: "srv".to_string(),
+            name: "Server".to_string(),
+            server: json!({ "type": "sse", "url": "https://new.example.com/mcp" }),
+            apps: McpApps {
+                claude: false,
+                codex: false,
+                gemini: false,
+                grokbuild: false,
+                opencode: true,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .expect("save opencode server");
+
+    McpService::sync_enabled_for_app(&state, &AppType::OpenCode).expect("sync opencode");
+
+    let text = fs::read_to_string(&config_path).expect("read opencode config");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("parse opencode config");
+    assert_eq!(
+        value["mcp"]["srv"],
+        json!({
+            "type": "remote",
+            "url": "https://new.example.com/mcp",
+            "enabled": false,
+            "timeout": 9000,
+            "oauth": { "clientId": "c" }
+        })
+    );
+
+    let stored = state.db.get_all_mcp_servers().expect("get all mcp servers");
+    assert_eq!(
+        stored["srv"].server,
+        json!({ "type": "sse", "url": "https://new.example.com/mcp" }),
+        "unified spec in DB must not gain OpenCode-only fields"
+    );
+}
