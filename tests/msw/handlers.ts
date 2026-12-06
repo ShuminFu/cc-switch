@@ -7,6 +7,7 @@ import {
   deleteSession,
   getCurrentProviderId,
   getLiveProviderIds,
+  setLiveProviderIds,
   getSessionMessages,
   getProviders,
   listProviders,
@@ -117,6 +118,20 @@ export const handlers = [
     deleteProvider(app, id);
     return success(true);
   }),
+
+  http.post(
+    `${TAURI_ENDPOINT}/remove_provider_from_live_config`,
+    async ({ request }) => {
+      const { id, app } = await withJson<{ id: string; app: AppId }>(request);
+      if (app === "opencode" || app === "openclaw" || app === "hermes") {
+        setLiveProviderIds(
+          app,
+          getLiveProviderIds(app).filter((liveId) => liveId !== id),
+        );
+      }
+      return success(true);
+    },
+  ),
 
   http.post(`${TAURI_ENDPOINT}/import_default_config`, async () => {
     resetProviderState();

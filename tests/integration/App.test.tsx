@@ -30,6 +30,8 @@ vi.mock("@/components/providers/ProviderList", () => ({
     currentProviderId,
     onSwitch,
     onEdit,
+    onDelete,
+    onRemoveFromConfig,
     onDuplicate,
     onConfigureUsage,
     onOpenWebsite,
@@ -48,6 +50,14 @@ vi.mock("@/components/providers/ProviderList", () => ({
         switch
       </button>
       <button onClick={() => onEdit(providers[currentProviderId])}>edit</button>
+      <button onClick={() => onDelete(providers[currentProviderId])}>
+        delete
+      </button>
+      <button
+        onClick={() => onRemoveFromConfig?.(providers[currentProviderId])}
+      >
+        remove-from-config
+      </button>
       <button onClick={() => onDuplicate(providers[currentProviderId])}>
         duplicate
       </button>
@@ -417,5 +427,152 @@ describe("App integration with MSW", () => {
     );
     expect(getProvidersCalls).toBeGreaterThan(callsBeforeRetry);
     expect(screen.queryByTestId("load-error")).not.toBeInTheDocument();
+  });
+
+  const seedOpenClawProvider = () => {
+    setProviders("openclaw", {
+      deepseek: {
+        id: "deepseek",
+        name: "DeepSeek",
+        settingsConfig: {
+          baseUrl: "https://api.deepseek.com",
+          apiKey: "test-key",
+          api: "openai-completions",
+          models: [],
+        },
+        category: "custom",
+        sortIndex: 0,
+        createdAt: Date.now(),
+      },
+    });
+    setCurrentProviderId("openclaw", "deepseek");
+    setLiveProviderIds("openclaw", ["deepseek"]);
+  };
+
+  const openRemoveDialogForOpenClaw = async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    fireEvent.click(screen.getByText("switch-openclaw"));
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "deepseek",
+      ),
+    );
+
+    fireEvent.click(screen.getByText("remove-from-config"));
+    expect(screen.getByTestId("confirm-dialog")).toBeInTheDocument();
+  };
+
+  it("remove-from-config success shows toast and closes dialog", async () => {
+    seedOpenClawProvider();
+    await openRemoveDialogForOpenClaw();
+
+    fireEvent.click(screen.getByText("confirm-delete"));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+    );
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      expect.stringContaining("已从配置移除"),
+      { closeButton: true },
+    );
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("remove-from-config failure shows error toast and closes dialog", async () => {
+    seedOpenClawProvider();
+    server.use(
+      http.post("http://tauri.local/remove_provider_from_live_config", () =>
+        HttpResponse.text("openclaw.json is read-only", { status: 500 }),
+      ),
+    );
+    await openRemoveDialogForOpenClaw();
+
+    fireEvent.click(screen.getByText("confirm-delete"));
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        expect.stringContaining("openclaw.json is read-only"),
+      ),
+    );
+    expect(toastErrorMock.mock.calls[0][0]).toContain("从配置移除失败");
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+    );
+    expect(toastSuccessMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("已从配置移除"),
+      expect.anything(),
+    );
+    // The provider itself stays in the list.
+    expect(screen.getByTestId("provider-list").textContent).toContain(
+      "deepseek",
+    );
+  });
+
+  it("delete failure closes dialog", async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    server.use(
+      http.post("http://tauri.local/delete_provider", () =>
+        HttpResponse.text("database is locked", { status: 500 }),
+      ),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.click(screen.getByText("delete"));
+    expect(screen.getByTestId("confirm-dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("confirm-delete"));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+    );
+    // The mutation reports the failure itself (exactly once).
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
+    expect(toastErrorMock.mock.calls[0][0]).toContain("database is locked");
+    expect(screen.getByTestId("provider-list").textContent).toContain(
+      "claude-1",
+    );
+    consoleErrorSpy.mockRestore();
+  });
+
+  it("double confirm only calls backend once", async () => {
+    let deleteCalls = 0;
+    server.use(
+      http.post("http://tauri.local/delete_provider", async () => {
+        deleteCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return HttpResponse.json(true);
+      }),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.click(screen.getByText("delete"));
+    const confirmButton = screen.getByText("confirm-delete");
+    fireEvent.click(confirmButton);
+    fireEvent.click(confirmButton);
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
+    expect(deleteCalls).toBe(1);
   });
 });

@@ -661,41 +661,65 @@ function App() {
     setEditingProvider(null);
   };
 
+  // 防止确认操作重入（双击等）：ref 同步生效，不依赖重渲染
+  const confirmPendingRef = useRef(false);
+
+  // 该函数永不 reject：失败时提示并关闭对话框
   const handleConfirmAction = async () => {
-    if (!confirmAction) return;
+    if (!confirmAction || confirmPendingRef.current) return;
+    confirmPendingRef.current = true;
     const { provider, action } = confirmAction;
 
-    if (action === "remove") {
-      // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
-      // Does NOT delete from database - provider remains in the list
-      await providersApi.removeFromLiveConfig(provider.id, activeApp);
-      // Invalidate queries to refresh the isInConfig state
-      if (activeApp === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
-        });
-      } else if (activeApp === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      } else if (activeApp === "hermes") {
-        await queryClient.invalidateQueries({
-          queryKey: hermesKeys.liveProviderIds,
-        });
+    try {
+      if (action === "remove") {
+        // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
+        // Does NOT delete from database - provider remains in the list
+        await providersApi.removeFromLiveConfig(provider.id, activeApp);
+        // Invalidate queries to refresh the isInConfig state
+        if (activeApp === "opencode") {
+          await queryClient.invalidateQueries({
+            queryKey: ["opencodeLiveProviderIds"],
+          });
+        } else if (activeApp === "openclaw") {
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.liveProviderIds,
+          });
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.health,
+          });
+        } else if (activeApp === "hermes") {
+          await queryClient.invalidateQueries({
+            queryKey: hermesKeys.liveProviderIds,
+          });
+        }
+        toast.success(
+          t("notifications.removeFromConfigSuccess", {
+            defaultValue: "已从配置移除",
+          }),
+          { closeButton: true },
+        );
+      } else {
+        await deleteProvider(provider.id);
       }
-      toast.success(
-        t("notifications.removeFromConfigSuccess", {
-          defaultValue: "已从配置移除",
-        }),
-        { closeButton: true },
-      );
-    } else {
-      await deleteProvider(provider.id);
+    } catch (error) {
+      if (action === "remove") {
+        const detail =
+          extractErrorMessage(error) ||
+          t("common.unknown", { defaultValue: "未知错误" });
+        toast.error(
+          t("notifications.removeFromConfigFailed", {
+            error: detail,
+            defaultValue: "从配置移除失败：{{error}}",
+          }),
+        );
+      } else {
+        // 删除失败的提示已由 deleteProvider 的 mutation onError 负责
+        console.error("[App] Failed to delete provider", error);
+      }
+    } finally {
+      confirmPendingRef.current = false;
+      setConfirmAction(null);
     }
-    setConfirmAction(null);
   };
 
   const generateUniqueProviderCopyKey = (
@@ -1648,7 +1672,8 @@ function App() {
                 })
             : ""
         }
-        onConfirm={() => void handleConfirmAction()}
+        // 返回 Promise：ConfirmDialog 在其完成前禁用按钮，防止重复提交
+        onConfirm={() => handleConfirmAction()}
         onCancel={() => setConfirmAction(null)}
       />
 
