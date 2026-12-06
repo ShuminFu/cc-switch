@@ -1333,11 +1333,13 @@ mod tests {
     fn launcher_script_deletes_config_and_itself_when_run() {
         let dir = tempfile::tempdir().expect("temp dir should be created");
 
-        for final_cd_command in [
-            // Normal path: provider exits, the cleanup line runs, then `exec` (no trap).
-            String::new(),
-            // Early-exit path: the final `cd` fails, so only the EXIT trap cleans up.
-            "cd '/nonexistent/cc-switch-dir' || exit 1\n".to_string(),
+        for (provider_command, final_cd_command) in [
+            // Normal path: provider exits, the explicit cleanup line runs, then `exec`
+            // (POSIX shells do not run the EXIT trap on `exec`).
+            ("true", "cd '/' || exit 1\n"),
+            // Early-exit path: the script exits before reaching the cleanup line, so only
+            // the (nested-quoted) EXIT trap can delete the files.
+            ("exit 3", ""),
         ] {
             let config = dir.path().join("cfg it's $HOME `id`.json");
             let script = dir.path().join("launcher \"x\" $(id).sh");
@@ -1345,8 +1347,8 @@ mod tests {
             let content = build_provider_launcher_script(
                 &config.to_string_lossy(),
                 &script.to_string_lossy(),
-                "true",
-                &final_cd_command,
+                provider_command,
+                final_cd_command,
                 "exec true",
             );
             std::fs::write(&script, content).expect("script fixture should be written");
@@ -1358,11 +1360,11 @@ mod tests {
 
             assert!(
                 !config.exists(),
-                "config must be deleted (cd={final_cd_command:?}): {output:?}"
+                "config must be deleted (provider={provider_command:?}): {output:?}"
             );
             assert!(
                 !script.exists(),
-                "script must delete itself (cd={final_cd_command:?}): {output:?}"
+                "script must delete itself (provider={provider_command:?}): {output:?}"
             );
         }
     }
