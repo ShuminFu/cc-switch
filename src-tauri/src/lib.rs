@@ -1072,9 +1072,14 @@ pub fn run() {
                 restore_proxy_state_on_startup(&state).await;
 
                 // Periodic backup check (on startup)
-                if let Err(e) = state.db.periodic_backup_if_needed() {
-                    log::warn!("Periodic backup failed on startup: {e}");
-                }
+                // 备份/清理/VACUUM 为同步重 I/O，放到阻塞线程池，避免占用与代理共享的异步 worker
+                run_blocking("Periodic backup on startup", state.db.clone(), |db| {
+                    if let Err(e) = db.periodic_backup_if_needed() {
+                        log::warn!("Periodic backup failed on startup: {e}");
+                    }
+                    Ok(())
+                })
+                .await;
 
                 // Periodic maintenance timer: run once per day while the app is running
                 let db_for_timer = state.db.clone();
@@ -1086,46 +1091,50 @@ pub fn run() {
                     interval.tick().await; // skip immediate first tick (already checked above)
                     loop {
                         interval.tick().await;
-                        if let Err(e) = db_for_timer.periodic_backup_if_needed() {
-                            log::warn!("Periodic maintenance timer failed: {e}");
-                        }
+                        run_blocking(
+                            "Periodic maintenance timer",
+                            db_for_timer.clone(),
+                            |db| db.periodic_backup_if_needed(),
+                        )
+                        .await;
                     }
                 });
 
                 // Session log usage sync: 启动时同步一次，之后每 60 秒检查
+                // 每批扫描在阻塞线程池中执行一次 spawn_blocking，日志文本保持不变
                 let db_for_session_sync = state.db.clone();
                 tauri::async_runtime::spawn(async move {
                     const SESSION_SYNC_INTERVAL_SECS: u64 = 60;
 
-                    fn run_step<T>(name: &str, result: Result<T, crate::error::AppError>) {
-                        if let Err(e) = result {
-                            log::warn!("{name} failed: {e}");
-                        }
-                    }
-
-                    let db = &db_for_session_sync;
-
                     // 首次同步
-                    run_step(
-                        "Usage cost startup backfill",
-                        db.backfill_missing_usage_costs(),
-                    );
-                    run_step(
-                        "Session usage initial sync",
-                        crate::services::session_usage::sync_claude_session_logs(db),
-                    );
-                    run_step(
-                        "Codex usage initial sync",
-                        crate::services::session_usage_codex::sync_codex_usage(db),
-                    );
-                    run_step(
-                        "Gemini usage initial sync",
-                        crate::services::session_usage_gemini::sync_gemini_usage(db),
-                    );
-                    run_step(
-                        "OpenCode usage initial sync",
-                        crate::services::session_usage_opencode::sync_opencode_usage(db),
-                    );
+                    run_blocking(
+                        "Session usage initial sync batch",
+                        db_for_session_sync.clone(),
+                        |db| {
+                            run_step(
+                                "Usage cost startup backfill",
+                                db.backfill_missing_usage_costs(),
+                            );
+                            run_step(
+                                "Session usage initial sync",
+                                crate::services::session_usage::sync_claude_session_logs(db),
+                            );
+                            run_step(
+                                "Codex usage initial sync",
+                                crate::services::session_usage_codex::sync_codex_usage(db),
+                            );
+                            run_step(
+                                "Gemini usage initial sync",
+                                crate::services::session_usage_gemini::sync_gemini_usage(db),
+                            );
+                            run_step(
+                                "OpenCode usage initial sync",
+                                crate::services::session_usage_opencode::sync_opencode_usage(db),
+                            );
+                            Ok(())
+                        },
+                    )
+                    .await;
 
                     // 定期同步
                     let mut interval = tokio::time::interval(std::time::Duration::from_secs(
@@ -1134,22 +1143,32 @@ pub fn run() {
                     interval.tick().await; // skip immediate first tick
                     loop {
                         interval.tick().await;
-                        run_step(
-                            "Session usage periodic sync",
-                            crate::services::session_usage::sync_claude_session_logs(db),
-                        );
-                        run_step(
-                            "Codex usage periodic sync",
-                            crate::services::session_usage_codex::sync_codex_usage(db),
-                        );
-                        run_step(
-                            "Gemini usage periodic sync",
-                            crate::services::session_usage_gemini::sync_gemini_usage(db),
-                        );
-                        run_step(
-                            "OpenCode usage periodic sync",
-                            crate::services::session_usage_opencode::sync_opencode_usage(db),
-                        );
+                        run_blocking(
+                            "Session usage periodic sync batch",
+                            db_for_session_sync.clone(),
+                            |db| {
+                                run_step(
+                                    "Session usage periodic sync",
+                                    crate::services::session_usage::sync_claude_session_logs(db),
+                                );
+                                run_step(
+                                    "Codex usage periodic sync",
+                                    crate::services::session_usage_codex::sync_codex_usage(db),
+                                );
+                                run_step(
+                                    "Gemini usage periodic sync",
+                                    crate::services::session_usage_gemini::sync_gemini_usage(db),
+                                );
+                                run_step(
+                                    "OpenCode usage periodic sync",
+                                    crate::services::session_usage_opencode::sync_opencode_usage(
+                                        db,
+                                    ),
+                                );
+                                Ok(())
+                            },
+                        )
+                        .await;
                     }
                 });
             });
@@ -1895,6 +1914,34 @@ fn initialize_common_config_snippets(state: &store::AppState) {
 }
 
 // ============================================================
+// 后台同步/维护任务：在阻塞线程池中执行
+// ============================================================
+
+/// 记录单个同步步骤的失败（不中断同批次的其它步骤）
+fn run_step<T>(name: &str, result: Result<T, crate::error::AppError>) {
+    if let Err(e) = result {
+        log::warn!("{name} failed: {e}");
+    }
+}
+
+/// 在阻塞线程池中执行同步、I/O 密集的数据库任务（会话日志扫描、费用回填、定期备份等），
+/// 避免占用与本地代理共享的异步 worker 线程。
+///
+/// 失败记录为 warn（`"{name} failed: {e}"`）；任务 panic 时记录为 error 并正常返回，
+/// 不会影响调用方的后续调度。
+async fn run_blocking<T, F>(name: &'static str, db: Arc<crate::database::Database>, f: F)
+where
+    F: FnOnce(&crate::database::Database) -> Result<T, crate::error::AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(move || f(&db)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => log::warn!("{name} failed: {e}"),
+        Err(e) => log::error!("{name} panicked: {e}"),
+    }
+}
+
+// ============================================================
 // 迁移错误对话框辅助函数
 // ============================================================
 
@@ -2249,9 +2296,13 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 mod tests {
     use super::{
         classify_exit_request, enabled_proxy_apps_on_startup, map_missing_dir_dialog_result,
-        ExitRequestAction, MissingDirChoice,
+        run_blocking, ExitRequestAction, MissingDirChoice,
     };
     use crate::database::Database;
+    use crate::error::AppError;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::ThreadId;
     use tauri_plugin_dialog::MessageDialogResult;
 
     const RETRY: &str = "Retry";
@@ -2353,6 +2404,59 @@ mod tests {
             classify_exit_request(Some(1)),
             ExitRequestAction::CleanupAndExit
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_blocking_runs_off_the_calling_thread() {
+        let db = Arc::new(Database::memory().expect("initialize database"));
+        let caller = std::thread::current().id();
+        let seen: Arc<Mutex<Option<ThreadId>>> = Arc::new(Mutex::new(None));
+
+        let seen_in_task = seen.clone();
+        run_blocking("test task", db, move |_db| {
+            *seen_in_task.lock().unwrap() = Some(std::thread::current().id());
+            Ok(())
+        })
+        .await;
+
+        let task_thread = seen.lock().unwrap().expect("closure must have run");
+        assert_ne!(task_thread, caller);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_blocking_swallows_errors() {
+        let db = Arc::new(Database::memory().expect("initialize database"));
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_task = ran.clone();
+        run_blocking("failing task", db, move |_db| -> Result<(), AppError> {
+            ran_in_task.store(true, Ordering::SeqCst);
+            Err(AppError::Message("boom".to_string()))
+        })
+        .await;
+        assert!(ran.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_blocking_survives_panic() {
+        let db = Arc::new(Database::memory().expect("initialize database"));
+        run_blocking(
+            "panicking task",
+            db.clone(),
+            |_db| -> Result<(), AppError> {
+                panic!("simulated background task panic");
+            },
+        )
+        .await;
+
+        // 调用方在任务 panic 后仍可继续调度
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_task = ran.clone();
+        run_blocking("follow-up task", db, move |_db| {
+            ran_in_task.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert!(ran.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
