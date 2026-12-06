@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSessionSearch } from "@/hooks/useSessionSearch";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -86,6 +94,9 @@ const SESSION_GROUP_EXPANSION_STORAGE_KEY =
   "cc-switch.sessionManager.groupExpansionState";
 
 type SessionListViewMode = "flat" | "grouped";
+
+/** Flat lists longer than this are virtualized; shorter ones render as-is. */
+const SESSION_LIST_VIRTUALIZE_THRESHOLD = 200;
 
 type GroupSelectionState = {
   checked: boolean | "indeterminate";
@@ -208,8 +219,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const [isBatchDeleting, setIsBatchDeleting] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listViewportRef = useRef<HTMLDivElement | null>(null);
+  const flatListRef = useRef<HTMLDivElement | null>(null);
 
   const [search, setSearch] = useState("");
+  // Filtering (FlexSearch) and highlighting run against a deferred copy of the
+  // query so typing stays responsive with large session lists.
+  const deferredSearch = useDeferredValue(search);
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>(() =>
     isProviderFilter(appId) ? appId : "all",
   );
@@ -234,8 +250,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   });
 
   const filteredSessions = useMemo(() => {
-    return searchSessions(search);
-  }, [searchSessions, search]);
+    return searchSessions(deferredSearch);
+  }, [searchSessions, deferredSearch]);
 
   const groupedSessions = useMemo(
     () =>
@@ -336,6 +352,43 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     overscan: 5,
     gap: 12,
   });
+
+  const shouldVirtualizeList =
+    listViewMode === "flat" &&
+    filteredSessions.length > SESSION_LIST_VIRTUALIZE_THRESHOLD;
+  const [listScrollMargin, setListScrollMargin] = useState(0);
+  const getSessionListItemKey = useCallback(
+    (index: number) => getSessionKey(filteredSessions[index]),
+    [filteredSessions],
+  );
+  const sessionListVirtualizer = useVirtualizer({
+    count: filteredSessions.length,
+    getScrollElement: () => listViewportRef.current,
+    estimateSize: () => 60,
+    overscan: 8,
+    gap: 4,
+    enabled: shouldVirtualizeList,
+    scrollMargin: listScrollMargin,
+    getItemKey: getSessionListItemKey,
+  });
+
+  // The virtual list sits below the viewport's padding; tell the virtualizer
+  // where it starts so the visible range is computed from the right offset.
+  useLayoutEffect(() => {
+    if (!shouldVirtualizeList) return;
+    const viewport = listViewportRef.current;
+    const list = flatListRef.current;
+    if (!viewport || !list) return;
+    const margin = Math.max(
+      0,
+      Math.round(
+        list.getBoundingClientRect().top -
+          viewport.getBoundingClientRect().top +
+          viewport.scrollTop,
+      ),
+    );
+    setListScrollMargin((current) => (current === margin ? current : margin));
+  }, [shouldVirtualizeList]);
 
   useEffect(() => {
     if (scrollContainerRef.current) {
@@ -620,19 +673,22 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     };
   };
 
-  const toggleSessionChecked = (session: SessionMeta, checked: boolean) => {
-    if (!session.sourcePath) return;
-    const key = getSessionKey(session);
-    setSelectedSessionKeys((current) => {
-      const next = new Set(current);
-      if (checked) {
-        next.add(key);
-      } else {
-        next.delete(key);
-      }
-      return next;
-    });
-  };
+  const toggleSessionChecked = useCallback(
+    (session: SessionMeta, checked: boolean) => {
+      if (!session.sourcePath) return;
+      const key = getSessionKey(session);
+      setSelectedSessionKeys((current) => {
+        const next = new Set(current);
+        if (checked) {
+          next.add(key);
+        } else {
+          next.delete(key);
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const toggleSessionGroupChecked = (
     groupSessions: SessionMeta[],
@@ -696,11 +752,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         session={session}
         isSelected={isSelected}
         selectionMode={selectionMode}
-        searchQuery={search}
+        searchQuery={deferredSearch}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}
-        onToggleChecked={(checked) => toggleSessionChecked(session, checked)}
+        onToggleChecked={toggleSessionChecked}
       />
     );
   };
@@ -1180,7 +1236,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                 )}
               </CardHeader>
               <CardContent className="flex-1 min-h-0 p-0">
-                <ScrollArea className="h-full">
+                <ScrollArea className="h-full" viewportRef={listViewportRef}>
                   <div className="p-2">
                     {isLoading ? (
                       <div className="flex items-center justify-center py-12">
@@ -1370,6 +1426,38 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             </Collapsible>
                           );
                         })}
+                      </div>
+                    ) : shouldVirtualizeList ? (
+                      <div
+                        ref={flatListRef}
+                        style={{
+                          height: sessionListVirtualizer.getTotalSize(),
+                          position: "relative",
+                        }}
+                      >
+                        {sessionListVirtualizer
+                          .getVirtualItems()
+                          .map((virtualRow) => (
+                            <div
+                              key={virtualRow.key}
+                              data-index={virtualRow.index}
+                              ref={sessionListVirtualizer.measureElement}
+                              style={{
+                                position: "absolute",
+                                top: 0,
+                                left: 0,
+                                width: "100%",
+                                transform: `translateY(${
+                                  virtualRow.start -
+                                  sessionListVirtualizer.options.scrollMargin
+                                }px)`,
+                              }}
+                            >
+                              {renderSessionItem(
+                                filteredSessions[virtualRow.index],
+                              )}
+                            </div>
+                          ))}
                       </div>
                     ) : (
                       <div className="space-y-1">

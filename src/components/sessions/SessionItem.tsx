@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ChevronRight, Clock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -26,10 +27,12 @@ interface SessionItemProps {
   isCheckDisabled?: boolean;
   searchQuery?: string;
   onSelect: (key: string) => void;
-  onToggleChecked: (checked: boolean) => void;
+  onToggleChecked: (session: SessionMeta, checked: boolean) => void;
 }
 
-export function SessionItem({
+// Memoized: the page passes stable callbacks so that search keystrokes and
+// selection toggles only re-render the rows whose props actually changed.
+export const SessionItem = memo(function SessionItem({
   session,
   isSelected,
   selectionMode,
@@ -46,6 +49,7 @@ export function SessionItem({
 
   return (
     <div
+      data-testid="session-item"
       className={cn(
         "flex items-start gap-2 rounded-lg px-3 py-2.5 transition-all group",
         isSelected
@@ -61,7 +65,9 @@ export function SessionItem({
             aria-label={t("sessionManager.selectForBatch", {
               defaultValue: "选择会话",
             })}
-            onCheckedChange={(checked) => onToggleChecked(Boolean(checked))}
+            onCheckedChange={(checked) =>
+              onToggleChecked(session, Boolean(checked))
+            }
           />
         </div>
       )}
@@ -107,4 +113,4 @@ export function SessionItem({
       </button>
     </div>
   );
-}
+});

@@ -135,6 +135,28 @@ const expandDirectoryGroup = (provider: string, directory: string) => {
   );
 };
 
+const buildBulkSessions = (count: number): SessionMeta[] =>
+  Array.from({ length: count }, (_, index) => ({
+    providerId: "codex",
+    sessionId: `bulk-session-${index}`,
+    title: `Bulk Session ${index}`,
+    summary: `Bulk summary ${index}`,
+    projectDir: "/mock/bulk",
+    createdAt: index,
+    lastActiveAt: count - index,
+    sourcePath: `/mock/bulk/session-${index}.jsonl`,
+    resumeCommand: `codex resume bulk-session-${index}`,
+  }));
+
+// jsdom has no layout, so every element reports a 0px height and the
+// virtualizer would render nothing. Give scroll viewports and rows a size.
+const mockLayoutHeights = () =>
+  vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-radix-scroll-area-viewport") ? 600 : 60;
+    });
+
 describe("SessionManagerPage", () => {
   beforeEach(() => {
     toastSuccessMock.mockReset();
@@ -604,6 +626,67 @@ describe("SessionManagerPage", () => {
     expect(
       screen.getByRole("button", { name: "common.clear" }),
     ).toBeInTheDocument();
+  });
+
+  it("virtualizes long flat lists", async () => {
+    setSessionFixtures(buildBulkSessions(1000), {});
+    const heightSpy = mockLayoutHeights();
+
+    try {
+      renderPage();
+
+      await waitFor(() =>
+        expect(screen.getAllByTestId("session-item").length).toBeGreaterThan(0),
+      );
+
+      const renderedCount = screen.getAllByTestId("session-item").length;
+      expect(renderedCount).toBeGreaterThan(0);
+      expect(renderedCount).toBeLessThan(100);
+      expect(screen.getByText("1000")).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "Bulk Session 0" }),
+      ).toBeInTheDocument();
+    } finally {
+      heightSpy.mockRestore();
+    }
+  });
+
+  it("keeps the non-virtual path for lists of 200 sessions or fewer", async () => {
+    setSessionFixtures(buildBulkSessions(200), {});
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId("session-item")).toHaveLength(200),
+    );
+  });
+
+  it("select all selects every filtered session when virtualized", async () => {
+    setSessionFixtures(buildBulkSessions(1000), {});
+    const heightSpy = mockLayoutHeights();
+
+    try {
+      renderPage();
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("heading", { name: "Bulk Session 0" }),
+        ).toBeInTheDocument(),
+      );
+      expect(screen.getAllByTestId("session-item").length).toBeLessThan(100);
+
+      fireEvent.click(screen.getByRole("button", { name: /批量管理/i }));
+      fireEvent.click(screen.getByRole("button", { name: /全选当前/i }));
+
+      expect(screen.getByText("已选 1000 项")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /批量删除/i }));
+      expect(screen.getByTestId("confirm-dialog")).toHaveTextContent(
+        "1000 个本地会话记录",
+      );
+    } finally {
+      heightSpy.mockRestore();
+    }
   });
 
   it("offers Hermes in the provider filter", async () => {
