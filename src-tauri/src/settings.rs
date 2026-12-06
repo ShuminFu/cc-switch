@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use crate::app_config::AppType;
@@ -640,63 +641,155 @@ impl AppSettings {
         let Some(path) = Self::settings_path() else {
             return Self::default();
         };
-        if let Ok(content) = fs::read_to_string(&path) {
-            match serde_json::from_str::<AppSettings>(&content) {
-                Ok(mut settings) => {
-                    settings.normalize_paths();
-                    settings
-                }
-                Err(err) => {
+        Self::load_from_path(&path)
+    }
+
+    /// 从指定路径加载设置（不触碰全局缓存）。
+    ///
+    /// 文件不存在或不可读时返回默认值。解析失败时不整体回退默认值：先把原文件
+    /// 原样隔离为 `settings.json.corrupt-<时间戳>`，再逐个顶层字段探测，只把无法
+    /// 解析的字段重置为默认值（如降级后遇到新版本写入的枚举值），其余设置照常保留。
+    fn load_from_path(path: &Path) -> Self {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
                     log::warn!(
-                        "解析设置文件失败，将使用默认设置。路径: {}, 错误: {}",
+                        "读取设置文件失败，将使用默认设置。路径: {}, 错误: {}",
                         path.display(),
                         err
                     );
-                    Self::default()
                 }
+                return Self::default();
             }
-        } else {
-            Self::default()
+        };
+
+        let mut settings = match serde_json::from_slice::<AppSettings>(&bytes) {
+            Ok(settings) => settings,
+            Err(err) => {
+                log::warn!(
+                    "解析设置文件失败，将逐字段恢复。路径: {}, 错误: {}",
+                    path.display(),
+                    err
+                );
+                Self::recover_from_invalid(path, &bytes)
+            }
+        };
+        settings.normalize_paths();
+        settings
+    }
+
+    /// 严格解析失败后的恢复：隔离原文件，保留所有能单独解析的顶层字段。
+    ///
+    /// 依赖每个字段都有 `#[serde(default)]`，因此单字段对象能否解析即代表该字段
+    /// 是否有效。
+    fn recover_from_invalid(path: &Path, bytes: &[u8]) -> Self {
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            log::warn!("设置文件为空，将使用默认设置: {}", path.display());
+            return Self::default();
         }
+
+        quarantine_settings_file(path, bytes);
+
+        let object = match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(serde_json::Value::Object(object)) => object,
+            Ok(_) => {
+                log::warn!("设置文件根节点不是 JSON 对象，将使用默认设置");
+                return Self::default();
+            }
+            Err(err) => {
+                log::warn!("设置文件不是有效的 JSON，将使用默认设置: {err}");
+                return Self::default();
+            }
+        };
+
+        let mut kept = serde_json::Map::new();
+        for (key, value) in object {
+            let probe = serde_json::Value::Object(serde_json::Map::from_iter([(
+                key.clone(),
+                value.clone(),
+            )]));
+            match serde_json::from_value::<AppSettings>(probe) {
+                Ok(_) => {
+                    kept.insert(key, value);
+                }
+                Err(err) => log::warn!("设置项 `{key}` 无法解析，已重置为默认值: {err}"),
+            }
+        }
+
+        serde_json::from_value(serde_json::Value::Object(kept)).unwrap_or_else(|err| {
+            log::warn!("恢复设置文件失败，将使用默认设置: {err}");
+            Self::default()
+        })
     }
 }
 
+/// 隔离文件名冲突（同一秒内多次隔离）时追加 `-N` 的最大尝试次数
+const MAX_QUARANTINE_ATTEMPTS: usize = 100;
+
+/// 把无法完整解析的设置文件原样另存为同目录下的 `<文件名>.corrupt-<时间戳>`，
+/// 防止随后的保存用默认值覆盖用户数据。副本含同步凭据，unix 下权限为 0600。
+/// 任何失败只记日志，不影响加载。
+fn quarantine_settings_file(path: &Path, bytes: &[u8]) {
+    let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let base = format!(
+        "{}.corrupt-{}",
+        file_name.to_string_lossy(),
+        chrono::Local::now().format("%Y%m%d%H%M%S")
+    );
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    for attempt in 0..MAX_QUARANTINE_ATTEMPTS {
+        let candidate = if attempt == 0 {
+            parent.join(&base)
+        } else {
+            parent.join(format!("{base}-{attempt}"))
+        };
+        match options.open(&candidate) {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                    log::warn!("另存损坏的设置文件失败: {}: {err}", candidate.display());
+                    drop(file);
+                    let _ = fs::remove_file(&candidate);
+                } else {
+                    log::warn!("已将原设置文件另存为 {}", candidate.display());
+                }
+                return;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                log::warn!("另存损坏的设置文件失败: {}: {err}", candidate.display());
+                return;
+            }
+        }
+    }
+    log::warn!("另存损坏的设置文件失败：{base} 的候选文件名均已存在");
+}
+
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
-    let mut normalized = settings.clone();
-    normalized.normalize_paths();
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));
     };
+    save_settings_to_path(&path, settings)
+}
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-
+/// 原子写入设置文件（临时文件 + rename）。文件含同步凭据，unix 下无论原文件
+/// 权限如何，写入后均为 0600。
+fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<(), AppError> {
+    let mut normalized = settings.clone();
+    normalized.normalize_paths();
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
-    #[cfg(unix)]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| AppError::io(&path, e))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| AppError::io(&path, e))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(&path, json).map_err(|e| AppError::io(&path, e))?;
-    }
-
-    Ok(())
+    crate::config::atomic_write_private(path, json.as_bytes())
 }
 
 static SETTINGS_STORE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
@@ -1177,5 +1270,195 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    fn corrupt_copies(dir: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| entry.expect("dir entry").path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("settings.json.corrupt-"))
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn write_settings_bytes(dir: &Path, bytes: &[u8]) -> PathBuf {
+        let path = dir.join("settings.json");
+        fs::write(&path, bytes).expect("write settings");
+        path
+    }
+
+    fn assert_single_corrupt_copy(dir: &Path, original: &[u8]) {
+        let copies = corrupt_copies(dir);
+        assert_eq!(copies.len(), 1, "expected one quarantine copy: {copies:?}");
+        assert_eq!(fs::read(&copies[0]).expect("read copy"), original);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&copies[0])
+                .expect("copy metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "quarantine copy holds secrets");
+        }
+    }
+
+    fn as_json(settings: &AppSettings) -> serde_json::Value {
+        serde_json::to_value(settings).expect("serialize settings")
+    }
+
+    #[test]
+    fn empty_object_deserializes_to_defaults() {
+        let settings: AppSettings =
+            serde_json::from_str("{}").expect("every AppSettings field must have a serde default");
+        assert_eq!(as_json(&settings), as_json(&AppSettings::default()));
+    }
+
+    #[test]
+    fn load_from_path_round_trips_valid_file_without_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let settings = AppSettings {
+            language: Some("ja".to_string()),
+            claude_config_dir: Some("/opt/claude".to_string()),
+            current_provider_codex: Some("p1".to_string()),
+            skill_sync_method: SyncMethod::Copy,
+            webdav_sync: Some(WebDavSyncSettings {
+                base_url: "https://dav.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "secret".to_string(),
+                ..WebDavSyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+
+        save_settings_to_path(&path, &settings).expect("save settings");
+        let loaded = AppSettings::load_from_path(&path);
+
+        assert_eq!(as_json(&loaded), as_json(&settings));
+        assert!(corrupt_copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn load_from_path_missing_file_returns_defaults_without_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let loaded = AppSettings::load_from_path(&dir.path().join("settings.json"));
+
+        assert_eq!(as_json(&loaded), as_json(&AppSettings::default()));
+        assert!(corrupt_copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn load_from_path_drops_only_unknown_enum_value_and_quarantines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let original = serde_json::to_vec_pretty(&serde_json::json!({
+            "language": "en",
+            "skillSyncMethod": "bogus",
+            "claudeConfigDir": "/x",
+            "webdavSync": {
+                "enabled": true,
+                "baseUrl": "https://dav.example.com",
+                "username": "alice",
+                "password": "secret",
+                "status": { "lastSyncAt": 200 }
+            }
+        }))
+        .expect("serialize fixture");
+        let path = write_settings_bytes(dir.path(), &original);
+
+        let loaded = AppSettings::load_from_path(&path);
+
+        assert_eq!(loaded.language.as_deref(), Some("en"));
+        assert_eq!(loaded.claude_config_dir.as_deref(), Some("/x"));
+        assert_eq!(loaded.skill_sync_method, SyncMethod::default());
+        let webdav = loaded.webdav_sync.expect("webdav settings kept");
+        assert!(webdav.enabled);
+        assert_eq!(webdav.base_url, "https://dav.example.com");
+        assert_eq!(webdav.username, "alice");
+        assert_eq!(webdav.password, "secret");
+        assert_eq!(webdav.status.last_sync_at, Some(200));
+        assert_single_corrupt_copy(dir.path(), &original);
+    }
+
+    #[test]
+    fn load_from_path_drops_only_mistyped_field() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let original = serde_json::to_vec(&serde_json::json!({
+            "language": 42,
+            "showInTray": false,
+            "currentProviderClaude": "p1",
+            "skillStorageLocation": "unified"
+        }))
+        .expect("serialize fixture");
+        let path = write_settings_bytes(dir.path(), &original);
+
+        let loaded = AppSettings::load_from_path(&path);
+
+        assert_eq!(loaded.language, None);
+        assert!(!loaded.show_in_tray);
+        assert_eq!(loaded.current_provider_claude.as_deref(), Some("p1"));
+        assert_eq!(loaded.skill_storage_location, SkillStorageLocation::Unified);
+        assert_single_corrupt_copy(dir.path(), &original);
+    }
+
+    #[test]
+    fn load_from_path_invalid_json_returns_defaults_and_quarantines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let original = b"\xff\xfe{\"language\": \"en\", truncated".to_vec();
+        let path = write_settings_bytes(dir.path(), &original);
+
+        let loaded = AppSettings::load_from_path(&path);
+
+        assert_eq!(as_json(&loaded), as_json(&AppSettings::default()));
+        assert_single_corrupt_copy(dir.path(), &original);
+    }
+
+    #[test]
+    fn load_from_path_non_object_root_returns_defaults_and_quarantines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let original = b"[1,2]".to_vec();
+        let path = write_settings_bytes(dir.path(), &original);
+
+        let loaded = AppSettings::load_from_path(&path);
+
+        assert_eq!(as_json(&loaded), as_json(&AppSettings::default()));
+        assert_single_corrupt_copy(dir.path(), &original);
+    }
+
+    #[test]
+    fn quarantine_never_overwrites_an_existing_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+
+        quarantine_settings_file(&path, b"first");
+        quarantine_settings_file(&path, b"second");
+
+        let copies = corrupt_copies(dir.path());
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        let mut contents: Vec<Vec<u8>> = copies
+            .iter()
+            .map(|copy| fs::read(copy).expect("read copy"))
+            .collect();
+        contents.sort();
+        assert_eq!(contents, vec![b"first".to_vec(), b"second".to_vec()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_settings_to_path_tightens_existing_world_readable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_settings_bytes(dir.path(), b"{}");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+        save_settings_to_path(&path, &AppSettings::default()).expect("save settings");
+
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
