@@ -1443,6 +1443,199 @@ requires_openai_auth = true
         );
     }
 
+    /// Makes `provider` the current one for `app`, enables its takeover with a
+    /// backup of the provider settings and starts the proxy on an ephemeral port.
+    async fn start_takeover_with_current_provider(
+        state: &AppState,
+        app_type: AppType,
+        provider: &Provider,
+        backup: &Value,
+    ) -> u16 {
+        let app = app_type.as_str();
+        state
+            .db
+            .save_provider(app, provider)
+            .expect("save provider");
+        state
+            .db
+            .set_current_provider(app, &provider.id)
+            .expect("set current provider");
+        crate::settings::set_current_provider(&app_type, Some(&provider.id))
+            .expect("set local current provider");
+
+        state
+            .db
+            .update_proxy_config(ProxyConfig {
+                live_takeover_active: true,
+                listen_port: 0,
+                ..Default::default()
+            })
+            .await
+            .expect("update proxy config");
+        let mut config = state
+            .db
+            .get_proxy_config_for_app(app)
+            .await
+            .expect("get app proxy config");
+        config.enabled = true;
+        state
+            .db
+            .update_proxy_config_for_app(config)
+            .await
+            .expect("enable app proxy config");
+        state
+            .db
+            .save_live_backup(app, &serde_json::to_string(backup).expect("serialize"))
+            .await
+            .expect("seed live backup");
+
+        state
+            .proxy_service
+            .start()
+            .await
+            .expect("start proxy service")
+            .port
+    }
+
+    fn grok_settings(model: &str, context_window: u64) -> Value {
+        json!({
+            "config": format!(
+                "[models]\ndefault = \"grok\"\n\n[model.grok]\nmodel = \"{model}\"\nbase_url = \"https://api.x.example/v1\"\nname = \"Grok\"\napi_key = \"xai-real-key\"\napi_backend = \"responses\"\ncontext_window = {context_window}\n"
+            )
+        })
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn update_current_grok_provider_refreshes_takeover_live() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = AppState::new(Arc::new(Database::memory().expect("init db")));
+        let original = Provider::with_id(
+            "g1".into(),
+            "Grok".into(),
+            grok_settings("grok-4.5", 500000),
+            None,
+        );
+        let port = start_takeover_with_current_provider(
+            &state,
+            AppType::GrokBuild,
+            &original,
+            &original.settings_config,
+        )
+        .await;
+        state
+            .proxy_service
+            .sync_grok_live_from_provider_while_proxy_active(&original)
+            .await
+            .expect("seed taken-over Grok Build live config");
+        assert!(state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&AppType::GrokBuild));
+
+        let mut updated = original.clone();
+        updated.settings_config = grok_settings("grok-5", 2000000);
+        ProviderService::update(&state, AppType::GrokBuild, None, updated)
+            .expect("update current Grok Build provider");
+
+        let live = crate::grok_config::read_grok_live_settings().expect("read Grok Build live");
+        let model = crate::grok_config::extract_model_config(
+            live["config"].as_str().expect("live config.toml"),
+        )
+        .expect("parse live model config");
+        assert_eq!(model.model, "grok-5");
+        assert_eq!(model.context_window, 2000000);
+        assert_eq!(
+            model.base_url,
+            format!("http://127.0.0.1:{port}/grokbuild/v1"),
+            "proxy base_url must stay in the taken-over live config"
+        );
+        assert_eq!(model.api_key.as_deref(), Some("PROXY_MANAGED"));
+
+        state
+            .proxy_service
+            .stop()
+            .await
+            .expect("stop proxy service");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn update_current_gemini_provider_refreshes_takeover_live() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = AppState::new(Arc::new(Database::memory().expect("init db")));
+        let original = Provider::with_id(
+            "g1".into(),
+            "Gemini".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "key-a",
+                    "GOOGLE_GEMINI_BASE_URL": "https://gemini.example.com",
+                    "GEMINI_MODEL": "google/gemini-3.5-flash"
+                }
+            }),
+            None,
+        );
+        let port = start_takeover_with_current_provider(
+            &state,
+            AppType::Gemini,
+            &original,
+            &json!({ "env": original.settings_config["env"] }),
+        )
+        .await;
+        state
+            .proxy_service
+            .sync_gemini_live_from_provider_while_proxy_active(&original)
+            .await
+            .expect("seed taken-over Gemini .env");
+        assert!(state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&AppType::Gemini));
+
+        let mut updated = original.clone();
+        updated.settings_config["env"]["GEMINI_MODEL"] = json!("google/gemini-3.5-pro");
+        updated.settings_config["env"]["GEMINI_API_KEY"] = json!("key-updated");
+        ProviderService::update(&state, AppType::Gemini, None, updated)
+            .expect("update current Gemini provider");
+
+        let env = crate::gemini_config::read_gemini_env().expect("read Gemini .env");
+        assert_eq!(
+            env.get("GEMINI_MODEL").map(String::as_str),
+            Some("google/gemini-3.5-pro")
+        );
+        assert_eq!(
+            env.get("GEMINI_API_KEY").map(String::as_str),
+            Some("PROXY_MANAGED")
+        );
+        let proxy_url = format!("http://127.0.0.1:{port}");
+        assert_eq!(
+            env.get("GOOGLE_GEMINI_BASE_URL").map(String::as_str),
+            Some(proxy_url.as_str())
+        );
+        assert!(
+            !crate::gemini_config::get_gemini_settings_path().exists(),
+            "Gemini settings.json must not be written while refreshing takeover live"
+        );
+
+        let backup = state
+            .db
+            .get_live_backup("gemini")
+            .await
+            .expect("get live backup")
+            .expect("backup exists");
+        let backup: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
+        assert_eq!(backup["env"]["GEMINI_API_KEY"], json!("key-updated"));
+
+        state
+            .proxy_service
+            .stop()
+            .await
+            .expect("stop proxy service");
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
     #[serial]
@@ -2551,6 +2744,29 @@ impl ProviderService {
                                 .sync_codex_live_from_provider_while_proxy_active(&provider),
                         )
                         .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
+                    } else if live_taken_over && matches!(app_type, AppType::GrokBuild) {
+                        // Grok Build live keeps the provider's [model.X] table
+                        // (model, context window); only endpoint and key are
+                        // proxy-owned, so edits must reach the taken-over file.
+                        futures::executor::block_on(
+                            state
+                                .proxy_service
+                                .sync_grok_live_from_provider_while_proxy_active(&provider),
+                        )
+                        .map_err(|e| {
+                            AppError::Message(format!("同步 Grok Build Live 配置失败: {e}"))
+                        })?;
+                    } else if live_taken_over && matches!(app_type, AppType::Gemini) {
+                        // The proxy forwards Gemini's model from the request
+                        // URI, so GEMINI_MODEL edits must reach the live .env.
+                        futures::executor::block_on(
+                            state
+                                .proxy_service
+                                .sync_gemini_live_from_provider_while_proxy_active(&provider),
+                        )
+                        .map_err(|e| {
+                            AppError::Message(format!("同步 Gemini Live 配置失败: {e}"))
+                        })?;
                     }
                 }
             } else {
