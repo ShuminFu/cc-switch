@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Save } from "lucide-react";
+import { Loader2, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { Provider } from "@/types";
@@ -12,6 +12,51 @@ import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
 
 // Additive-mode apps whose provider id is the user-editable provider key.
 const PROVIDER_KEY_APPS = new Set<AppId>(["opencode", "openclaw", "hermes"]);
+
+type LiveLoadState = {
+  status: "loading" | "ready";
+  liveSettings: Record<string, unknown> | null;
+};
+
+const LIVE_LOADING: LiveLoadState = { status: "loading", liveSettings: null };
+
+const asLiveObject = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+/**
+ * Resolve the live config the edit form should start from, or null to use the
+ * stored (SSOT) config.
+ */
+async function loadLiveSettings(
+  appId: AppId,
+  providerId: string,
+  isProxyTakeover: boolean,
+): Promise<Record<string, unknown> | null> {
+  // 代理接管模式：Live 配置已被代理改写，读取 live 会导致编辑界面展示代理地址/占位符等内容
+  // 因此直接回退到 SSOT（数据库）配置，避免用户困惑与误保存
+  if (isProxyTakeover) {
+    return null;
+  }
+
+  // OpenCode uses additive mode - each provider's config is stored independently in DB
+  // Reading live config would return the full opencode.json (with $schema, provider, mcp etc.)
+  // instead of just the provider fragment, causing incorrect nested structure on save
+  if (appId === "opencode") {
+    return null;
+  }
+
+  if (appId === "openclaw") {
+    return asLiveObject(await openclawApi.getLiveProvider(providerId));
+  }
+
+  const currentId = await providersApi.getCurrent(appId);
+  if (!currentId || currentId !== providerId) {
+    return null;
+  }
+  return asLiveObject(await vscodeApi.getLiveProviderSettings(appId));
+}
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -36,103 +81,44 @@ export function EditProviderDialog({
   const { t } = useTranslation();
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
 
-  // 默认使用传入的 provider.settingsConfig，若当前编辑对象是"当前生效供应商"，则尝试读取实时配置替换初始值
-  const [liveSettings, setLiveSettings] = useState<Record<
-    string,
-    unknown
-  > | null>(null);
-
-  // 使用 ref 标记是否已经加载过，防止重复读取覆盖用户编辑
-  const [hasLoadedLive, setHasLoadedLive] = useState(false);
+  // 默认使用传入的 provider.settingsConfig，若当前编辑对象是"当前生效供应商"，则尝试读取实时配置替换初始值。
+  // 表单只在读取结束（无论成功与否）后挂载，保证各表单状态 hook 用最终数据初始化一次，
+  // 也不会在用户已开始输入后再被 live 配置重置。
+  const [loadState, setLoadState] = useState<LiveLoadState>(LIVE_LOADING);
+  const isLiveLoaded = loadState.status === "ready";
 
   useEffect(() => {
+    if (!open || !provider) {
+      setLoadState(LIVE_LOADING);
+      return;
+    }
+
+    // 每次打开只读取一次，防止重复读取覆盖用户编辑
+    if (isLiveLoaded) {
+      return;
+    }
+
     let cancelled = false;
-    const load = async () => {
-      if (!open || !provider) {
-        setLiveSettings(null);
-        setHasLoadedLive(false);
-        return;
-      }
-
-      // 关键修复：只在首次打开时加载一次
-      if (hasLoadedLive) {
-        return;
-      }
-
-      // 代理接管模式：Live 配置已被代理改写，读取 live 会导致编辑界面展示代理地址/占位符等内容
-      // 因此直接回退到 SSOT（数据库）配置，避免用户困惑与误保存
-      if (isProxyTakeover) {
+    loadLiveSettings(appId, provider.id, isProxyTakeover)
+      .catch((error: unknown) => {
+        // 读取实时配置失败则回退到 SSOT（不打断编辑流程）
+        console.warn(
+          "[EditProviderDialog] Failed to read live config, using stored config",
+          error,
+        );
+        return null;
+      })
+      .then((liveSettings) => {
         if (!cancelled) {
-          setLiveSettings(null);
-          setHasLoadedLive(true);
+          setLoadState({ status: "ready", liveSettings });
         }
-        return;
-      }
-
-      // OpenCode uses additive mode - each provider's config is stored independently in DB
-      // Reading live config would return the full opencode.json (with $schema, provider, mcp etc.)
-      // instead of just the provider fragment, causing incorrect nested structure on save
-      if (appId === "opencode") {
-        if (!cancelled) {
-          setLiveSettings(null);
-          setHasLoadedLive(true);
-        }
-        return;
-      }
-
-      if (appId === "openclaw") {
-        try {
-          const live = await openclawApi.getLiveProvider(provider.id);
-          if (!cancelled && live && typeof live === "object") {
-            setLiveSettings(live);
-          } else if (!cancelled) {
-            setLiveSettings(null);
-          }
-        } catch {
-          if (!cancelled) {
-            setLiveSettings(null);
-          }
-        } finally {
-          if (!cancelled) {
-            setHasLoadedLive(true);
-          }
-        }
-        return;
-      }
-
-      try {
-        const currentId = await providersApi.getCurrent(appId);
-        if (currentId && provider.id === currentId) {
-          try {
-            const live = (await vscodeApi.getLiveProviderSettings(
-              appId,
-            )) as Record<string, unknown>;
-            if (!cancelled && live && typeof live === "object") {
-              setLiveSettings(live);
-              setHasLoadedLive(true);
-            }
-          } catch {
-            // 读取实时配置失败则回退到 SSOT（不打断编辑流程）
-            if (!cancelled) {
-              setLiveSettings(null);
-              setHasLoadedLive(true);
-            }
-          }
-        } else {
-          if (!cancelled) {
-            setLiveSettings(null);
-            setHasLoadedLive(true);
-          }
-        }
-      } finally {
-        // no-op
-      }
-    };
-    void load();
+      });
     return () => {
       cancelled = true;
     };
-  }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]); // 只依赖 provider.id，不依赖整个 provider 对象
+  }, [open, provider?.id, appId, isLiveLoaded, isProxyTakeover]); // 只依赖 provider.id，不依赖整个 provider 对象
+
+  const liveSettings = loadState.liveSettings;
 
   const initialSettingsConfig = useMemo(() => {
     const base = (liveSettings ?? provider?.settingsConfig ?? {}) as Record<
@@ -232,7 +218,7 @@ export function EditProviderDialog({
         <Button
           type="submit"
           form="provider-form"
-          disabled={isFormSubmitting}
+          disabled={isFormSubmitting || !isLiveLoaded}
           className="bg-primary text-primary-foreground hover:bg-primary/90"
         >
           <Save className="h-4 w-4 mr-2" />
@@ -240,17 +226,28 @@ export function EditProviderDialog({
         </Button>
       }
     >
-      <ProviderForm
-        appId={appId}
-        providerId={provider.id}
-        submitLabel={t("common.save")}
-        onSubmit={handleSubmit}
-        onCancel={() => onOpenChange(false)}
-        onSubmittingChange={setIsFormSubmitting}
-        initialData={initialData}
-        showButtons={false}
-        isProxyTakeover={isProxyTakeover}
-      />
+      {isLiveLoaded ? (
+        <ProviderForm
+          key={provider.id}
+          appId={appId}
+          providerId={provider.id}
+          submitLabel={t("common.save")}
+          onSubmit={handleSubmit}
+          onCancel={() => onOpenChange(false)}
+          onSubmittingChange={setIsFormSubmitting}
+          initialData={initialData}
+          showButtons={false}
+          isProxyTakeover={isProxyTakeover}
+        />
+      ) : (
+        <div
+          role="status"
+          aria-label={t("common.loading")}
+          className="flex items-center justify-center py-16 text-muted-foreground"
+        >
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      )}
     </FullScreenPanel>
   );
 }

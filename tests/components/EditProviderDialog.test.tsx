@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Provider } from "@/types";
 
 const apiMocks = vi.hoisted(() => ({
@@ -11,6 +11,8 @@ const apiMocks = vi.hoisted(() => ({
 const formSubmitExtras = vi.hoisted(() => ({
   value: {} as Record<string, unknown>,
 }));
+
+const formRenderSpy = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api", () => ({
   providersApi: {
@@ -67,31 +69,34 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
       iconColor?: string;
     }) => void;
     isProxyTakeover?: boolean;
-  }) => (
-    <form
-      id="provider-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit({
-          name: initialData.name ?? "",
-          websiteUrl: initialData.websiteUrl ?? "",
-          notes: initialData.notes,
-          settingsConfig: JSON.stringify(initialData.settingsConfig ?? {}),
-          meta: initialData.meta,
-          icon: initialData.icon,
-          iconColor: initialData.iconColor,
-          ...formSubmitExtras.value,
-        });
-      }}
-    >
-      <output data-testid="settings-config">
-        {JSON.stringify(initialData.settingsConfig ?? {})}
-      </output>
-      <output data-testid="is-proxy-takeover">
-        {isProxyTakeover ? "true" : "false"}
-      </output>
-    </form>
-  ),
+  }) => {
+    formRenderSpy(initialData);
+    return (
+      <form
+        id="provider-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit({
+            name: initialData.name ?? "",
+            websiteUrl: initialData.websiteUrl ?? "",
+            notes: initialData.notes,
+            settingsConfig: JSON.stringify(initialData.settingsConfig ?? {}),
+            meta: initialData.meta,
+            icon: initialData.icon,
+            iconColor: initialData.iconColor,
+            ...formSubmitExtras.value,
+          });
+        }}
+      >
+        <output data-testid="settings-config">
+          {JSON.stringify(initialData.settingsConfig ?? {})}
+        </output>
+        <output data-testid="is-proxy-takeover">
+          {isProxyTakeover ? "true" : "false"}
+        </output>
+      </form>
+    );
+  },
 }));
 
 import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
@@ -102,6 +107,11 @@ describe("EditProviderDialog", () => {
     apiMocks.getLiveProviderSettings.mockReset();
     apiMocks.getOpenClawLiveProvider.mockReset();
     formSubmitExtras.value = {};
+    formRenderSpy.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("保留 Codex 数据库中的 modelCatalog，避免 live 配置缺字段时清空模型映射", async () => {
@@ -291,6 +301,139 @@ describe("EditProviderDialog", () => {
 
       expect(payload.provider.id).toBe("claude-id");
       expect(payload.originalId).toBe("claude-id");
+    });
+  });
+  describe("live config loading", () => {
+    const recordedSettingsConfigs = () =>
+      formRenderSpy.mock.calls.map(
+        ([initialData]) =>
+          (initialData as { settingsConfig?: Record<string, unknown> })
+            .settingsConfig,
+      );
+
+    it("falls back to the stored config when getCurrent rejects", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const provider: Provider = {
+        id: "relay",
+        name: "Relay",
+        settingsConfig: { env: { ANTHROPIC_BASE_URL: "https://db.example" } },
+      };
+      apiMocks.getCurrent.mockRejectedValue(new Error("ipc failed"));
+
+      render(
+        <EditProviderDialog
+          open
+          provider={provider}
+          onOpenChange={vi.fn()}
+          onSubmit={vi.fn()}
+          appId="claude"
+        />,
+      );
+
+      const output = await screen.findByTestId("settings-config");
+      expect(JSON.parse(output.textContent ?? "{}")).toEqual(
+        provider.settingsConfig,
+      );
+      expect(apiMocks.getLiveProviderSettings).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalled();
+      expect(recordedSettingsConfigs().length).toBeGreaterThan(0);
+      for (const config of recordedSettingsConfigs()) {
+        expect(config).toEqual(provider.settingsConfig);
+      }
+      expect(
+        screen.getByRole("button", { name: "common.save" }),
+      ).not.toBeDisabled();
+    });
+
+    it("renders the form with the stored config when the live config is null", async () => {
+      const provider: Provider = {
+        id: "relay",
+        name: "Relay",
+        settingsConfig: { env: { ANTHROPIC_BASE_URL: "https://db.example" } },
+      };
+      apiMocks.getCurrent.mockResolvedValue(provider.id);
+      apiMocks.getLiveProviderSettings.mockResolvedValue(null);
+
+      render(
+        <EditProviderDialog
+          open
+          provider={provider}
+          onOpenChange={vi.fn()}
+          onSubmit={vi.fn()}
+          appId="claude"
+        />,
+      );
+
+      const output = await screen.findByTestId("settings-config");
+      expect(apiMocks.getLiveProviderSettings).toHaveBeenCalledWith("claude");
+      expect(JSON.parse(output.textContent ?? "{}")).toEqual(
+        provider.settingsConfig,
+      );
+    });
+
+    it("mounts the OpenClaw form with the live config as its first initialData", async () => {
+      const provider: Provider = {
+        id: "claw",
+        name: "Claw",
+        settingsConfig: { baseUrl: "db", models: [{ id: "db-model" }] },
+      };
+      const live = { baseUrl: "live", models: [{ id: "live-model" }] };
+      apiMocks.getOpenClawLiveProvider.mockResolvedValue(live);
+
+      render(
+        <EditProviderDialog
+          open
+          provider={provider}
+          onOpenChange={vi.fn()}
+          onSubmit={vi.fn()}
+          appId="openclaw"
+        />,
+      );
+
+      await screen.findByTestId("settings-config");
+      expect(apiMocks.getOpenClawLiveProvider).toHaveBeenCalledWith("claw");
+      const configs = recordedSettingsConfigs();
+      expect(configs[0]?.baseUrl).toBe("live");
+      expect(configs.every((config) => config?.baseUrl === "live")).toBe(true);
+    });
+
+    it("keeps the form unmounted and Save disabled until loading settles", async () => {
+      const provider: Provider = {
+        id: "relay",
+        name: "Relay",
+        settingsConfig: { env: {} },
+      };
+      let resolveCurrent: (value: string) => void = () => {};
+      apiMocks.getCurrent.mockReturnValue(
+        new Promise<string>((resolve) => {
+          resolveCurrent = resolve;
+        }),
+      );
+
+      render(
+        <EditProviderDialog
+          open
+          provider={provider}
+          onOpenChange={vi.fn()}
+          onSubmit={vi.fn()}
+          appId="claude"
+        />,
+      );
+
+      await waitFor(() => expect(apiMocks.getCurrent).toHaveBeenCalled());
+      expect(
+        screen.getByRole("button", { name: "common.save" }),
+      ).toBeDisabled();
+      expect(screen.queryByTestId("settings-config")).toBeNull();
+      expect(formRenderSpy).not.toHaveBeenCalled();
+
+      resolveCurrent("another-provider");
+
+      await screen.findByTestId("settings-config");
+      expect(
+        screen.getByRole("button", { name: "common.save" }),
+      ).not.toBeDisabled();
+      expect(apiMocks.getLiveProviderSettings).not.toHaveBeenCalled();
     });
   });
 });
