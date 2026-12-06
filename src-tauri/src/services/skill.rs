@@ -489,6 +489,24 @@ fn normalize_archive_entry_path(path: &Path) -> Option<PathBuf> {
     Some(normalized)
 }
 
+/// 删除目录下的全部条目但保留目录本身（失败只记录警告）。
+fn clear_dir_contents(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // file_type() 不跟随符号链接：链接本身按文件删除，不会删到链接目标
+        let result = match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => fs::remove_dir_all(&path),
+            _ => fs::remove_file(&path),
+        };
+        if let Err(e) = result {
+            log::warn!("清理临时目录条目失败 {}: {e}", path.display());
+        }
+    }
+}
+
 /// 技能元数据 (从 SKILL.md 解析)
 #[derive(Debug, Clone, Deserialize)]
 pub struct SkillMetadata {
@@ -2555,13 +2573,15 @@ impl SkillService {
                     return Ok((temp_path, branch.to_string()));
                 }
                 Err(e) => {
-                    // 清掉失败分支可能留下的部分解压内容，避免与下一个分支混在一起
-                    let _ = fs::remove_dir_all(&temp_path);
                     // 超出解压预算时不再尝试其他分支，否则真实原因会被后续的 404 掩盖
                     if e.downcast_ref::<ArchiveTooLarge>().is_some() {
+                        let _ = fs::remove_dir_all(&temp_path);
                         return Err(e);
                     }
-                    let _ = fs::create_dir_all(&temp_path);
+                    // 清掉失败分支可能留下的部分解压内容，避免与下一个分支混在一起。
+                    // 只清空内容、保留 tempfile 以私有权限创建的目录本身：删除后再按同名重建
+                    // 会在共享临时目录中留下可被他人抢先创建（例如换成符号链接）的窗口。
+                    clear_dir_contents(&temp_path);
                     last_error = Some(e);
                     continue;
                 }
@@ -4068,6 +4088,27 @@ mod tests {
         assert_eq!(
             fs::read(dest.join("shared").join("data.txt")).expect("original"),
             b"shared data"
+        );
+    }
+
+    #[test]
+    fn clear_dir_contents_keeps_the_directory_itself() {
+        let temp = tempdir().expect("tempdir");
+        let dir = temp.path().join("download");
+        let outside = temp.path().join("outside");
+        write_skill(&dir.join("partial").join("nested"), "Partial");
+        fs::write(dir.join("loose.txt"), "x").expect("write file");
+        write_skill(&outside, "Outside");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, dir.join("link")).expect("symlink");
+
+        clear_dir_contents(&dir);
+
+        assert!(dir.is_dir(), "the directory itself must be kept");
+        assert_eq!(fs::read_dir(&dir).expect("read dir").count(), 0);
+        assert!(
+            outside.join("SKILL.md").is_file(),
+            "link targets must not be followed"
         );
     }
 
