@@ -2,7 +2,7 @@
 //!
 //! Shared by WebDAV, S3, and future transports. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::process::Command;
@@ -15,6 +15,7 @@ use tempfile::tempdir;
 
 use crate::error::AppError;
 
+use super::webdav_sync::archive::ssot_top_level_names;
 // Re-export archive functions for use by transport layers.
 pub(crate) use super::webdav_sync::archive::{
     backup_current_skills, restore_skills_from_backup, restore_skills_zip, zip_skills_ssot,
@@ -410,10 +411,20 @@ pub(crate) fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
+
+    // Read before the import replaces the skills table: only folders the local
+    // DB manages mirror the snapshot, everything else in the SSOT belongs to
+    // the user or other tools and is kept when the snapshot lacks it.
+    let managed_dirs: HashSet<String> = db
+        .get_all_installed_skills()?
+        .into_values()
+        .map(|skill| skill.directory)
+        .collect();
+    let keep_local = unmanaged_top_level_entries(&ssot_top_level_names()?, &managed_dirs);
     let skills_backup = backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.
-    restore_skills_zip(skills_zip)?;
+    restore_skills_zip(skills_zip, &keep_local)?;
 
     if let Err(db_err) = db.import_sql_string_for_sync(sql_str) {
         if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
@@ -429,6 +440,22 @@ pub(crate) fn apply_snapshot(
     }
 
     Ok(())
+}
+
+/// Lowercase names of the top-level SSOT entries (`on_disk`) that no installed
+/// skill directory claims, compared case-insensitively. Hidden entries and
+/// plain files are included: snapshots never carry them, so they only survive
+/// a download by being kept from the local SSOT.
+pub(crate) fn unmanaged_top_level_entries(
+    on_disk: &[String],
+    managed_dirs: &HashSet<String>,
+) -> HashSet<String> {
+    let managed: HashSet<String> = managed_dirs.iter().map(|dir| dir.to_lowercase()).collect();
+    on_disk
+        .iter()
+        .map(|name| name.to_lowercase())
+        .filter(|name| !managed.contains(name))
+        .collect()
 }
 
 // ─── Utilities ───────────────────────────────────────────────
@@ -917,5 +944,36 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+
+    fn names(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn unmanaged_top_level_entries_keeps_foreign_hidden_and_plain_files() {
+        let on_disk = names(&["managed-a", "foreign-x", ".hidden", "notes.txt"]);
+        let managed: HashSet<String> = names(&["managed-a", "not-on-disk"]).into_iter().collect();
+
+        let unmanaged = unmanaged_top_level_entries(&on_disk, &managed);
+
+        let expected: HashSet<String> = names(&["foreign-x", ".hidden", "notes.txt"])
+            .into_iter()
+            .collect();
+        assert_eq!(unmanaged, expected);
+    }
+
+    #[test]
+    fn unmanaged_top_level_entries_is_case_insensitive() {
+        let on_disk = names(&["foo", "Bar", "Other"]);
+        let managed: HashSet<String> = names(&["Foo", "bar"]).into_iter().collect();
+
+        let unmanaged = unmanaged_top_level_entries(&on_disk, &managed);
+
+        let expected: HashSet<String> = names(&["other"]).into_iter().collect();
+        assert_eq!(
+            unmanaged, expected,
+            "names are compared and returned lowercase"
+        );
     }
 }

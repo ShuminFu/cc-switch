@@ -65,7 +65,10 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
+/// Replaces the skills SSOT with the archive's content. Top-level local entries
+/// whose lowercase name is in `keep_local` and that the archive does not
+/// contain are carried over into the restored SSOT instead of being deleted.
+pub(crate) fn restore_skills_zip(raw: &[u8], keep_local: &HashSet<String>) -> Result<(), AppError> {
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_extract_tmpdir_failed",
@@ -142,14 +145,22 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     })?;
     let bak = ssot.with_extension("bak");
 
-    if ssot.exists() {
+    let had_local = ssot.exists();
+    if had_local {
         if bak.exists() {
             let _ = fs::remove_dir_all(&bak);
         }
         fs::rename(&ssot, &bak).map_err(|e| AppError::io(&ssot, e))?;
     }
 
-    if let Err(e) = copy_dir_recursive(&extracted, &ssot) {
+    let restored = copy_dir_recursive(&extracted, &ssot).and_then(|()| {
+        if had_local {
+            preserve_local_entries(&bak, &ssot, keep_local)
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(e) = restored {
         if bak.exists() {
             let _ = fs::remove_dir_all(&ssot);
             let _ = fs::rename(&bak, &ssot);
@@ -158,6 +169,95 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     }
 
     let _ = fs::remove_dir_all(&bak);
+    Ok(())
+}
+
+/// Names of the top-level entries of the skills SSOT (empty when it is missing).
+pub(crate) fn ssot_top_level_names() -> Result<Vec<String>, AppError> {
+    let ssot = SkillService::get_ssot_dir().map_err(|e| {
+        localized(
+            "webdav.sync.skills_ssot_dir_failed",
+            format!("获取 Skills SSOT 目录失败: {e}"),
+            format!("Failed to resolve Skills SSOT directory: {e}"),
+        )
+    })?;
+    match fs::read_dir(&ssot) {
+        Ok(entries) => entries
+            .map(|entry| {
+                entry
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .map_err(|e| AppError::io(&ssot, e))
+            })
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(AppError::io(&ssot, e)),
+    }
+}
+
+/// Moves the top-level entries of the previous SSOT (`bak`) named in
+/// `keep_local` that the restored SSOT lacks (compared case-insensitively)
+/// into `ssot`. On failure the entries moved so far go back to `bak`, so the
+/// caller's rollback brings back the complete previous SSOT.
+fn preserve_local_entries(
+    bak: &Path,
+    ssot: &Path,
+    keep_local: &HashSet<String>,
+) -> Result<(), AppError> {
+    if keep_local.is_empty() {
+        return Ok(());
+    }
+
+    let mut restored = HashSet::new();
+    for entry in fs::read_dir(ssot).map_err(|e| AppError::io(ssot, e))? {
+        let entry = entry.map_err(|e| AppError::io(ssot, e))?;
+        restored.insert(entry.file_name().to_string_lossy().to_lowercase());
+    }
+
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(bak).map_err(|e| AppError::io(bak, e))? {
+        let name = entry.map_err(|e| AppError::io(bak, e))?.file_name();
+        let lower = name.to_string_lossy().to_lowercase();
+        if keep_local.contains(&lower) && !restored.contains(&lower) {
+            candidates.push(name);
+        }
+    }
+    candidates.sort();
+
+    let mut moved = Vec::new();
+    for name in &candidates {
+        let from = bak.join(name);
+        let to = ssot.join(name);
+        match fs::rename(&from, &to) {
+            Ok(()) => moved.push(name),
+            Err(rename_err) => {
+                log::warn!(
+                    "[WebDAV] Moving local skills entry {} failed, copying it instead: {rename_err}",
+                    from.display()
+                );
+                let copied = if from.is_dir() {
+                    copy_dir_recursive(&from, &to)
+                } else {
+                    fs::copy(&from, &to)
+                        .map(|_| ())
+                        .map_err(|e| AppError::io(&to, e))
+                };
+                if let Err(e) = copied {
+                    for name in moved {
+                        let _ = fs::rename(ssot.join(name), bak.join(name));
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    if !candidates.is_empty() {
+        let names: Vec<_> = candidates.iter().map(|n| n.to_string_lossy()).collect();
+        log::info!(
+            "[WebDAV] Kept local skills entries not managed by CC Switch: {}",
+            names.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -372,15 +472,19 @@ fn copy_entry_with_total_limit<R: Read, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::{
-        copy_entry_with_total_limit, mark_visited_dir, restore_skills_zip, zip_skills_ssot,
+        copy_entry_with_total_limit, mark_visited_dir, restore_skills_zip, ssot_top_level_names,
     };
+    use crate::app_config::{InstalledSkill, SkillApps};
+    use crate::database::Database;
+    use crate::provider::Provider;
     use crate::services::skill::SkillService;
+    use crate::services::sync_protocol::{apply_snapshot, unmanaged_top_level_entries};
     use crate::settings::{update_settings, AppSettings};
     use serial_test::serial;
     use std::collections::{BTreeSet, HashSet};
     use std::ffi::OsString;
     use std::fs;
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
     use std::path::{Path, PathBuf};
     use tempfile::{tempdir, TempDir};
 
@@ -422,12 +526,18 @@ mod tests {
         fs::write(path, content).expect("write file");
     }
 
+    fn read_file(path: &Path) -> String {
+        fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    #[cfg(unix)]
     fn zip_ssot_bytes(out_dir: &Path, name: &str) -> Vec<u8> {
         let dest = out_dir.join(name);
-        zip_skills_ssot(&dest).expect("zip skills ssot");
+        super::zip_skills_ssot(&dest).expect("zip skills ssot");
         fs::read(&dest).expect("read skills zip")
     }
 
+    #[cfg(unix)]
     fn zip_entry_names(bytes: &[u8]) -> BTreeSet<String> {
         let archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("parse skills zip");
         archive.file_names().map(str::to_string).collect()
@@ -435,6 +545,191 @@ mod tests {
 
     fn string_set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Builds archive bytes directly, independent of the live SSOT.
+    fn zip_from_entries(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in entries {
+            writer.start_file(*name, options).expect("start zip entry");
+            writer
+                .write_all(content.as_bytes())
+                .expect("write zip entry");
+        }
+        writer.finish().expect("finish zip").into_inner()
+    }
+
+    fn top_level_names(dir: &Path) -> BTreeSet<String> {
+        fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    /// The `keep_local` set apply_snapshot computes when the local DB manages `managed`.
+    fn keep_unmanaged(managed: &[&str]) -> HashSet<String> {
+        let managed: HashSet<String> = managed.iter().map(|s| s.to_string()).collect();
+        unmanaged_top_level_entries(&ssot_top_level_names().expect("list ssot"), &managed)
+    }
+
+    fn installed_skill(directory: &str) -> InstalledSkill {
+        InstalledSkill {
+            id: format!("local:{directory}"),
+            name: directory.to_string(),
+            description: None,
+            directory: directory.to_string(),
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps::default(),
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn restore_skills_zip_keeps_unmanaged_local_entries() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        write_file(&ssot.join("managed-a/SKILL.md"), "managed a");
+        write_file(&ssot.join("foreign-x/SKILL.md"), "foreign x");
+        write_file(&ssot.join(".hidden/state"), "hidden");
+        let keep = keep_unmanaged(&["managed-a"]);
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        restore_skills_zip(&archive, &keep).expect("restore skills zip");
+
+        assert_eq!(
+            top_level_names(&ssot),
+            string_set(&[".hidden", "foreign-x", "managed-b"])
+        );
+        assert_eq!(read_file(&ssot.join("managed-b/SKILL.md")), "managed b");
+        assert_eq!(read_file(&ssot.join("foreign-x/SKILL.md")), "foreign x");
+        assert_eq!(read_file(&ssot.join(".hidden/state")), "hidden");
+        assert!(
+            !ssot.with_extension("bak").exists(),
+            "the previous SSOT must be cleaned up"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn restore_skills_zip_prefers_archive_copy_of_unmanaged_entry() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        write_file(&ssot.join("foreign-x/SKILL.md"), "local");
+        write_file(&ssot.join("foreign-x/local-only.md"), "local");
+        write_file(&ssot.join("Foreign-Y/SKILL.md"), "local");
+        let keep = keep_unmanaged(&[]);
+
+        let archive = zip_from_entries(&[
+            ("foreign-x/SKILL.md", "remote"),
+            ("foreign-y/SKILL.md", "remote"),
+        ]);
+        restore_skills_zip(&archive, &keep).expect("restore skills zip");
+
+        assert_eq!(
+            top_level_names(&ssot),
+            string_set(&["foreign-x", "foreign-y"]),
+            "a local entry is only kept when the archive has no entry of that name in any case"
+        );
+        assert_eq!(read_file(&ssot.join("foreign-x/SKILL.md")), "remote");
+        assert_eq!(read_file(&ssot.join("foreign-y/SKILL.md")), "remote");
+        assert!(!ssot.join("foreign-x/local-only.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn restore_skills_zip_keeps_preserved_symlink_as_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        let target = tempdir().expect("link target");
+        write_file(&target.path().join("SKILL.md"), "linked");
+        symlink(target.path(), ssot.join("linked-skill")).expect("top-level link");
+        let keep = keep_unmanaged(&[]);
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        restore_skills_zip(&archive, &keep).expect("restore skills zip");
+
+        let meta = fs::symlink_metadata(ssot.join("linked-skill")).expect("preserved link");
+        assert!(meta.file_type().is_symlink(), "must still be a symlink");
+        assert_eq!(read_file(&ssot.join("linked-skill/SKILL.md")), "linked");
+    }
+
+    #[test]
+    #[serial]
+    fn apply_snapshot_mirrors_managed_skills_and_keeps_foreign_ones() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        write_file(&ssot.join("managed-a/SKILL.md"), "managed a");
+        write_file(&ssot.join("foreign-x/SKILL.md"), "foreign x");
+
+        let local_db = Database::memory().expect("local db");
+        local_db
+            .save_skill(&installed_skill("managed-a"))
+            .expect("save local skill");
+        let remote_db = Database::memory().expect("remote db");
+        remote_db
+            .save_skill(&installed_skill("managed-b"))
+            .expect("save remote skill");
+        // A sync import refuses dumps without any provider or MCP data.
+        let provider = Provider::with_id(
+            "remote-provider".to_string(),
+            "Remote Provider".to_string(),
+            serde_json::json!({}),
+            None,
+        );
+        remote_db
+            .save_provider("claude", &provider)
+            .expect("save remote provider");
+        let remote_sql = remote_db
+            .export_sql_string_for_sync()
+            .expect("export remote db");
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        apply_snapshot(&local_db, remote_sql.as_bytes(), &archive).expect("apply snapshot");
+
+        assert_eq!(
+            top_level_names(&ssot),
+            string_set(&["foreign-x", "managed-b"])
+        );
+        assert_eq!(read_file(&ssot.join("foreign-x/SKILL.md")), "foreign x");
+    }
+
+    #[test]
+    #[serial]
+    fn apply_snapshot_db_failure_restores_previous_ssot() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        write_file(&ssot.join("managed-a/SKILL.md"), "managed a");
+        write_file(&ssot.join("foreign-x/SKILL.md"), "foreign x");
+        let db = Database::memory().expect("db");
+        db.save_skill(&installed_skill("managed-a"))
+            .expect("save local skill");
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        apply_snapshot(&db, b"-- not a CC Switch export", &archive)
+            .expect_err("an invalid database dump must fail the import");
+
+        assert_eq!(
+            top_level_names(&ssot),
+            string_set(&["foreign-x", "managed-a"])
+        );
+        assert_eq!(read_file(&ssot.join("managed-a/SKILL.md")), "managed a");
+        assert_eq!(read_file(&ssot.join("foreign-x/SKILL.md")), "foreign x");
     }
 
     #[cfg(unix)]
@@ -473,7 +768,7 @@ mod tests {
             ])
         );
 
-        restore_skills_zip(&first).expect("restore skills zip");
+        restore_skills_zip(&first, &HashSet::new()).expect("restore skills zip");
         for (rel, content) in [
             ("skill-a/AGENTS.md", "agents"),
             ("skill-a/CLAUDE.md", "agents"),
