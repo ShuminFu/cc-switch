@@ -80,6 +80,14 @@ pub struct Database {
     pub(crate) conn: Mutex<Connection>,
 }
 
+/// Restrict `path` to `mode` on unix (no-op elsewhere). A failure (e.g. the
+/// file is owned by another user) is logged instead of failing startup.
+fn restrict_mode_best_effort(path: &std::path::Path, mode: u32) {
+    if let Err(e) = crate::config::set_unix_mode(path, mode) {
+        log::warn!("无法将 {} 的权限设置为 {mode:o}: {e}", path.display());
+    }
+}
+
 fn register_db_change_hook(conn: &Connection) {
     conn.update_hook(Some(
         |action: Action, _database: &str, table: &str, _row_id: i64| match action {
@@ -103,9 +111,19 @@ impl Database {
         // 确保父目录存在
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+            // The default ~/.cc-switch holds every secret cc-switch stores
+            // (DB, logs, config backups): owner-only. A user-chosen override
+            // directory is left as the user configured it.
+            if crate::app_store::get_app_config_dir_override().is_none() {
+                restrict_mode_best_effort(parent, 0o700);
+            }
         }
 
         let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
+        // The DB holds all provider API keys in plaintext: owner-only for new
+        // and existing files. SQLite creates its -journal/-wal files with the
+        // DB file's mode.
+        restrict_mode_best_effort(&db_path, 0o600);
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])

@@ -1089,3 +1089,87 @@ fn provider_exists_checks_app_scope() {
         .provider_exists("shared-id", "claude")
         .expect("exists despite corrupt json"));
 }
+
+/// Fresh `CC_SWITCH_TEST_HOME` (and optional app-config-dir override) for
+/// `Database::init` tests; both are restored on drop. Use with `#[serial]`.
+#[cfg(unix)]
+struct InitTestHome {
+    dir: tempfile::TempDir,
+    old_test_home: Option<std::ffi::OsString>,
+}
+
+#[cfg(unix)]
+impl InitTestHome {
+    fn new() -> Self {
+        let old_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        let dir = tempfile::tempdir().expect("create test home");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        Self { dir, old_test_home }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for InitTestHome {
+    fn drop(&mut self) {
+        crate::app_store::set_app_config_dir_override_for_test(None);
+        match self.old_test_home.take() {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn init_restricts_db_and_default_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = InitTestHome::new();
+    let app_dir = home.dir.path().join(".cc-switch");
+    let db_path = app_dir.join("cc-switch.db");
+
+    {
+        let _db = Database::init().expect("init fresh db");
+    }
+    assert_eq!(mode_of(&db_path), 0o600);
+    assert_eq!(mode_of(&app_dir), 0o700);
+
+    // An existing 0644 DB in a 0755 default dir (older versions) is tightened.
+    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o644)).expect("loosen db");
+    std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o755)).expect("loosen dir");
+    {
+        let _db = Database::init().expect("init existing db");
+    }
+    assert_eq!(mode_of(&db_path), 0o600);
+    assert_eq!(mode_of(&app_dir), 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn init_leaves_override_dir_mode_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = InitTestHome::new();
+    let override_dir = home.dir.path().join("custom-config");
+    std::fs::create_dir_all(&override_dir).expect("create override dir");
+    std::fs::set_permissions(&override_dir, std::fs::Permissions::from_mode(0o755))
+        .expect("set override dir mode");
+    crate::app_store::set_app_config_dir_override_for_test(Some(override_dir.clone()));
+
+    {
+        let _db = Database::init().expect("init db in override dir");
+    }
+
+    assert_eq!(mode_of(&override_dir), 0o755);
+    assert_eq!(mode_of(&override_dir.join("cc-switch.db")), 0o600);
+}

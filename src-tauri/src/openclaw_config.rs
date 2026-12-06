@@ -3,7 +3,10 @@
 //! 处理 `~/.openclaw/openclaw.json` 配置文件的读写操作（JSON5 格式）。
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::config::{
+    atomic_write_with_options, create_private_dir_all, get_app_config_dir, OWNER_ONLY_FILE,
+    PRIVATE_NEW_FILE,
+};
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
 use chrono::Local;
@@ -363,7 +366,8 @@ impl OpenClawConfigDocument {
             .transpose()?
             .map(|path| path.display().to_string());
 
-        atomic_write(&self.path, next_source.as_bytes())?;
+        // openclaw.json holds provider API keys: create it owner-only.
+        atomic_write_with_options(&self.path, next_source.as_bytes(), PRIVATE_NEW_FILE)?;
 
         let warnings = scan_openclaw_health_from_value(
             &json5::from_str::<Value>(&next_source).map_err(|e| {
@@ -425,7 +429,8 @@ fn set_agents_defaults_field(key: &str, value: Value) -> Result<OpenClawWriteOut
 
 fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
     let backup_dir = get_app_config_dir().join("backups").join("openclaw");
-    fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+    // Backups hold every provider's key: owner-only dir and files.
+    create_private_dir_all(&backup_dir)?;
 
     let base_id = format!("openclaw_{}", Local::now().format("%Y%m%d_%H%M%S"));
     let mut filename = format!("{base_id}.json5");
@@ -438,7 +443,7 @@ fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write(&backup_path, source.as_bytes())?;
+    atomic_write_with_options(&backup_path, source.as_bytes(), OWNER_ONLY_FILE)?;
     cleanup_openclaw_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -1236,6 +1241,59 @@ mod tests {
             remove_provider("b").unwrap();
             let ids = get_providers().unwrap().keys().cloned().collect::<Vec<_>>();
             assert_eq!(ids, vec!["a", "c", "d"]);
+        });
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn openclaw_backup_dir_is_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let source = r#"{
+  models: {
+    mode: 'merge',
+    providers: {},
+  },
+}
+"#;
+
+        with_test_paths(source, |config_path| {
+            fs::set_permissions(config_path, fs::Permissions::from_mode(0o644)).unwrap();
+            // A backup dir left behind by an older version is tightened too.
+            let backup_dir = get_app_config_dir().join("backups").join("openclaw");
+            fs::create_dir_all(&backup_dir).unwrap();
+            fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let outcome =
+                write_root_section("env", |_| Ok(Some(json!({ "TOKEN": "value" })))).unwrap();
+
+            let backup_path = PathBuf::from(outcome.backup_path.expect("backup taken"));
+            assert_eq!(mode_of(&backup_dir), 0o700);
+            assert_eq!(mode_of(&backup_path), 0o600);
+            assert_eq!(fs::read_to_string(&backup_path).unwrap(), source);
+            // The existing live config keeps its mode.
+            assert_eq!(mode_of(config_path), 0o644);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn openclaw_config_created_0600() {
+        with_test_paths("", |config_path| {
+            fs::remove_file(config_path).unwrap();
+
+            let outcome =
+                write_root_section("env", |_| Ok(Some(json!({ "TOKEN": "value" })))).unwrap();
+
+            assert!(outcome.backup_path.is_none());
+            assert_eq!(mode_of(config_path), 0o600);
         });
     }
 }

@@ -152,7 +152,7 @@ pub fn sync_single_server_to_grokbuild(
         doc["mcp_servers"] = toml_edit::table();
     }
     doc["mcp_servers"][id] = Item::Table(json_server_to_grokbuild_toml_table(server_spec)?);
-    crate::config::write_text_file(&path, &doc.to_string())
+    crate::config::write_text_file_private(&path, &doc.to_string())
 }
 
 pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
@@ -177,7 +177,7 @@ pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
     {
         servers.remove(id);
     }
-    crate::config::write_text_file(&path, &doc.to_string())
+    crate::config::write_text_file_private(&path, &doc.to_string())
 }
 
 #[cfg(test)]

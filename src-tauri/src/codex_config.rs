@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    atomic_write, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
-    write_json_file, write_text_file,
+    atomic_write_with_options, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
+    write_json_file, write_json_file_private, write_text_file_private, PRIVATE_NEW_FILE,
 };
 use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
@@ -243,14 +243,14 @@ pub fn write_codex_live_atomic(
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
 
-    // 第一步：写 auth.json
-    write_json_file(&auth_path, auth)?;
+    // 第一步：写 auth.json（凭据文件：新建时仅所有者可读写）
+    write_json_file_private(&auth_path, auth)?;
 
     // 第二步：写 config.toml（失败则回滚 auth.json）
-    if let Err(e) = write_text_file(&config_path, &cfg_text) {
+    if let Err(e) = write_text_file_private(&config_path, &cfg_text) {
         // 回滚 auth.json
         if let Some(bytes) = old_auth {
-            let _ = atomic_write(&auth_path, &bytes);
+            let _ = atomic_write_with_options(&auth_path, &bytes, PRIVATE_NEW_FILE);
         } else {
             let _ = delete_file(&auth_path);
         }
@@ -319,7 +319,7 @@ pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
 
-    write_text_file(&config_path, &cfg_text)
+    write_text_file_private(&config_path, &cfg_text)
 }
 
 pub fn extract_codex_auth_api_key(auth: &Value) -> Option<String> {
@@ -3734,5 +3734,72 @@ model_catalog_json = "cc-switch-model-catalog.json"
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), 200_000);
         assert!(output.stdout.iter().all(|byte| *byte == b'a'));
+    }
+
+    /// Point `CC_SWITCH_TEST_HOME` at a fresh temp dir for the duration of `f`.
+    #[cfg(unix)]
+    fn with_temp_test_home<T>(f: impl FnOnce(&Path) -> T) -> T {
+        let temp = tempfile::tempdir().expect("create temp home");
+        let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(temp.path())));
+        match old {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn write_codex_live_atomic_creates_auth_json_0600() {
+        with_temp_test_home(|_| {
+            let auth_path = get_codex_auth_path();
+            let config_path = get_codex_config_path();
+            assert!(!auth_path.exists() && !config_path.exists());
+
+            write_codex_live_atomic(
+                &json!({ "OPENAI_API_KEY": "sk-test" }),
+                Some("experimental_bearer_token = \"sk-bearer\"\n"),
+            )
+            .expect("write codex live");
+
+            assert_eq!(mode_of(&auth_path), 0o600);
+            assert_eq!(mode_of(&config_path), 0o600);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn write_codex_live_atomic_keeps_existing_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        with_temp_test_home(|_| {
+            let auth_path = get_codex_auth_path();
+            let config_path = get_codex_config_path();
+            fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+            fs::write(&auth_path, "{}").unwrap();
+            fs::write(&config_path, "").unwrap();
+            fs::set_permissions(&auth_path, fs::Permissions::from_mode(0o640)).unwrap();
+            fs::set_permissions(&config_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+            write_codex_live_atomic(
+                &json!({ "OPENAI_API_KEY": "sk-test" }),
+                Some("model = \"gpt-5\"\n"),
+            )
+            .expect("write codex live");
+
+            assert_eq!(mode_of(&auth_path), 0o640);
+            assert_eq!(mode_of(&config_path), 0o644);
+            let auth: Value = read_json_file(&auth_path).unwrap();
+            assert_eq!(auth["OPENAI_API_KEY"], "sk-test");
+        });
     }
 }

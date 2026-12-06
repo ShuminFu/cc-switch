@@ -46,8 +46,27 @@ pub fn init_session_app_config_dir(value: Option<PathBuf>) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only per-thread override. The session value above is write-once for
+    /// the whole process, so tests that need a custom app_config_dir set it here
+    /// instead; it is only visible to the thread that set it.
+    static TEST_APP_CONFIG_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only: set (or clear) the app_config_dir override seen by the current thread.
+#[cfg(all(test, unix))]
+pub(crate) fn set_app_config_dir_override_for_test(value: Option<PathBuf>) {
+    TEST_APP_CONFIG_DIR_OVERRIDE.with(|cell| *cell.borrow_mut() = value);
+}
+
 /// 获取本次会话生效的 app_config_dir 覆盖路径
 pub fn get_app_config_dir_override() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_APP_CONFIG_DIR_OVERRIDE.with(|cell| cell.borrow().clone()) {
+        return Some(path);
+    }
     SESSION_APP_CONFIG_DIR.get()
 }
 

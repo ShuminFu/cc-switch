@@ -311,6 +311,58 @@ pub fn write_text_file_with_options(
     atomic_write_with_options(path, data.as_bytes(), opts)
 }
 
+/// Write options for credential-bearing live files (API keys, tokens): a
+/// **new** file is created owner-only (`0600`), an existing file keeps the
+/// mode the user (or the owning CLI) gave it.
+pub const PRIVATE_NEW_FILE: AtomicWriteOptions = AtomicWriteOptions {
+    mode: FileMode::NewFile(0o600),
+    durable: true,
+};
+
+/// Write options for files that must always be owner-only (`0600`), new or
+/// existing (secret stores and backups that cc-switch owns).
+pub const OWNER_ONLY_FILE: AtomicWriteOptions = AtomicWriteOptions {
+    mode: FileMode::Force(0o600),
+    durable: true,
+};
+
+/// Like [`write_json_file`], but a newly created file is owner-only (`0600`).
+///
+/// Use for live files that hold credentials. Existing files keep their mode.
+pub fn write_json_file_private<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
+    write_json_file_with_options(path, data, PRIVATE_NEW_FILE)
+}
+
+/// Like [`write_text_file`], but a newly created file is owner-only (`0600`).
+///
+/// Use for live files that hold credentials. Existing files keep their mode.
+pub fn write_text_file_private(path: &Path, data: &str) -> Result<(), AppError> {
+    write_text_file_with_options(path, data, PRIVATE_NEW_FILE)
+}
+
+/// Set the unix permission bits of `path`. No-op on other platforms.
+pub fn set_unix_mode(path: &Path, mode: u32) -> Result<(), AppError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .map_err(|e| AppError::io(path, e))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+    Ok(())
+}
+
+/// `create_dir_all(path)`, then restrict `path` itself to the owner (`0700`)
+/// on unix. The chmod runs on every call so directories created by older
+/// versions are tightened too. Parent directories are left untouched.
+pub fn create_private_dir_all(path: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(path).map_err(|e| AppError::io(path, e))?;
+    set_unix_mode(path, 0o700)
+}
+
 /// Permission policy applied by [`atomic_write_with_options`].
 ///
 /// Modes are unix permission bits; on other platforms they are ignored.
@@ -321,7 +373,6 @@ pub enum FileMode {
     #[default]
     Default,
     /// Existing file: keep its mode. New file: exactly this mode.
-    #[allow(dead_code)] // API for credential-bearing writers (owner-only new files)
     NewFile(u32),
     /// Always exactly this mode, for new and existing files.
     Force(u32),
@@ -1083,6 +1134,40 @@ mod tests {
             // EIO (5) is a real failure.
             assert!(!is_sync_unsupported(&Error::from_raw_os_error(5)));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_writers_create_0600_and_keep_existing_mode() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let json_path = dir.path().join("nested").join("auth.json");
+        write_json_file_private(&json_path, &serde_json::json!({ "k": "v" })).unwrap();
+        assert_eq!(mode_of(&json_path), 0o600);
+
+        let text_path = dir.path().join("config.toml");
+        write_text_file_private(&text_path, "a = 1\n").unwrap();
+        assert_eq!(mode_of(&text_path), 0o600);
+
+        set_mode(&text_path, 0o640);
+        write_text_file_private(&text_path, "a = 2\n").unwrap();
+        assert_eq!(mode_of(&text_path), 0o640, "existing mode must be kept");
+        assert_eq!(fs::read_to_string(&text_path).unwrap(), "a = 2\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_private_dir_all_is_0700_and_tightens_existing_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("backups");
+        let leaf = parent.join("openclaw");
+
+        create_private_dir_all(&leaf).unwrap();
+        assert_eq!(mode_of(&leaf), 0o700);
+
+        set_mode(&leaf, 0o755);
+        create_private_dir_all(&leaf).unwrap();
+        assert_eq!(mode_of(&leaf), 0o700);
     }
 }
 

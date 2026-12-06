@@ -114,7 +114,13 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        crate::config::atomic_write(target_path, dump.as_bytes())
+        // The dump contains every provider API key: always owner-only. The mode
+        // is set on the temp file before the rename, so there is no 0644 window.
+        crate::config::atomic_write_with_options(
+            target_path,
+            dump.as_bytes(),
+            crate::config::OWNER_ONLY_FILE,
+        )
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
@@ -397,27 +403,15 @@ impl Database {
             .ok_or_else(|| AppError::Config("无效的数据库路径".to_string()))?
             .join("backups");
 
-        fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        // Backups hold every provider API key: owner-only dir and files.
+        crate::config::create_private_dir_all(&backup_dir)?;
 
         let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
-        let mut backup_id = base_id.clone();
-        let mut backup_path = backup_dir.join(format!("{backup_id}.db"));
-        let mut counter = 1;
-        while backup_path.exists() {
-            backup_id = format!("{base_id}_{counter}");
-            backup_path = backup_dir.join(format!("{backup_id}.db"));
-            counter += 1;
-        }
+        let backup_path = Self::create_owner_only_backup_file(&backup_dir, &base_id)?;
 
-        {
-            let conn = lock_conn!(self.conn);
-            let mut dest_conn =
-                Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
-            let backup = Backup::new(&conn, &mut dest_conn)
-                .map_err(|e| AppError::Database(e.to_string()))?;
-            backup
-                .step(-1)
-                .map_err(|e| AppError::Database(e.to_string()))?;
+        if let Err(e) = self.snapshot_into_file(&backup_path) {
+            let _ = fs::remove_file(&backup_path);
+            return Err(e);
         }
 
         // The backup just written is never rotated away, even if its mtime ties
@@ -426,6 +420,49 @@ impl Database {
         protected.push(backup_path.as_path());
         Self::cleanup_db_backups(&backup_dir, &protected)?;
         Ok(Some(backup_path))
+    }
+
+    /// Copy the live database into `path` with the SQLite online backup API.
+    /// SQLite accepts a pre-created 0-byte file as an empty database and keeps
+    /// its mode.
+    fn snapshot_into_file(&self, path: &Path) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut dest_conn =
+            Connection::open(path).map_err(|e| AppError::Database(e.to_string()))?;
+        let backup =
+            Backup::new(&conn, &mut dest_conn).map_err(|e| AppError::Database(e.to_string()))?;
+        backup
+            .step(-1)
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Create `<base_id>.db` (or `<base_id>_N.db` on collision) as an empty
+    /// owner-only (`0600`) file, so the snapshot is never world-readable.
+    fn create_owner_only_backup_file(dir: &Path, base_id: &str) -> Result<PathBuf, AppError> {
+        let mut counter = 0usize;
+        loop {
+            let backup_id = if counter == 0 {
+                base_id.to_string()
+            } else {
+                format!("{base_id}_{counter}")
+            };
+            let path = dir.join(format!("{backup_id}.db"));
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(_) => return Ok(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && counter < 10_000 => {
+                    counter += 1;
+                }
+                Err(e) => return Err(AppError::io(&path, e)),
+            }
+        }
     }
 
     /// 清理旧的数据库备份，保留最新的 N 个
@@ -1274,6 +1311,69 @@ mod tests {
         assert!(paths[0].exists(), "protected backup must survive");
         assert!(!paths[1].exists(), "unprotected old backup is rotated");
         assert!(paths[2].exists(), "newest backup is kept");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn backup_file_and_dir_are_owner_only() -> Result<(), AppError> {
+        use std::os::unix::fs::PermissionsExt;
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "secret-provider")?;
+        // A backups dir created by an older version with a permissive mode.
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+        std::fs::set_permissions(env.backups_dir(), std::fs::Permissions::from_mode(0o755))
+            .expect("loosen backups dir");
+
+        let backup = db.backup_database_file()?.expect("backup created");
+
+        assert_eq!(mode_of(&backup), 0o600);
+        assert_eq!(mode_of(&env.backups_dir()), 0o700);
+        // The pre-created empty file was filled by the SQLite backup.
+        let conn = Connection::open(&backup)?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM providers WHERE id = 'secret-provider'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn export_sql_is_owner_only_even_when_overwriting() -> Result<(), AppError> {
+        use std::os::unix::fs::PermissionsExt;
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        let exports = env.dir.path().join("exports");
+
+        let fresh = exports.join("fresh.sql");
+        db.export_sql(&fresh)?;
+        assert_eq!(mode_of(&fresh), 0o600);
+
+        let existing = exports.join("existing.sql");
+        std::fs::write(&existing, "old").expect("seed existing export");
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen existing export");
+        db.export_sql(&existing)?;
+        assert_eq!(mode_of(&existing), 0o600);
+        assert!(std::fs::read_to_string(&existing)
+            .expect("read export")
+            .starts_with(super::CC_SWITCH_SQL_EXPORT_HEADER));
         Ok(())
     }
 

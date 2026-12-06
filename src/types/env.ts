@@ -14,6 +14,8 @@ export interface EnvConflict {
   sourceType: "system" | "file";
   /** 来源路径 (注册表路径或文件路径:行号) */
   sourcePath: string;
+  /** 配置文件中的原始行（不含换行符），用于删除前校验与原样恢复；系统变量与旧备份中不存在 */
+  rawLine?: string;
 }
 
 /**
