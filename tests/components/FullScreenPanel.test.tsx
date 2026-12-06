@@ -411,6 +411,28 @@ describe("FullScreenPanel", () => {
       expect(screen.getByRole("dialog", { name: "Dirty" })).toBeInTheDocument();
     });
 
+    it("Keep editing returns focus to where it was before the confirm", async () => {
+      render(
+        <FullScreenPanel isOpen title="Dirty" onClose={vi.fn()} isDirty>
+          <button type="button">action</button>
+        </FullScreenPanel>,
+      );
+
+      const action = screen.getByRole("button", { name: "action" });
+      action.focus();
+      fireEvent.keyDown(action, { key: "Escape" });
+      await screen.findByRole("dialog", { name: discardTitle });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "common.keepEditing" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: discardTitle })).toBeNull(),
+      );
+      // The confirm has no Radix trigger, so Radix itself restores nothing.
+      await waitFor(() => expect(document.activeElement).toBe(action));
+    });
+
     it("dirty flag can be cleared, after which the panel closes directly", () => {
       const onClose = vi.fn();
       const { rerender } = render(

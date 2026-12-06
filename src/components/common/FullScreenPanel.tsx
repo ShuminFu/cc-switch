@@ -148,6 +148,12 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     setDiscardConfirmOpenState(open);
   }, []);
 
+  // 确认框没有 Radix Trigger，关闭时 Radix 不会归还焦点：自行记录并恢复
+  const focusBeforeConfirmRef = React.useRef<HTMLElement | null>(null);
+  // 用户选择“放弃修改”时焦点所在的确认框：面板关闭时它仍在退出动画中，
+  // 焦点停在其中也视为丢失，需要恢复到打开面板前的元素
+  const discardDialogRef = React.useRef<HTMLElement | null>(null);
+
   React.useEffect(() => {
     if (!isOpen) setDiscardConfirmOpen(false);
   }, [isOpen, setDiscardConfirmOpen]);
@@ -156,6 +162,9 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   const requestClose = React.useCallback(() => {
     if (discardConfirmOpenRef.current) return;
     if (latestRef.current.isDirty === true) {
+      const active = document.activeElement;
+      focusBeforeConfirmRef.current =
+        active instanceof HTMLElement ? active : null;
       setDiscardConfirmOpen(true);
       return;
     }
@@ -163,6 +172,11 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   }, [setDiscardConfirmOpen]);
 
   const handleDiscardConfirm = React.useCallback(() => {
+    const active = document.activeElement;
+    discardDialogRef.current =
+      active instanceof HTMLElement
+        ? active.closest<HTMLElement>('[role="dialog"]')
+        : null;
     setDiscardConfirmOpen(false);
     latestRef.current.onClose();
   }, [setDiscardConfirmOpen]);
@@ -186,6 +200,8 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     if (!isOpen) return;
 
     const panelElement = panelRef.current;
+    discardDialogRef.current = null;
+    focusBeforeConfirmRef.current = null;
     pushPanel({ id: panelId, ancestors, element: panelElement });
     if (scrollLockCount++ === 0) {
       document.body.style.overflow = "hidden";
@@ -202,10 +218,12 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       queueMicrotask(() => {
         if (panelStack.some((entry) => entry.id === panelId)) return;
         const active = document.activeElement;
+        const discardDialog = discardDialogRef.current;
         const focusIsLost =
           !active ||
           active === document.body ||
-          (panelElement !== null && panelElement.contains(active));
+          (panelElement !== null && panelElement.contains(active)) ||
+          (discardDialog !== null && discardDialog.contains(active));
         // 只有焦点仍停留在正在关闭的面板中（或已丢失）时才恢复，避免抢走其它弹窗的焦点
         if (!focusIsLost) return;
 
@@ -227,6 +245,20 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       });
     };
   }, [isOpen, panelId, ancestors]);
+
+  // 确认框关闭而面板仍打开（“继续编辑”）时，把焦点还给打开确认框前的元素
+  React.useEffect(() => {
+    if (!isOpen || discardConfirmOpen) return;
+    const target = focusBeforeConfirmRef.current;
+    if (target === null) return;
+    focusBeforeConfirmRef.current = null;
+    discardDialogRef.current = null;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const focusTarget =
+      target.isConnected && panel.contains(target) ? target : panel;
+    focusTarget.focus({ preventScroll: true });
+  }, [isOpen, discardConfirmOpen]);
 
   // 打开时将焦点移入面板（若子元素已通过 autoFocus 获得焦点则不抢占）
   React.useEffect(() => {
