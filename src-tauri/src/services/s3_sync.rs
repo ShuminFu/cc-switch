@@ -4,37 +4,33 @@
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 use chrono::Utc;
 use serde_json::Value;
 
+use crate::database::Database;
 use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
+    apply_snapshot, build_local_snapshot, decide_upload_from_remote_bytes, localized,
+    persist_sync_success_best_effort, remote_changed_error, run_blocking, sha256_hex,
     validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    LocalSnapshot, RemoteLayout, SyncManifest, UploadDecision, DB_COMPAT_VERSION,
+    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
 
-pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
-where
-    Fut: Future<Output = Result<T, AppError>>,
-{
-    let _guard = sync_mutex().lock().await;
-    operation.await
-}
+// One lock shared with every other transport; see `sync_protocol::sync_mutex`.
+pub use super::sync_protocol::run_with_sync_lock;
+// Production code reaches the raw mutex via `sync_protocol::sync_mutex`; the
+// old path stays available to tests to prove both transports share it.
+#[cfg(test)]
+pub use super::sync_protocol::sync_mutex;
 
 // ─── Public API ──────────────────────────────────────────────
 
@@ -46,25 +42,76 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 }
 
 /// Upload local snapshot (db + skills) to remote S3.
-pub async fn upload(
-    db: &crate::database::Database,
+pub async fn upload(db: Arc<Database>, settings: &mut S3SyncSettings) -> Result<Value, AppError> {
+    settings.validate()?;
+    let creds = creds_for(settings);
+
+    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
+
+    put_snapshot(settings, &creds, snapshot).await
+}
+
+/// Automatic upload with a pull-before-push guard.
+///
+/// Used by the auto-sync worker instead of [`upload`]: it first fetches the
+/// remote manifest and only uploads when the remote is absent or is exactly
+/// what this device last synced (see `sync_protocol::decide_upload`). If another
+/// device uploaded in the meantime, nothing is written and a
+/// `sync.remote_changed` error tells the user to download first or upload
+/// manually. Manual uploads keep using [`upload`].
+///
+/// Must not take the sync lock: the caller (the auto-sync worker) already holds it.
+///
+/// Known limitation: there is a TOCTOU window between the manifest GET and the
+/// PUTs; another device uploading in that window can still be overwritten.
+/// Conditional (`If-Match`) PUTs are out of scope.
+pub async fn upload_auto(
+    db: Arc<Database>,
     settings: &mut S3SyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
-    let snapshot = build_local_snapshot(db)?;
+    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
 
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let remote = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await?;
+    let decision = decide_upload_from_remote_bytes(
+        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+        &snapshot.snapshot_id,
+        &settings.status,
+    );
+
+    match decision {
+        UploadDecision::Proceed => put_snapshot(settings, &creds, snapshot).await,
+        UploadDecision::SkipUnchanged { remote_hash } => {
+            let etag = remote.and_then(|(_, etag)| etag);
+            let _persisted =
+                persist_sync_success_best_effort(settings, remote_hash, etag, persist_sync_success);
+            Ok(serde_json::json!({ "status": "unchanged" }))
+        }
+        UploadDecision::RemoteChanged { device, created_at } => {
+            Err(remote_changed_error(&device, &created_at))
+        }
+    }
+}
+
+/// PUT a built snapshot and persist the sync status.
+async fn put_snapshot(
+    settings: &mut S3SyncSettings,
+    creds: &S3Credentials,
+    snapshot: LocalSnapshot,
+) -> Result<Value, AppError> {
     // Upload order: artifacts first, manifest last (best-effort consistency)
     let db_key = s3_key(settings, REMOTE_DB_SQL);
-    s3::put_object(&creds, &db_key, snapshot.db_sql, "application/sql").await?;
+    s3::put_object(creds, &db_key, snapshot.db_sql, "application/sql").await?;
 
     let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
-    s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
+    s3::put_object(creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
 
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
     s3::put_object(
-        &creds,
+        creds,
         &manifest_key,
         snapshot.manifest_bytes,
         "application/json",
@@ -72,7 +119,7 @@ pub async fn upload(
     .await?;
 
     // Fetch etag (best-effort, don't fail the upload)
-    let etag = match s3::head_object(&creds, &manifest_key).await {
+    let etag = match s3::head_object(creds, &manifest_key).await {
         Ok(e) => e,
         Err(e) => {
             log::debug!("[S3] Failed to fetch ETag after upload: {e}");
@@ -90,10 +137,7 @@ pub async fn upload(
 }
 
 /// Download remote snapshot and apply to local database + skills.
-pub async fn download(
-    db: &crate::database::Database,
-    settings: &mut S3SyncSettings,
-) -> Result<Value, AppError> {
+pub async fn download(db: Arc<Database>, settings: &mut S3SyncSettings) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
@@ -121,8 +165,8 @@ pub async fn download(
     let skills_zip =
         download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
 
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    // Apply snapshot (off the async workers: unzip, skills backup and SQL import block)
+    run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);
     let _persisted =
@@ -290,12 +334,37 @@ mod tests {
     }
 
     #[test]
+    fn s3_key_with_reserved_profile_chars_is_encoded_in_object_url() {
+        let settings = S3SyncSettings {
+            profile: "a+b#c".to_string(),
+            ..test_settings()
+        };
+        let creds = creds_for(&S3SyncSettings {
+            region: "us-east-1".to_string(),
+            bucket: "b".to_string(),
+            ..settings.clone()
+        });
+        let url = s3::build_object_url(&creds, &s3_key(&settings, "manifest.json"));
+        assert!(
+            url.ends_with("/a%2Bb%23c/manifest.json"),
+            "unexpected url: {url}"
+        );
+        // Each artifact gets its own object (a `#` no longer truncates the key).
+        let db_url = s3::build_object_url(&creds, &s3_key(&settings, "db.sql"));
+        assert_ne!(url, db_url);
+    }
+
+    #[test]
     fn sync_mutex_is_singleton() {
         let m1 = sync_mutex();
         let m2 = sync_mutex();
         assert!(
             std::ptr::eq(m1, m2),
             "sync_mutex must return the same instance"
+        );
+        assert!(
+            std::ptr::eq(m1, crate::services::webdav_sync::sync_mutex()),
+            "S3 must share the sync lock with WebDAV"
         );
     }
 

@@ -252,6 +252,45 @@ impl S3SyncSettings {
                 "S3 Secret Access Key is required.",
             ));
         }
+        // Values that end up in request headers or the object key must not carry
+        // control characters (a hand-edited settings.json could otherwise make
+        // request signing fail on every sync).
+        for (zh_label, en_label, value) in [
+            ("存储桶 (Bucket)", "Bucket", &self.bucket),
+            ("区域 (Region)", "Region", &self.region),
+            ("Access Key ID", "Access Key ID", &self.access_key_id),
+            ("Endpoint", "Endpoint", &self.endpoint),
+            ("远程根目录", "Remote Root Directory", &self.remote_root),
+            ("同步配置名", "Sync Profile Name", &self.profile),
+        ] {
+            if value.chars().any(char::is_control) {
+                return Err(crate::error::AppError::localized(
+                    "s3.field.control_chars",
+                    format!("S3 配置项「{zh_label}」包含控制字符"),
+                    format!("S3 setting \"{en_label}\" contains control characters."),
+                ));
+            }
+        }
+        // `.`/`..` segments are resolved by URL parsing and could retarget the
+        // object key (or, on path-style endpoints, another bucket). Empty
+        // segments (`a//b`) are accepted by S3 and stay allowed.
+        for (zh_label, en_label, value) in [
+            ("远程根目录", "Remote Root Directory", &self.remote_root),
+            ("同步配置名", "Sync Profile Name", &self.profile),
+        ] {
+            if value
+                .split('/')
+                .any(|segment| segment == "." || segment == "..")
+            {
+                return Err(crate::error::AppError::localized(
+                    "s3.path.dot_segment",
+                    format!("S3 配置项「{zh_label}」不能包含 \".\" 或 \"..\" 路径段"),
+                    format!(
+                        "S3 setting \"{en_label}\" must not contain \".\" or \"..\" path segments."
+                    ),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1147,6 +1186,103 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+
+    fn valid_s3_settings() -> S3SyncSettings {
+        S3SyncSettings {
+            region: "us-east-1".to_string(),
+            bucket: "my-bucket".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            ..S3SyncSettings::default()
+        }
+    }
+
+    #[test]
+    fn s3_validate_rejects_dot_segments_and_control_chars() {
+        assert!(valid_s3_settings().validate().is_ok());
+
+        let rejected = [
+            S3SyncSettings {
+                profile: "..".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                profile: "work/.".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                remote_root: "x/../y".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                remote_root: "../other-bucket".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                access_key_id: "AK\u{1}".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                bucket: "bucket\n".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                region: "us-east-1\t".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                endpoint: "http://minio\u{7f}:9000".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                remote_root: "root\r".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                profile: "a\u{0}b".to_string(),
+                ..valid_s3_settings()
+            },
+        ];
+        for settings in rejected {
+            let err = settings
+                .validate()
+                .expect_err("invalid S3 settings must be rejected");
+            assert!(
+                !err.to_string().contains("AK\u{1}"),
+                "error must not echo the value: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn s3_validate_allows_empty_segments() {
+        for settings in [
+            S3SyncSettings {
+                remote_root: "a//b".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                profile: "工作 1".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                profile: "a+b#c".to_string(),
+                ..valid_s3_settings()
+            },
+            S3SyncSettings {
+                profile: "v1.2..x".to_string(),
+                remote_root: ".hidden/root".to_string(),
+                ..valid_s3_settings()
+            },
+        ] {
+            assert!(
+                settings.validate().is_ok(),
+                "should be accepted: root={:?} profile={:?}",
+                settings.remote_root,
+                settings.profile
+            );
+        }
+    }
 
     #[test]
     fn visible_apps_old_settings_default_claude_desktop_visible() {

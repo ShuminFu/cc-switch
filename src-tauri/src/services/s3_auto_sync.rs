@@ -104,27 +104,43 @@ fn emit_auto_sync_status_updated(app: &AppHandle, status: &str, error: Option<&s
 }
 
 async fn run_auto_sync_upload(
-    db: &crate::database::Database,
+    db: &Arc<crate::database::Database>,
     app: &AppHandle,
 ) -> Result<(), AppError> {
-    let mut settings = settings::get_s3_sync_settings();
-    if !should_run_auto_sync(settings.as_ref()) {
+    // Cheap pre-check without the lock, so a disabled auto-sync never waits on it.
+    if !should_run_auto_sync(settings::get_s3_sync_settings().as_ref()) {
         return Ok(());
     }
 
-    let mut sync_settings = match settings.take() {
-        Some(value) => value,
-        None => return Ok(()),
-    };
+    // Read the settings (and the sync status the pull-before-push guard compares
+    // against) only once the sync lock is held: a manual upload/download that held
+    // the lock meanwhile may have recorded a newer remote manifest hash. A stale
+    // copy would misreport the remote as changed and, on error, write the stale
+    // status back, blocking every later auto upload.
+    let result = s3_sync::run_with_sync_lock(async {
+        let Some(mut sync_settings) =
+            settings::get_s3_sync_settings().filter(|s| should_run_auto_sync(Some(s)))
+        else {
+            return Ok(false);
+        };
+        // Pull-before-push: never blindly overwrite a remote changed by another device.
+        match s3_sync::upload_auto(Arc::clone(db), &mut sync_settings).await {
+            Ok(_) => Ok(true),
+            Err(err) => {
+                persist_auto_sync_error(&mut sync_settings, &err);
+                Err(err)
+            }
+        }
+    })
+    .await;
 
-    let result = s3_sync::run_with_sync_lock(s3_sync::upload(db, &mut sync_settings)).await;
     match result {
-        Ok(_) => {
+        Ok(false) => Ok(()),
+        Ok(true) => {
             emit_auto_sync_status_updated(app, "success", None);
             Ok(())
         }
         Err(err) => {
-            persist_auto_sync_error(&mut sync_settings, &err);
             emit_auto_sync_status_updated(app, "error", Some(&err.to_string()));
             Err(err)
         }

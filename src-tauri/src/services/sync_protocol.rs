@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::future::Future;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,7 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
 use crate::error::AppError;
+use crate::settings::WebDavSyncStatus;
 
 // Re-export archive functions for use by transport layers.
 pub(crate) use super::webdav_sync::archive::{restore_skills_zip_into, zip_skills_ssot};
@@ -81,6 +84,7 @@ pub(crate) struct LocalSnapshot {
     pub skills_zip: Vec<u8>,
     pub manifest_bytes: Vec<u8>,
     pub manifest_hash: String,
+    pub snapshot_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +99,63 @@ impl RemoteLayout {
             Self::Current => "current",
             Self::Legacy => "legacy",
         }
+    }
+}
+
+// ─── Sync lock ───────────────────────────────────────────────
+
+/// The single sync lock shared by every transport (WebDAV and S3).
+///
+/// A download restores the skills SSOT by moving it away and copying the new
+/// tree in; an upload on *any* transport running in that window would zip an
+/// empty or partial SSOT and publish it. One process-wide lock therefore
+/// serializes all sync operations across transports.
+///
+/// Only the outermost entry points take this lock: the Tauri sync commands and
+/// the auto-sync workers. Service functions (`upload`, `download`,
+/// `upload_auto`, ...) must never take it themselves: the tokio mutex is not
+/// re-entrant, so a nested acquisition would deadlock.
+pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Run `operation` while holding the shared [`sync_mutex`].
+///
+/// See [`sync_mutex`] for who may call this (entry points only, never nested).
+pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
+where
+    Fut: Future<Output = Result<T, AppError>>,
+{
+    let _guard = sync_mutex().lock().await;
+    operation.await
+}
+
+// ─── Blocking work ───────────────────────────────────────────
+
+/// Run CPU/IO-heavy sync work (snapshot build/apply) on the blocking thread pool.
+///
+/// `upload`/`download` run on the shared Tauri tokio runtime, which also hosts the
+/// local proxy and IPC. Building a snapshot (DB copy, SQL dump, skills zip) or
+/// applying one (unzip, skills backup, SQL import) can take seconds, so it must not
+/// occupy an async worker thread.
+///
+/// Note on cancellation: if the awaiting future is dropped (e.g. the caller is
+/// cancelled), the blocking closure keeps running to completion, possibly after the
+/// sync-lock guard has been released. Sync commands and auto-sync workers are never
+/// cancelled today, so this is acceptable.
+pub(crate) async fn run_blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(f).await {
+        Ok(result) => result,
+        Err(err) => Err(localized(
+            "sync.blocking_task_failed",
+            format!("后台同步任务异常终止: {err}"),
+            format!("Background sync task failed: {err}"),
+        )),
     }
 }
 
@@ -145,7 +206,7 @@ pub(crate) fn build_local_snapshot(
         device_name: detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string()),
         created_at: Utc::now().to_rfc3339(),
         artifacts,
-        snapshot_id,
+        snapshot_id: snapshot_id.clone(),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -156,7 +217,90 @@ pub(crate) fn build_local_snapshot(
         skills_zip,
         manifest_bytes,
         manifest_hash,
+        snapshot_id,
     })
+}
+
+// ─── Auto-upload guard ───────────────────────────────────────
+
+/// Placeholder used when the remote manifest cannot be parsed.
+const UNKNOWN_REMOTE_FIELD: &str = "unknown";
+
+/// What an automatic upload should do, given the current remote manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UploadDecision {
+    /// Remote is absent or is exactly what this device last synced: upload.
+    Proceed,
+    /// Remote already holds the same snapshot content: skip the PUTs, but record
+    /// the remote manifest hash so the next real change is not falsely flagged.
+    SkipUnchanged { remote_hash: String },
+    /// Another device uploaded since this device last synced: do not overwrite.
+    RemoteChanged { device: String, created_at: String },
+}
+
+/// Pull-before-push decision for automatic uploads.
+///
+/// - no remote manifest → [`UploadDecision::Proceed`]
+/// - remote `snapshot_id` equals the local one → [`UploadDecision::SkipUnchanged`]
+/// - sha256(remote manifest bytes) equals `status.last_remote_manifest_hash`
+///   (the remote is what this device last uploaded or downloaded) → `Proceed`
+/// - anything else, including no recorded hash → [`UploadDecision::RemoteChanged`]
+pub(crate) fn decide_upload(
+    remote: Option<(&SyncManifest, &[u8])>,
+    local_snapshot_id: &str,
+    status: &WebDavSyncStatus,
+) -> UploadDecision {
+    let Some((manifest, manifest_bytes)) = remote else {
+        return UploadDecision::Proceed;
+    };
+    let remote_hash = sha256_hex(manifest_bytes);
+    if manifest.snapshot_id == local_snapshot_id {
+        return UploadDecision::SkipUnchanged { remote_hash };
+    }
+    if status.last_remote_manifest_hash.as_deref() == Some(remote_hash.as_str()) {
+        return UploadDecision::Proceed;
+    }
+    UploadDecision::RemoteChanged {
+        device: manifest.device_name.clone(),
+        created_at: manifest.created_at.clone(),
+    }
+}
+
+/// [`decide_upload`] on raw remote manifest bytes (as fetched from the remote).
+///
+/// A manifest that cannot be parsed is treated as [`UploadDecision::RemoteChanged`]:
+/// an automatic upload must never overwrite remote data it does not understand.
+pub(crate) fn decide_upload_from_remote_bytes(
+    remote_manifest_bytes: Option<&[u8]>,
+    local_snapshot_id: &str,
+    status: &WebDavSyncStatus,
+) -> UploadDecision {
+    let Some(bytes) = remote_manifest_bytes else {
+        return decide_upload(None, local_snapshot_id, status);
+    };
+    match serde_json::from_slice::<SyncManifest>(bytes) {
+        Ok(manifest) => decide_upload(Some((&manifest, bytes)), local_snapshot_id, status),
+        Err(err) => {
+            log::warn!("[Sync] Remote manifest is not parseable, blocking auto upload: {err}");
+            UploadDecision::RemoteChanged {
+                device: UNKNOWN_REMOTE_FIELD.to_string(),
+                created_at: UNKNOWN_REMOTE_FIELD.to_string(),
+            }
+        }
+    }
+}
+
+/// Error returned by automatic uploads when another device changed the remote.
+pub(crate) fn remote_changed_error(device: &str, created_at: &str) -> AppError {
+    localized(
+        "sync.remote_changed",
+        format!(
+            "远端同步数据已被其他设备更新（设备: {device}，时间: {created_at}），已跳过自动上传以免覆盖。请先下载远端数据，或手动上传以覆盖远端。"
+        ),
+        format!(
+            "Remote sync data was updated by another device ({device}, {created_at}); auto upload was skipped to avoid overwriting it. Download the remote data first, or upload manually to overwrite the remote."
+        ),
+    )
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -432,12 +576,215 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn sync_mutex_is_shared_across_transports() {
+        let webdav = crate::services::webdav_sync::sync_mutex();
+        let s3 = crate::services::s3_sync::sync_mutex();
+        assert!(
+            std::ptr::eq(webdav, s3),
+            "WebDAV and S3 must share one sync lock"
+        );
+        assert!(std::ptr::eq(webdav, sync_mutex()));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn shared_lock_serializes_webdav_and_s3_operations() {
+        let guard = crate::services::webdav_sync::sync_mutex().lock().await;
+        let completed = Arc::new(AtomicBool::new(false));
+        let completed_bg = Arc::clone(&completed);
+
+        let s3_operation = tokio::spawn(async move {
+            crate::services::s3_sync::run_with_sync_lock(async move {
+                completed_bg.store(true, Ordering::SeqCst);
+                Ok::<(), AppError>(())
+            })
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !completed.load(Ordering::SeqCst),
+            "S3 operation must wait while the WebDAV lock is held"
+        );
+
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), s3_operation)
+            .await
+            .expect("S3 operation should complete after the lock is released")
+            .expect("S3 operation task should not panic")
+            .expect("S3 operation should succeed");
+
+        assert!(completed.load(Ordering::SeqCst));
+    }
 
     fn artifact(sha256: &str, size: u64) -> ArtifactMeta {
         ArtifactMeta {
             sha256: sha256.to_string(),
             size,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_blocking_executes_on_a_different_thread() {
+        let caller = std::thread::current().id();
+        let inner = run_blocking(|| Ok(std::thread::current().id()))
+            .await
+            .expect("blocking task should succeed");
+        assert_ne!(caller, inner, "closure must not run on the caller thread");
+    }
+
+    #[tokio::test]
+    async fn run_blocking_propagates_closure_errors() {
+        let err = run_blocking(|| Err::<(), AppError>(AppError::Config("boom".to_string())))
+            .await
+            .expect_err("closure error should propagate");
+        assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn run_blocking_maps_panics_to_error() {
+        let err = run_blocking(|| -> Result<(), AppError> { panic!("snapshot exploded") })
+            .await
+            .expect_err("panic should be mapped to an error");
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "sync.blocking_task_failed",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    fn status_with_remote_hash(hash: Option<&str>) -> WebDavSyncStatus {
+        WebDavSyncStatus {
+            last_remote_manifest_hash: hash.map(str::to_string),
+            ..WebDavSyncStatus::default()
+        }
+    }
+
+    fn remote_manifest(snapshot_id: &str) -> (SyncManifest, Vec<u8>) {
+        let mut manifest =
+            manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        manifest.snapshot_id = snapshot_id.to_string();
+        manifest.device_name = "Other Laptop".to_string();
+        manifest.created_at = "2026-03-01T08:00:00Z".to_string();
+        let bytes = serde_json::to_vec_pretty(&manifest).expect("serialize manifest");
+        (manifest, bytes)
+    }
+
+    #[test]
+    fn decide_upload_proceeds_without_remote() {
+        let status = status_with_remote_hash(None);
+        assert_eq!(
+            decide_upload(None, "local-snap", &status),
+            UploadDecision::Proceed
+        );
+        assert_eq!(
+            decide_upload_from_remote_bytes(None, "local-snap", &status),
+            UploadDecision::Proceed
+        );
+    }
+
+    #[test]
+    fn decide_upload_skips_when_snapshot_matches() {
+        let (manifest, bytes) = remote_manifest("same-snap");
+        // Even with no recorded hash (e.g. another device uploaded identical content),
+        // a matching snapshot is skipped, and the remote hash is reported for persisting.
+        let status = status_with_remote_hash(None);
+        assert_eq!(
+            decide_upload(Some((&manifest, &bytes)), "same-snap", &status),
+            UploadDecision::SkipUnchanged {
+                remote_hash: sha256_hex(&bytes)
+            }
+        );
+    }
+
+    #[test]
+    fn decide_upload_proceeds_when_remote_hash_matches_status() {
+        let (manifest, bytes) = remote_manifest("old-snap");
+        let status = status_with_remote_hash(Some(&sha256_hex(&bytes)));
+        assert_eq!(
+            decide_upload(Some((&manifest, &bytes)), "new-snap", &status),
+            UploadDecision::Proceed
+        );
+    }
+
+    #[test]
+    fn decide_upload_blocks_on_unknown_remote() {
+        let (manifest, bytes) = remote_manifest("their-snap");
+
+        // No recorded hash + differing remote → blocked.
+        let never_synced = status_with_remote_hash(None);
+        assert_eq!(
+            decide_upload(Some((&manifest, &bytes)), "my-snap", &never_synced),
+            UploadDecision::RemoteChanged {
+                device: "Other Laptop".to_string(),
+                created_at: "2026-03-01T08:00:00Z".to_string(),
+            }
+        );
+
+        // Recorded hash of an older remote → blocked as well.
+        let stale = status_with_remote_hash(Some("0123456789abcdef"));
+        assert!(matches!(
+            decide_upload(Some((&manifest, &bytes)), "my-snap", &stale),
+            UploadDecision::RemoteChanged { .. }
+        ));
+    }
+
+    #[test]
+    fn decide_upload_blocks_on_unparseable_remote_manifest() {
+        let garbage = b"<html>not a manifest</html>";
+        // Even if the status somehow recorded this hash, garbage is never overwritten.
+        let status = status_with_remote_hash(Some(&sha256_hex(garbage)));
+        assert!(matches!(
+            decide_upload_from_remote_bytes(Some(garbage), "my-snap", &status),
+            UploadDecision::RemoteChanged { .. }
+        ));
+    }
+
+    #[test]
+    fn decide_upload_from_remote_bytes_parses_valid_manifest() {
+        let (_, bytes) = remote_manifest("same-snap");
+        assert_eq!(
+            decide_upload_from_remote_bytes(
+                Some(&bytes),
+                "same-snap",
+                &status_with_remote_hash(None)
+            ),
+            UploadDecision::SkipUnchanged {
+                remote_hash: sha256_hex(&bytes)
+            }
+        );
+    }
+
+    #[test]
+    fn remote_changed_error_names_device_and_time() {
+        let err = remote_changed_error("Other Laptop", "2026-03-01T08:00:00Z");
+        let text = err.to_string();
+        assert!(text.contains("Other Laptop"), "unexpected error: {text}");
+        assert!(
+            text.contains("2026-03-01T08:00:00Z"),
+            "unexpected error: {text}"
+        );
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "sync.remote_changed",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]

@@ -12,6 +12,14 @@ use crate::settings::{self, S3SyncSettings};
 use crate::store::AppState;
 
 fn persist_sync_error(settings: &mut S3SyncSettings, error: &AppError, source: &str) {
+    // Start from the latest persisted status, not the copy read before this
+    // command waited for the sync lock: an auto upload that ran meanwhile may
+    // have recorded a newer remote manifest hash, which the auto-upload guard
+    // compares against. Writing the stale hash back would make every later auto
+    // upload report the remote as changed by another device.
+    if let Some(latest) = settings::get_s3_sync_settings() {
+        settings.status = latest.status;
+    }
     settings.status.last_error = Some(error.to_string());
     settings.status.last_error_source = Some(source.to_string());
     let _ = settings::update_s3_sync_status(settings.status.clone());
@@ -51,9 +59,10 @@ fn resolve_secret_for_request(
     incoming
 }
 
+/// The sync lock is shared by all transports (see `sync_protocol::sync_mutex`).
 #[cfg(test)]
 fn s3_sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    s3_sync_service::sync_mutex()
+    crate::services::sync_protocol::sync_mutex()
 }
 
 async fn run_with_s3_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
@@ -98,7 +107,7 @@ pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, String>
     let db = state.db.clone();
     let mut settings = require_enabled_s3_settings()?;
 
-    let result = run_with_s3_lock(s3_sync_service::upload(&db, &mut settings)).await;
+    let result = run_with_s3_lock(s3_sync_service::upload(db, &mut settings)).await;
     map_sync_result(result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })
@@ -111,7 +120,7 @@ pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, Strin
     let mut settings = require_enabled_s3_settings()?;
     let _auto_sync_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
 
-    let sync_result = run_with_s3_lock(s3_sync_service::download(&db, &mut settings)).await;
+    let sync_result = run_with_s3_lock(s3_sync_service::download(db, &mut settings)).await;
     let mut result = map_sync_result(sync_result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })?;
@@ -167,7 +176,7 @@ mod tests {
         resolve_secret_for_request, run_with_s3_lock, s3_sync_mutex,
     };
     use crate::error::AppError;
-    use crate::settings::{AppSettings, S3SyncSettings};
+    use crate::settings::{AppSettings, S3SyncSettings, WebDavSyncStatus};
     use serial_test::serial;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -297,6 +306,56 @@ mod tests {
                 .contains("boom"),
             "status error should be updated"
         );
+        assert_eq!(after.status.last_error_source.as_deref(), Some("manual"));
+    }
+
+    #[test]
+    #[serial]
+    fn persist_sync_error_keeps_newer_remote_hash_from_store() {
+        let test_home = std::env::temp_dir().join("cc-switch-s3-sync-error-keeps-remote-hash-test");
+        let _ = std::fs::remove_dir_all(&test_home);
+        std::fs::create_dir_all(&test_home).expect("create test home");
+        std::env::set_var("CC_SWITCH_TEST_HOME", &test_home);
+
+        crate::settings::update_settings(AppSettings::default()).expect("reset settings");
+        // The command read its settings before waiting for the sync lock ...
+        let mut stale = S3SyncSettings {
+            enabled: true,
+            region: "us-east-1".to_string(),
+            bucket: "my-bucket".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            status: WebDavSyncStatus {
+                last_remote_manifest_hash: Some("stale-hash".to_string()),
+                ..WebDavSyncStatus::default()
+            },
+            ..S3SyncSettings::default()
+        };
+        // ... while an auto upload that held the lock recorded a newer remote hash.
+        let mut latest = stale.clone();
+        latest.status.last_remote_manifest_hash = Some("newer-hash".to_string());
+        latest.status.last_remote_etag = Some("\"etag-2\"".to_string());
+        crate::settings::set_s3_sync_settings(Some(latest)).expect("seed settings");
+
+        persist_sync_error(
+            &mut stale,
+            &crate::error::AppError::Config("boom".to_string()),
+            "manual",
+        );
+
+        let after = crate::settings::get_s3_sync_settings().expect("read settings");
+        assert_eq!(
+            after.status.last_remote_manifest_hash.as_deref(),
+            Some("newer-hash"),
+            "a failed manual sync must not write back a stale remote hash"
+        );
+        assert_eq!(after.status.last_remote_etag.as_deref(), Some("\"etag-2\""));
+        assert!(after
+            .status
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("boom"));
         assert_eq!(after.status.last_error_source.as_deref(), Some("manual"));
     }
 

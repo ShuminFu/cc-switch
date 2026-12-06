@@ -4,12 +4,12 @@
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 use chrono::Utc;
 use serde_json::Value;
 
+use crate::database::Database;
 use crate::error::AppError;
 use crate::services::webdav::{
     auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
@@ -18,9 +18,10 @@ use crate::services::webdav::{
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
+    apply_snapshot, build_local_snapshot, decide_upload_from_remote_bytes,
+    effective_db_compat_version, localized, persist_sync_success_best_effort, remote_changed_error,
+    run_blocking, sha256_hex, validate_artifact_size_limit, validate_manifest_compat,
+    verify_artifact, ArtifactMeta, LocalSnapshot, RemoteLayout, SyncManifest, UploadDecision,
     DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
     REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
@@ -29,18 +30,12 @@ pub(crate) mod archive;
 
 // ─── Sync lock ───────────────────────────────────────────────
 
-pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
-where
-    Fut: Future<Output = Result<T, AppError>>,
-{
-    let _guard = sync_mutex().lock().await;
-    operation.await
-}
+// One lock shared with every other transport; see `sync_protocol::sync_mutex`.
+pub use super::sync_protocol::run_with_sync_lock;
+// Production code reaches the raw mutex via `sync_protocol::sync_mutex`; the
+// old path stays available to tests to prove both transports share it.
+#[cfg(test)]
+pub use super::sync_protocol::sync_mutex;
 
 struct RemoteSnapshot {
     layout: RemoteLayout,
@@ -62,7 +57,7 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
 
 /// Upload local snapshot (db + skills) to remote.
 pub async fn upload(
-    db: &crate::database::Database,
+    db: Arc<Database>,
     settings: &mut WebDavSyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
@@ -70,26 +65,84 @@ pub async fn upload(
     let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
     ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
 
-    let snapshot = build_local_snapshot(db)?;
+    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
 
+    put_snapshot(settings, &auth, snapshot).await
+}
+
+/// Automatic upload with a pull-before-push guard.
+///
+/// Used by the auto-sync worker instead of [`upload`]: it first fetches the
+/// Current-layout remote manifest and only uploads when the remote is absent or
+/// is exactly what this device last synced (see `sync_protocol::decide_upload`).
+/// If another device uploaded in the meantime, nothing is written and a
+/// `sync.remote_changed` error tells the user to download first or upload
+/// manually. Manual uploads keep using [`upload`].
+///
+/// Must not take the sync lock: the caller (the auto-sync worker) already holds it.
+///
+/// Known limitation: there is a TOCTOU window between the manifest GET and the
+/// PUTs; another device uploading in that window can still be overwritten.
+/// Conditional (`If-Match`) PUTs are out of scope.
+pub async fn upload_auto(
+    db: Arc<Database>,
+    settings: &mut WebDavSyncSettings,
+) -> Result<Value, AppError> {
+    settings.validate()?;
+    let auth = auth_for(settings);
+    // Same as `upload`: make sure the Current-layout directories exist (some
+    // servers answer GET below a missing collection with an error, not 404).
+    let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
+    ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
+
+    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
+
+    let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
+    let remote = get_bytes(&manifest_url, &auth, MAX_MANIFEST_BYTES).await?;
+    let decision = decide_upload_from_remote_bytes(
+        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+        &snapshot.snapshot_id,
+        &settings.status,
+    );
+
+    match decision {
+        UploadDecision::Proceed => put_snapshot(settings, &auth, snapshot).await,
+        UploadDecision::SkipUnchanged { remote_hash } => {
+            let etag = remote.and_then(|(_, etag)| etag);
+            let _persisted =
+                persist_sync_success_best_effort(settings, remote_hash, etag, persist_sync_success);
+            Ok(serde_json::json!({ "status": "unchanged" }))
+        }
+        UploadDecision::RemoteChanged { device, created_at } => {
+            Err(remote_changed_error(&device, &created_at))
+        }
+    }
+}
+
+/// PUT a built snapshot to the Current layout and persist the sync status.
+async fn put_snapshot(
+    settings: &mut WebDavSyncSettings,
+    auth: &WebDavAuth,
+    snapshot: LocalSnapshot,
+) -> Result<Value, AppError> {
     // Upload order: artifacts first, manifest last (best-effort consistency)
     let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
-    put_bytes(&db_url, &auth, snapshot.db_sql, "application/sql").await?;
+    put_bytes(&db_url, auth, snapshot.db_sql, "application/sql").await?;
 
     let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
-    put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
+    put_bytes(&skills_url, auth, snapshot.skills_zip, "application/zip").await?;
 
     let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
     put_bytes(
         &manifest_url,
-        &auth,
+        auth,
         snapshot.manifest_bytes,
         "application/json",
     )
     .await?;
 
     // Fetch etag (best-effort, don't fail the upload)
-    let etag = match head_etag(&manifest_url, &auth).await {
+    let etag = match head_etag(&manifest_url, auth).await {
         Ok(e) => e,
         Err(e) => {
             log::debug!("[WebDAV] Failed to fetch ETag after upload: {e}");
@@ -108,7 +161,7 @@ pub async fn upload(
 
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
-    db: &crate::database::Database,
+    db: Arc<Database>,
     settings: &mut WebDavSyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
@@ -143,8 +196,8 @@ pub async fn download(
     )
     .await?;
 
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    // Apply snapshot (off the async workers: unzip, skills backup and SQL import block)
+    run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
     let _persisted = persist_sync_success_best_effort(
