@@ -150,11 +150,47 @@ struct ToolBlockState {
     name: String,
     started: bool,
     pending_args: String,
-    /// 连续空白字符计数 — 用于检测 Copilot 无限换行 bug
-    /// 当 function call 参数中的连续空白字符达到阈值时，强制终止流
-    consecutive_whitespace: usize,
-    /// 是否已因无限空白 bug 被中止
-    aborted: bool,
+    /// 参数中 JSON 字符串外的连续空白 — 用于检测 Copilot 无限换行 bug，
+    /// 达到阈值时强制终止流
+    ws_scan: JsonWsScan,
+}
+
+/// Incremental scan of streamed tool-call arguments (JSON text) tracking the
+/// current run of whitespace outside string literals. Inside a string only raw
+/// `\n`/`\r` count (never valid there unescaped); any other string content
+/// resets the run, so indented code inside a JSON string value is not mistaken
+/// for the infinite-whitespace bug.
+#[derive(Debug, Default, Clone)]
+struct JsonWsScan {
+    in_string: bool,
+    escape: bool,
+    run: usize,
+}
+
+fn advance_json_ws_scan(scan: &mut JsonWsScan, fragment: &str) {
+    for ch in fragment.chars() {
+        if scan.in_string {
+            if scan.escape {
+                scan.escape = false;
+                scan.run = 0;
+            } else if ch == '\\' {
+                scan.escape = true;
+                scan.run = 0;
+            } else if ch == '"' {
+                scan.in_string = false;
+                scan.run = 0;
+            } else if ch == '\n' || ch == '\r' {
+                scan.run += 1;
+            } else {
+                scan.run = 0;
+            }
+        } else if ch.is_whitespace() {
+            scan.run += 1;
+        } else {
+            scan.in_string = ch == '"';
+            scan.run = 0;
+        }
+    }
 }
 
 /// 无限空白 bug 的连续空白字符阈值
@@ -745,6 +781,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                         should_start,
                                                         pending_after_start,
                                                         immediate_delta,
+                                                        whitespace_runaway,
                                                     ) = {
                                                         let state = tool_blocks_by_index
                                                             .entry(slot)
@@ -757,15 +794,9 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                                     name: String::new(),
                                                                     started: false,
                                                                     pending_args: String::new(),
-                                                                    consecutive_whitespace: 0,
-                                                                    aborted: false,
+                                                                    ws_scan: JsonWsScan::default(),
                                                                 }
                                                             });
-
-                                                        // 如果此 tool call 已被中止（无限空白 bug），跳过后续处理
-                                                        if state.aborted {
-                                                            continue;
-                                                        }
 
                                                         if let Some(id) = tool_call.id.as_deref().filter(|id| !id.is_empty()) {
                                                             state.id = id.to_string();
@@ -794,21 +825,12 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                             .function
                                                             .as_ref()
                                                             .and_then(|f| f.arguments.clone());
+                                                        let mut whitespace_runaway = false;
                                                         let immediate_delta = if let Some(args) = args_delta {
-                                                            // 无限空白 bug 检测：跟踪连续空白字符
-                                                            for ch in args.chars() {
-                                                                if ch.is_whitespace() {
-                                                                    state.consecutive_whitespace += 1;
-                                                                } else {
-                                                                    state.consecutive_whitespace = 0;
-                                                                }
-                                                            }
-                                                            if state.consecutive_whitespace >= INFINITE_WHITESPACE_THRESHOLD {
-                                                                log::warn!(
-                                                                    "[Copilot] 检测到无限空白 bug (tool: {}), 中止此 tool call 流",
-                                                                    state.name
-                                                                );
-                                                                state.aborted = true;
+                                                            // 无限空白 bug 检测：跟踪 JSON 字符串外的连续空白
+                                                            advance_json_ws_scan(&mut state.ws_scan, &args);
+                                                            if state.ws_scan.run >= INFINITE_WHITESPACE_THRESHOLD {
+                                                                whitespace_runaway = true;
                                                                 None
                                                             } else if state.started {
                                                                 Some(args)
@@ -826,6 +848,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                             should_start,
                                                             pending_after_start,
                                                             immediate_delta,
+                                                            whitespace_runaway,
                                                         )
                                                     };
 
@@ -871,6 +894,28 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                         let sse_data = format!("event: content_block_delta\ndata: {}\n\n",
                                                             serde_json::to_string(&event).unwrap_or_default());
                                                         yield Ok(Bytes::from(sse_data));
+                                                    }
+
+                                                    // 上游陷入无限空白输出时立即结束整个流并释放上游连接，
+                                                    // 而不是继续消费空白直到 max_tokens。
+                                                    if whitespace_runaway {
+                                                        log::warn!("[Copilot] 检测到无限空白 bug (tool: {name}), 终止流");
+                                                        for event in finalize_open_blocks(
+                                                            &mut current_non_tool_block_type,
+                                                            &mut current_non_tool_block_index,
+                                                            &mut tool_blocks_by_index,
+                                                            &mut open_tool_block_indices,
+                                                        ) {
+                                                            yield Ok(event);
+                                                        }
+                                                        if !has_sent_message_stop {
+                                                            yield Ok(message_delta_bytes(Some("tool_use".to_string()), latest_usage.clone()));
+                                                            yield Ok(message_stop_bytes());
+                                                        }
+                                                        // 终止事件已发出：清空缓存，流末尾不再补发 message_delta/message_stop
+                                                        pending_message_delta = None;
+                                                        has_sent_message_stop = true;
+                                                        break 'read;
                                                     }
                                                 }
                                             }
@@ -1936,8 +1981,7 @@ mod tests {
                 name: String::new(),
                 started: false,
                 pending_args: String::new(),
-                consecutive_whitespace: 0,
-                aborted: false,
+                ws_scan: JsonWsScan::default(),
             }
         }
 
@@ -2182,5 +2226,137 @@ mod tests {
 
         assert_eq!(streamed_text(&events), "ab");
         assert_eq!(only_stop_reason(&events), Some("end_turn"));
+    }
+
+    fn scan(fragments: &[&str]) -> JsonWsScan {
+        let mut scan = JsonWsScan::default();
+        for fragment in fragments {
+            advance_json_ws_scan(&mut scan, fragment);
+        }
+        scan
+    }
+
+    #[test]
+    fn test_advance_json_ws_scan() {
+        // Whitespace between tokens counts; any token resets.
+        assert_eq!(scan(&["{\"a\":", "  \n\t "]).run, 5);
+        assert_eq!(scan(&["{\"a\":   1"]).run, 0);
+
+        // Spaces inside a string do not count, raw newlines do.
+        let in_string = scan(&["{\"code\":\"", "    "]);
+        assert!(in_string.in_string);
+        assert_eq!(in_string.run, 0);
+        assert_eq!(scan(&["{\"code\":\"x", "\n\r\n"]).run, 3);
+        assert_eq!(scan(&["{\"code\":\"x\n\n", "y"]).run, 0);
+
+        // An escaped quote keeps the string open, even split across fragments.
+        let escaped_quote = scan(&["{\"a\":\"x\\\"", "   "]);
+        assert!(escaped_quote.in_string);
+        assert_eq!(escaped_quote.run, 0);
+        let split_escape = scan(&["{\"a\":\"x\\", "\"", "   "]);
+        assert!(split_escape.in_string);
+        assert_eq!(split_escape.run, 0);
+        assert_eq!(scan(&["{\"a\":\"x\\", "\"", "   \"", "  "]).run, 2);
+
+        // An escaped backslash split across fragments does not escape the quote.
+        let escaped_backslash = scan(&["{\"a\":\"x\\", "\\", "\"", " \n "]);
+        assert!(!escaped_backslash.in_string);
+        assert_eq!(escaped_backslash.run, 3);
+    }
+
+    fn tool_args_chunk(arguments: &str) -> String {
+        format!(
+            "data: {{\"id\":\"c\",\"model\":\"m\",\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"arguments\":{}}}}}]}}}}]}}\n\n",
+            serde_json::to_string(arguments).unwrap()
+        )
+    }
+
+    const TOOL_START_CHUNK: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_ws\",\"type\":\"function\",\"function\":{\"name\":\"write\",\"arguments\":\"\"}}]}}]}\n\n";
+    const TOOL_FINISH_CHUNKS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+
+    #[tokio::test]
+    async fn test_whitespace_guard_terminates_stream_and_stops_polling() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let mut chunks = vec![TOOL_START_CHUNK.to_string(), tool_args_chunk("{\"a\":1}")];
+        chunks.extend((0..18).map(|_| tool_args_chunk(&"\n".repeat(120))));
+        assert_eq!(chunks.len(), 20);
+
+        let polled = Arc::new(AtomicUsize::new(0));
+        let counter = polled.clone();
+        let upstream = stream::iter(
+            chunks
+                .into_iter()
+                .map(|chunk| Ok::<_, std::io::Error>(Bytes::from(chunk))),
+        )
+        .inspect(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let converted: Vec<_> = create_anthropic_sse_stream(upstream).collect().await;
+        let merged = converted
+            .into_iter()
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect::<String>();
+        let events: Vec<Value> = merged
+            .split("\n\n")
+            .filter_map(|block| {
+                let data = block
+                    .lines()
+                    .find_map(|line| strip_sse_field(line, "data"))?;
+                serde_json::from_str::<Value>(data).ok()
+            })
+            .collect();
+
+        // Threshold 500 is crossed by the fifth 120-newline chunk (chunk 7 of 20).
+        assert_eq!(polled.load(Ordering::SeqCst), 7);
+        assert_eq!(only_stop_reason(&events), Some("tool_use"));
+        assert_eq!(count_events(&events, "error"), 0);
+        let tools = tool_uses(&events);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].0, "call_ws");
+        assert_eq!(tools[0].2, format!("{{\"a\":1}}{}", "\n".repeat(480)));
+        let stopped: Vec<u64> = events
+            .iter()
+            .filter(|event| event_type(event) == Some("content_block_stop"))
+            .filter_map(|event| event["index"].as_u64())
+            .collect();
+        assert_eq!(stopped, vec![0]);
+    }
+
+    #[tokio::test]
+    async fn test_whitespace_inside_json_string_not_aborted() {
+        let mut input = String::from(TOOL_START_CHUNK);
+        input.push_str(&tool_args_chunk("{\"code\":\""));
+        for _ in 0..6 {
+            input.push_str(&tool_args_chunk(&" ".repeat(100)));
+        }
+        input.push_str(&tool_args_chunk("x\"}"));
+        input.push_str(TOOL_FINISH_CHUNKS);
+
+        let events = collect_anthropic_events(&input).await;
+
+        assert_eq!(only_stop_reason(&events), Some("tool_use"));
+        let tools = tool_uses(&events);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].2, format!("{{\"code\":\"{}x\"}}", " ".repeat(600)));
+    }
+
+    #[tokio::test]
+    async fn test_whitespace_outside_string_aborts() {
+        let mut input = String::from(TOOL_START_CHUNK);
+        input.push_str(&tool_args_chunk("{\"a\":"));
+        for _ in 0..6 {
+            input.push_str(&tool_args_chunk(&" ".repeat(100)));
+        }
+        input.push_str(&tool_args_chunk("1}"));
+        input.push_str(TOOL_FINISH_CHUNKS);
+
+        let events = collect_anthropic_events(&input).await;
+
+        assert_eq!(only_stop_reason(&events), Some("tool_use"));
+        let tools = tool_uses(&events);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].2, format!("{{\"a\":{}", " ".repeat(400)));
     }
 }
