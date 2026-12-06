@@ -369,6 +369,11 @@ impl ProxyServer {
             .with_state(self.state.clone())
     }
 
+    /// 读取运行中服务当前生效的运行时配置
+    pub(crate) async fn runtime_config(&self) -> ProxyConfig {
+        self.state.config.read().await.clone()
+    }
+
     /// 在不重启服务的情况下更新运行时配置
     pub async fn apply_runtime_config(&self, config: &ProxyConfig) {
         *self.state.config.write().await = config.clone();

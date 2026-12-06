@@ -100,16 +100,14 @@ pub async fn get_global_proxy_config(
 
 /// 更新全局代理配置
 ///
-/// 更新统一的全局配置字段，会同时更新三行（claude/codex/gemini）
+/// 持久化监听地址、端口与日志开关（镜像写所有应用行）；`proxy_enabled` 由代理启停维护，
+/// 不接受前端覆盖。代理运行中时日志开关会立即生效。
 #[tauri::command]
 pub async fn update_global_proxy_config(
     state: tauri::State<'_, AppState>,
     config: GlobalProxyConfig,
 ) -> Result<(), String> {
-    let db = &state.db;
-    db.update_global_proxy_config(config)
-        .await
-        .map_err(|e| e.to_string())
+    state.proxy_service.update_global_config(config).await
 }
 
 /// 获取指定应用的代理配置
