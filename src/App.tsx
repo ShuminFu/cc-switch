@@ -44,15 +44,16 @@ import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
 import { hermesApi } from "@/lib/api/hermes";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useAutoCompact } from "@/hooks/useAutoCompact";
+import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useProxyFlagsBridge } from "@/hooks/useProxyFlagsBridge";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { isTextEditableTarget } from "@/utils/domUtils";
 import { deepClone } from "@/utils/deepClone";
 import { cn } from "@/lib/utils";
+import { APP_IDS } from "@/config/appConfig";
 import {
   isWindows,
   isLinux,
@@ -641,32 +642,20 @@ function App() {
     currentViewRef.current = currentView;
   }, [currentView]);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "," && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        setCurrentView("settings");
-        return;
-      }
-
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-
-      if (document.body.style.overflow === "hidden") return;
-
-      const view = currentViewRef.current;
-      if (view === "providers") return;
-
-      if (isTextEditableTarget(event.target)) return;
-
-      event.preventDefault();
-      setCurrentView(view === "skillsDiscovery" ? "skills" : "providers");
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, []);
+  useAppShortcuts({
+    currentViewRef,
+    visibleAppIds: APP_IDS.filter((id) => visibleApps[id]),
+    onOpenSettings: () => setCurrentView("settings"),
+    onBack: () =>
+      setCurrentView(
+        currentViewRef.current === "skillsDiscovery" ? "skills" : "providers",
+      ),
+    onSwitchApp: (app) => {
+      localStorage.setItem(STORAGE_KEY, app);
+      setActiveApp(app);
+    },
+    onAddProvider: () => setIsAddOpen(true),
+  });
 
   const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
   const openHermesWebUI = useOpenHermesWebUI(() =>

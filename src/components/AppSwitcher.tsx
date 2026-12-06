@@ -1,6 +1,8 @@
 import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { APP_IDS } from "@/config/appConfig";
+import { getAppShortcutLabel } from "@/hooks/useAppShortcuts";
 import { cn } from "@/lib/utils";
 import { Monitor, Terminal } from "lucide-react";
 
@@ -18,16 +20,6 @@ interface AppSwitcherProps {
   compact?: boolean;
 }
 
-const ALL_APPS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
 const STORAGE_KEY = "cc-switch-last-app";
 
 export function AppSwitcher({
@@ -63,22 +55,29 @@ export function AppSwitcher({
     hermes: "Hermes",
   };
 
-  // Filter apps based on visibility settings (default all visible)
-  const appsToShow = ALL_APPS.filter((app) => {
+  // Filter apps based on visibility settings (default all visible).
+  // App maps Cmd/Ctrl+1..8 onto this same APP_IDS order.
+  const appsToShow = APP_IDS.filter((app) => {
     if (!visibleApps) return true;
     return visibleApps[app];
   });
 
   return (
     <div className="inline-flex bg-muted rounded-xl p-1 gap-1">
-      {appsToShow.map((app) => {
+      {appsToShow.map((app, index) => {
         const badgeConfig = APP_BADGE_ICON[app];
         const BadgeIcon = badgeConfig?.icon;
         const isActive = activeApp === app;
+        const shortcut = getAppShortcutLabel(index + 1);
         return (
           <button
             key={app}
             type="button"
+            title={
+              shortcut
+                ? `${appDisplayName[app]} (${shortcut})`
+                : appDisplayName[app]
+            }
             onClick={() => handleSwitch(app)}
             className={cn(
               "group inline-flex items-center px-3 h-8 rounded-md text-sm font-medium transition-all duration-200",
