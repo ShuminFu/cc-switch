@@ -4766,4 +4766,420 @@ mod tests {
         let body = body_with_image("any-model");
         assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
     }
+
+    /// 通过真实 loopback HTTP 交换驱动 `forward_with_retry` 的端到端测试。
+    ///
+    /// 上游由本地 axum 服务模拟；只使用原生 Claude provider，请求经 hyper-util 直连
+    /// （无 TLS、不读取系统代理），从而把真实状态码分类、错误体解码、provider 顺序
+    /// 与熔断器记账放在一起验证。
+    mod loopback_tests {
+        use super::*;
+        use crate::proxy::circuit_breaker::CircuitBreakerStats;
+        use axum::body::Body;
+        use axum::extract::{Request, State};
+        use axum::response::Response;
+        use std::io::Write;
+        use std::net::SocketAddr;
+        use std::sync::Mutex;
+
+        /// (状态码, 响应头, 响应体)
+        pub(super) type MockResponse = (StatusCode, Vec<(&'static str, &'static str)>, Vec<u8>);
+
+        /// 按路径前缀匹配的模拟上游路由：第 N 次命中返回 `responses[N]`，超出后重复最后一个。
+        pub(super) struct MockRoute {
+            pub(super) prefix: &'static str,
+            pub(super) responses: Vec<MockResponse>,
+        }
+
+        /// 按到达顺序记录的上游命中（路由前缀 + 请求体 JSON）。
+        #[derive(Clone, Default)]
+        pub(super) struct MockHits(Arc<Mutex<Vec<(&'static str, Value)>>>);
+
+        impl MockHits {
+            pub(super) fn count(&self, prefix: &str) -> usize {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(hit, _)| *hit == prefix)
+                    .count()
+            }
+
+            pub(super) fn order(&self) -> Vec<&'static str> {
+                self.0.lock().unwrap().iter().map(|(hit, _)| *hit).collect()
+            }
+        }
+
+        struct MockUpstreamState {
+            routes: Vec<MockRoute>,
+            hits: MockHits,
+        }
+
+        async fn mock_upstream_handler(
+            State(state): State<Arc<MockUpstreamState>>,
+            request: Request,
+        ) -> Response {
+            let path = request.uri().path().to_string();
+            let body = axum::body::to_bytes(request.into_body(), usize::MAX)
+                .await
+                .unwrap_or_default();
+            let Some(route) = state.routes.iter().find(|route| {
+                path == route.prefix || path.starts_with(&format!("{}/", route.prefix))
+            }) else {
+                return Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(Body::from(format!("no mock route for {path}")))
+                    .unwrap();
+            };
+
+            let hit_index = {
+                let mut hits = state.hits.0.lock().unwrap();
+                let index = hits.iter().filter(|(hit, _)| *hit == route.prefix).count();
+                hits.push((
+                    route.prefix,
+                    serde_json::from_slice(&body).unwrap_or(Value::Null),
+                ));
+                index
+            };
+            let (status, headers, body) =
+                &route.responses[hit_index.min(route.responses.len() - 1)];
+            let mut builder = Response::builder().status(*status);
+            for (name, value) in headers {
+                builder = builder.header(*name, *value);
+            }
+            builder.body(Body::from(body.clone())).unwrap()
+        }
+
+        pub(super) async fn spawn_mock_upstream(routes: Vec<MockRoute>) -> (SocketAddr, MockHits) {
+            assert!(
+                routes.iter().all(|route| !route.responses.is_empty()),
+                "every mock route needs at least one response"
+            );
+            let hits = MockHits::default();
+            let state = Arc::new(MockUpstreamState {
+                routes,
+                hits: hits.clone(),
+            });
+            let app = axum::Router::new()
+                .fallback(mock_upstream_handler)
+                .with_state(state);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock upstream");
+            let addr = listener.local_addr().expect("mock upstream addr");
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (addr, hits)
+        }
+
+        pub(super) fn route(prefix: &'static str, responses: Vec<MockResponse>) -> MockRoute {
+            MockRoute { prefix, responses }
+        }
+
+        pub(super) fn json_response(status: StatusCode, body: &str) -> MockResponse {
+            (
+                status,
+                vec![("content-type", "application/json")],
+                body.as_bytes().to_vec(),
+            )
+        }
+
+        pub(super) fn ok_response() -> MockResponse {
+            json_response(
+                StatusCode::OK,
+                r#"{"id":"msg_test","type":"message","role":"assistant","content":[]}"#,
+            )
+        }
+
+        /// 原生 Claude provider：`ANTHROPIC_BASE_URL` 指向模拟上游的某个路由前缀。
+        pub(super) fn claude_provider(id: &str, base: &str) -> Provider {
+            let mut provider = test_provider_with_type(None);
+            provider.id = id.to_string();
+            provider.name = format!("Provider {id}");
+            provider.settings_config = json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": base,
+                    "ANTHROPIC_AUTH_TOKEN": "sk-test"
+                }
+            });
+            provider
+        }
+
+        /// 为每个路由前缀（如 "/a"）创建 id 为去掉斜杠后名字（"a"）的 provider。
+        pub(super) fn providers_for(addr: SocketAddr, prefixes: &[&str]) -> Vec<Provider> {
+            prefixes
+                .iter()
+                .map(|prefix| {
+                    claude_provider(
+                        prefix.trim_start_matches('/'),
+                        &format!("http://{addr}{prefix}"),
+                    )
+                })
+                .collect()
+        }
+
+        /// 可故障转移的 forwarder：最多尝试 `max_attempts` 家，请求开始时的当前供应商为 `first_id`。
+        pub(super) fn failover_forwarder(max_attempts: usize, first_id: &str) -> RequestForwarder {
+            let mut forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+            forwarder.max_attempts = max_attempts;
+            forwarder.current_provider_id_at_start = first_id.to_string();
+            forwarder
+        }
+
+        pub(super) fn plain_body() -> Value {
+            json!({
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 64,
+                "messages": [{ "role": "user", "content": "hello" }]
+            })
+        }
+
+        pub(super) async fn send(
+            forwarder: &RequestForwarder,
+            providers: Vec<Provider>,
+            body: Value,
+        ) -> Result<ForwardResult, ForwardError> {
+            assert!(
+                crate::proxy::http_client::get_current_proxy_url().is_none(),
+                "loopback tests must not route through a global upstream proxy"
+            );
+            // 共享 hyper 客户端即使只发 http:// 也会构建 rustls connector，需要进程级 provider。
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            forwarder
+                .forward_with_retry(
+                    &AppType::Claude,
+                    http::Method::POST,
+                    "/v1/messages",
+                    body,
+                    HeaderMap::new(),
+                    Extensions::new(),
+                    providers,
+                )
+                .await
+        }
+
+        pub(super) fn expect_ok(result: Result<ForwardResult, ForwardError>) -> ForwardResult {
+            match result {
+                Ok(result) => result,
+                Err(err) => panic!("expected success, got error: {}", err.error),
+            }
+        }
+
+        pub(super) fn expect_err(result: Result<ForwardResult, ForwardError>) -> ForwardError {
+            match result {
+                Ok(result) => panic!(
+                    "expected error, got success from provider {}",
+                    result.provider.id
+                ),
+                Err(err) => err,
+            }
+        }
+
+        pub(super) fn upstream_error(err: &ForwardError) -> (u16, Option<String>) {
+            match &err.error {
+                ProxyError::UpstreamError { status, body } => (*status, body.clone()),
+                other => panic!("expected UpstreamError, got {other}"),
+            }
+        }
+
+        /// 熔断器统计；普通（非 HalfOpen）成功结果是异步记录的，等待其落地。
+        pub(super) async fn breaker_stats(
+            forwarder: &RequestForwarder,
+            provider_id: &str,
+            min_total_requests: u32,
+        ) -> Option<CircuitBreakerStats> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let stats = forwarder
+                    .router
+                    .get_circuit_breaker_stats(provider_id, "claude")
+                    .await;
+                let settled = stats
+                    .as_ref()
+                    .map(|stats| stats.total_requests >= min_total_requests)
+                    .unwrap_or(min_total_requests == 0);
+                if settled || tokio::time::Instant::now() >= deadline {
+                    return stats;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn retryable_503_fails_over_to_next_provider() {
+            let (addr, hits) = spawn_mock_upstream(vec![
+                route(
+                    "/a",
+                    vec![json_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        r#"{"error":{"message":"overloaded"}}"#,
+                    )],
+                ),
+                route("/b", vec![ok_response()]),
+            ])
+            .await;
+            let forwarder = failover_forwarder(2, "a");
+
+            let result =
+                expect_ok(send(&forwarder, providers_for(addr, &["/a", "/b"]), plain_body()).await);
+
+            assert_eq!(result.provider.id, "b");
+            assert_eq!(result.response.status(), StatusCode::OK);
+            assert_eq!(hits.count("/a"), 1);
+            assert_eq!(hits.count("/b"), 1);
+
+            let a_stats = breaker_stats(&forwarder, "a", 1).await.expect("breaker a");
+            assert_eq!(a_stats.failed_requests, 1);
+            let b_stats = breaker_stats(&forwarder, "b", 1).await.expect("breaker b");
+            assert_eq!(b_stats.total_requests, 1);
+            assert_eq!(b_stats.failed_requests, 0);
+
+            let status = forwarder.status.read().await.clone();
+            assert_eq!(status.failover_count, 1);
+            assert_eq!(status.success_requests, 1);
+            assert_eq!(status.failed_requests, 0);
+        }
+
+        #[tokio::test]
+        async fn non_retryable_400_is_returned_without_failover() {
+            let (addr, hits) = spawn_mock_upstream(vec![
+                route(
+                    "/a",
+                    vec![json_response(
+                        StatusCode::BAD_REQUEST,
+                        r#"{"error":{"message":"max_tokens: field required"}}"#,
+                    )],
+                ),
+                route("/b", vec![ok_response()]),
+            ])
+            .await;
+            let forwarder = failover_forwarder(2, "a");
+
+            let err = expect_err(
+                send(&forwarder, providers_for(addr, &["/a", "/b"]), plain_body()).await,
+            );
+
+            assert_eq!(upstream_error(&err).0, 400);
+            assert_eq!(err.provider.as_ref().map(|p| p.id.as_str()), Some("a"));
+            assert_eq!(hits.count("/a"), 1);
+            assert_eq!(hits.count("/b"), 0);
+
+            let a_stats = breaker_stats(&forwarder, "a", 0).await.expect("breaker a");
+            assert_eq!(a_stats.failed_requests, 0);
+            assert_eq!(a_stats.total_requests, 0);
+            assert!(breaker_stats(&forwarder, "b", 0).await.is_none());
+
+            let status = forwarder.status.read().await.clone();
+            assert_eq!(status.failed_requests, 1);
+            assert_eq!(status.failover_count, 0);
+        }
+
+        #[tokio::test]
+        async fn failover_follows_provider_order_across_retryable_statuses() {
+            let (addr, hits) = spawn_mock_upstream(vec![
+                route(
+                    "/a",
+                    vec![json_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        r#"{"error":{"message":"rate limited"}}"#,
+                    )],
+                ),
+                route(
+                    "/b",
+                    vec![json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        r#"{"error":{"message":"boom"}}"#,
+                    )],
+                ),
+                route("/c", vec![ok_response()]),
+            ])
+            .await;
+            let forwarder = failover_forwarder(3, "a");
+
+            let result = expect_ok(
+                send(
+                    &forwarder,
+                    providers_for(addr, &["/a", "/b", "/c"]),
+                    plain_body(),
+                )
+                .await,
+            );
+
+            assert_eq!(result.provider.id, "c");
+            assert_eq!(hits.order(), vec!["/a", "/b", "/c"]);
+            for id in ["a", "b"] {
+                let stats = breaker_stats(&forwarder, id, 1).await.expect("breaker");
+                assert_eq!(stats.failed_requests, 1, "provider {id}");
+            }
+        }
+
+        #[tokio::test]
+        async fn all_providers_failing_returns_last_upstream_error() {
+            let (addr, hits) = spawn_mock_upstream(vec![
+                route(
+                    "/a",
+                    vec![json_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        r#"{"error":{"message":"a is down"}}"#,
+                    )],
+                ),
+                route(
+                    "/b",
+                    vec![json_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        r#"{"error":{"message":"b is down"}}"#,
+                    )],
+                ),
+            ])
+            .await;
+            let forwarder = failover_forwarder(2, "a");
+
+            let err = expect_err(
+                send(&forwarder, providers_for(addr, &["/a", "/b"]), plain_body()).await,
+            );
+
+            let (status_code, body) = upstream_error(&err);
+            assert_eq!(status_code, 503);
+            assert_eq!(
+                body.as_deref(),
+                Some(r#"{"error":{"message":"b is down"}}"#)
+            );
+            assert_eq!(err.provider.as_ref().map(|p| p.id.as_str()), Some("b"));
+            assert_eq!(hits.order(), vec!["/a", "/b"]);
+
+            let status = forwarder.status.read().await.clone();
+            assert_eq!(status.failed_requests, 1);
+            assert_eq!(status.success_requests, 0);
+        }
+
+        #[tokio::test]
+        async fn gzip_encoded_error_body_is_decoded() {
+            let json_body = r#"{"error":{"type":"rate_limit_error","message":"slow down"}}"#;
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(json_body.as_bytes()).unwrap();
+            let gzipped = encoder.finish().unwrap();
+            let (addr, _hits) = spawn_mock_upstream(vec![route(
+                "/a",
+                vec![(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    vec![
+                        ("content-type", "application/json"),
+                        ("content-encoding", "gzip"),
+                    ],
+                    gzipped,
+                )],
+            )])
+            .await;
+            let forwarder = failover_forwarder(1, "a");
+
+            let err =
+                expect_err(send(&forwarder, providers_for(addr, &["/a"]), plain_body()).await);
+
+            let (status_code, body) = upstream_error(&err);
+            assert_eq!(status_code, 429);
+            assert_eq!(body.as_deref(), Some(json_body));
+        }
+    }
 }
