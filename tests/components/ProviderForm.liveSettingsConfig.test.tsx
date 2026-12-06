@@ -179,6 +179,21 @@ describe("ProviderForm (claude) live settingsConfig", () => {
     expect(env.ANTHROPIC_MODEL).toBe("model-from-json");
   });
 
+  it("feeds settingsConfig changes back into the editor value prop", () => {
+    renderForm();
+    const editor = screen.getByLabelText("claude-json") as HTMLTextAreaElement;
+
+    // The mocked editor is controlled: the edit only sticks if the parent
+    // re-renders it with the new value (CommonConfigEditor relies on this).
+    fireEvent.change(editor, { target: { value: '{"env":{"X":"1"}}' } });
+    expect(editor.value).toBe('{"env":{"X":"1"}}');
+
+    fireEvent.change(screen.getByLabelText("api-key"), {
+      target: { value: "sk-new" },
+    });
+    expect(JSON.parse(editor.value).env.ANTHROPIC_AUTH_TOKEN).toBe("sk-new");
+  });
+
   it("does not clear the model input while the JSON is transiently invalid", () => {
     renderForm();
     const editor = screen.getByLabelText("claude-json");

@@ -45,8 +45,8 @@ vi.mock("@/components/JsonEditor", () => ({
   ),
 }));
 
-function renderEditor(value: string, onChange = vi.fn()) {
-  render(
+function editorElement(value: string, onChange: (value: string) => void) {
+  return (
     <CommonConfigEditor
       value={value}
       onChange={onChange}
@@ -58,8 +58,12 @@ function renderEditor(value: string, onChange = vi.fn()) {
       onEditClick={() => {}}
       isModalOpen={false}
       onModalClose={() => {}}
-    />,
+    />
   );
+}
+
+function renderEditor(value: string, onChange = vi.fn()) {
+  render(editorElement(value, onChange));
   return onChange;
 }
 
@@ -113,5 +117,24 @@ describe("CommonConfigEditor max effort toggle", () => {
         ENABLE_TOOL_SEARCH: "true",
       },
     });
+  });
+});
+
+describe("CommonConfigEditor value sync", () => {
+  it("re-syncs the editor and toggles when the parent passes a new value", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(editorElement("{}", onChange));
+    expect(effortCheckbox()).not.toBeChecked();
+
+    const next = JSON.stringify({ env: { CLAUDE_CODE_EFFORT_LEVEL: "max" } });
+    rerender(editorElement(next, onChange));
+
+    expect(effortCheckbox()).toBeChecked();
+    expect(
+      (screen.getByLabelText("settings-json-editor") as HTMLTextAreaElement)
+        .value,
+    ).toBe(next);
+    // An external value change is not echoed back through onChange.
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

@@ -53,8 +53,11 @@ export function CommonConfigEditor({
     return () => observer.disconnect();
   }, []);
 
-  // Mirror value prop to local state so checkbox toggles and JsonEditor stay in sync
-  // (parent uses form.getValues which doesn't trigger re-renders)
+  // Local mirror of `value`: a toggle or editor edit lands in `localValue` right
+  // away, so `toggleStates`/`handleToggle` read it before the `onChange` round
+  // trip completes. The parent subscribes to settingsConfig with useWatch and
+  // passes it back as `value`; the effect below re-syncs from it, which also
+  // picks up edits made outside this editor (API key, base URL, model fields).
   const [localValue, setLocalValue] = useState(value);
 
   useEffect(() => {
