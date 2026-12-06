@@ -400,8 +400,12 @@ impl RequestForwarder {
             let pid = provider.id.clone();
             let pname = provider.name.clone();
             let at = app_type_str.to_string();
+            // 请求开始时的当前供应商：切换时若已不是它（期间有更新的切换），放弃本次切换
+            let expected_current = self.current_provider_id_at_start.clone();
             tokio::spawn(async move {
-                let _ = fm.try_switch(ah.as_ref(), &at, &pid, &pname).await;
+                let _ = fm
+                    .try_switch(ah.as_ref(), &at, &pid, &pname, &expected_current)
+                    .await;
             });
         }
         recompute_success_rate(&mut status);

@@ -392,10 +392,17 @@ pub async fn reset_circuit_breaker(
                         .unwrap_or_else(|| provider_id.clone());
 
                     // 创建故障转移切换管理器并执行切换
+                    // （切换决策刚基于当前状态做出，无需 compare-and-swap：expected_current 传空串）
                     let switch_manager =
                         crate::proxy::failover_switch::FailoverSwitchManager::new(db.clone());
                     if let Err(e) = switch_manager
-                        .try_switch(Some(&app_handle), &app_type, &provider_id, &provider_name)
+                        .try_switch(
+                            Some(&app_handle),
+                            &app_type,
+                            &provider_id,
+                            &provider_name,
+                            "",
+                        )
                         .await
                     {
                         log::error!("[Recovery] 自动切换失败: {e}");
