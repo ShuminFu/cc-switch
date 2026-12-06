@@ -19,6 +19,14 @@ pub fn take_pending_deeplink() -> Option<DeepLinkImportRequest> {
     crate::deeplink::take_pending_deeplink()
 }
 
+/// Take the parse error of a deep link the backend handled before the frontend could
+/// receive the `deeplink-error` event (e.g. an invalid link that launched the app).
+/// Returns it only once.
+#[tauri::command]
+pub fn take_pending_deeplink_error() -> Option<String> {
+    crate::deeplink::take_pending_deeplink_error()
+}
+
 /// Merge configuration from Base64/URL into a deep link request
 /// This is used by the frontend to show the complete configuration in the confirmation dialog
 #[tauri::command]

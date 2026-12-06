@@ -932,3 +932,56 @@ fn pending_deeplink_take_semantics() {
     assert_eq!(taken.name.as_deref(), Some("B"));
     assert!(take_pending_deeplink().is_none());
 }
+
+#[test]
+#[serial_test::serial]
+fn pending_deeplink_error_take_semantics() {
+    use super::{set_pending_deeplink_error, take_pending_deeplink, take_pending_deeplink_error};
+
+    let _ = take_pending_deeplink();
+    let _ = take_pending_deeplink_error();
+
+    set_pending_deeplink_error("Unsupported resource type: foo".to_string());
+
+    assert!(
+        take_pending_deeplink().is_none(),
+        "an error is not a request"
+    );
+    assert_eq!(
+        take_pending_deeplink_error().as_deref(),
+        Some("Unsupported resource type: foo")
+    );
+    assert!(take_pending_deeplink_error().is_none());
+}
+
+#[test]
+#[serial_test::serial]
+fn pending_deeplink_latest_wins_across_request_and_error() {
+    use super::{
+        set_pending_deeplink, set_pending_deeplink_error, take_pending_deeplink,
+        take_pending_deeplink_error,
+    };
+
+    let _ = take_pending_deeplink();
+    let _ = take_pending_deeplink_error();
+
+    let request = DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "provider".to_string(),
+        name: Some("Valid".to_string()),
+        ..Default::default()
+    };
+
+    set_pending_deeplink_error("bad link".to_string());
+    set_pending_deeplink(request.clone());
+    assert!(take_pending_deeplink_error().is_none());
+    assert_eq!(
+        take_pending_deeplink().and_then(|r| r.name).as_deref(),
+        Some("Valid")
+    );
+
+    set_pending_deeplink(request);
+    set_pending_deeplink_error("bad link".to_string());
+    assert!(take_pending_deeplink().is_none());
+    assert_eq!(take_pending_deeplink_error().as_deref(), Some("bad link"));
+}

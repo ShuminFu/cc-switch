@@ -72,6 +72,13 @@ export function DeepLinkImportDialog() {
     [t],
   );
 
+  const showParseError = useCallback(
+    (error: string) => {
+      toast.error(t("deeplink.parseError"), { description: error });
+    },
+    [t],
+  );
+
   useEffect(() => {
     // Listen for deep link import events
     const unlistenImport = listen<DeepLinkImportRequest>(
@@ -87,18 +94,27 @@ export function DeepLinkImportDialog() {
     // Listen for deep link error events
     const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
       console.error("Deep link error:", event.payload);
-      toast.error(t("deeplink.parseError"), {
-        description: event.payload.error,
-      });
+      // Drop the backend's buffered copy so it is not shown again on remount.
+      void deeplinkApi.takePendingDeeplinkError().catch(() => {});
+      showParseError(event.payload.error);
     });
 
-    // Events are not buffered: pull a request the backend handled before these
-    // listeners existed (e.g. a deep link that launched the app).
-    Promise.all([unlistenImport, unlistenError])
+    // Events are not buffered: pull a request or parse error the backend handled
+    // before these listeners existed (e.g. a deep link that launched the app).
+    const listenersReady = Promise.all([unlistenImport, unlistenError]);
+    listenersReady
       .then(() => deeplinkApi.takePendingDeeplink())
       .then((pending) => {
         if (pending) {
           void openRequest(pending);
+        }
+      })
+      .catch(() => {});
+    listenersReady
+      .then(() => deeplinkApi.takePendingDeeplinkError())
+      .then((pendingError) => {
+        if (pendingError) {
+          showParseError(pendingError);
         }
       })
       .catch(() => {});
@@ -107,7 +123,7 @@ export function DeepLinkImportDialog() {
       unlistenImport.then((fn) => fn());
       unlistenError.then((fn) => fn());
     };
-  }, [t, openRequest]);
+  }, [openRequest, showParseError]);
 
   const handleImport = async () => {
     if (!request) return;

@@ -162,6 +162,8 @@ fn handle_deeplink_url(
         Err(e) => {
             log::error!("✗ Failed to parse deep link URL: {e}");
 
+            crate::deeplink::set_pending_deeplink_error(e.to_string());
+
             if let Err(emit_err) = app.emit(
                 "deeplink-error",
                 serde_json::json!({
@@ -1395,6 +1397,7 @@ pub fn run() {
             // Deep link import
             commands::parse_deeplink,
             commands::take_pending_deeplink,
+            commands::take_pending_deeplink_error,
             commands::merge_deeplink_config,
             commands::import_from_deeplink,
             commands::import_from_deeplink_unified,
