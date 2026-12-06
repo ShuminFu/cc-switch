@@ -1210,8 +1210,9 @@ mod tests {
     // streams that end without a finishReason.
     // ------------------------------------------------------------------
 
-    /// Drive the converter over raw stream items and assert that every
-    /// emitted item is `Ok` (the converter must never abort the client body).
+    /// Drive the converter over raw stream items, assert that every emitted
+    /// item is `Ok` (the converter must never abort the client body), and
+    /// assert the Anthropic SSE protocol contract on the joined output.
     fn collect_items_all_ok(
         items: Vec<Result<Bytes, std::io::Error>>,
         shadow: Option<(Arc<GeminiShadowStore>, &str, &str)>,
@@ -1227,18 +1228,22 @@ mod tests {
         let stream = futures::stream::iter(items);
         let converted =
             create_anthropic_sse_stream_from_gemini(stream, store, provider_id, session_id, None);
-        futures::executor::block_on(async move {
+        let output = futures::executor::block_on(async move {
             converted
                 .collect::<Vec<_>>()
                 .await
                 .into_iter()
                 .map(|item| {
+                    // The contract checker parses text and cannot see an `Err`
+                    // item, so the never-abort guarantee is checked here.
                     let bytes = item.expect("converter must only yield Ok items");
                     String::from_utf8(bytes.to_vec()).unwrap()
                 })
                 .collect::<Vec<_>>()
                 .join("")
-        })
+        });
+        assert_anthropic_sse_contract(&output);
+        output
     }
 
     fn ok_chunks(chunks: &[&str]) -> Vec<Result<Bytes, std::io::Error>> {
@@ -1248,7 +1253,8 @@ mod tests {
             .collect()
     }
 
-    /// Parse the converter output into `(event_name, data)` pairs.
+    /// Parse the converter output into `(event_name, data)` pairs. The protocol
+    /// contract itself is asserted by the collecting helpers.
     fn parse_events(output: &str) -> Vec<(String, Value)> {
         output
             .split("\n\n")
