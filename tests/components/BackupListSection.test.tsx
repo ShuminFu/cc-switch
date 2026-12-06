@@ -105,6 +105,39 @@ describe("BackupListSection usage log retention", () => {
     expect(onSettingsChange).toHaveBeenCalledWith({ usageLogRetainDays: 180 });
   });
 
+  it("shows the effective retention for hand-edited values", () => {
+    const { rerender } = render(
+      <BackupListSection usageLogRetainDays={45} onSettingsChange={vi.fn()} />,
+    );
+    let select = getUsageLogRetainSelect();
+    expect(select.value).toBe("45");
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      "30",
+      "45",
+      "60",
+      "90",
+      "180",
+      "365",
+    ]);
+
+    rerender(
+      <BackupListSection usageLogRetainDays={7} onSettingsChange={vi.fn()} />,
+    );
+    select = getUsageLogRetainSelect();
+    expect(select.value).toBe("30");
+    expect(select.options).toHaveLength(5);
+
+    rerender(
+      <BackupListSection
+        usageLogRetainDays={1000}
+        onSettingsChange={vi.fn()}
+      />,
+    );
+    select = getUsageLogRetainSelect();
+    expect(select.value).toBe("365");
+    expect(select.options).toHaveLength(5);
+  });
+
   it("has translations for the new keys in every locale", () => {
     for (const locale of [en, zh, zhTW, ja]) {
       const backupManager = locale.settings.backupManager as Record<
