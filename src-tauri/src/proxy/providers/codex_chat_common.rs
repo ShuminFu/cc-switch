@@ -237,3 +237,154 @@ pub(crate) fn strip_leading_think_open_tag(text: &str) -> Option<String> {
 fn strip_think_answer_separator(text: &str) -> &str {
     text.trim_start_matches(['\r', '\n', '\t', ' '])
 }
+
+const CHAT_SSE_ERROR_FALLBACK_MESSAGE: &str = "upstream error event in SSE stream";
+
+/// Detects an upstream error in a Chat Completions SSE chunk.
+///
+/// An `event: error` block always fails the stream; its message comes from
+/// `chunk.error` or, when the data is the error object itself, from the chunk.
+/// A plain data chunk only fails when `error` carries a reportable message:
+/// one-api style gateways attach `"error": null` / `{}` / `{"message": ""}`
+/// placeholders to every successful chunk, which must not abort the stream.
+/// Returns the message and the error type (`type`, else `code`; numeric codes
+/// are rendered as strings).
+pub(crate) fn chat_sse_error(
+    event_name: Option<&str>,
+    chunk: &Value,
+) -> Option<(String, Option<String>)> {
+    let error = chunk.get("error").filter(|error| !error.is_null());
+
+    if event_name.is_some_and(|name| name.eq_ignore_ascii_case("error")) {
+        let message = error
+            .and_then(chat_error_message)
+            .or_else(|| chat_error_message(chunk))
+            .unwrap_or_else(|| CHAT_SSE_ERROR_FALLBACK_MESSAGE.to_string());
+        let error_type = error
+            .and_then(chat_error_type)
+            .or_else(|| chat_error_type(chunk));
+        return Some((message, error_type));
+    }
+
+    let error = error?;
+    let message = chat_error_message(error)?;
+    Some((message, chat_error_type(error)))
+}
+
+fn chat_error_message(error: &Value) -> Option<String> {
+    if let Some(text) = error.as_str() {
+        return (!text.is_empty()).then(|| text.to_string());
+    }
+    ["message", "detail"].into_iter().find_map(|key| {
+        error
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(ToString::to_string)
+    })
+}
+
+fn chat_error_type(error: &Value) -> Option<String> {
+    ["type", "code"]
+        .into_iter()
+        .find_map(|key| match error.get(key)? {
+            Value::String(text) if !text.is_empty() => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_sse_error_ignores_placeholders() {
+        for chunk in [
+            json!({"id": "c1", "error": null, "choices": []}),
+            json!({"id": "c1", "error": {}, "choices": []}),
+            json!({"id": "c1", "error": {"message": ""}, "choices": []}),
+            json!({"id": "c1", "error": {"code": 500}, "choices": []}),
+            json!({"id": "c1", "error": "", "choices": []}),
+            json!({"id": "c1", "error": false, "choices": []}),
+            json!({"id": "c1", "choices": []}),
+        ] {
+            assert_eq!(chat_sse_error(None, &chunk), None, "{chunk}");
+            assert_eq!(chat_sse_error(Some("message"), &chunk), None, "{chunk}");
+        }
+    }
+
+    #[test]
+    fn chat_sse_error_extracts_message_and_type() {
+        assert_eq!(
+            chat_sse_error(
+                None,
+                &json!({"error": {"message": "quota exceeded", "code": "rate_limit_exceeded"}})
+            ),
+            Some((
+                "quota exceeded".to_string(),
+                Some("rate_limit_exceeded".to_string())
+            ))
+        );
+        assert_eq!(
+            chat_sse_error(
+                None,
+                &json!({"error": {"message": "bad request", "type": "invalid_request_error", "code": "x"}})
+            ),
+            Some((
+                "bad request".to_string(),
+                Some("invalid_request_error".to_string())
+            ))
+        );
+        assert_eq!(
+            chat_sse_error(None, &json!({"error": "upstream exploded"})),
+            Some(("upstream exploded".to_string(), None))
+        );
+        assert_eq!(
+            chat_sse_error(
+                None,
+                &json!({"error": {"detail": "not allowed", "code": 403}})
+            ),
+            Some(("not allowed".to_string(), Some("403".to_string())))
+        );
+        assert_eq!(
+            chat_sse_error(
+                None,
+                &json!({"error": {"message": "", "detail": "fallback"}})
+            ),
+            Some(("fallback".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn chat_sse_error_named_event_always_fails() {
+        assert_eq!(
+            chat_sse_error(
+                Some("error"),
+                &json!({"message": "insufficient_user_quota", "code": 429})
+            ),
+            Some((
+                "insufficient_user_quota".to_string(),
+                Some("429".to_string())
+            ))
+        );
+        assert_eq!(
+            chat_sse_error(
+                Some("ERROR"),
+                &json!({"error": {"message": "bad request", "type": "invalid_request_error"}})
+            ),
+            Some((
+                "bad request".to_string(),
+                Some("invalid_request_error".to_string())
+            ))
+        );
+        assert_eq!(
+            chat_sse_error(Some("error"), &json!({"error": null})),
+            Some((CHAT_SSE_ERROR_FALLBACK_MESSAGE.to_string(), None))
+        );
+        assert_eq!(
+            chat_sse_error(Some("error"), &json!({"error": {}, "detail": "denied"})),
+            Some(("denied".to_string(), None))
+        );
+    }
+}

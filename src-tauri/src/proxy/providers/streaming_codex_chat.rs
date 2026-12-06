@@ -3,7 +3,8 @@
 use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
-        extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
+        chat_sse_error, extract_reasoning_field_text, split_leading_think_block,
+        strip_leading_think_open_tag,
     },
     transform_codex_chat::{
         chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
@@ -774,8 +775,9 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                             Err(_) => continue,
                         };
 
-                        if event_name.as_deref() == Some("error") || chunk.get("error").is_some() {
-                            let (message, error_type) = extract_chat_sse_error(&chunk);
+                        if let Some((message, error_type)) =
+                            chat_sse_error(event_name.as_deref(), &chunk)
+                        {
                             yield Ok(state.failed_event(message, error_type));
                             stream_failed = true;
                             break;
@@ -819,28 +821,6 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
             }
         }
     }
-}
-
-fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
-    let error = value.get("error").unwrap_or(value);
-    let message = error
-        .as_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            error
-                .get("message")
-                .or_else(|| error.get("detail"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| error.to_string());
-    let error_type = error
-        .get("type")
-        .or_else(|| error.get("code"))
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-
-    (message, error_type)
 }
 
 #[cfg(test)]
@@ -1251,6 +1231,72 @@ mod tests {
         assert!(output.contains("event: response.failed"));
         assert!(output.contains("quota exceeded"));
         assert!(output.contains("rate_limit_exceeded"));
+        assert!(!output.contains("event: response.completed"));
+    }
+
+    fn completed_output_text(output: &str) -> String {
+        let events = parse_sse_events(output);
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .expect("response.completed");
+        completed["response"]["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "message")
+            .flat_map(|item| item["content"].as_array().unwrap().iter())
+            .filter_map(|part| part["text"].as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn null_error_placeholder_does_not_fail_stream() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":null,\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":null,\"choices\":[{\"delta\":{\"content\":\" there\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert!(output.contains("event: response.created"));
+        assert!(!output.contains("event: response.failed"));
+        assert!(output.contains("event: response.completed"));
+        assert_eq!(completed_output_text(&output), "hi there");
+    }
+
+    #[tokio::test]
+    async fn empty_error_object_does_not_fail_stream() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{},\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{\"message\":\"\"},\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert!(!output.contains("event: response.failed"));
+        assert!(output.contains("event: response.completed"));
+        assert_eq!(completed_output_text(&output), "hi!");
+    }
+
+    #[tokio::test]
+    async fn named_error_event_without_error_key_fails() {
+        let output = collect(vec![
+            "event: error\ndata: {\"message\":\"insufficient_user_quota\",\"code\":429}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+        let failed = events
+            .iter()
+            .find(|event| event["type"] == "response.failed")
+            .expect("response.failed");
+
+        assert_eq!(
+            failed["response"]["error"]["message"],
+            "insufficient_user_quota"
+        );
+        assert_eq!(failed["response"]["error"]["type"], "429");
         assert!(!output.contains("event: response.completed"));
     }
 }
