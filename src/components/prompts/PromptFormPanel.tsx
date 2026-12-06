@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { isTextDirty } from "@/utils/textNormalization";
 import type { Prompt, AppId } from "@/lib/api";
 
 interface PromptFormPanelProps {
@@ -81,11 +82,12 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
     ? t("prompts.editTitle", { appName })
     : t("prompts.addTitle", { appName });
 
-  // 与初始值（新增时为空）逐项比较去除首尾空白后的内容
+  // 与初始值（新增时为空）逐项比较去除首尾空白后的内容；
+  // 正文来自 CodeMirror（行尾会被转为 LF），因此按统一行尾后比较
   const isDirty =
     name.trim() !== (initialData?.name ?? "").trim() ||
     description.trim() !== (initialData?.description ?? "").trim() ||
-    content.trim() !== (initialData?.content ?? "").trim();
+    isTextDirty(content.trim(), (initialData?.content ?? "").trim());
 
   return (
     <FullScreenPanel

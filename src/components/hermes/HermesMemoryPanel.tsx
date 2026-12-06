@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { ExternalLink } from "lucide-react";
+import { AlertCircle, ExternalLink, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,10 +16,10 @@ import {
 import { useDarkMode } from "@/hooks/useDarkMode";
 import type { HermesMemoryKind } from "@/types";
 import { cn } from "@/lib/utils";
+import { isTextDirty } from "@/utils/textNormalization";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 type MemoryTextByKind = Partial<Record<HermesMemoryKind, string>>;
-
-const normalizeEol = (text: string) => text.replace(/\r\n?/g, "\n");
 
 /**
  * Whether a memory draft differs from the last loaded/saved content. Line
@@ -29,9 +29,7 @@ export function isMemoryDirty(
   draft: string | undefined,
   saved: string | undefined,
 ): boolean {
-  return (
-    draft !== undefined && normalizeEol(draft) !== normalizeEol(saved ?? "")
-  );
+  return draft !== undefined && isTextDirty(draft, saved ?? "");
 }
 
 interface MemoryTabPaneProps {
@@ -40,6 +38,12 @@ interface MemoryTabPaneProps {
   enabled: boolean;
   /** Unsaved buffer owned by the parent; `undefined` until first hydration. */
   draft: string | undefined;
+  /**
+   * Whether the file content has been loaded from disk (or saved) at least
+   * once. Tracked apart from `draft` so a failed load can never be mistaken
+   * for an empty file that may be saved over the real one.
+   */
+  hydrated: boolean;
   dirty: boolean;
   onDraftChange: (kind: HermesMemoryKind, text: string) => void;
   /** Seeds both the draft and the saved snapshot from loaded data. */
@@ -52,6 +56,7 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
   limit,
   enabled,
   draft,
+  hydrated,
   dirty,
   onDraftChange,
   onHydrate,
@@ -59,25 +64,29 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
 }) => {
   const { t } = useTranslation();
   const darkMode = useDarkMode();
-  // Only query until the draft is hydrated: the pane remounts on every tab
-  // switch, and the parent already holds the content from then on.
-  const { data, isLoading } = useHermesMemory(kind, draft === undefined);
+  // Only query until the content is hydrated: the pane remounts on every tab
+  // switch, and the parent already holds the content from then on. A failed
+  // load leaves the query enabled so it can still be retried.
+  const { data, isError, error, isFetching, refetch } = useHermesMemory(
+    kind,
+    !hydrated,
+  );
   const saveMutation = useSaveHermesMemory();
   const toggleMutation = useToggleHermesMemoryEnabled();
-  const loaded = draft !== undefined;
   const content = draft ?? "";
+  const loadErrorDetail = isError ? extractErrorMessage(error) : "";
 
   // Hydrate the parent-owned draft from query data only once. Later refetches
   // (e.g. after a successful save) and tab switches must not clobber in-flight
   // user edits — the user owns the draft until they click Save again.
   useEffect(() => {
-    if (draft === undefined && data !== undefined) {
+    if (!hydrated && data !== undefined) {
       onHydrate(kind, data);
     }
-  }, [draft, data, kind, onHydrate]);
+  }, [hydrated, data, kind, onHydrate]);
 
   const handleSave = async () => {
-    if (draft === undefined) return;
+    if (!hydrated || draft === undefined) return;
     const text = draft;
     try {
       await saveMutation.mutateAsync({ kind, content: text });
@@ -120,10 +129,39 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
         )}
       </div>
 
-      {isLoading && !loaded ? (
-        <div className="flex items-center justify-center h-64 text-muted-foreground">
-          {t("prompts.loading")}
-        </div>
+      {!hydrated ? (
+        isError ? (
+          // No editable (empty) editor here: saving it would replace the
+          // real file with whatever was typed.
+          <div
+            role="alert"
+            className="flex flex-col items-center justify-center gap-3 h-64 rounded-md border border-red-500/30 bg-red-500/10 p-6 text-center text-sm text-red-700 dark:text-red-300"
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{t("hermes.memory.loadFailed")}</span>
+            </div>
+            {loadErrorDetail && (
+              <p className="max-w-full whitespace-pre-wrap break-all text-xs opacity-90">
+                {loadErrorDetail}
+              </p>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isFetching}
+              onClick={() => void refetch()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-center h-64 text-muted-foreground">
+            {t("prompts.loading")}
+          </div>
+        )
       ) : (
         <MarkdownEditor
           value={content}
@@ -154,7 +192,7 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
           )}
           <Button
             onClick={handleSave}
-            disabled={saveMutation.isPending || !loaded}
+            disabled={saveMutation.isPending || !hydrated}
           >
             {saveMutation.isPending ? t("common.saving") : t("common.save")}
           </Button>
@@ -247,6 +285,7 @@ const HermesMemoryPanel: React.FC = () => {
             limit={memoryLimit}
             enabled={memoryEnabled}
             draft={drafts.memory}
+            hydrated={saved.memory !== undefined}
             dirty={memoryDirty}
             onDraftChange={handleDraftChange}
             onHydrate={handleHydrate}
@@ -259,6 +298,7 @@ const HermesMemoryPanel: React.FC = () => {
             limit={userLimit}
             enabled={userEnabled}
             draft={drafts.user}
+            hydrated={saved.user !== undefined}
             dirty={userDirty}
             onDraftChange={handleDraftChange}
             onHydrate={handleHydrate}

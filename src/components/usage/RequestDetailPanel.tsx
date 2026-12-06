@@ -55,7 +55,7 @@ export function RequestDetailPanel({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-w-2xl">
+      <DialogContent zIndex="alert" className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("usage.requestDetail", "请求详情")}</DialogTitle>
           <DialogDescription className="break-all">

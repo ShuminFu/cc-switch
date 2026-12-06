@@ -15,6 +15,7 @@ import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { isTextDirty } from "@/utils/textNormalization";
 import {
   workspaceApi,
   type DailyMemoryFileInfo,
@@ -302,7 +303,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           isOpen={isOpen}
           title={t("workspace.editing", { filename: editingFile })}
           onClose={handleBackToList}
-          isDirty={!loadingContent && content !== savedContent}
+          isDirty={!loadingContent && isTextDirty(content, savedContent)}
           onSave={handleSave}
           saveDisabled={saving || loadingContent}
           footer={

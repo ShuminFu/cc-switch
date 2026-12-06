@@ -140,4 +140,26 @@ describe("RequestDetailPanel", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("stacks overlay and content above the fixed z-50 App header", () => {
+    // Opened from Settings -> Usage, under App's `fixed z-50` header; at the
+    // default z-40 layer the header would cover the top of the dialog.
+    const APP_HEADER_Z = 50;
+    const zOf = (el: Element) => {
+      const m = el.className
+        .toString()
+        .match(/(?:^|\s)z-(?:\[(\d+)\]|(\d+))(?:\s|$)/);
+      if (!m) throw new Error("element has no z-index class");
+      return Number(m[1] ?? m[2]);
+    };
+
+    render(<RequestDetailPanel log={makeLog()} onClose={() => {}} />);
+
+    const dialog = screen.getByRole("dialog");
+    const overlay = dialog.previousElementSibling as HTMLElement;
+    // Portalled straight into body, so no ancestor stacking context helps.
+    expect(dialog.parentElement).toBe(document.body);
+    expect(zOf(dialog)).toBeGreaterThan(APP_HEADER_Z);
+    expect(zOf(overlay)).toBeGreaterThan(APP_HEADER_Z);
+  });
 });
