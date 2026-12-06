@@ -3,7 +3,8 @@
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
 use super::codex_chat_common::{
-    chat_error_type, chat_sse_error, extract_reasoning_from_fields, CHAT_SSE_ERROR_FALLBACK_MESSAGE,
+    chat_error_type, chat_sse_error, chat_tool_arguments_text, extract_reasoning_from_fields,
+    CHAT_SSE_ERROR_FALLBACK_MESSAGE,
 };
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;
@@ -85,8 +86,16 @@ struct DeltaToolCall {
 struct DeltaFunction {
     #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
+    /// 假流式 message 快照常把 arguments 作 JSON 对象回传；宽松解析，避免整个
+    /// chunk 解码失败丢掉整轮回复（C16）
+    #[serde(default, deserialize_with = "de_lenient_tool_arguments")]
     arguments: Option<String>,
+}
+
+fn de_lenient_tool_arguments<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(chat_tool_arguments_text(&Value::deserialize(deserializer)?))
 }
 
 /// OpenAI 流式响应的 usage 信息（完整版）
@@ -2130,6 +2139,29 @@ mod tests {
                     "{\"x\":1}".to_string()
                 ),
             ]
+        );
+        assert_eq!(only_stop_reason(&events), Some("tool_use"));
+    }
+
+    #[tokio::test]
+    async fn test_message_snapshot_object_form_tool_arguments() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"checking\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":{\"city\":\"SF\"}}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(count_events(&events, "error"), 0, "{events:?}");
+        assert_eq!(block_start_types(&events), vec!["text", "tool_use"]);
+        assert_eq!(streamed_text(&events), "checking");
+        assert_eq!(
+            tool_uses(&events),
+            vec![(
+                "call_1".to_string(),
+                "get_weather".to_string(),
+                "{\"city\":\"SF\"}".to_string()
+            )]
         );
         assert_eq!(only_stop_reason(&events), Some("tool_use"));
     }

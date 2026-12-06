@@ -596,6 +596,14 @@ const CHAT_FIXTURES: &[Fixture] = &[
             "data: [DONE]\n\n",
         ),
     },
+    Fixture {
+        name: "chat_message_snapshot_object_form_tool_arguments",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_s","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"checking","tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":{"city":"SF"}}}]},"finish_reason":"tool_calls"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
 ];
 
 /// Chat streams with several tool-call slots. The Chat→Anthropic converter

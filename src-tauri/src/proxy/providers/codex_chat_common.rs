@@ -431,6 +431,20 @@ impl InlineThinkSplitter {
     }
 }
 
+/// Text form of a Chat tool call's `function.arguments`.
+///
+/// Strings are the JSON text as sent. OpenAI-compatible relays (notably fake
+/// streams wrapping a `chat.completion` message snapshot) may send the
+/// arguments as a JSON object/array instead; those are serialized so the tool
+/// never runs with empty input (C16). Any other value yields `None`.
+pub(crate) fn chat_tool_arguments_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(_) | Value::Array(_) => serde_json::to_string(value).ok(),
+        _ => None,
+    }
+}
+
 pub(crate) const CHAT_SSE_ERROR_FALLBACK_MESSAGE: &str = "upstream error event in SSE stream";
 
 /// Detects an upstream error in a Chat Completions SSE chunk.
@@ -504,6 +518,26 @@ mod tests {
         ] {
             assert_eq!(chat_sse_error(None, &chunk), None, "{chunk}");
             assert_eq!(chat_sse_error(Some("message"), &chunk), None, "{chunk}");
+        }
+    }
+
+    #[test]
+    fn chat_tool_arguments_text_accepts_string_and_structured_forms() {
+        assert_eq!(
+            chat_tool_arguments_text(&json!("{\"city\":")),
+            Some("{\"city\":".to_string())
+        );
+        assert_eq!(chat_tool_arguments_text(&json!("")), Some(String::new()));
+        assert_eq!(
+            chat_tool_arguments_text(&json!({"city": "SF"})),
+            Some("{\"city\":\"SF\"}".to_string())
+        );
+        assert_eq!(
+            chat_tool_arguments_text(&json!([1, 2])),
+            Some("[1,2]".to_string())
+        );
+        for other in [json!(null), json!(1), json!(true)] {
+            assert_eq!(chat_tool_arguments_text(&other), None, "{other}");
         }
     }
 
