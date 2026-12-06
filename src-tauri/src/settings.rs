@@ -730,15 +730,19 @@ const MAX_QUARANTINE_ATTEMPTS: usize = 100;
 /// 把无法完整解析的设置文件原样另存为同目录下的 `<文件名>.corrupt-<时间戳>`，
 /// 防止随后的保存用默认值覆盖用户数据。副本含同步凭据，unix 下权限为 0600。
 /// 任何失败只记日志，不影响加载。
+///
+/// 损坏文件在下一次保存前不会被改写，每次启动/重载都会走到这里；已有内容完全
+/// 相同的副本时不再另存，避免同一份含凭据的内容不断堆积。
 fn quarantine_settings_file(path: &Path, bytes: &[u8]) {
     let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
         return;
     };
-    let base = format!(
-        "{}.corrupt-{}",
-        file_name.to_string_lossy(),
-        chrono::Local::now().format("%Y%m%d%H%M%S")
-    );
+    let prefix = format!("{}.corrupt-", file_name.to_string_lossy());
+    if let Some(existing) = find_identical_quarantine_copy(parent, &prefix, bytes) {
+        log::warn!("原设置文件已另存为 {}，不再重复另存", existing.display());
+        return;
+    }
+    let base = format!("{prefix}{}", chrono::Local::now().format("%Y%m%d%H%M%S"));
 
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -773,6 +777,24 @@ fn quarantine_settings_file(path: &Path, bytes: &[u8]) {
         }
     }
     log::warn!("另存损坏的设置文件失败：{base} 的候选文件名均已存在");
+}
+
+/// 查找目录中内容与 `bytes` 完全相同的隔离副本（文件名以 `prefix` 开头的普通文件）。
+fn find_identical_quarantine_copy(parent: &Path, prefix: &str, bytes: &[u8]) -> Option<PathBuf> {
+    fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(prefix))
+                && entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+                && fs::read(entry.path()).is_ok_and(|existing| existing == bytes)
+        })
+        .map(|entry| entry.path())
 }
 
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
@@ -1454,6 +1476,34 @@ mod tests {
             .collect();
         contents.sort();
         assert_eq!(contents, vec![b"first".to_vec(), b"second".to_vec()]);
+    }
+
+    /// 损坏文件被改写前每次启动都会重新加载，同一内容只保留一份副本。
+    #[test]
+    fn repeated_loads_of_same_corrupt_file_keep_a_single_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let original = br#"{"language":"en","skillSyncMethod":"bogus"}"#.to_vec();
+        let path = write_settings_bytes(dir.path(), &original);
+
+        for _ in 0..3 {
+            let loaded = AppSettings::load_from_path(&path);
+            assert_eq!(loaded.language.as_deref(), Some("en"));
+        }
+
+        assert_single_corrupt_copy(dir.path(), &original);
+
+        let changed = br#"{"language":"ja","skillSyncMethod":"bogus"}"#.to_vec();
+        fs::write(&path, &changed).expect("rewrite settings");
+        AppSettings::load_from_path(&path);
+
+        let mut contents: Vec<Vec<u8>> = corrupt_copies(dir.path())
+            .iter()
+            .map(|copy| fs::read(copy).expect("read copy"))
+            .collect();
+        contents.sort();
+        let mut expected = vec![original, changed];
+        expected.sort();
+        assert_eq!(contents, expected);
     }
 
     #[cfg(unix)]
