@@ -8,7 +8,10 @@
 //! - Claude 的格式转换逻辑保留在此文件（用于 OpenRouter 旧接口回退）
 
 use super::{
-    content_encoding::{decompress_body, get_content_encoding, is_supported_content_encoding},
+    content_encoding::{
+        decompress_body_limited, get_content_encoding, is_supported_content_encoding,
+        DecompressLimitExceeded, MAX_DECOMPRESSED_BYTES,
+    },
     error_mapper::{get_error_message, map_proxy_error_to_status},
     forwarder::ActiveConnectionGuard,
     handler_config::{
@@ -673,6 +676,16 @@ fn decode_codex_request_body(
     headers: &mut axum::http::HeaderMap,
     body_bytes: Bytes,
 ) -> Result<Bytes, ProxyError> {
+    decode_codex_request_body_limited(headers, body_bytes, MAX_DECOMPRESSED_BYTES)
+}
+
+/// [`decode_codex_request_body`] 的实现，解压上限可注入（便于测试）。
+/// 解压结果超过 `limit`（解压炸弹）时返回 `PayloadTooLarge`（413）。
+fn decode_codex_request_body_limited(
+    headers: &mut axum::http::HeaderMap,
+    body_bytes: Bytes,
+    limit: usize,
+) -> Result<Bytes, ProxyError> {
     let Some(encoding) = get_content_encoding(headers) else {
         return Ok(body_bytes);
     };
@@ -684,7 +697,7 @@ fn decode_codex_request_body(
     }
 
     log::debug!("[Codex] 解压请求体: content-encoding={encoding}");
-    let decompressed = match decompress_body(&encoding, &body_bytes) {
+    let decompressed = match decompress_body_limited(&encoding, &body_bytes, limit) {
         Ok(Some(decompressed)) => decompressed,
         // is_supported_content_encoding 已确保编码受支持，正常不会返回 None；
         // 防御性兜底：宁可报错，也不能把压缩字节当 JSON 透传下去。
@@ -692,6 +705,10 @@ fn decode_codex_request_body(
             return Err(ProxyError::InvalidRequest(format!(
                 "Unsupported request content-encoding: {encoding}"
             )));
+        }
+        Err(e) if DecompressLimitExceeded::from_io_error(&e).is_some() => {
+            log::warn!("[Codex] 请求体解压后超出上限 ({encoding}): {e}");
+            return Err(ProxyError::PayloadTooLarge);
         }
         Err(e) => {
             log::warn!("[Codex] 请求体解压失败 ({encoding}): {e}");
@@ -2443,10 +2460,59 @@ async fn log_usage(
 mod tests {
     use super::{
         body_looks_like_sse, body_snippet, chat_sse_to_response_value, codex_proxy_error_json,
-        parse_json_body, read_body_limited, responses_sse_to_response_value,
-        should_use_claude_transform_streaming, transform, upstream_body_parse_error,
+        decode_codex_request_body, decode_codex_request_body_limited, parse_json_body,
+        read_body_limited, responses_sse_to_response_value, should_use_claude_transform_streaming,
+        transform, upstream_body_parse_error,
     };
     use crate::proxy::ProxyError;
+
+    fn zstd_encoded_headers() -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_ENCODING,
+            axum::http::HeaderValue::from_static("zstd"),
+        );
+        headers.insert(
+            axum::http::header::CONTENT_LENGTH,
+            axum::http::HeaderValue::from_static("123"),
+        );
+        headers
+    }
+
+    #[test]
+    fn decode_codex_request_body_decompresses_and_strips_entity_headers() {
+        let payload = br#"{"model":"gpt-5"}"#;
+        let compressed = zstd::stream::encode_all(std::io::Cursor::new(&payload[..]), 0).unwrap();
+        let mut headers = zstd_encoded_headers();
+        let body = decode_codex_request_body(&mut headers, bytes::Bytes::from(compressed)).unwrap();
+        assert_eq!(&body[..], payload);
+        assert!(!headers.contains_key(axum::http::header::CONTENT_ENCODING));
+        assert!(!headers.contains_key(axum::http::header::CONTENT_LENGTH));
+    }
+
+    #[test]
+    fn decode_codex_request_body_maps_decompression_bomb_to_payload_too_large() {
+        let compressed =
+            zstd::stream::encode_all(std::io::Cursor::new(vec![0u8; 64 * 1024]), 3).unwrap();
+        let mut headers = zstd_encoded_headers();
+        let result =
+            decode_codex_request_body_limited(&mut headers, bytes::Bytes::from(compressed), 1024);
+        assert!(
+            matches!(result, Err(ProxyError::PayloadTooLarge)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn decode_codex_request_body_corrupt_payload_is_invalid_request() {
+        let mut headers = zstd_encoded_headers();
+        let result =
+            decode_codex_request_body(&mut headers, bytes::Bytes::from_static(b"not zstd at all"));
+        assert!(
+            matches!(result, Err(ProxyError::InvalidRequest(_))),
+            "{result:?}"
+        );
+    }
 
     #[tokio::test]
     async fn read_body_limited_rejects_over_limit() {
