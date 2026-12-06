@@ -984,7 +984,14 @@ KEY_WITH-DASH=value";
     #[test]
     #[serial_test::serial]
     fn update_selected_type_rejects_unparseable_settings_without_writing() {
-        for original in ["this is { not json", "[1]", "\"just a string\""] {
+        // 最后两项只有 JSON5 能解析，但根节点不是对象：同样报错且不留备份
+        for original in [
+            "this is { not json",
+            "[1]",
+            "\"just a string\"",
+            "[1,]",
+            "// c\n42",
+        ] {
             let home = GeminiTestHome::new();
             let path = home.write_settings(original);
 
