@@ -3,7 +3,7 @@
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
 use super::{lock_conn, Database, SCHEMA_VERSION};
-use crate::config::get_app_config_dir;
+use crate::config::{ensure_private_dir, ensure_private_file, get_app_config_dir};
 use crate::error::AppError;
 use chrono::{Local, Utc};
 use regex::Regex;
@@ -374,6 +374,8 @@ impl Database {
             .join("backups");
 
         fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        // 备份包含全部 API Key；即使数据目录是用户自选目录，backups 子目录也归本应用所有
+        ensure_private_dir(&backup_dir);
 
         let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
         let mut backup_id = base_id.clone();
@@ -395,6 +397,7 @@ impl Database {
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        ensure_private_file(&backup_path);
 
         Self::cleanup_db_backups(&backup_dir)?;
         Ok(Some(backup_path))
@@ -988,6 +991,45 @@ mod tests {
             "local stream check logs should be preserved"
         );
 
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn backup_database_file_creates_owner_only_backup_dir() -> Result<(), AppError> {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreTestHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreTestHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+        let data_dir = crate::config::get_app_config_dir();
+        assert_eq!(data_dir, temp.path().join(".cc-switch"));
+
+        let db = Database::init()?;
+        let backup_path = db
+            .backup_database_file()?
+            .expect("backup should be created for an on-disk database");
+
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&data_dir.join("backups")), 0o700);
+        assert_eq!(mode(&backup_path), 0o600);
         Ok(())
     }
 
