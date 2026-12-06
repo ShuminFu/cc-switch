@@ -198,10 +198,11 @@ const INFINITE_WHITESPACE_THRESHOLD: usize = 500;
 
 /// Picks the tool slot (key of `tool_blocks_by_index`) for a Chat tool-call
 /// delta. An explicit `index` always wins. Without one: an id already seen
-/// reuses its slot, a new id first claims the last touched slot if that slot
-/// only holds id-less arguments, otherwise opens the next free slot, and an
-/// id-less continuation extends the last touched slot (else its array
-/// `position`).
+/// reuses its slot, and otherwise the entry opens the next free slot, except
+/// that the first entry of a `tool_calls` array (`position` 0) may continue
+/// the last touched slot: an id-less entry extends it, a new id claims it if
+/// it only holds id-less arguments. Later entries of the same array are
+/// always distinct calls.
 fn resolve_tool_slot(
     tool_blocks_by_index: &HashMap<usize, ToolBlockState>,
     index: Option<usize>,
@@ -212,8 +213,15 @@ fn resolve_tool_slot(
     if let Some(index) = index {
         return index;
     }
+    let continued = last_touched.filter(|_| position == 0);
+    let next_free_slot = || {
+        tool_blocks_by_index
+            .keys()
+            .max()
+            .map_or(0, |max| max.saturating_add(1))
+    };
     let Some(id) = id.filter(|id| !id.is_empty()) else {
-        return last_touched.unwrap_or(position);
+        return continued.unwrap_or_else(next_free_slot);
     };
     if let Some((&slot, _)) = tool_blocks_by_index
         .iter()
@@ -221,17 +229,13 @@ fn resolve_tool_slot(
     {
         return slot;
     }
-    if let Some(slot) = last_touched.filter(|slot| {
-        tool_blocks_by_index
-            .get(slot)
-            .is_some_and(|state| state.id.is_empty())
-    }) {
-        return slot;
-    }
-    tool_blocks_by_index
-        .keys()
-        .max()
-        .map_or(0, |max| max.saturating_add(1))
+    continued
+        .filter(|slot| {
+            tool_blocks_by_index
+                .get(slot)
+                .is_some_and(|state| state.id.is_empty())
+        })
+        .unwrap_or_else(next_free_slot)
 }
 
 fn build_anthropic_usage_json(usage: &Usage) -> Value {
@@ -1972,6 +1976,37 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_index_less_tool_calls_in_one_delta_stay_separate() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[",
+            "{\"id\":\"\",\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"a\\\":1}\"}},",
+            "{\"id\":\"\",\"function\":{\"name\":\"second\",\"arguments\":\"{\\\"b\\\":2}\"}}",
+            "]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(
+            tool_uses(&events),
+            vec![
+                (
+                    "tool_call_0".to_string(),
+                    "first".to_string(),
+                    "{\"a\":1}".to_string()
+                ),
+                (
+                    "tool_call_1".to_string(),
+                    "second".to_string(),
+                    "{\"b\":2}".to_string()
+                ),
+            ]
+        );
+        assert_eq!(only_stop_reason(&events), Some("tool_use"));
+    }
+
     #[test]
     fn test_resolve_tool_slot() {
         fn state(id: &str) -> ToolBlockState {
@@ -1988,8 +2023,8 @@ mod tests {
         let empty = HashMap::new();
         assert_eq!(resolve_tool_slot(&empty, Some(3), Some("x"), 0, Some(1)), 3);
         assert_eq!(resolve_tool_slot(&empty, None, Some("x"), 2, None), 0);
-        assert_eq!(resolve_tool_slot(&empty, None, None, 2, None), 2);
-        assert_eq!(resolve_tool_slot(&empty, None, Some(""), 1, None), 1);
+        assert_eq!(resolve_tool_slot(&empty, None, None, 0, None), 0);
+        assert_eq!(resolve_tool_slot(&empty, None, Some(""), 1, None), 0);
 
         let slots = HashMap::from([(0, state("call_a")), (4, state("call_b"))]);
         assert_eq!(
@@ -1997,11 +2032,18 @@ mod tests {
             4
         );
         assert_eq!(
+            resolve_tool_slot(&slots, None, Some("call_b"), 1, Some(0)),
+            4
+        );
+        assert_eq!(
             resolve_tool_slot(&slots, None, Some("call_c"), 0, Some(4)),
             5
         );
         assert_eq!(resolve_tool_slot(&slots, None, None, 0, Some(4)), 4);
-        assert_eq!(resolve_tool_slot(&slots, None, None, 1, None), 1);
+        // Later entries of one tool_calls array are distinct calls, never
+        // continuations of the last touched slot.
+        assert_eq!(resolve_tool_slot(&slots, None, None, 1, Some(4)), 5);
+        assert_eq!(resolve_tool_slot(&slots, None, None, 1, None), 5);
 
         let id_less = HashMap::from([(0, state(""))]);
         assert_eq!(
@@ -2010,6 +2052,10 @@ mod tests {
         );
         assert_eq!(
             resolve_tool_slot(&id_less, None, Some("call_a"), 0, None),
+            1
+        );
+        assert_eq!(
+            resolve_tool_slot(&id_less, None, Some("call_a"), 1, Some(0)),
             1
         );
 
