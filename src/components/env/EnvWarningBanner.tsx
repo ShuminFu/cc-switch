@@ -150,6 +150,7 @@ export function EnvWarningBanner({
                   <Button
                     variant="ghost"
                     size="icon"
+                    aria-label={t("common.dismiss")}
                     onClick={onDismiss}
                     className="text-yellow-900 dark:text-yellow-100 hover:bg-yellow-100 dark:hover:bg-yellow-900/50"
                   >

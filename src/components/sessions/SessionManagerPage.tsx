@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSessionSearch } from "@/hooks/useSessionSearch";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -21,6 +30,7 @@ import {
   List,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ChevronsDownUp,
 } from "lucide-react";
 import {
@@ -56,12 +66,15 @@ import {
 } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { isMac } from "@/lib/platform";
+import { isTextEditableTarget } from "@/utils/domUtils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
   extractCodexPromptPreview,
+  FIND_IN_CONVERSATION_MIN_QUERY_LENGTH,
+  findMessageMatches,
   formatSessionMessagePreview,
   formatSessionTitle,
   formatTimestamp,
@@ -86,6 +99,11 @@ const SESSION_GROUP_EXPANSION_STORAGE_KEY =
   "cc-switch.sessionManager.groupExpansionState";
 
 type SessionListViewMode = "flat" | "grouped";
+
+/** Flat lists longer than this are virtualized; shorter ones render as-is. */
+const SESSION_LIST_VIRTUALIZE_THRESHOLD = 200;
+
+const NO_FIND_MATCHES: number[] = [];
 
 type GroupSelectionState = {
   checked: boolean | "indeterminate";
@@ -199,6 +217,12 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   );
   const [tocDialogOpen, setTocDialogOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  // Find in conversation (Mod+F) for the selected session.
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCursor, setFindCursor] = useState(0);
+  const [findFocusRequest, setFindFocusRequest] = useState(0);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
   );
@@ -208,8 +232,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const [isBatchDeleting, setIsBatchDeleting] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listViewportRef = useRef<HTMLDivElement | null>(null);
+  const flatListRef = useRef<HTMLDivElement | null>(null);
 
   const [search, setSearch] = useState("");
+  // Filtering (FlexSearch) and highlighting run against a deferred copy of the
+  // query so typing stays responsive with large session lists.
+  const deferredSearch = useDeferredValue(search);
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>(() =>
     isProviderFilter(appId) ? appId : "all",
   );
@@ -234,8 +263,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   });
 
   const filteredSessions = useMemo(() => {
-    return searchSessions(search);
-  }, [searchSessions, search]);
+    return searchSessions(deferredSearch);
+  }, [searchSessions, deferredSearch]);
 
   const groupedSessions = useMemo(
     () =>
@@ -337,6 +366,43 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     gap: 12,
   });
 
+  const shouldVirtualizeList =
+    listViewMode === "flat" &&
+    filteredSessions.length > SESSION_LIST_VIRTUALIZE_THRESHOLD;
+  const [listScrollMargin, setListScrollMargin] = useState(0);
+  const getSessionListItemKey = useCallback(
+    (index: number) => getSessionKey(filteredSessions[index]),
+    [filteredSessions],
+  );
+  const sessionListVirtualizer = useVirtualizer({
+    count: filteredSessions.length,
+    getScrollElement: () => listViewportRef.current,
+    estimateSize: () => 60,
+    overscan: 8,
+    gap: 4,
+    enabled: shouldVirtualizeList,
+    scrollMargin: listScrollMargin,
+    getItemKey: getSessionListItemKey,
+  });
+
+  // The virtual list sits below the viewport's padding; tell the virtualizer
+  // where it starts so the visible range is computed from the right offset.
+  useLayoutEffect(() => {
+    if (!shouldVirtualizeList) return;
+    const viewport = listViewportRef.current;
+    const list = flatListRef.current;
+    if (!viewport || !list) return;
+    const margin = Math.max(
+      0,
+      Math.round(
+        list.getBoundingClientRect().top -
+          viewport.getBoundingClientRect().top +
+          viewport.scrollTop,
+      ),
+    );
+    setListScrollMargin((current) => (current === margin ? current : margin));
+  }, [shouldVirtualizeList]);
+
   useEffect(() => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
@@ -383,6 +449,114 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         };
       });
   }, [isCodexSession, messages]);
+
+  // Matching runs against a deferred copy of the query so typing stays
+  // responsive in long conversations. The active match is derived from the
+  // cursor, so it stays highlighted until the bar closes or the session
+  // changes (unlike the TOC highlight, which clears itself after 2 s).
+  const deferredFindQuery = useDeferredValue(findQuery);
+  const findNeedle = deferredFindQuery.trim();
+  const findMatches = useMemo(() => {
+    if (!findOpen) return NO_FIND_MATCHES;
+    const matches = findMessageMatches(messages, findNeedle);
+    // Keep "no matches" referentially stable so the effect below only runs
+    // when there is actually a new set of matches to jump to.
+    return matches.length > 0 ? matches : NO_FIND_MATCHES;
+  }, [findOpen, messages, findNeedle]);
+  const findQueryActive =
+    findOpen && findNeedle.length >= FIND_IN_CONVERSATION_MIN_QUERY_LENGTH;
+  const findCurrent =
+    findMatches.length === 0
+      ? -1
+      : Math.min(findCursor, findMatches.length - 1);
+  const findActiveIndex = findCurrent >= 0 ? findMatches[findCurrent] : null;
+
+  useEffect(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindCursor(0);
+  }, [selectedKey]);
+
+  // A new match set (new query or new messages) starts at its first match.
+  useEffect(() => {
+    setFindCursor(0);
+    if (findMatches.length > 0) {
+      virtualizer.scrollToIndex(findMatches[0], { align: "center" });
+    }
+  }, [findMatches, virtualizer]);
+
+  useEffect(() => {
+    if (findFocusRequest === 0) return;
+    const input = findInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [findFocusRequest]);
+
+  const openFind = useCallback(() => {
+    setFindOpen(true);
+    setFindFocusRequest((current) => current + 1);
+  }, []);
+
+  const closeFind = () => {
+    setFindOpen(false);
+    // Move focus out of the bar before it unmounts.
+    scrollContainerRef.current?.focus({ preventScroll: true });
+  };
+
+  const stepFind = (delta: 1 | -1) => {
+    const total = findMatches.length;
+    if (total === 0) return;
+    const next = (findCurrent + delta + total) % total;
+    setFindCursor(next);
+    virtualizer.scrollToIndex(findMatches[next], { align: "center" });
+  };
+
+  // Handled on the bar itself (not on window): React's root listener runs
+  // before App's window-level Escape handler, which skips defaultPrevented
+  // events and so does not navigate away from the page.
+  const handleFindKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    // Ignore keys that belong to an IME composition. WebKit (the macOS
+    // webview) fires the committing Enter/Escape after compositionend, so
+    // isComposing is already false there and only keyCode 229 reveals it.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeFind();
+      return;
+    }
+    if (event.key === "Enter" && event.target === findInputRef.current) {
+      event.preventDefault();
+      stepFind(event.shiftKey ? -1 : 1);
+    }
+  };
+
+  const hasSelectedSession = selectedSession !== null;
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.key.toLowerCase() !== "f") return;
+      // Leave Mod+F alone while typing elsewhere (same rule as ProviderList).
+      if (
+        isTextEditableTarget(event.target) &&
+        event.target !== findInputRef.current
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (hasSelectedSession) {
+        openFind();
+      } else {
+        setIsSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 0);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [hasSelectedSession, openFind]);
 
   const scrollToMessage = (index: number) => {
     virtualizer.scrollToIndex(index, { align: "center", behavior: "smooth" });
@@ -620,19 +794,22 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     };
   };
 
-  const toggleSessionChecked = (session: SessionMeta, checked: boolean) => {
-    if (!session.sourcePath) return;
-    const key = getSessionKey(session);
-    setSelectedSessionKeys((current) => {
-      const next = new Set(current);
-      if (checked) {
-        next.add(key);
-      } else {
-        next.delete(key);
-      }
-      return next;
-    });
-  };
+  const toggleSessionChecked = useCallback(
+    (session: SessionMeta, checked: boolean) => {
+      if (!session.sourcePath) return;
+      const key = getSessionKey(session);
+      setSelectedSessionKeys((current) => {
+        const next = new Set(current);
+        if (checked) {
+          next.add(key);
+        } else {
+          next.delete(key);
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const toggleSessionGroupChecked = (
     groupSessions: SessionMeta[],
@@ -696,11 +873,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         session={session}
         isSelected={isSelected}
         selectionMode={selectionMode}
-        searchQuery={search}
+        searchQuery={deferredSearch}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}
-        onToggleChecked={(checked) => toggleSessionChecked(session, checked)}
+        onToggleChecked={toggleSessionChecked}
       />
     );
   };
@@ -833,6 +1010,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         variant="ghost"
                         size="icon"
                         className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
+                        aria-label={t("common.clear")}
                         onClick={() => {
                           setIsSearchOpen(false);
                           setSearch("");
@@ -1007,6 +1185,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7"
+                              aria-label={t("sessionManager.searchSessions")}
                               onClick={() => {
                                 setIsSearchOpen(true);
                                 setTimeout(
@@ -1096,6 +1275,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7"
+                              aria-label={t("common.refresh")}
                               onClick={() => void refetch()}
                             >
                               <RefreshCw className="size-3.5" />
@@ -1177,7 +1357,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                 )}
               </CardHeader>
               <CardContent className="flex-1 min-h-0 p-0">
-                <ScrollArea className="h-full">
+                <ScrollArea className="h-full" viewportRef={listViewportRef}>
                   <div className="p-2">
                     {isLoading ? (
                       <div className="flex items-center justify-center py-12">
@@ -1367,6 +1547,38 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             </Collapsible>
                           );
                         })}
+                      </div>
+                    ) : shouldVirtualizeList ? (
+                      <div
+                        ref={flatListRef}
+                        style={{
+                          height: sessionListVirtualizer.getTotalSize(),
+                          position: "relative",
+                        }}
+                      >
+                        {sessionListVirtualizer
+                          .getVirtualItems()
+                          .map((virtualRow) => (
+                            <div
+                              key={virtualRow.key}
+                              data-index={virtualRow.index}
+                              ref={sessionListVirtualizer.measureElement}
+                              style={{
+                                position: "absolute",
+                                top: 0,
+                                left: 0,
+                                width: "100%",
+                                transform: `translateY(${
+                                  virtualRow.start -
+                                  sessionListVirtualizer.options.scrollMargin
+                                }px)`,
+                              }}
+                            >
+                              {renderSessionItem(
+                                filteredSessions[virtualRow.index],
+                              )}
+                            </div>
+                          ))}
                       </div>
                     ) : (
                       <div className="space-y-1">
@@ -1573,6 +1785,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7 shrink-0"
+                              aria-label={t("sessionManager.copyResumeCommand")}
                               onClick={() =>
                                 void handleCopy(
                                   selectedSession.resumeCommand!,
@@ -1609,11 +1822,98 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <Badge variant="secondary" className="text-xs">
                               {messages.length}
                             </Badge>
+                            {!findOpen && (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="ml-auto size-7"
+                                    aria-label={t("sessionManager.find.open")}
+                                    onClick={openFind}
+                                  >
+                                    <Search className="size-3.5" />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  {`${t("sessionManager.find.open")} (${
+                                    isMac() ? "⌘F" : "Ctrl+F"
+                                  })`}
+                                </TooltipContent>
+                              </Tooltip>
+                            )}
                           </div>
+                          {findOpen && (
+                            <div
+                              role="search"
+                              aria-label={t("sessionManager.find.open")}
+                              className="mt-2 flex items-center gap-1"
+                              onKeyDown={handleFindKeyDown}
+                            >
+                              <div className="relative flex-1 min-w-0">
+                                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+                                <Input
+                                  ref={findInputRef}
+                                  value={findQuery}
+                                  onChange={(event) =>
+                                    setFindQuery(event.target.value)
+                                  }
+                                  placeholder={t(
+                                    "sessionManager.find.placeholder",
+                                  )}
+                                  aria-label={t(
+                                    "sessionManager.find.placeholder",
+                                  )}
+                                  className="h-8 pl-8 text-sm"
+                                />
+                              </div>
+                              <span
+                                className="shrink-0 min-w-[3rem] text-center text-xs tabular-nums text-muted-foreground"
+                                aria-live="polite"
+                                data-testid="session-find-count"
+                              >
+                                {t("sessionManager.find.count", {
+                                  defaultValue: "{{current}}/{{total}}",
+                                  current: findCurrent + 1,
+                                  total: findMatches.length,
+                                })}
+                              </span>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 shrink-0"
+                                aria-label={t("sessionManager.find.prev")}
+                                disabled={findMatches.length === 0}
+                                onClick={() => stepFind(-1)}
+                              >
+                                <ChevronUp className="size-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 shrink-0"
+                                aria-label={t("sessionManager.find.next")}
+                                disabled={findMatches.length === 0}
+                                onClick={() => stepFind(1)}
+                              >
+                                <ChevronDown className="size-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 shrink-0"
+                                aria-label={t("sessionManager.find.close")}
+                                onClick={closeFind}
+                              >
+                                <X className="size-3.5" />
+                              </Button>
+                            </div>
+                          )}
                         </div>
                         <div
                           ref={scrollContainerRef}
-                          className="flex-1 overflow-y-auto px-4 pb-4 min-w-0"
+                          tabIndex={-1}
+                          className="flex-1 overflow-y-auto px-4 pb-4 min-w-0 focus:outline-none"
                         >
                           {isLoadingMessages ? (
                             <div className="flex items-center justify-center py-12">
@@ -1651,9 +1951,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                     <SessionMessageItem
                                       message={messages[virtualRow.index]}
                                       isActive={
-                                        activeMessageIndex === virtualRow.index
+                                        activeMessageIndex ===
+                                          virtualRow.index ||
+                                        findActiveIndex === virtualRow.index
                                       }
-                                      searchQuery={search}
+                                      searchQuery={
+                                        findQueryActive ? findNeedle : search
+                                      }
                                       onCopy={handleMessageCopy}
                                     />
                                   </div>

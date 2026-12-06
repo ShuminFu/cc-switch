@@ -242,8 +242,11 @@ export function GlobalProxySettings() {
             variant="ghost"
             size="icon"
             className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+            aria-label={
+              showPassword ? t("common.hideSecret") : t("common.showSecret")
+            }
+            aria-pressed={showPassword}
             onClick={() => setShowPassword(!showPassword)}
-            tabIndex={-1}
           >
             {showPassword ? (
               <EyeOff className="h-4 w-4 text-muted-foreground" />

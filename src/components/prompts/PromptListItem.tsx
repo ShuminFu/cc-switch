@@ -32,6 +32,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
           <PromptToggle
             enabled={enabled}
             onChange={(newEnabled) => onToggle(id, newEnabled)}
+            ariaLabel={t("prompts.toggleAria", { name: prompt.name })}
           />
         </div>
 

@@ -402,6 +402,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                     />
                     {searchTerm && (
                       <button
+                        type="button"
+                        aria-label={t("common.clear")}
                         onClick={() => handleSearchChange("")}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                       >
@@ -470,7 +472,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                       )}
                     </div>
                     <div
-                      className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex-shrink-0"
                       onClick={(e) => {
                         e.stopPropagation();
                         setDeletingFile(result.filename);
@@ -519,7 +521,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                     )}
                   </div>
                   <div
-                    className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                    className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex-shrink-0"
                     onClick={(e) => {
                       e.stopPropagation();
                       setDeletingFile(file.filename);

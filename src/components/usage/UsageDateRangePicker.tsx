@@ -411,6 +411,7 @@ export function UsageDateRangePicker({
                 size="icon"
                 variant="ghost"
                 className="h-7 w-7"
+                aria-label={t("usage.previousMonth")}
                 onClick={() =>
                   setDisplayMonth(
                     new Date(
@@ -439,6 +440,7 @@ export function UsageDateRangePicker({
                 size="icon"
                 variant="ghost"
                 className="h-7 w-7"
+                aria-label={t("usage.nextMonth")}
                 onClick={() =>
                   setDisplayMonth(
                     new Date(

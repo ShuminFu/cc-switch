@@ -380,6 +380,7 @@ export function RequestLogTable({
                 size="sm"
                 variant="outline"
                 disabled={page === 0}
+                aria-label={t("usage.previousPage")}
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -429,6 +430,7 @@ export function RequestLogTable({
                 size="sm"
                 variant="outline"
                 disabled={page >= totalPages - 1}
+                aria-label={t("usage.nextPage")}
                 onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
               >
                 <ChevronRight className="h-4 w-4" />

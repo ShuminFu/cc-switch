@@ -526,6 +526,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
           {skill.readmeUrl && (
             <button
               type="button"
+              aria-label={t("common.openDocs")}
               onClick={openDocs}
               className="text-muted-foreground/60 hover:text-foreground flex-shrink-0"
             >
@@ -561,7 +562,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
       />
 
       <div
-        className="flex-shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
+        className="flex-shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
         style={hasUpdate ? { opacity: 1 } : undefined}
       >
         {hasUpdate && onUpdate && (

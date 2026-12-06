@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   extractCodexPromptPreview,
+  findMessageMatches,
   formatSessionMessagePreview,
   getSessionProviderFilterLabel,
   groupSessionsByProviderAndDirectory,
@@ -8,9 +9,29 @@ import {
   SESSION_PROVIDER_FILTERS,
   shouldHideCodexMessageFromToc,
 } from "@/components/sessions/utils";
-import type { SessionMeta } from "@/types";
+import type { SessionMessage, SessionMeta } from "@/types";
 
 describe("session utils", () => {
+  it("findMessageMatches is case-insensitive and ignores short queries", () => {
+    const messages: SessionMessage[] = [
+      { role: "user", content: "Find the Needle here" },
+      { role: "assistant", content: "nothing to see" },
+      { role: "user", content: "another NEEDLE, and a needle" },
+      { role: "tool", content: "" },
+    ];
+
+    expect(findMessageMatches(messages, "needle")).toEqual([0, 2]);
+    expect(findMessageMatches(messages, "  NeEdLe  ")).toEqual([0, 2]);
+    expect(findMessageMatches(messages, "the needle")).toEqual([0]);
+    expect(findMessageMatches(messages, "missing")).toEqual([]);
+    // Queries shorter than two characters (after trimming) match nothing.
+    expect(findMessageMatches(messages, "")).toEqual([]);
+    expect(findMessageMatches(messages, "n")).toEqual([]);
+    expect(findMessageMatches(messages, " e ")).toEqual([]);
+    expect(findMessageMatches(messages, "TO")).toEqual([1]);
+    expect(findMessageMatches([], "needle")).toEqual([]);
+  });
+
   it("extracts Codex VS Code prompts after the request marker", () => {
     const content = [
       "# Context from my IDE setup:",
