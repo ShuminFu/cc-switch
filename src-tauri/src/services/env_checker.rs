@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "windows"))]
 use std::fs;
+#[cfg(not(target_os = "windows"))]
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,53 +100,94 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
     Ok(conflicts)
 }
 
+/// Shell startup files in the user's home directory that may define conflicting variables.
+///
+/// These are the only files env deletion/restore may modify; system-wide files such as
+/// `/etc/profile` are scanned for reporting but never written.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn rc_files(home: &Path) -> Vec<PathBuf> {
+    [
+        ".bashrc",
+        ".bash_profile",
+        ".zshrc",
+        ".zprofile",
+        ".profile",
+    ]
+    .iter()
+    .map(|name| home.join(name))
+    .collect()
+}
+
+/// System-wide shell startup files, scanned read-only.
+#[cfg(not(target_os = "windows"))]
+const SYSTEM_RC_FILES: [&str; 2] = ["/etc/profile", "/etc/bashrc"];
+
+/// Parses a POSIX shell variable assignment: `NAME=value` or `export NAME=value`.
+///
+/// Returns the variable name and the raw text after `=` (quotes and trailing text kept).
+/// Comments, tests such as `[ "$A" = b ]`, aliases, `A =1`, and declarations via
+/// `declare`/`typeset`/`local` are not treated as assignments.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn parse_assignment(line: &str) -> Option<(&str, &str)> {
+    let mut rest = line.trim_start();
+    if let Some(after) = rest.strip_prefix("export") {
+        if after.starts_with([' ', '\t']) {
+            rest = after.trim_start();
+        }
+    }
+
+    let name_len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let (name, after_name) = rest.split_at(name_len);
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+
+    let value = after_name.strip_prefix('=')?;
+    Some((name, value))
+}
+
+/// Reports assignments in `content` whose variable name contains any of `keywords`.
+///
+/// `source_path` is `"{path}:{line}"` with 1-based line numbers, the same numbering
+/// env deletion uses to locate the line again.
+#[cfg(not(target_os = "windows"))]
+fn scan_rc_content(path: &Path, content: &str, keywords: &[&str]) -> Vec<EnvConflict> {
+    content
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let (name, raw_value) = parse_assignment(line)?;
+            let upper = name.to_uppercase();
+            if !keywords.iter().any(|k| upper.contains(k)) {
+                return None;
+            }
+            Some(EnvConflict {
+                var_name: name.to_string(),
+                var_value: raw_value
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .to_string(),
+                source_type: "file".to_string(),
+                source_path: format!("{}:{}", path.display(), index + 1),
+            })
+        })
+        .collect()
+}
+
 /// Check shell configuration files for environment variable exports (Unix only)
 #[cfg(not(target_os = "windows"))]
 fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
+    let config_files = rc_files(&crate::config::get_home_dir())
+        .into_iter()
+        .chain(SYSTEM_RC_FILES.iter().map(PathBuf::from));
+
     let mut conflicts = Vec::new();
-
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let config_files = vec![
-        format!("{}/.bashrc", home),
-        format!("{}/.bash_profile", home),
-        format!("{}/.zshrc", home),
-        format!("{}/.zprofile", home),
-        format!("{}/.profile", home),
-        "/etc/profile".to_string(),
-        "/etc/bashrc".to_string(),
-    ];
-
     for file_path in config_files {
         if let Ok(content) = fs::read_to_string(&file_path) {
-            // Parse lines for export statements
-            for (line_num, line) in content.lines().enumerate() {
-                let trimmed = line.trim();
-
-                // Match patterns like: export VAR=value or VAR=value
-                if trimmed.starts_with("export ")
-                    || (!trimmed.starts_with('#') && trimmed.contains('='))
-                {
-                    let export_line = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-
-                    if let Some(eq_pos) = export_line.find('=') {
-                        let var_name = export_line[..eq_pos].trim();
-                        let var_value = export_line[eq_pos + 1..].trim();
-
-                        // Check if variable name contains any keyword
-                        if keywords.iter().any(|k| var_name.to_uppercase().contains(k)) {
-                            conflicts.push(EnvConflict {
-                                var_name: var_name.to_string(),
-                                var_value: var_value
-                                    .trim_matches('"')
-                                    .trim_matches('\'')
-                                    .to_string(),
-                                source_type: "file".to_string(),
-                                source_path: format!("{}:{}", file_path, line_num + 1),
-                            });
-                        }
-                    }
-                }
-            }
+            conflicts.extend(scan_rc_content(&file_path, &content, keywords));
         }
     }
 
@@ -154,6 +197,110 @@ fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn parse_assignment_accepts_only_plain_assignments() {
+        let cases: &[(&str, Option<(&str, &str)>)] = &[
+            ("export A=1", Some(("A", "1"))),
+            ("A=1", Some(("A", "1"))),
+            ("  A=\"x y\"", Some(("A", "\"x y\""))),
+            (
+                "\texport\tOPENAI_API_KEY='k' # note",
+                Some(("OPENAI_API_KEY", "'k' # note")),
+            ),
+            ("_A1=", Some(("_A1", ""))),
+            ("export=1", Some(("export", "1"))),
+            ("if [ \"$A\" = y ]; then", None),
+            ("alias a=b", None),
+            ("# export A=1", None),
+            ("A =1", None),
+            ("1A=1", None),
+            ("export A", None),
+            ("declare -x A=1", None),
+            ("", None),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(parse_assignment(line), *expected, "line: {line:?}");
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn scan_rc_content_reports_assignments_with_line_numbers() {
+        let content = "# setup\r\n\
+                       export OPENAI_API_KEY=\"sk-1\"\r\n\
+                       if [ \"$OPENAI_API_KEY\" = \"\" ]; then\n\
+                       \x20 OPENAI_BASE_URL='https://example.com'\n\
+                       fi\n\
+                       alias openai_key=OPENAI\n\
+                       PATH=$PATH:/bin\n";
+        let path = Path::new("/home/u/.zshrc");
+        let conflicts = scan_rc_content(path, content, &["OPENAI"]);
+
+        let found: Vec<_> = conflicts
+            .iter()
+            .map(|c| {
+                (
+                    c.var_name.as_str(),
+                    c.var_value.as_str(),
+                    c.source_type.as_str(),
+                    c.source_path.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("OPENAI_API_KEY", "sk-1", "file", "/home/u/.zshrc:2"),
+                (
+                    "OPENAI_BASE_URL",
+                    "https://example.com",
+                    "file",
+                    "/home/u/.zshrc:4"
+                ),
+            ]
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    #[serial_test::serial]
+    fn check_shell_configs_scans_home_rc_files_only_for_assignments() {
+        struct RestoreTestHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreTestHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+
+        fs::write(
+            temp.path().join(".bashrc"),
+            "if [ \"$OPENAI_API_KEY\" = \"\" ]; then\n  export OPENAI_API_KEY=sk\nfi\n",
+        )
+        .expect("write bashrc");
+        fs::write(temp.path().join(".zshrc"), "alias x=OPENAI_KEY\n").expect("write zshrc");
+
+        let conflicts: Vec<_> = check_shell_configs(&["OPENAI"])
+            .expect("scan")
+            .into_iter()
+            .filter(|c| c.source_path.starts_with(&*temp.path().to_string_lossy()))
+            .collect();
+
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].var_name, "OPENAI_API_KEY");
+        assert_eq!(
+            conflicts[0].source_path,
+            format!("{}:2", temp.path().join(".bashrc").display())
+        );
+    }
 
     #[test]
     fn test_get_keywords() {
