@@ -514,6 +514,43 @@ impl ProxyService {
         self.switch_locks.lock_for_app(app_type).await
     }
 
+    /// Blocking form of [`Self::lock_switch_for_app`] for synchronous service code
+    /// that writes an app's live config or its restore backup (provider switch,
+    /// provider save, sync-to-live). Holding it makes "which provider is current",
+    /// the takeover ownership check and the backup/live write atomic with respect
+    /// to takeover toggles, hot switches and failover.
+    ///
+    /// Returns `None` for apps without proxy takeover. The lock is not reentrant:
+    /// never call this (or anything that calls it) while the same app's lock is
+    /// already held, and release it before work that may take it again.
+    pub(crate) fn lock_switch_blocking(
+        &self,
+        app_type: &AppType,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        matches!(
+            app_type,
+            AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
+        )
+        .then(|| futures::executor::block_on(self.lock_switch_for_app(app_type.as_str())))
+    }
+
+    /// Whether a restore backup of the app's live config is stored.
+    pub(crate) fn has_live_backup(&self, app_type: &AppType) -> bool {
+        futures::executor::block_on(self.db.get_live_backup(app_type.as_str()))
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Whether the app's live config is owned by proxy takeover.
+    ///
+    /// A stored backup or proxy placeholders in the live file are the ownership
+    /// signal, not `proxy_config.enabled`: this also covers the activation window
+    /// before `enabled` is committed and a temporarily stopped proxy server.
+    pub(crate) fn live_owned_by_takeover(&self, app_type: &AppType) -> bool {
+        self.has_live_backup(app_type) || self.detect_takeover_in_live_config_for_app(app_type)
+    }
+
     /// 启动代理服务器
     pub async fn start(&self) -> Result<ProxyServerInfo, String> {
         // 1. 启动时自动设置 proxy_enabled = true
@@ -2292,7 +2329,7 @@ impl ProxyService {
     }
 
     /// 仅供已持有 per-app 切换锁的调用方使用。
-    async fn update_live_backup_from_provider_inner(
+    pub(crate) async fn update_live_backup_from_provider_inner(
         &self,
         app_type: &str,
         provider: &Provider,

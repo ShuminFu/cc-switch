@@ -55,7 +55,11 @@ pub fn official_provider_supports_proxy_takeover(app_type: &AppType, provider: &
 /// live 配置，使开关即时生效（无需等下一次切换）。
 /// 当前供应商非官方（或不存在）时为 no-op：注入只作用于官方配置，
 /// 第三方 live 配置不受开关影响。
+///
+/// Takes the Codex switch lock (see `ProxyService::lock_switch_blocking`); must
+/// not be called while it is held.
 pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, AppError> {
+    let switch_guard = state.proxy_service.lock_switch_blocking(&AppType::Codex);
     let current_id = ProviderService::current(state, AppType::Codex)?;
     if current_id.is_empty() {
         return Ok(false);
@@ -71,25 +75,18 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
     // 代理接管期间 live 归代理所有（开启代理时官方供应商只警告不拦截，
     // 二者可以共存）。与切换/保存路径一致：以 backup/占位符为所有权信号，
     // 只更新备份，注入后的配置由接管释放时的恢复路径落盘。
-    let has_live_backup =
-        futures::executor::block_on(state.db.get_live_backup(AppType::Codex.as_str()))
-            .ok()
-            .flatten()
-            .is_some();
-    let live_taken_over = state
-        .proxy_service
-        .detect_takeover_in_live_config_for_app(&AppType::Codex);
-    if has_live_backup || live_taken_over {
+    if state.proxy_service.live_owned_by_takeover(&AppType::Codex) {
         futures::executor::block_on(
             state
                 .proxy_service
-                .update_live_backup_from_provider(AppType::Codex.as_str(), provider),
+                .update_live_backup_from_provider_inner(AppType::Codex.as_str(), provider),
         )
         .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
         return Ok(true);
     }
 
     live::write_live_with_common_config(&state.db, &AppType::Codex, provider)?;
+    drop(switch_guard);
     // 重写 live 会整体替换 config.toml（有意设计），[mcp_servers] 随之丢失，
     // 写完必须立刻从 DB 重新投影启用的 MCP。只投影 Codex 而非
     // sync_all_enabled：后者按 AppType::all() 顺序逐应用短路，排在 Codex
@@ -1237,6 +1234,215 @@ requires_openai_auth = true
             .expect("stop proxy service");
     }
 
+    fn claude_provider(id: &str, token: &str, model: &str) -> Provider {
+        Provider::with_id(
+            id.into(),
+            format!("Claude {id}"),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": token,
+                    "ANTHROPIC_BASE_URL": format!("https://{id}.example"),
+                    "ANTHROPIC_MODEL": model
+                }
+            }),
+            None,
+        )
+    }
+
+    /// Seeds Claude providers with the first one current and a takeover backup
+    /// holding its settings.
+    async fn seed_claude_takeover_backup(state: &AppState, providers: &[&Provider]) -> String {
+        for provider in providers {
+            state
+                .db
+                .save_provider("claude", provider)
+                .expect("save provider");
+        }
+        let current = providers[0];
+        state
+            .db
+            .set_current_provider("claude", &current.id)
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some(&current.id))
+            .expect("set local current provider");
+        let backup = serde_json::to_string(&current.settings_config).expect("serialize backup");
+        state
+            .db
+            .save_live_backup("claude", &backup)
+            .await
+            .expect("seed live backup");
+        backup
+    }
+
+    async fn claude_backup(state: &AppState) -> String {
+        state
+            .db
+            .get_live_backup("claude")
+            .await
+            .expect("get live backup")
+            .expect("backup exists")
+            .original_config
+    }
+
+    /// Runs `task` on the blocking pool and returns once it has started.
+    async fn spawn_blocking_started<T: Send + 'static>(
+        task: impl FnOnce() -> T + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::task::spawn_blocking(move || {
+            let _ = started_tx.send(());
+            task()
+        });
+        started_rx.await.expect("blocking task started");
+        handle
+    }
+
+    async fn assert_still_blocked<T>(handle: &mut tokio::task::JoinHandle<T>, what: &str) {
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), handle)
+                .await
+                .is_err(),
+            "{what} must wait for the per-app switch lock"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn update_current_provider_waits_for_switch_lock_before_updating_backup() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = Arc::new(AppState::new(Arc::new(
+            Database::memory().expect("init db"),
+        )));
+        let original = claude_provider("a", "token-a", "model-a");
+        let original_backup = seed_claude_takeover_backup(&state, &[&original]).await;
+
+        let guard = state.proxy_service.lock_switch_for_app("claude").await;
+        let mut handle = spawn_blocking_started({
+            let state = state.clone();
+            let updated = claude_provider("a", "token-updated", "model-updated");
+            move || ProviderService::update(&state, AppType::Claude, None, updated)
+        })
+        .await;
+
+        assert_still_blocked(&mut handle, "ProviderService::update").await;
+        assert_eq!(claude_backup(&state).await, original_backup);
+
+        drop(guard);
+        handle
+            .await
+            .expect("join update task")
+            .expect("update current provider");
+
+        let stored = state
+            .db
+            .get_provider_by_id("a", "claude")
+            .expect("get stored provider")
+            .expect("stored provider exists");
+        assert_eq!(
+            stored.settings_config["env"]["ANTHROPIC_API_KEY"],
+            json!("token-updated")
+        );
+        assert_eq!(
+            claude_backup(&state).await,
+            serde_json::to_string(&stored.settings_config).expect("serialize"),
+            "backup must reflect the edit once the lock is released"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn update_does_not_overwrite_backup_after_failover_switched_current_provider() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = Arc::new(AppState::new(Arc::new(
+            Database::memory().expect("init db"),
+        )));
+        let provider_a = claude_provider("a", "token-a", "model-a");
+        let provider_b = claude_provider("b", "token-b", "model-b");
+        seed_claude_takeover_backup(&state, &[&provider_a, &provider_b]).await;
+
+        let guard = state.proxy_service.lock_switch_for_app("claude").await;
+        let mut handle = spawn_blocking_started({
+            let state = state.clone();
+            let edited = claude_provider("a", "token-a-edited", "model-a-edited");
+            move || ProviderService::update(&state, AppType::Claude, None, edited)
+        })
+        .await;
+        assert_still_blocked(&mut handle, "ProviderService::update").await;
+
+        // Failover hot switch to B while the edit of A is waiting for the lock.
+        state
+            .db
+            .set_current_provider("claude", "b")
+            .expect("switch db current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some("b"))
+            .expect("switch local current provider");
+        state
+            .proxy_service
+            .update_live_backup_from_provider_inner("claude", &provider_b)
+            .await
+            .expect("write B backup");
+        let failover_backup = claude_backup(&state).await;
+        assert_eq!(
+            failover_backup,
+            serde_json::to_string(&provider_b.settings_config).expect("serialize")
+        );
+        drop(guard);
+
+        handle
+            .await
+            .expect("join update task")
+            .expect("update no longer current provider");
+
+        assert_eq!(
+            claude_backup(&state).await,
+            failover_backup,
+            "an edit of the provider failover switched away from must not replace the backup"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn sync_current_provider_for_app_waits_for_switch_lock() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = Arc::new(AppState::new(Arc::new(
+            Database::memory().expect("init db"),
+        )));
+        let original = claude_provider("a", "token-a", "model-a");
+        let original_backup = seed_claude_takeover_backup(&state, &[&original]).await;
+
+        let guard = state.proxy_service.lock_switch_for_app("claude").await;
+        let mut handle = spawn_blocking_started({
+            let state = state.clone();
+            move || ProviderService::sync_current_provider_for_app(&state, AppType::Claude)
+        })
+        .await;
+        assert_still_blocked(&mut handle, "sync_current_provider_for_app").await;
+
+        // A save committed while the lock is held must be what the sync projects.
+        let edited = claude_provider("a", "token-edited", "model-edited");
+        state
+            .db
+            .save_provider("claude", &edited)
+            .expect("save edited provider");
+        assert_eq!(claude_backup(&state).await, original_backup);
+        drop(guard);
+
+        handle
+            .await
+            .expect("join sync task")
+            .expect("sync current provider");
+        assert_eq!(
+            claude_backup(&state).await,
+            serde_json::to_string(&edited.settings_config).expect("serialize")
+        );
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
     #[serial]
@@ -2135,6 +2341,9 @@ impl ProviderService {
     }
 
     /// Update a provider
+    ///
+    /// For switch-mode apps this takes the per-app switch lock (see
+    /// `ProxyService::lock_switch_blocking`); must not be called while it is held.
     pub fn update(
         state: &AppState,
         app_type: AppType,
@@ -2286,6 +2495,11 @@ impl ProviderService {
         // Save to database
         state.db.save_provider(app_type.as_str(), &provider)?;
 
+        // Serialize with takeover toggles, hot switches and failover: the
+        // is-current decision, the takeover ownership check and the backup/live
+        // write below must observe one consistent state.
+        let switch_guard = state.proxy_service.lock_switch_blocking(&app_type);
+
         // For other apps: Check if this is current provider (use effective current, not just DB)
         let effective_current =
             crate::settings::get_effective_current_provider(&state.db, &app_type)?;
@@ -2295,18 +2509,14 @@ impl ProviderService {
             // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
             // - 不直接走普通 Live 写入逻辑
             // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
-            let has_live_backup =
-                futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                    .ok()
-                    .flatten()
-                    .is_some();
             let live_taken_over = state
                 .proxy_service
                 .detect_takeover_in_live_config_for_app(&app_type);
             // Backup or live placeholders mean the live file is currently owned
             // by proxy takeover, including the short activation window before
             // proxy_config.enabled is committed.
-            let should_sync_via_proxy = has_live_backup || live_taken_over;
+            let should_sync_via_proxy =
+                live_taken_over || state.proxy_service.has_live_backup(&app_type);
 
             if should_sync_via_proxy {
                 if matches!(app_type, AppType::ClaudeDesktop) {
@@ -2315,7 +2525,7 @@ impl ProviderService {
                     futures::executor::block_on(
                         state
                             .proxy_service
-                            .update_live_backup_from_provider(app_type.as_str(), &provider),
+                            .update_live_backup_from_provider_inner(app_type.as_str(), &provider),
                     )
                     .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
                 }
@@ -2345,6 +2555,7 @@ impl ProviderService {
                 }
             } else {
                 write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
+                drop(switch_guard);
                 // 重写 live 后只重投影本应用的 MCP：全量 sync_all_enabled 会把
                 // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）牵连进保存
                 // 流程。走到这里 DB 与 live 都已按新配置落盘，保存事实上已
@@ -2527,30 +2738,9 @@ impl ProviderService {
         // restore backup. Serialize them per app, then decide from the locked
         // current state so a just-started takeover cannot be overwritten by a
         // normal live write.
-        let _switch_guard = if matches!(
-            app_type,
-            AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
-        ) {
-            Some(futures::executor::block_on(
-                state.proxy_service.lock_switch_for_app(app_type.as_str()),
-            ))
-        } else {
-            None
-        };
+        let _switch_guard = state.proxy_service.lock_switch_blocking(&app_type);
 
-        // Backup or live placeholders mean the live file is owned by proxy
-        // takeover, even if the proxy server is temporarily stopped or is in the
-        // activation window before enabled=true is committed.
-        let is_app_taken_over =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
-        let live_taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app_type);
-
-        let should_hot_switch = is_app_taken_over || live_taken_over;
+        let should_hot_switch = state.proxy_service.live_owned_by_takeover(&app_type);
 
         // Block switching to official providers when proxy takeover is active.
         // Using a proxy with official APIs (Anthropic/OpenAI/Google) may cause account bans.
@@ -2752,6 +2942,11 @@ impl ProviderService {
         sync_current_to_live(state)
     }
 
+    /// Re-project the app's current provider into live config (or into the
+    /// restore backup while takeover owns live).
+    ///
+    /// For switch-mode apps this takes the per-app switch lock (see
+    /// `ProxyService::lock_switch_blocking`); must not be called while it is held.
     pub fn sync_current_provider_for_app(
         state: &AppState,
         app_type: AppType,
@@ -2759,6 +2954,8 @@ impl ProviderService {
         if app_type.is_additive_mode() {
             return sync_current_provider_for_app_to_live(state, &app_type);
         }
+
+        let switch_guard = state.proxy_service.lock_switch_blocking(&app_type);
 
         let current_id =
             match crate::settings::get_effective_current_provider(&state.db, &app_type)? {
@@ -2771,19 +2968,9 @@ impl ProviderService {
             return Ok(());
         };
 
-        let has_live_backup =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
-
-        let live_taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app_type);
-
         // See the save path above: backup/placeholders are the ownership signal
         // here, not just proxy_config.enabled.
-        if has_live_backup || live_taken_over {
+        if state.proxy_service.live_owned_by_takeover(&app_type) {
             if matches!(app_type, AppType::ClaudeDesktop) {
                 write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
                 return Ok(());
@@ -2792,13 +2979,19 @@ impl ProviderService {
             futures::executor::block_on(
                 state
                     .proxy_service
-                    .update_live_backup_from_provider(app_type.as_str(), provider),
+                    .update_live_backup_from_provider_inner(app_type.as_str(), provider),
             )
             .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
             return Ok(());
         }
 
-        sync_current_provider_for_app_to_live(state, &app_type)
+        write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+        drop(switch_guard);
+
+        // Same projection as sync_current_provider_for_app_to_live: this app only,
+        // and failures propagate because no DB state was changed here.
+        McpService::sync_enabled_for_app(state, &app_type)?;
+        Ok(())
     }
 
     pub fn migrate_legacy_common_config_usage(
