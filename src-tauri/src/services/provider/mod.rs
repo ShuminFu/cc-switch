@@ -1619,6 +1619,122 @@ requires_openai_auth = true
     }
     #[test]
     #[serial]
+    fn import_opencode_providers_keeps_unknown_keys() {
+        with_test_home(|state, _| {
+            let mut live = opencode_provider("extra-keys-opencode").settings_config;
+            live["whitelist"] = json!(["a"]);
+            live["api"] = json!("https://api.example.com");
+            crate::opencode_config::set_provider("extra-keys-opencode", live.clone())
+                .expect("seed opencode live provider");
+
+            let imported = import_opencode_providers_from_live(state)
+                .expect("import opencode providers from live");
+            assert_eq!(imported, 1);
+
+            let saved = state
+                .db
+                .get_provider_by_id("extra-keys-opencode", AppType::OpenCode.as_str())
+                .expect("query imported opencode provider")
+                .expect("imported opencode provider should exist");
+            assert_eq!(saved.settings_config, live, "raw live entry is stored");
+            assert_eq!(saved.settings_config["whitelist"], json!(["a"]));
+            assert_eq!(saved.name, "Provider extra-keys-opencode");
+
+            // An existing row is updated from live without dropping the key either.
+            let mut edited = live.clone();
+            edited["whitelist"] = json!(["a", "b"]);
+            crate::opencode_config::set_provider("extra-keys-opencode", edited.clone())
+                .expect("edit opencode live provider");
+            let updated = import_opencode_providers_from_live(state)
+                .expect("re-import opencode providers from live");
+            assert_eq!(updated, 1);
+            let saved = state
+                .db
+                .get_provider_by_id("extra-keys-opencode", AppType::OpenCode.as_str())
+                .expect("query updated opencode provider")
+                .expect("opencode provider should exist");
+            assert_eq!(saved.settings_config, edited);
+
+            // Nothing changed → nothing reported as updated.
+            let unchanged = import_opencode_providers_from_live(state)
+                .expect("re-import unchanged opencode providers");
+            assert_eq!(unchanged, 0);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn import_opencode_providers_still_skips_untyped_entries() {
+        with_test_home(|state, _| {
+            // Built-in override without `npm`: fails the typed parse and must be skipped.
+            crate::opencode_config::set_provider(
+                "anthropic",
+                json!({ "options": { "apiKey": "sk-builtin" } }),
+            )
+            .expect("seed built-in override");
+
+            let imported = import_opencode_providers_from_live(state)
+                .expect("import opencode providers from live");
+            assert_eq!(imported, 0);
+            assert!(state
+                .db
+                .get_provider_by_id("anthropic", AppType::OpenCode.as_str())
+                .expect("query opencode provider")
+                .is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn opencode_sync_preserves_unknown_provider_keys() {
+        with_test_home(|state, _| {
+            let id = "sync-extra-opencode";
+            let mut live = opencode_provider(id).settings_config;
+            live["whitelist"] = json!(["a"]);
+            live["env"] = json!(["MY_API_KEY"]);
+            crate::opencode_config::set_provider(id, live.clone())
+                .expect("seed opencode live provider");
+
+            // live → DB
+            import_opencode_providers_from_live(state).expect("import opencode providers");
+            let mut saved = state
+                .db
+                .get_provider_by_id(id, AppType::OpenCode.as_str())
+                .expect("query imported provider")
+                .expect("imported provider should exist");
+            assert_eq!(saved.settings_config["whitelist"], json!(["a"]));
+
+            // DB edit → live via sync_current_to_live
+            saved.settings_config["options"]["apiKey"] = json!("updated-key");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &saved)
+                .expect("update provider in db");
+            sync_current_to_live(state).expect("sync current providers to live");
+
+            let live_after = crate::opencode_config::get_providers()
+                .expect("read opencode providers")
+                .get(id)
+                .cloned()
+                .expect("provider should stay in live");
+            assert_eq!(live_after["whitelist"], json!(["a"]));
+            assert_eq!(live_after["env"], json!(["MY_API_KEY"]));
+            assert_eq!(live_after["options"]["apiKey"], json!("updated-key"));
+
+            // And the key is still in the DB after the next startup import.
+            import_opencode_providers_from_live(state).expect("re-import opencode providers");
+            let reloaded = state
+                .db
+                .get_provider_by_id(id, AppType::OpenCode.as_str())
+                .expect("query provider")
+                .expect("provider should exist");
+            assert_eq!(reloaded.settings_config["whitelist"], json!(["a"]));
+            assert_eq!(reloaded.settings_config["env"], json!(["MY_API_KEY"]));
+        });
+    }
+
+    #[test]
+    #[serial]
     fn import_openclaw_providers_from_live_marks_provider_as_live_managed() {
         with_test_home(|state, _| {
             let mut provider = openclaw_provider("imported-openclaw");

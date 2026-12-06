@@ -898,6 +898,11 @@ pub struct OpenCodeProviderConfig {
     /// 模型定义映射
     #[serde(default)]
     pub models: HashMap<String, OpenCodeModel>,
+
+    /// 其他未明确定义的顶层字段（如 `whitelist`、`env` 等）
+    /// 使用 flatten 捕获，确保写回 opencode.json 时不会丢失用户自定义字段
+    #[serde(flatten, default, skip_serializing_if = "IndexMap::is_empty")]
+    pub extra: IndexMap<String, Value>,
 }
 
 impl Default for OpenCodeProviderConfig {
@@ -907,6 +912,7 @@ impl Default for OpenCodeProviderConfig {
             name: None,
             options: OpenCodeProviderOptions::default(),
             models: HashMap::new(),
+            extra: IndexMap::new(),
         }
     }
 }
@@ -1326,6 +1332,44 @@ mod tests {
         assert!(config.options.api_key.is_none());
         assert!(config.options.headers.is_none());
         assert!(config.options.extra.is_empty());
+        assert!(config.extra.is_empty());
+    }
+
+    #[test]
+    fn opencode_provider_config_roundtrips_extra_keys() {
+        let raw = json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "My Provider",
+            "options": { "baseURL": "https://api.example.com/v1", "apiKey": "sk-x", "timeout": 5 },
+            "models": { "m1": { "name": "M1", "cost": { "input": 1 } } },
+            "whitelist": ["a"],
+            "env": ["MY_KEY"],
+            "api": "https://api.example.com"
+        });
+
+        let typed: OpenCodeProviderConfig =
+            serde_json::from_value(raw.clone()).expect("parse opencode provider");
+        assert_eq!(typed.extra.get("whitelist"), Some(&json!(["a"])));
+        assert_eq!(typed.extra.len(), 3);
+        assert!(!typed.extra.contains_key("npm"));
+        assert!(!typed.extra.contains_key("options"));
+
+        let back = serde_json::to_value(&typed).expect("serialize opencode provider");
+        assert_eq!(
+            back, raw,
+            "unknown top-level keys must round-trip unchanged"
+        );
+
+        // No extra keys → the serialized JSON is unchanged (no new keys).
+        let plain = json!({
+            "npm": "@ai-sdk/anthropic",
+            "options": { "apiKey": "sk-y" },
+            "models": {}
+        });
+        let typed: OpenCodeProviderConfig =
+            serde_json::from_value(plain.clone()).expect("parse plain provider");
+        assert!(typed.extra.is_empty());
+        assert_eq!(serde_json::to_value(&typed).unwrap(), plain);
     }
 
     #[test]

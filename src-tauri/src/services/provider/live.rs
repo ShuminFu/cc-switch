@@ -1814,8 +1814,9 @@ pub(crate) fn remove_opencode_provider_from_live(provider_id: &str) -> Result<()
 /// database with is_current set to false.
 pub fn import_opencode_providers_from_live(state: &AppState) -> Result<usize, AppError> {
     use crate::opencode_config;
+    use crate::provider::OpenCodeProviderConfig;
 
-    let providers = opencode_config::get_typed_providers()?;
+    let providers = opencode_config::get_providers()?;
     if providers.is_empty() {
         return Ok(0);
     }
@@ -1824,15 +1825,18 @@ pub fn import_opencode_providers_from_live(state: &AppState) -> Result<usize, Ap
     let mut updated = 0;
     let existing_ids = state.db.get_provider_ids("opencode")?;
 
-    for (id, config) in providers {
-        // Convert to Value for settings_config
-        let settings_config = match serde_json::to_value(&config) {
-            Ok(v) => v,
+    for (id, raw) in providers {
+        // Only entries that parse as a cc-switch provider are imported (built-in
+        // overrides such as `"anthropic": {"options": …}` are skipped). The raw
+        // live value is stored, so keys the typed struct does not model survive.
+        let config = match serde_json::from_value::<OpenCodeProviderConfig>(raw.clone()) {
+            Ok(config) => config,
             Err(e) => {
-                log::warn!("Failed to serialize OpenCode provider '{id}': {e}");
+                log::warn!("Failed to parse provider '{id}': {e}");
                 continue;
             }
         };
+        let settings_config = raw;
 
         if existing_ids.contains(&id) {
             match state.db.get_provider_by_id(&id, "opencode") {
