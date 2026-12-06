@@ -8,6 +8,10 @@ const apiMocks = vi.hoisted(() => ({
   getOpenClawLiveProvider: vi.fn(),
 }));
 
+const formSubmitExtras = vi.hoisted(() => ({
+  value: {} as Record<string, unknown>,
+}));
+
 vi.mock("@/lib/api", () => ({
   providersApi: {
     getCurrent: apiMocks.getCurrent,
@@ -76,6 +80,7 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
           meta: initialData.meta,
           icon: initialData.icon,
           iconColor: initialData.iconColor,
+          ...formSubmitExtras.value,
         });
       }}
     >
@@ -96,6 +101,7 @@ describe("EditProviderDialog", () => {
     apiMocks.getCurrent.mockReset();
     apiMocks.getLiveProviderSettings.mockReset();
     apiMocks.getOpenClawLiveProvider.mockReset();
+    formSubmitExtras.value = {};
   });
 
   it("保留 Codex 数据库中的 modelCatalog，避免 live 配置缺字段时清空模型映射", async () => {
@@ -201,5 +207,90 @@ describe("EditProviderDialog", () => {
     expect(
       JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
     ).toEqual(provider.settingsConfig);
+  });
+  describe("provider key renames", () => {
+    const renderAndSubmit = async (
+      appId: "hermes" | "openclaw" | "claude",
+      provider: Provider,
+    ) => {
+      const handleSubmit = vi.fn().mockResolvedValue(undefined);
+      render(
+        <EditProviderDialog
+          open
+          provider={provider}
+          onOpenChange={vi.fn()}
+          onSubmit={handleSubmit}
+          appId={appId}
+        />,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "common.save" }),
+      );
+      await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
+      return handleSubmit.mock.calls[0][0] as {
+        provider: Provider;
+        originalId?: string;
+      };
+    };
+
+    it("applies a changed Hermes provider key and forwards the original id", async () => {
+      const provider: Provider = {
+        id: "old-key",
+        name: "Hermes Relay",
+        settingsConfig: { base_url: "https://hermes.example.com" },
+      };
+      apiMocks.getCurrent.mockResolvedValue("");
+      formSubmitExtras.value = { providerKey: "  new-key  " };
+
+      const payload = await renderAndSubmit("hermes", provider);
+
+      expect(payload.provider.id).toBe("new-key");
+      expect(payload.originalId).toBe("old-key");
+    });
+
+    it("keeps the Hermes provider id when the key is unchanged", async () => {
+      const provider: Provider = {
+        id: "old-key",
+        name: "Hermes Relay",
+        settingsConfig: {},
+      };
+      apiMocks.getCurrent.mockResolvedValue("");
+      formSubmitExtras.value = { providerKey: "old-key" };
+
+      const payload = await renderAndSubmit("hermes", provider);
+
+      expect(payload.provider.id).toBe("old-key");
+      expect(payload.originalId).toBe("old-key");
+    });
+
+    it("still applies OpenClaw provider key renames", async () => {
+      const provider: Provider = {
+        id: "claw-old",
+        name: "Claw",
+        settingsConfig: { baseUrl: "https://claw.example.com" },
+      };
+      apiMocks.getOpenClawLiveProvider.mockResolvedValue(null);
+      formSubmitExtras.value = { providerKey: "claw-new" };
+
+      const payload = await renderAndSubmit("openclaw", provider);
+
+      expect(payload.provider.id).toBe("claw-new");
+      expect(payload.originalId).toBe("claw-old");
+    });
+
+    it("never changes the id of non-additive apps", async () => {
+      const provider: Provider = {
+        id: "claude-id",
+        name: "Claude Relay",
+        settingsConfig: { env: {} },
+      };
+      apiMocks.getCurrent.mockResolvedValue("");
+      formSubmitExtras.value = { providerKey: "x" };
+
+      const payload = await renderAndSubmit("claude", provider);
+
+      expect(payload.provider.id).toBe("claude-id");
+      expect(payload.originalId).toBe("claude-id");
+    });
   });
 });

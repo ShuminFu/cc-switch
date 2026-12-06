@@ -10,6 +10,9 @@ import {
 } from "@/components/providers/forms/ProviderForm";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
 
+// Additive-mode apps whose provider id is the user-editable provider key.
+const PROVIDER_KEY_APPS = new Set<AppId>(["opencode", "openclaw", "hermes"]);
+
 interface EditProviderDialogProps {
   open: boolean;
   provider: Provider | null;
@@ -189,8 +192,7 @@ export function EditProviderDialog({
         unknown
       >;
       const nextProviderId =
-        (appId === "opencode" || appId === "openclaw") &&
-        values.providerKey?.trim()
+        PROVIDER_KEY_APPS.has(appId) && values.providerKey?.trim()
           ? values.providerKey.trim()
           : provider.id;
 
