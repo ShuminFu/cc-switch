@@ -136,6 +136,24 @@ fn deeplink_style_import_then_enable_backs_up_unmanaged_live_file() {
 }
 
 #[test]
+fn enabling_via_upsert_with_nothing_enabled_backs_up_unmanaged_live_file() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let state = create_test_state().expect("create test state");
+    write_live("mine\n");
+
+    PromptService::upsert_prompt(&state, AppType::Claude, "x", prompt("x", "xx", true))
+        .expect("enable x via upsert");
+
+    let backups = backups(&state);
+    assert_eq!(backups.len(), 1, "unmanaged live content is backed up");
+    assert_eq!(backups[0].content, "mine\n");
+    assert!(!backups[0].enabled);
+    assert_eq!(read_live(), "xx");
+    assert_eq!(enabled_ids(&state), vec!["x".to_string()]);
+}
+
+#[test]
 fn disabling_enabled_prompt_backfills_external_live_edits() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
