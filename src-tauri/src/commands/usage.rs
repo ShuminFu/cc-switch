@@ -221,24 +221,15 @@ pub fn update_model_pricing(
         }
     }
 
-    {
-        let conn = crate::database::lock_conn!(db.conn);
-        conn.execute(
-            "INSERT OR REPLACE INTO model_pricing (
-                model_id, display_name, input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                model_id,
-                display_name,
-                input_cost.trim(),
-                output_cost.trim(),
-                cache_read_cost.trim(),
-                cache_creation_cost.trim()
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
-    }
+    // Also clears a deletion tombstone, so re-adding a deleted built-in sticks.
+    db.upsert_model_pricing(
+        &model_id,
+        &display_name,
+        input_cost.trim(),
+        output_cost.trim(),
+        cache_read_cost.trim(),
+        cache_creation_cost.trim(),
+    )?;
 
     if let Err(e) = db.backfill_missing_usage_costs_for_model(&model_id) {
         log::warn!("模型定价更新后回填历史用量成本失败 (model_id={model_id}): {e}");
@@ -260,14 +251,8 @@ pub fn check_provider_limits(
 /// 删除模型定价
 #[tauri::command]
 pub fn delete_model_pricing(state: State<'_, AppState>, model_id: String) -> Result<(), AppError> {
-    let db = state.db.clone();
-    let conn = crate::database::lock_conn!(db.conn);
-
-    conn.execute(
-        "DELETE FROM model_pricing WHERE model_id = ?1",
-        rusqlite::params![model_id],
-    )
-    .map_err(|e| AppError::Database(format!("删除模型定价失败: {e}")))?;
+    // Records a tombstone so built-in seeding does not resurrect the row.
+    state.db.delete_model_pricing(&model_id)?;
 
     log::info!("已删除模型定价: {model_id}");
     Ok(())

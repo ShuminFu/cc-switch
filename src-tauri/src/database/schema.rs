@@ -6,6 +6,11 @@ use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::error::AppError;
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::HashSet;
+
+/// `settings` key holding a JSON array of model ids the user deleted from
+/// `model_pricing`. Seeding skips these ids so deleted built-in prices stay deleted.
+pub(super) const MODEL_PRICING_TOMBSTONES_KEY: &str = "model_pricing_deleted_ids";
 
 #[derive(Serialize)]
 struct LegacySkillMigrationRow {
@@ -2371,6 +2376,9 @@ impl Database {
             ("gpt-5-nano", "GPT-5 Nano", "0.05", "0.40", "0.005", "0"),
         ];
 
+        // 用户删除过的模型（含内置模型）不再重新插入
+        let tombstones = Self::load_pricing_tombstones(conn);
+
         let mut stmt = conn
             .prepare(
                 "INSERT OR IGNORE INTO model_pricing (
@@ -2380,6 +2388,9 @@ impl Database {
             )
             .map_err(|e| AppError::Database(format!("准备模型定价语句失败: {e}")))?;
         for (model_id, display_name, input, output, cache_read, cache_creation) in pricing_data {
+            if tombstones.contains(model_id) {
+                continue;
+            }
             stmt.execute(rusqlite::params![
                 model_id,
                 display_name,
@@ -2393,6 +2404,33 @@ impl Database {
 
         log::info!("已插入 {} 条默认模型定价数据", pricing_data.len());
         Ok(())
+    }
+
+    /// 读取被用户删除的模型定价 ID（墓碑）。
+    ///
+    /// `settings` 表或键不存在、或 JSON 损坏时返回空集合（损坏时记录警告），
+    /// 保证不会阻断定价初始化。
+    pub(super) fn load_pricing_tombstones(conn: &Connection) -> HashSet<String> {
+        // 键不存在、表不存在（旧库迁移早期）等情况均视为无墓碑
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![MODEL_PRICING_TOMBSTONES_KEY],
+                |row| row.get(0),
+            )
+            .unwrap_or_default();
+        let Some(raw) = raw else {
+            return HashSet::new();
+        };
+        match serde_json::from_str::<Vec<String>>(&raw) {
+            Ok(ids) => ids.into_iter().collect(),
+            Err(e) => {
+                log::warn!(
+                    "模型定价墓碑数据损坏（{MODEL_PRICING_TOMBSTONES_KEY}），按空集合处理: {e}"
+                );
+                HashSet::new()
+            }
+        }
     }
 
     fn repair_current_model_pricing(conn: &Connection) -> Result<(), AppError> {
