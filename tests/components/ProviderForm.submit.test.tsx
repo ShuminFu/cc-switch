@@ -404,25 +404,31 @@ describe("ProviderForm submit payloads", () => {
       expect(payload.meta).toEqual({ endpointAutoSelect: true });
     });
 
-    it("rejects a provider key that already exists in the live config", async () => {
-      setLiveProviderIds("openclaw", ["taken-key"]);
-      const { container, user, onSubmit, waitForReady } = renderProviderForm({
-        appId: "openclaw",
-      });
-      await waitForReady();
+    it.each([
+      { appId: "openclaw", errorKey: "openclaw.providerKeyDuplicate" },
+      { appId: "hermes", errorKey: "hermes.form.providerKeyDuplicate" },
+    ] as const)(
+      "$appId: rejects a provider key that already exists in the live config",
+      async ({ appId, errorKey }) => {
+        setLiveProviderIds(appId, ["taken-key"]);
+        const { container, user, onSubmit, waitForReady } = renderProviderForm({
+          appId,
+        });
+        await waitForReady();
 
-      changeValue(byId(container, "openclaw-key"), "taken-key");
-      changeValue(nameInput(container), "Duplicate");
-      changeValue(byId(container, "apiKey"), "sk-dup");
-      changeValue(
-        byId(container, "openclaw-baseurl"),
-        "https://dup.example.com",
-      );
-      await clickSubmit(user);
+        changeValue(byId(container, `${appId}-key`), "taken-key");
+        changeValue(nameInput(container), "Duplicate");
+        changeValue(byId(container, "apiKey"), "sk-dup");
+        changeValue(
+          byId(container, `${appId}-baseurl`),
+          "https://dup.example.com",
+        );
+        await clickSubmit(user);
 
-      expect(toast.error).toHaveBeenCalledWith("openclaw.providerKeyDuplicate");
-      expect(onSubmit).not.toHaveBeenCalled();
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
+        expect(toast.error).toHaveBeenCalledWith(errorKey);
+        expect(onSubmit).not.toHaveBeenCalled();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      },
+    );
   });
 });

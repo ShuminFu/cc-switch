@@ -16,7 +16,7 @@ import {
 } from "@/components/providers/forms/ProviderForm";
 import type { AppId } from "@/lib/api";
 import { server } from "../../msw/server";
-import { setSettings } from "../../msw/state";
+import { getLiveProviderIds, setSettings } from "../../msw/state";
 import { createTestQueryClient } from "../../utils/testQueryClient";
 
 /**
@@ -111,8 +111,9 @@ export function registerProviderFormHandlers(): TauriInvocation[] {
     ),
     command("extract_common_config_snippet", () => ""),
 
-    // Live-config provider ids (opencode / openclaw are covered globally)
-    command("get_hermes_live_provider_ids", () => []),
+    // Live-config provider ids (opencode / openclaw are covered globally).
+    // Reads the shared state so setLiveProviderIds("hermes", ...) works too.
+    command("get_hermes_live_provider_ids", () => getLiveProviderIds("hermes")),
 
     // Managed OAuth accounts (GitHub Copilot / Codex OAuth), signed out
     command("auth_get_status", (args) => ({
