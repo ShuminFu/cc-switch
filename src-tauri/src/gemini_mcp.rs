@@ -71,6 +71,80 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
     Ok(servers)
 }
 
+/// Claude/Codex 风格的超时字段及其换算到毫秒的倍数。Gemini CLI 只认 `timeout`（ms）。
+const CROSS_APP_TIMEOUT_KEYS: &[(&str, u64)] = &[
+    ("startup_timeout_sec", 1000),
+    ("startup_timeout_ms", 1),
+    ("tool_timeout_sec", 1000),
+    ("tool_timeout_ms", 1),
+];
+
+fn timeout_to_ms(val: &Value, ms_per_unit: u64) -> Option<u64> {
+    if let Some(n) = val.as_u64() {
+        return Some(n.saturating_mul(ms_per_unit));
+    }
+    val.as_f64()
+        .filter(|f| f.is_finite() && *f >= 0.0)
+        .map(|f| (f * ms_per_unit as f64).round() as u64)
+}
+
+/// 将单个统一格式 MCP 条目转换为 Gemini settings.json 中的条目
+///
+/// - 解包 `server` 字段（如果存在）
+/// - `type: "http"` 的 `url` 重命名为 `httpUrl`；Gemini 不使用 `type` 字段
+/// - 移除 UI 辅助字段
+/// - 超时：始终移除 Claude/Codex 风格的超时字段；已有数值型 `timeout`（Gemini 原生）
+///   时保持不变，否则取这些字段换算成毫秒后的最大值；都没有时不写 `timeout`，
+///   交由 Gemini CLI 使用自身默认值
+fn to_gemini_spec(id: &str, spec: &Value) -> Result<Value, AppError> {
+    let mut obj = spec
+        .as_object()
+        .cloned()
+        .ok_or_else(|| AppError::McpValidation(format!("MCP 服务器 '{id}' 不是对象")))?;
+
+    if let Some(server_val) = obj.remove("server") {
+        obj = server_val.as_object().cloned().ok_or_else(|| {
+            AppError::McpValidation(format!("MCP 服务器 '{id}' server 字段不是对象"))
+        })?;
+    }
+
+    // Gemini 从字段名推断传输类型：HTTP 使用 "httpUrl"，SSE 使用 "url"
+    if obj.get("type").and_then(|v| v.as_str()) == Some("http") {
+        if let Some(url_value) = obj.remove("url") {
+            obj.insert("httpUrl".to_string(), url_value);
+        }
+    }
+
+    for key in [
+        "type",
+        "enabled",
+        "source",
+        "id",
+        "name",
+        "description",
+        "tags",
+        "homepage",
+        "docs",
+    ] {
+        obj.remove(key);
+    }
+
+    let cross_app_ms = CROSS_APP_TIMEOUT_KEYS
+        .iter()
+        .filter_map(|(key, ms_per_unit)| {
+            obj.remove(*key)
+                .and_then(|val| timeout_to_ms(&val, *ms_per_unit))
+        })
+        .max();
+
+    let has_native_timeout = obj.get("timeout").is_some_and(Value::is_number);
+    if let Some(ms) = cross_app_ms.filter(|_| !has_native_timeout) {
+        obj.insert("timeout".to_string(), Value::Number(ms.into()));
+    }
+
+    Ok(Value::Object(obj))
+}
+
 /// 将给定的启用 MCP 服务器映射写入到 Gemini settings.json 的 mcpServers 字段
 /// 仅覆盖 mcpServers，其他字段保持不变
 pub fn set_mcp_servers_map(
@@ -83,76 +157,9 @@ pub fn set_mcp_servers_map(
         serde_json::json!({})
     };
 
-    // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     let mut out: Map<String, Value> = Map::new();
     for (id, spec) in servers.iter() {
-        let mut obj = if let Some(map) = spec.as_object() {
-            map.clone()
-        } else {
-            return Err(AppError::McpValidation(format!(
-                "MCP 服务器 '{id}' 不是对象"
-            )));
-        };
-
-        // 提取 server 字段（如果存在）
-        if let Some(server_val) = obj.remove("server") {
-            let server_obj = server_val.as_object().cloned().ok_or_else(|| {
-                AppError::McpValidation(format!("MCP 服务器 '{id}' server 字段不是对象"))
-            })?;
-            obj = server_obj;
-        }
-
-        // Gemini CLI 格式转换：
-        // - Gemini 不使用 "type" 字段（从字段名推断传输类型）
-        // - HTTP 使用 "httpUrl" 字段，SSE 使用 "url" 字段
-        let transport_type = obj.get("type").and_then(|v| v.as_str());
-        if transport_type == Some("http") {
-            // HTTP streaming: 将 "url" 重命名为 "httpUrl"
-            if let Some(url_value) = obj.remove("url") {
-                obj.insert("httpUrl".to_string(), url_value);
-            }
-        }
-        // SSE 保持 "url" 字段不变
-
-        // 移除 UI 辅助字段和 type 字段（Gemini 不需要）
-        obj.remove("type");
-        obj.remove("enabled");
-        obj.remove("source");
-        obj.remove("id");
-        obj.remove("name");
-        obj.remove("description");
-        obj.remove("tags");
-        obj.remove("homepage");
-        obj.remove("docs");
-
-        // Timeout 转换：Claude/Codex 使用 startup_timeout_sec/tool_timeout_sec
-        // Gemini CLI 只支持 timeout（单位 ms）
-        // 默认值：startup=10s, tool=60s
-        const DEFAULT_STARTUP_MS: u64 = 10_000;
-        const DEFAULT_TOOL_MS: u64 = 60_000;
-
-        let extract_timeout =
-            |obj: &mut Map<String, Value>, key: &str, multiplier: u64| -> Option<u64> {
-                obj.remove(key).and_then(|val| {
-                    val.as_u64()
-                        .map(|n| n * multiplier)
-                        .or_else(|| val.as_f64().map(|f| (f * multiplier as f64) as u64))
-                })
-            };
-
-        // 分别收集 startup 和 tool timeout，未设置时使用默认值
-        let startup_ms = extract_timeout(&mut obj, "startup_timeout_sec", 1000)
-            .or_else(|| extract_timeout(&mut obj, "startup_timeout_ms", 1))
-            .unwrap_or(DEFAULT_STARTUP_MS);
-        let tool_ms = extract_timeout(&mut obj, "tool_timeout_sec", 1000)
-            .or_else(|| extract_timeout(&mut obj, "tool_timeout_ms", 1))
-            .unwrap_or(DEFAULT_TOOL_MS);
-
-        // 取最大值作为 Gemini timeout
-        let final_timeout = startup_ms.max(tool_ms);
-        obj.insert("timeout".to_string(), Value::Number(final_timeout.into()));
-
-        out.insert(id.clone(), Value::Object(obj));
+        out.insert(id.clone(), to_gemini_spec(id, spec)?);
     }
 
     {
@@ -164,4 +171,127 @@ pub fn set_mcp_servers_map(
 
     write_json_value(&path, &root)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn convert(spec: Value) -> Value {
+        to_gemini_spec("srv", &spec).expect("convert spec")
+    }
+
+    fn assert_no_cross_app_keys(out: &Value) {
+        for (key, _) in CROSS_APP_TIMEOUT_KEYS {
+            assert!(out.get(key).is_none(), "{key} should be removed: {out}");
+        }
+    }
+
+    #[test]
+    fn native_timeout_is_kept() {
+        let out = convert(json!({ "command": "x", "timeout": 300000 }));
+        assert_eq!(out, json!({ "command": "x", "timeout": 300000 }));
+    }
+
+    #[test]
+    fn no_timeout_is_written_without_any_timeout_input() {
+        let out = convert(json!({ "command": "x" }));
+        assert_eq!(out, json!({ "command": "x" }));
+    }
+
+    #[test]
+    fn tool_timeout_sec_converts_to_ms() {
+        let out = convert(json!({ "command": "x", "tool_timeout_sec": 120 }));
+        assert_eq!(out["timeout"], json!(120000));
+        assert_no_cross_app_keys(&out);
+    }
+
+    #[test]
+    fn sec_and_ms_variants_are_both_removed() {
+        let out = convert(json!({
+            "command": "x",
+            "startup_timeout_sec": 5,
+            "startup_timeout_ms": 9000
+        }));
+        assert_no_cross_app_keys(&out);
+        assert_eq!(out["timeout"], json!(9000));
+    }
+
+    #[test]
+    fn largest_cross_app_value_wins() {
+        let out = convert(json!({
+            "command": "x",
+            "startup_timeout_sec": 30,
+            "tool_timeout_ms": 45000
+        }));
+        assert_eq!(out["timeout"], json!(45000));
+        assert_no_cross_app_keys(&out);
+    }
+
+    #[test]
+    fn native_timeout_wins_over_cross_app_values() {
+        let out = convert(json!({ "command": "x", "timeout": 5000, "tool_timeout_sec": 120 }));
+        assert_eq!(out, json!({ "command": "x", "timeout": 5000 }));
+    }
+
+    #[test]
+    fn fractional_seconds_are_supported() {
+        let out = convert(json!({ "command": "x", "tool_timeout_sec": 1.5 }));
+        assert_eq!(out["timeout"], json!(1500));
+        assert_no_cross_app_keys(&out);
+    }
+
+    #[test]
+    fn http_url_becomes_http_url_without_type() {
+        let out = convert(json!({
+            "type": "http",
+            "url": "https://example.com/mcp",
+            "headers": { "Authorization": "Bearer t" }
+        }));
+        assert_eq!(
+            out,
+            json!({
+                "httpUrl": "https://example.com/mcp",
+                "headers": { "Authorization": "Bearer t" }
+            })
+        );
+    }
+
+    #[test]
+    fn sse_keeps_url_without_type() {
+        let out = convert(json!({ "type": "sse", "url": "https://example.com/sse" }));
+        assert_eq!(out, json!({ "url": "https://example.com/sse" }));
+    }
+
+    #[test]
+    fn ui_fields_are_stripped_and_server_is_unwrapped() {
+        let out = convert(json!({
+            "id": "srv",
+            "name": "Server",
+            "description": "d",
+            "homepage": "https://example.com",
+            "docs": "https://example.com/docs",
+            "tags": ["a"],
+            "enabled": true,
+            "source": "x",
+            "server": { "type": "stdio", "command": "x", "args": ["--flag"] }
+        }));
+        assert_eq!(out, json!({ "command": "x", "args": ["--flag"] }));
+
+        let out = convert(json!({
+            "type": "stdio",
+            "command": "x",
+            "homepage": "https://example.com",
+            "docs": "https://example.com/docs",
+            "tags": ["a"]
+        }));
+        assert_eq!(out, json!({ "command": "x" }));
+    }
+
+    #[test]
+    fn invalid_specs_are_rejected() {
+        assert!(to_gemini_spec("srv", &json!("nope")).is_err());
+        assert!(to_gemini_spec("srv", &json!({ "server": 1 })).is_err());
+    }
 }

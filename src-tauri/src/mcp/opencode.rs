@@ -11,6 +11,10 @@
 //! | `env`                | `environment`       |
 //! | `type: "sse"/"http"` | `type: "remote"`    |
 //! | `url`                | `url`               |
+//!
+//! OpenCode-only per-server fields (`enabled`, `timeout`, `oauth`) are owned by
+//! the user's opencode.json: they are preserved on merge-on-write and never
+//! imported into the unified spec.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -20,6 +24,11 @@ use crate::error::AppError;
 use crate::opencode_config;
 
 use super::validation::validate_server_spec;
+
+/// OpenCode-specific per-server fields kept from the live entry on sync.
+/// `oauth` only applies to remote servers and is dropped when the server
+/// becomes local.
+const OPENCODE_EXTRA_FIELDS: &[&str] = &["enabled", "timeout", "oauth"];
 
 // ============================================================================
 // Helper Functions
@@ -190,11 +199,39 @@ pub fn sync_single_server_to_opencode(
         return Ok(());
     }
 
-    // Convert to OpenCode format
     let opencode_spec = convert_to_opencode_format(server_spec)?;
 
-    // Set in OpenCode config
-    opencode_config::set_mcp_server(id, opencode_spec)
+    let merged = match opencode_config::get_mcp_servers()?.get(id) {
+        Some(existing) => merge_opencode_spec(existing, &opencode_spec),
+        None => opencode_spec,
+    };
+
+    opencode_config::set_mcp_server(id, merged)
+}
+
+/// Merge a freshly converted spec into the existing live OpenCode entry.
+///
+/// Converter-owned keys (type, command, environment, url, headers) always come
+/// from `new_spec`, so removals in CC Switch propagate. Fields listed in
+/// [`OPENCODE_EXTRA_FIELDS`] keep the user's live value when present.
+fn merge_opencode_spec(existing: &Value, new_spec: &Value) -> Value {
+    let mut result = new_spec.clone();
+    let (Some(existing_obj), Some(result_obj)) = (existing.as_object(), result.as_object_mut())
+    else {
+        return result;
+    };
+
+    let is_remote = result_obj.get("type").and_then(Value::as_str) == Some("remote");
+    for &field in OPENCODE_EXTRA_FIELDS {
+        if field == "oauth" && !is_remote {
+            continue;
+        }
+        if let Some(val) = existing_obj.get(field) {
+            result_obj.insert(field.to_string(), val.clone());
+        }
+    }
+
+    result
 }
 
 /// Remove a single MCP server from OpenCode live config
@@ -352,5 +389,118 @@ mod tests {
         assert_eq!(result["type"], "sse");
         assert_eq!(result["url"], "https://example.com/mcp");
         assert_eq!(result["headers"]["Authorization"], "Bearer xxx");
+    }
+
+    #[test]
+    fn test_import_does_not_carry_opencode_extra_fields() {
+        let spec = json!({
+            "type": "remote",
+            "url": "https://example.com/mcp",
+            "enabled": false,
+            "timeout": 9000,
+            "oauth": { "clientId": "c" }
+        });
+
+        let result = convert_from_opencode_format(&spec).unwrap();
+        assert_eq!(
+            result,
+            json!({ "type": "sse", "url": "https://example.com/mcp" })
+        );
+    }
+
+    #[test]
+    fn test_merge_preserves_user_owned_fields_on_remote_update() {
+        let existing = json!({
+            "type": "remote",
+            "url": "u1",
+            "enabled": false,
+            "timeout": 9000,
+            "oauth": { "clientId": "c" }
+        });
+        let new_spec = convert_to_opencode_format(&json!({ "type": "sse", "url": "u2" })).unwrap();
+
+        let merged = merge_opencode_spec(&existing, &new_spec);
+        assert_eq!(
+            merged,
+            json!({
+                "type": "remote",
+                "url": "u2",
+                "enabled": false,
+                "timeout": 9000,
+                "oauth": { "clientId": "c" }
+            })
+        );
+    }
+
+    #[test]
+    fn test_merge_drops_oauth_when_switching_to_local() {
+        let existing = json!({
+            "type": "remote",
+            "url": "u1",
+            "enabled": false,
+            "timeout": 9000,
+            "oauth": { "clientId": "c" }
+        });
+        let new_spec = convert_to_opencode_format(&json!({
+            "type": "stdio",
+            "command": "npx",
+            "args": ["srv"]
+        }))
+        .unwrap();
+
+        let merged = merge_opencode_spec(&existing, &new_spec);
+        assert_eq!(
+            merged,
+            json!({
+                "type": "local",
+                "command": ["npx", "srv"],
+                "enabled": false,
+                "timeout": 9000
+            })
+        );
+    }
+
+    #[test]
+    fn test_merge_takes_converter_owned_keys_from_new_spec() {
+        let existing = json!({
+            "type": "local",
+            "command": ["old"],
+            "environment": { "TOKEN": "x" },
+            "enabled": true
+        });
+        let new_spec =
+            convert_to_opencode_format(&json!({ "type": "stdio", "command": "new" })).unwrap();
+
+        let merged = merge_opencode_spec(&existing, &new_spec);
+        assert_eq!(
+            merged,
+            json!({ "type": "local", "command": ["new"], "enabled": true })
+        );
+
+        let existing = json!({
+            "type": "remote",
+            "url": "u1",
+            "headers": { "Authorization": "Bearer x" },
+            "enabled": true
+        });
+        let new_spec = convert_to_opencode_format(&json!({ "type": "http", "url": "u1" })).unwrap();
+        let merged = merge_opencode_spec(&existing, &new_spec);
+        assert_eq!(
+            merged,
+            json!({ "type": "remote", "url": "u1", "enabled": true })
+        );
+    }
+
+    #[test]
+    fn test_merge_ignores_unknown_live_keys() {
+        let existing = json!({ "type": "local", "command": ["x"], "stale": 1 });
+        let new_spec =
+            convert_to_opencode_format(&json!({ "type": "stdio", "command": "x" })).unwrap();
+
+        let merged = merge_opencode_spec(&existing, &new_spec);
+        assert_eq!(
+            merged,
+            json!({ "type": "local", "command": ["x"], "enabled": true })
+        );
     }
 }

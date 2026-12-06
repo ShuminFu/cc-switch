@@ -1098,3 +1098,182 @@ fn sync_all_enabled_removes_known_disabled_but_preserves_unknown_live_entries() 
         "live entries unknown to DB should be preserved"
     );
 }
+
+#[test]
+fn gemini_sync_preserves_native_timeout_and_injects_no_default() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&json!({
+            "theme": "x",
+            "mcpServers": {
+                "ext": { "command": "a", "timeout": 300000 }
+            }
+        }))
+        .expect("serialize gemini settings"),
+    )
+    .expect("seed ~/.gemini/settings.json");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_mcp_server(&McpServer {
+            id: "managed".to_string(),
+            name: "Managed".to_string(),
+            server: json!({ "type": "stdio", "command": "managed" }),
+            apps: McpApps {
+                claude: false,
+                codex: false,
+                gemini: true,
+                grokbuild: false,
+                opencode: false,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .expect("save gemini server");
+
+    McpService::sync_all_enabled(&state).expect("sync all enabled");
+
+    let text = fs::read_to_string(&settings_path).expect("read gemini settings");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("parse gemini settings");
+    assert_eq!(value["theme"], json!("x"), "non-MCP settings must be kept");
+
+    let servers = value["mcpServers"].as_object().expect("mcpServers object");
+    assert_eq!(
+        servers["ext"]["timeout"],
+        json!(300000),
+        "unmanaged entry keeps its native Gemini timeout"
+    );
+    let managed = servers.get("managed").expect("managed server projected");
+    assert_eq!(managed["command"], json!("managed"));
+    assert!(
+        managed.get("timeout").is_none(),
+        "no default timeout should be injected: {managed}"
+    );
+}
+
+#[test]
+fn opencode_sync_preserves_user_owned_fields_on_managed_server() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let opencode_dir = home.join(".config").join("opencode");
+    fs::create_dir_all(&opencode_dir).expect("create opencode dir");
+    let config_path = opencode_dir.join("opencode.json");
+    fs::write(
+        &config_path,
+        serde_json::to_string_pretty(&json!({
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": {
+                "srv": {
+                    "type": "remote",
+                    "url": "https://old.example.com/mcp",
+                    "enabled": false,
+                    "timeout": 9000,
+                    "oauth": { "clientId": "c" }
+                },
+                "ext": {
+                    "type": "remote",
+                    "url": "https://ext.example.com/mcp",
+                    "enabled": false,
+                    "timeout": 7000,
+                    "oauth": { "clientId": "e" }
+                }
+            }
+        }))
+        .expect("serialize opencode config"),
+    )
+    .expect("seed opencode.json");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_mcp_server(&McpServer {
+            id: "srv".to_string(),
+            name: "Server".to_string(),
+            server: json!({ "type": "sse", "url": "https://new.example.com/mcp" }),
+            apps: McpApps {
+                claude: false,
+                codex: false,
+                gemini: false,
+                grokbuild: false,
+                opencode: true,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .expect("save opencode server");
+    state
+        .db
+        .save_mcp_server(&McpServer {
+            id: "fresh".to_string(),
+            name: "Fresh".to_string(),
+            server: json!({ "type": "stdio", "command": "fresh-cmd" }),
+            apps: McpApps {
+                claude: false,
+                codex: false,
+                gemini: false,
+                grokbuild: false,
+                opencode: true,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .expect("save fresh opencode server");
+
+    McpService::sync_enabled_for_app(&state, &AppType::OpenCode).expect("sync opencode");
+
+    let text = fs::read_to_string(&config_path).expect("read opencode config");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("parse opencode config");
+    assert_eq!(
+        value["mcp"]["srv"],
+        json!({
+            "type": "remote",
+            "url": "https://new.example.com/mcp",
+            "enabled": false,
+            "timeout": 9000,
+            "oauth": { "clientId": "c" }
+        })
+    );
+    assert_eq!(
+        value["mcp"]["fresh"],
+        json!({ "type": "local", "command": ["fresh-cmd"], "enabled": true }),
+        "a server new to opencode.json gets enabled:true and no timeout/oauth"
+    );
+    assert_eq!(
+        value["mcp"]["ext"]["oauth"],
+        json!({ "clientId": "e" }),
+        "unmanaged live entries are left alone"
+    );
+
+    McpService::import_from_opencode(&state).expect("import from opencode");
+
+    let stored = state.db.get_all_mcp_servers().expect("get all mcp servers");
+    assert_eq!(
+        stored["srv"].server,
+        json!({ "type": "sse", "url": "https://new.example.com/mcp" }),
+        "unified spec in DB must not gain OpenCode-only fields"
+    );
+    assert_eq!(
+        stored["ext"].server,
+        json!({ "type": "sse", "url": "https://ext.example.com/mcp" }),
+        "imported unified spec must not carry enabled/timeout/oauth"
+    );
+}
