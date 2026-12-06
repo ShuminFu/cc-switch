@@ -30,6 +30,7 @@ import {
 import type { AppId } from "@/lib/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { settingsApi, skillsApi } from "@/lib/api";
+import { formatSkillError } from "@/lib/errors/skillErrorParser";
 import { toast } from "sonner";
 import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
@@ -197,6 +198,19 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
+  const showSkillErrorToast = (
+    error: unknown,
+    titleKey: string,
+    descriptionPrefix = "",
+  ) => {
+    const { title, description } = formatSkillError(
+      error instanceof Error ? error.message : String(error),
+      t,
+      titleKey,
+    );
+    toast.error(title, { description: `${descriptionPrefix}${description}` });
+  };
+
   const handleInstallFromZip = async () => {
     try {
       const filePath = await skillsApi.openZipFileDialog();
@@ -225,7 +239,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         );
       }
     } catch (error) {
-      toast.error(t("skills.installFailed"), { description: String(error) });
+      showSkillErrorToast(error, "skills.installFailed");
     }
   };
 
@@ -241,7 +255,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         });
       }
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      showSkillErrorToast(error, "common.error");
     }
   };
 
@@ -252,7 +266,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("skills.updateFailed"), { description: String(error) });
+      showSkillErrorToast(error, "skills.updateFailed");
     }
   };
 
@@ -265,9 +279,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         await updateSkillMutation.mutateAsync(update.id);
         successCount++;
       } catch (error) {
-        toast.error(t("skills.updateFailed"), {
-          description: `${update.name}: ${String(error)}`,
-        });
+        showSkillErrorToast(error, "skills.updateFailed", `${update.name}: `);
       }
     }
     setIsUpdatingAll(false);
