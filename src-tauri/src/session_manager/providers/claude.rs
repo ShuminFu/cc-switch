@@ -497,4 +497,62 @@ mod tests {
         let meta = parse_session(&path).unwrap();
         assert_eq!(meta.title.as_deref(), Some("帮我看看工作区的改动"));
     }
+
+    #[test]
+    fn parse_session_reads_last_active_from_long_cjk_session() {
+        const LAST_TS: &str = "2026-03-06T12:34:56Z";
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("session-cjk.jsonl");
+
+        let mut lines = vec![serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": "请帮我重构这个模块" },
+            "sessionId": "session-cjk",
+            "cwd": "/tmp/project",
+            "timestamp": "2026-03-06T10:00:00Z",
+        })
+        .to_string()];
+        for i in 0..40 {
+            let role = if i % 2 == 0 { "assistant" } else { "user" };
+            lines.push(
+                serde_json::json!({
+                    "type": role,
+                    "message": { "role": role, "content": "这是一段很长的中文对话内容。".repeat(25) },
+                    "sessionId": "session-cjk",
+                    "timestamp": format!("2026-03-06T11:{:02}:00Z", i),
+                })
+                .to_string(),
+            );
+        }
+
+        // Pad the last line so the 16 KiB tail window starts inside a CJK character.
+        let content = (0..64)
+            .find_map(|pad| {
+                let last = serde_json::json!({
+                    "type": "assistant",
+                    "message": { "role": "assistant", "content": "重构已经完成，所有测试均已通过。" },
+                    "sessionId": "session-cjk",
+                    "timestamp": LAST_TS,
+                    "pad": "x".repeat(pad),
+                })
+                .to_string();
+                let content = format!("{}\n{last}\n", lines.join("\n"));
+                let bytes = content.as_bytes();
+                (bytes.len() > 16_384 && (bytes[bytes.len() - 16_384] & 0xC0) == 0x80)
+                    .then_some(content)
+            })
+            .expect("some padding puts the window start inside a character");
+        std::fs::write(&path, content).expect("write");
+
+        let meta = parse_session(&path).expect("parse session");
+        let expected = chrono::DateTime::parse_from_rfc3339(LAST_TS)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(meta.last_active_at, Some(expected));
+        assert_eq!(
+            meta.summary.as_deref(),
+            Some("重构已经完成，所有测试均已通过。")
+        );
+        assert_eq!(meta.title.as_deref(), Some("请帮我重构这个模块"));
+    }
 }

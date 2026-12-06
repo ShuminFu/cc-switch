@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use chrono::{DateTime, FixedOffset};
@@ -8,44 +8,97 @@ use serde_json::Value;
 /// Maximum number of characters for session titles (shared across providers).
 pub const TITLE_MAX_CHARS: usize = 80;
 
+/// Size of the tail window read from the end of large session files.
+const TAIL_WINDOW_BYTES: u64 = 16 * 1024;
+
+/// Upper bound for the tail window when the final line alone exceeds it.
+const MAX_TAIL_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Read the first `head_n` lines and last `tail_n` lines from a file.
-/// For small files (< 16 KB), reads all lines once to avoid unnecessary seeking.
+///
+/// Lines are split on `\n` (a trailing `\r` is stripped) and decoded lossily,
+/// so a window that starts mid-character or a line with invalid UTF-8 never
+/// hides the lines around it. Empty lines are returned like `BufRead::lines`.
+///
+/// For small files (< 16 KiB), reads the whole file once. Otherwise the tail
+/// comes from the last 16 KiB; that window only grows (doubling, up to 4 MiB)
+/// when it contains no complete line, e.g. when the final line is huge.
 pub fn read_head_tail_lines(
     path: &Path,
     head_n: usize,
     tail_n: usize,
 ) -> io::Result<(Vec<String>, Vec<String>)> {
-    let file = File::open(path)?;
+    let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
 
-    // For small files, read all lines once and split
-    if file_len < 16_384 {
-        let reader = BufReader::new(file);
-        let all: Vec<String> = reader.lines().map_while(Result::ok).collect();
-        let head = all.iter().take(head_n).cloned().collect();
-        let skip = all.len().saturating_sub(tail_n);
-        let tail = all.into_iter().skip(skip).collect();
+    if file_len < TAIL_WINDOW_BYTES {
+        let mut bytes = Vec::with_capacity(file_len as usize);
+        file.read_to_end(&mut bytes)?;
+        let all = split_lines(&bytes);
+        let head = all
+            .iter()
+            .take(head_n)
+            .map(|line| decode_line(line))
+            .collect();
+        let tail = last_lines(&all, tail_n);
         return Ok((head, tail));
     }
 
-    // Read head lines from the beginning
-    let reader = BufReader::new(file);
-    let head: Vec<String> = reader.lines().take(head_n).map_while(Result::ok).collect();
+    let mut reader = BufReader::new(file);
+    let mut head = Vec::with_capacity(head_n);
+    let mut buf = Vec::new();
+    while head.len() < head_n {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+        }
+        head.push(decode_line(&buf));
+    }
 
-    // Seek to last ~16 KB for tail lines
-    let seek_pos = file_len.saturating_sub(16_384);
-    let mut file2 = File::open(path)?;
-    file2.seek(SeekFrom::Start(seek_pos))?;
-    let tail_reader = BufReader::new(file2);
-    let all_tail: Vec<String> = tail_reader.lines().map_while(Result::ok).collect();
+    let mut file = reader.into_inner();
+    let mut window = TAIL_WINDOW_BYTES;
+    let tail = loop {
+        let start = file_len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::with_capacity((file_len - start) as usize);
+        (&mut file).take(file_len - start).read_to_end(&mut bytes)?;
 
-    // Skip first partial line if we seeked into the middle of a line
-    let skip_first = if seek_pos > 0 { 1 } else { 0 };
-    let usable: Vec<String> = all_tail.into_iter().skip(skip_first).collect();
-    let skip = usable.len().saturating_sub(tail_n);
-    let tail = usable.into_iter().skip(skip).collect();
+        let mut lines = split_lines(&bytes);
+        // The first segment is (usually) the remainder of a line cut by the seek.
+        if start > 0 && !lines.is_empty() {
+            lines.remove(0);
+        }
+        if !lines.is_empty() || start == 0 || window >= MAX_TAIL_WINDOW_BYTES {
+            break last_lines(&lines, tail_n);
+        }
+        window *= 2;
+    };
 
     Ok((head, tail))
+}
+
+/// Split raw bytes into lines on `\n`, like `BufRead::lines` but without
+/// decoding: a trailing newline does not produce an extra empty line.
+fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+    if lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn last_lines(lines: &[&[u8]], n: usize) -> Vec<String> {
+    let skip = lines.len().saturating_sub(n);
+    lines[skip..].iter().map(|line| decode_line(line)).collect()
+}
+
+/// Decode one line (without its `\n`) lossily, stripping a trailing `\r`.
+fn decode_line(line: &[u8]) -> String {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    String::from_utf8_lossy(line).into_owned()
 }
 
 pub fn parse_timestamp_to_ms(value: &Value) -> Option<i64> {
@@ -158,6 +211,148 @@ pub fn path_basename(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    fn write_temp(bytes: &[u8]) -> NamedTempFile {
+        let mut file = NamedTempFile::new().expect("create temp file");
+        file.write_all(bytes).expect("write temp file");
+        file.flush().expect("flush temp file");
+        file
+    }
+
+    fn cjk_line(index: usize) -> String {
+        format!(
+            "{{\"index\":{index},\"text\":\"{}\"}}",
+            "中".repeat(100 + index % 7)
+        )
+    }
+
+    #[test]
+    fn tail_survives_seek_into_multibyte_char() {
+        // Pad the last line until the 16 KiB tail window starts on a UTF-8
+        // continuation byte, which used to make `lines()` give up on the tail.
+        let (bytes, last_line) = (0..64)
+            .find_map(|pad| {
+                let mut lines: Vec<String> = (0..200).map(cjk_line).collect();
+                let last = format!("{{\"last\":true,\"pad\":\"{}\"}}", "x".repeat(pad));
+                lines.push(last.clone());
+                let bytes = format!("{}\n", lines.join("\n")).into_bytes();
+                let pos = bytes.len() - TAIL_WINDOW_BYTES as usize;
+                ((bytes[pos] & 0xC0) == 0x80).then_some((bytes, last))
+            })
+            .expect("some padding puts the window start inside a character");
+        assert!(bytes.len() > TAIL_WINDOW_BYTES as usize);
+        assert_eq!(bytes[bytes.len() - TAIL_WINDOW_BYTES as usize] & 0xC0, 0x80);
+
+        let file = write_temp(&bytes);
+        let (head, tail) = read_head_tail_lines(file.path(), 10, 30).expect("read");
+
+        assert_eq!(head.len(), 10);
+        assert_eq!(head[0], cjk_line(0));
+        assert_eq!(tail.len(), 30);
+        assert_eq!(tail.last(), Some(&last_line));
+        assert_eq!(tail[tail.len() - 2], cjk_line(199));
+        assert!(tail.iter().all(|line| !line.contains('\u{FFFD}')));
+    }
+
+    #[test]
+    fn tail_includes_oversized_last_line() {
+        let mut content = String::new();
+        for i in 0..50 {
+            content.push_str(&format!("{{\"index\":{i}}}\n"));
+        }
+        let big_line = format!("{{\"big\":\"{}\"}}", "a".repeat(100_000));
+        content.push_str(&big_line);
+        content.push('\n');
+
+        let file = write_temp(content.as_bytes());
+        let (_, tail) = read_head_tail_lines(file.path(), 10, 30).expect("read");
+
+        assert_eq!(tail.last(), Some(&big_line));
+        // The grown window (128 KiB) holds the whole small-line prefix too.
+        assert_eq!(tail.len(), 30);
+        assert_eq!(tail[0], "{\"index\":21}");
+    }
+
+    #[test]
+    fn tail_does_not_grow_for_normal_lines() {
+        let lines: Vec<String> = (0..40)
+            .map(|i| format!("{i:02}:{}", "b".repeat(2048 - 3)))
+            .collect();
+        let content = format!("{}\n", lines.join("\n"));
+
+        let file = write_temp(content.as_bytes());
+        let (head, tail) = read_head_tail_lines(file.path(), 10, 30).expect("read");
+
+        assert_eq!(head, lines[..10].to_vec());
+        // Only the complete lines inside a single 16 KiB window are returned.
+        assert!(tail.len() < 30, "window grew: got {} lines", tail.len());
+        assert_eq!(tail.len(), 7);
+        assert_eq!(tail.as_slice(), &lines[33..]);
+    }
+
+    #[test]
+    fn invalid_utf8_line_does_not_truncate_small_file() {
+        let mut bytes = b"first\n".to_vec();
+        bytes.extend_from_slice(b"\xff\xfe\n");
+        bytes.extend_from_slice(b"after\nlast\n");
+
+        let file = write_temp(&bytes);
+        let (head, tail) = read_head_tail_lines(file.path(), 10, 10).expect("read");
+
+        let expected = vec![
+            "first".to_string(),
+            "\u{FFFD}\u{FFFD}".to_string(),
+            "after".to_string(),
+            "last".to_string(),
+        ];
+        assert_eq!(head, expected);
+        assert_eq!(tail, expected);
+    }
+
+    #[test]
+    fn invalid_utf8_line_does_not_truncate_large_file() {
+        let mut bytes = Vec::new();
+        for i in 0..400 {
+            bytes.extend_from_slice(format!("line-{i:04}\n").as_bytes());
+            if i == 4 || i == 395 {
+                bytes.extend_from_slice(b"\xff\xfe\n");
+            }
+            if i == 200 {
+                // Pad past the small-file threshold without disturbing the edges.
+                bytes.extend_from_slice(&[b'p'; TAIL_WINDOW_BYTES as usize]);
+                bytes.push(b'\n');
+            }
+        }
+        assert!(bytes.len() > TAIL_WINDOW_BYTES as usize);
+
+        let file = write_temp(&bytes);
+        let (head, tail) = read_head_tail_lines(file.path(), 10, 10).expect("read");
+
+        assert_eq!(head.len(), 10);
+        assert_eq!(head[5], "\u{FFFD}\u{FFFD}");
+        assert_eq!(head[6], "line-0005");
+        assert_eq!(head[9], "line-0008");
+        assert_eq!(tail.len(), 10);
+        assert_eq!(tail[5], "\u{FFFD}\u{FFFD}");
+        assert_eq!(tail[6], "line-0396");
+        assert_eq!(tail[9], "line-0399");
+    }
+
+    #[test]
+    fn small_file_head_and_tail_keep_empty_lines() {
+        let file = write_temp(b"a\n\nb\r\n\nc");
+        let (head, tail) = read_head_tail_lines(file.path(), 3, 3).expect("read");
+
+        assert_eq!(head, vec!["a", "", "b"]);
+        assert_eq!(tail, vec!["b", "", "c"]);
+
+        let empty = write_temp(b"");
+        let (head, tail) = read_head_tail_lines(empty.path(), 3, 3).expect("read");
+        assert!(head.is_empty());
+        assert!(tail.is_empty());
+    }
 
     #[test]
     fn parse_timestamp_to_ms_supports_integers_and_rfc3339() {
