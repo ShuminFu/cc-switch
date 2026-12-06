@@ -13,17 +13,20 @@
 //! - 无需状态恢复：不依赖前一条消息的累计值
 //! - 天然去重：每条消息有唯一 id 字段
 
+use crate::database::session_reimport_cutoff;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::gemini_config::get_gemini_dir;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_state, is_pruned_reimport, metadata_modified_nanos, update_sync_state,
+    SessionSyncResult,
 };
 use crate::services::usage_stats::{
     decide_session_write, find_model_pricing, DedupKey, SessionWrite,
 };
+use chrono::Local;
 use rust_decimal::Decimal;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,6 +146,11 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
         return Ok((0, 0));
     }
 
+    // Gemini 每次 mtime 变化都全量重读文件（`gemini --resume` 续写旧会话即会触发）。
+    // 已同步过的文件里早于剪枝 cutoff 的消息，其明细行已被 rollup 删除，不能再导入。
+    let has_prior_sync_state = last_modified > 0;
+    let reimport_cutoff = session_reimport_cutoff(Local::now())?;
+
     // 读取并解析整个 JSON 文件
     let content = fs::read_to_string(file_path)
         .map_err(|e| AppError::Config(format!("无法读取文件: {e}")))?;
@@ -190,7 +198,11 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
             .get("model")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown");
-        let timestamp = msg.get("timestamp").and_then(|v| v.as_str());
+        let created_at = gemini_created_at(msg.get("timestamp").and_then(|v| v.as_str()));
+        if is_pruned_reimport(created_at, has_prior_sync_state, reimport_cutoff) {
+            skipped += 1;
+            continue;
+        }
 
         // 生成唯一 request_id
         let session_id_str = session_id.as_deref().unwrap_or("unknown");
@@ -202,7 +214,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
             &tokens,
             model,
             session_id.as_deref(),
-            timestamp,
+            created_at,
         ) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
@@ -229,18 +241,9 @@ fn parse_gemini_tokens(tokens: &serde_json::Value) -> GeminiTokens {
     }
 }
 
-/// 插入单条 Gemini 会话记录到 proxy_request_logs
-fn insert_gemini_session_entry(
-    db: &Database,
-    request_id: &str,
-    tokens: &GeminiTokens,
-    model: &str,
-    session_id: Option<&str>,
-    timestamp: Option<&str>,
-) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-
-    let created_at = timestamp
+/// Gemini 消息时间戳（RFC3339）→ epoch 秒；缺失或无法解析时回落为当前时间。
+fn gemini_created_at(timestamp: Option<&str>) -> i64 {
+    timestamp
         .and_then(|ts| {
             chrono::DateTime::parse_from_rfc3339(ts)
                 .ok()
@@ -251,7 +254,19 @@ fn insert_gemini_session_entry(
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0)
-        });
+        })
+}
+
+/// 插入单条 Gemini 会话记录到 proxy_request_logs
+fn insert_gemini_session_entry(
+    db: &Database,
+    request_id: &str,
+    tokens: &GeminiTokens,
+    model: &str,
+    session_id: Option<&str>,
+    created_at: i64,
+) -> Result<bool, AppError> {
+    let conn = lock_conn!(db.conn);
 
     // 合并 thoughts 到 output（思考 token 按输出计费）
     let output_tokens = tokens.output + tokens.thoughts;
@@ -411,12 +426,97 @@ mod tests {
         )?)
     }
 
+    fn rfc3339_days_ago(days: i64) -> String {
+        (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339()
+    }
+
+    /// (request_count, input_tokens, output_tokens, total_cost)
+    fn rollup_sums(db: &Database) -> Result<(i64, i64, i64, f64), AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(request_count), 0), COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0)
+             FROM usage_daily_rollups",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?)
+    }
+
+    fn request_exists(db: &Database, request_id: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = ?1)",
+            [request_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    #[test]
+    fn test_resumed_old_session_does_not_reimport_pruned_messages() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-resume.json");
+        let old = gemini_message("m_old", &rfc3339_days_ago(40), 1000, 100, 0);
+        let recent = gemini_message("m_recent", &rfc3339_days_ago(1), 2000, 200, 0);
+
+        write_gemini_session(&file, &[old.clone(), recent.clone()]);
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+
+        // 旧消息被汇总进 rollup 并删除明细
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let rollups_before = rollup_sums(&db)?;
+        assert_eq!(rollups_before.0, 1);
+        assert!(!request_exists(&db, "gemini_session:gemini-s1:m_old")?);
+
+        // `gemini --resume` 续写会话：文件整体重写并追加新消息
+        let new = gemini_message("m_new", &rfc3339_days_ago(0), 3000, 300, 0);
+        write_gemini_session(&file, &[old, recent, new]);
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(
+            sync_single_gemini_file(&db, &file)?,
+            (1, 2),
+            "只导入新消息；已剪枝的旧消息与未变的近期消息均跳过"
+        );
+
+        assert!(
+            !request_exists(&db, "gemini_session:gemini-s1:m_old")?,
+            "已剪枝的历史不得被重新导入"
+        );
+        assert!(request_exists(&db, "gemini_session:gemini-s1:m_new")?);
+        assert_eq!(rollup_sums(&db)?, rollups_before, "旧日 rollup 不得变化");
+
+        // 再次剪枝也不会把旧消息二次累加进 rollup
+        db.rollup_and_prune(30)?;
+        assert_eq!(rollup_sums(&db)?, rollups_before);
+        Ok(())
+    }
+
+    #[test]
+    fn test_first_import_of_old_gemini_file_imports_history() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-old.json");
+        write_gemini_session(
+            &file,
+            &[gemini_message("m_old", &rfc3339_days_ago(40), 1000, 100, 0)],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 0));
+        assert!(request_exists(&db, "gemini_session:gemini-s1:m_old")?);
+        Ok(())
+    }
+
     #[test]
     fn test_gemini_resync_updates_changed_tokens() -> Result<(), AppError> {
         let db = Database::memory()?;
         let tmp = tempdir().unwrap();
         let file = tmp.path().join("session-1.json");
-        let ts = "2026-04-05T12:00:00Z";
+        // 近期消息（早于剪枝 cutoff 的消息在已同步文件里会被 DATA-04 守卫跳过）
+        let ts = rfc3339_days_ago(1);
+        let ts = ts.as_str();
 
         write_gemini_session(&file, &[gemini_message("m1", ts, 100, 10, 0)]);
         set_mtime_secs(&file, 1_900_000_000);
@@ -498,7 +598,7 @@ mod tests {
             &tokens,
             "gemini-2.5-pro",
             Some("session-1"),
-            Some("1970-01-01T00:16:45Z"),
+            gemini_created_at(Some("1970-01-01T00:16:45Z")),
         )?;
         assert!(!inserted);
 

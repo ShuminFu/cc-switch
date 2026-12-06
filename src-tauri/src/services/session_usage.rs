@@ -435,6 +435,20 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     Ok((imported, skipped))
 }
 
+/// 判断一条会话消息是否属于「已被 rollup 剪枝的历史」的重读，应跳过不导入。
+///
+/// `rollup_and_prune` 会把早于 [`crate::database::session_reimport_cutoff`] 的明细行
+/// 汇总进 `usage_daily_rollups` 后删除，此后按 `request_id` 去重就失效了。若一个
+/// 已同步过的文件/会话（`has_prior_sync_state`）被续写（如 `gemini --resume`、
+/// `opencode -s`）而整体重读，其中的旧消息会以原始 `created_at` 重新插入，与该日
+/// rollup 重复计数，下次剪枝还会再次累加进 rollup，造成历史用量永久膨胀。
+///
+/// 代价（有意为之）：在已同步文件/会话里**首次**出现、且时间戳早于 cutoff 的消息
+/// 也会被跳过而少计。首次导入（无同步状态）不受影响，仍导入完整历史。
+pub(crate) fn is_pruned_reimport(created_at: i64, has_prior_sync_state: bool, cutoff: i64) -> bool {
+    has_prior_sync_state && created_at < cutoff
+}
+
 /// 获取 session_log_sync 表中某条目的同步进度。
 ///
 /// Shared by all session_usage_* parsers.
@@ -866,6 +880,27 @@ mod tests {
         })?;
         assert_eq!(count, 2);
         Ok(())
+    }
+
+    #[test]
+    fn test_is_pruned_reimport_table() {
+        let cutoff = 1_000;
+        // (created_at, has_prior_sync_state, expected)
+        let cases = [
+            (999, true, true),
+            (1_000, true, false),
+            (1_001, true, false),
+            (999, false, false),
+            (1_001, false, false),
+            (0, true, true),
+        ];
+        for (created_at, has_prior, expected) in cases {
+            assert_eq!(
+                is_pruned_reimport(created_at, has_prior, cutoff),
+                expected,
+                "created_at={created_at}, has_prior={has_prior}"
+            );
+        }
     }
 
     #[test]
