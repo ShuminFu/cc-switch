@@ -92,7 +92,7 @@ fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
     }
 }
 
-fn redact_url_for_log(url_str: &str) -> String {
+pub(crate) fn redact_url_for_log(url_str: &str) -> String {
     match url::Url::parse(url_str) {
         Ok(url) => {
             let mut output = format!("{}://", url.scheme());
@@ -127,7 +127,7 @@ fn redact_url_for_log(url_str: &str) -> String {
 ///
 /// - 解析 URL
 /// - 向前端发射 `deeplink-import` / `deeplink-error` 事件
-/// - 可选：在成功时聚焦主窗口
+/// - 可选：聚焦主窗口（成功与失败均会聚焦，确保错误提示可见）
 fn handle_deeplink_url(
     app: &tauri::AppHandle,
     url_str: &str,
@@ -140,7 +140,6 @@ fn handle_deeplink_url(
 
     let redacted_url = redact_url_for_log(url_str);
     log::info!("✓ Deep link URL detected from {source}: {redacted_url}");
-    log::debug!("Deep link URL (raw) from {source}: {url_str}");
 
     match crate::deeplink::parse_deeplink_url(url_str) {
         Ok(request) => {
@@ -151,23 +150,12 @@ fn handle_deeplink_url(
                 request.name
             );
 
+            crate::deeplink::set_pending_deeplink(request.clone());
+
             if let Err(e) = app.emit("deeplink-import", &request) {
                 log::error!("✗ Failed to emit deeplink-import event: {e}");
             } else {
                 log::info!("✓ Emitted deeplink-import event to frontend");
-            }
-
-            if focus_main_window {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    #[cfg(target_os = "linux")]
-                    {
-                        linux_fix::nudge_main_window(window.clone());
-                    }
-                    log::info!("✓ Window shown and focused");
-                }
             }
         }
         Err(e) => {
@@ -182,6 +170,19 @@ fn handle_deeplink_url(
             ) {
                 log::error!("✗ Failed to emit deeplink-error event: {emit_err}");
             }
+        }
+    }
+
+    if focus_main_window {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            #[cfg(target_os = "linux")]
+            {
+                linux_fix::nudge_main_window(window.clone());
+            }
+            log::info!("✓ Window shown and focused");
         }
     }
 
@@ -370,6 +371,10 @@ pub fn run() {
                         .timezone_strategy(TimezoneStrategy::UseLocal)
                         .build(),
                 )?;
+
+                // 持久化的日志级别要等数据库就绪后才能读取；在此之前先限制为 Info，
+                // 避免启动早期的 debug/trace 日志（可能包含敏感细节）写入日志文件
+                log::set_max_level(log::LevelFilter::Info);
             }
 
             // 注入 AppHandle 给 usage_events，让无 AppHandle 持有的写日志路径
@@ -465,6 +470,16 @@ pub fn run() {
                     }
                 }
             };
+
+            // 从数据库加载日志配置并应用（需早于首次启动导入等阶段）
+            if let Ok(log_config) = db.get_log_config() {
+                log::set_max_level(log_config.to_level_filter());
+                log::info!(
+                    "已加载日志配置: enabled={}, level={}",
+                    log_config.enabled,
+                    log_config.level
+                );
+            }
 
             // 如果有预加载的配置，执行迁移
             if let Some(config) = migration_config {
@@ -907,6 +922,19 @@ pub fn run() {
             });
             log::info!("✓ Deep-link URL handler registered");
 
+            // Windows/Linux 冷启动：插件在初始化时就解析了 argv 中的链接并发出
+            // deep-link://new-url，早于上面的 on_open_url 注册，需在此补处理。
+            // 此处不聚焦窗口：主窗口默认隐藏，由下方静默启动分支在同步装饰状态后统一显示
+            let mut launched_by_deeplink = false;
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    if handle_deeplink_url(app.handle(), url.as_str(), false, "cold_start") {
+                        launched_by_deeplink = true;
+                        break;
+                    }
+                }
+            }
+
             // 创建动态托盘菜单
             let menu = tray::create_tray_menu(app.handle(), &app_state)?;
 
@@ -964,19 +992,6 @@ pub fn run() {
             );
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
-
-            // 从数据库加载日志配置并应用
-            {
-                let db = &app.state::<AppState>().db;
-                if let Ok(log_config) = db.get_log_config() {
-                    log::set_max_level(log_config.to_level_filter());
-                    log::info!(
-                        "已加载日志配置: enabled={}, level={}",
-                        log_config.enabled,
-                        log_config.level
-                    );
-                }
-            }
 
             // 初始化 SkillService
             let skill_service = SkillService::new();
@@ -1062,15 +1077,22 @@ pub fn run() {
                     }
                 }
 
-                initialize_common_config_snippets(&state);
+                let snippet_app_handle = app_handle.clone();
+                run_blocking_step("Common config snippet init", move || {
+                    initialize_common_config_snippets(&snippet_app_handle.state::<AppState>());
+                    Ok(())
+                })
+                .await;
 
                 // 检查 settings 表中的代理状态，自动恢复代理服务
                 restore_proxy_state_on_startup(&state).await;
 
                 // Periodic backup check (on startup)
-                if let Err(e) = state.db.periodic_backup_if_needed() {
-                    log::warn!("Periodic backup failed on startup: {e}");
-                }
+                let db_for_backup = state.db.clone();
+                run_blocking_step("Periodic backup on startup", move || {
+                    db_for_backup.periodic_backup_if_needed()
+                })
+                .await;
 
                 // Periodic maintenance timer: run once per day while the app is running
                 let db_for_timer = state.db.clone();
@@ -1079,12 +1101,15 @@ pub fn run() {
                     let mut interval = tokio::time::interval(std::time::Duration::from_secs(
                         PERIODIC_MAINTENANCE_INTERVAL_SECS,
                     ));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     interval.tick().await; // skip immediate first tick (already checked above)
                     loop {
                         interval.tick().await;
-                        if let Err(e) = db_for_timer.periodic_backup_if_needed() {
-                            log::warn!("Periodic maintenance timer failed: {e}");
-                        }
+                        let db = db_for_timer.clone();
+                        run_blocking_step("Periodic maintenance timer", move || {
+                            db.periodic_backup_if_needed()
+                        })
+                        .await;
                     }
                 });
 
@@ -1093,59 +1118,43 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     const SESSION_SYNC_INTERVAL_SECS: u64 = 60;
 
-                    fn run_step<T>(name: &str, result: Result<T, crate::error::AppError>) {
-                        if let Err(e) = result {
-                            log::warn!("{name} failed: {e}");
-                        }
-                    }
-
                     let db = &db_for_session_sync;
 
                     // 首次同步
-                    run_step(
-                        "Usage cost startup backfill",
-                        db.backfill_missing_usage_costs(),
-                    );
-                    run_step(
-                        "Session usage initial sync",
-                        crate::services::session_usage::sync_claude_session_logs(db),
-                    );
-                    run_step(
-                        "Codex usage initial sync",
-                        crate::services::session_usage_codex::sync_codex_usage(db),
-                    );
-                    run_step(
-                        "Gemini usage initial sync",
-                        crate::services::session_usage_gemini::sync_gemini_usage(db),
-                    );
-                    run_step(
-                        "OpenCode usage initial sync",
-                        crate::services::session_usage_opencode::sync_opencode_usage(db),
-                    );
+                    let db_for_backfill = db.clone();
+                    run_blocking_step("Usage cost startup backfill", move || {
+                        db_for_backfill.backfill_missing_usage_costs()
+                    })
+                    .await;
+                    sync_session_usage_sources(
+                        db,
+                        [
+                            "Session usage initial sync",
+                            "Codex usage initial sync",
+                            "Gemini usage initial sync",
+                            "OpenCode usage initial sync",
+                        ],
+                    )
+                    .await;
 
                     // 定期同步
                     let mut interval = tokio::time::interval(std::time::Duration::from_secs(
                         SESSION_SYNC_INTERVAL_SECS,
                     ));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     interval.tick().await; // skip immediate first tick
                     loop {
                         interval.tick().await;
-                        run_step(
-                            "Session usage periodic sync",
-                            crate::services::session_usage::sync_claude_session_logs(db),
-                        );
-                        run_step(
-                            "Codex usage periodic sync",
-                            crate::services::session_usage_codex::sync_codex_usage(db),
-                        );
-                        run_step(
-                            "Gemini usage periodic sync",
-                            crate::services::session_usage_gemini::sync_gemini_usage(db),
-                        );
-                        run_step(
-                            "OpenCode usage periodic sync",
-                            crate::services::session_usage_opencode::sync_opencode_usage(db),
-                        );
+                        sync_session_usage_sources(
+                            db,
+                            [
+                                "Session usage periodic sync",
+                                "Codex usage periodic sync",
+                                "Gemini usage periodic sync",
+                                "OpenCode usage periodic sync",
+                            ],
+                        )
+                        .await;
                     }
                 });
             });
@@ -1172,7 +1181,8 @@ pub fn run() {
                 // 仅 Linux 生效：解决 Wayland 下系统窗口按钮不可用的问题
                 #[cfg(target_os = "linux")]
                 let _ = window.set_decorations(!settings.use_app_window_controls);
-                if settings.silent_startup {
+                // 由深链接启动时即使开启了静默启动也要显示窗口，让用户看到导入确认框
+                if settings.silent_startup && !launched_by_deeplink {
                     // 静默启动模式：保持窗口隐藏
                     let _ = window.hide();
                     #[cfg(target_os = "windows")]
@@ -1322,6 +1332,7 @@ pub fn run() {
             commands::sync_current_providers_live,
             // Deep link import
             commands::parse_deeplink,
+            commands::take_pending_deeplink,
             commands::merge_deeplink_config,
             commands::import_from_deeplink,
             commands::import_from_deeplink_unified,
@@ -1577,86 +1588,26 @@ pub fn run() {
             return;
         }
 
+        // ccswitch:// 链接触发的 RunEvent::Opened 由 deep-link 插件转为 `deep-link://new-url`
+        // 事件，统一经 on_open_url -> handle_deeplink_url 处理，这里无需重复解析
         #[cfg(target_os = "macos")]
         {
-            match event {
-                // macOS 在 Dock 图标被点击并重新激活应用时会触发 Reopen 事件，这里手动恢复主窗口
-                RunEvent::Reopen { .. } => {
-                    if let Some(window) = app_handle.get_webview_window("main") {
-                        #[cfg(target_os = "windows")]
-                        {
-                            let _ = window.set_skip_taskbar(false);
-                        }
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                        tray::apply_tray_policy(app_handle, true);
-                    } else if crate::lightweight::is_lightweight_mode() {
-                        if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
-                            log::error!("退出轻量模式重建窗口失败: {e}");
-                        }
+            // macOS 在 Dock 图标被点击并重新激活应用时会触发 Reopen 事件，这里手动恢复主窗口
+            if let RunEvent::Reopen { .. } = event {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = window.set_skip_taskbar(false);
+                    }
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                    tray::apply_tray_policy(app_handle, true);
+                } else if crate::lightweight::is_lightweight_mode() {
+                    if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
+                        log::error!("退出轻量模式重建窗口失败: {e}");
                     }
                 }
-                // 处理通过自定义 URL 协议触发的打开事件（例如 ccswitch://...）
-                RunEvent::Opened { urls } => {
-                    if let Some(url) = urls.first() {
-                        let url_str = url.to_string();
-                        log::info!("RunEvent::Opened with URL: {url_str}");
-
-                        if url_str.starts_with("ccswitch://") {
-                            if crate::lightweight::is_lightweight_mode() {
-                                if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle)
-                                {
-                                    log::error!("退出轻量模式重建窗口失败: {e}");
-                                }
-                            }
-
-                            // 解析并广播深链接事件，复用与 single_instance 相同的逻辑
-                            match crate::deeplink::parse_deeplink_url(&url_str) {
-                                Ok(request) => {
-                                    log::info!(
-                                        "Successfully parsed deep link from RunEvent::Opened: resource={}, app={:?}",
-                                        request.resource,
-                                        request.app
-                                    );
-
-                                    if let Err(e) =
-                                        app_handle.emit("deeplink-import", &request)
-                                    {
-                                        log::error!(
-                                            "Failed to emit deep link event from RunEvent::Opened: {e}"
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    log::error!(
-                                        "Failed to parse deep link URL from RunEvent::Opened: {e}"
-                                    );
-
-                                    if let Err(emit_err) = app_handle.emit(
-                                        "deeplink-error",
-                                        serde_json::json!({
-                                            "url": url_str,
-                                            "error": e.to_string()
-                                        }),
-                                    ) {
-                                        log::error!(
-                                            "Failed to emit deep link error event from RunEvent::Opened: {emit_err}"
-                                        );
-                                    }
-                                }
-                            }
-
-                            // 确保主窗口可见
-                            if let Some(window) = app_handle.get_webview_window("main") {
-                                let _ = window.unminimize();
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -1790,6 +1741,40 @@ async fn restore_proxy_state_on_startup(state: &store::AppState) {
                 }
             }
         }
+    }
+}
+
+/// 在阻塞线程池中执行同步的数据库维护 / 会话日志同步任务。
+///
+/// 这些任务包含大量同步 I/O（复制数据库、遍历会话日志目录等），直接在异步任务里执行会
+/// 长时间占用 tokio 工作线程，而本地代理也运行在同一运行时上。失败或 panic 只记录日志，
+/// 不会向调用方传播，因此定时循环不会因单次失败而中止。
+async fn run_blocking_step<T, F>(name: &'static str, f: F)
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(f).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => log::warn!("{name} failed: {e}"),
+        Err(join_err) => log::error!("{name} panicked: {join_err}"),
+    }
+}
+
+/// 依次同步 Claude / Codex / Gemini / OpenCode 的会话用量（逐个等待，避免同步过程重叠）。
+async fn sync_session_usage_sources(db: &Arc<Database>, step_names: [&'static str; 4]) {
+    type SessionSyncFn =
+        fn(&Database) -> Result<crate::services::session_usage::SessionSyncResult, AppError>;
+    let syncs: [SessionSyncFn; 4] = [
+        crate::services::session_usage::sync_claude_session_logs,
+        crate::services::session_usage_codex::sync_codex_usage,
+        crate::services::session_usage_gemini::sync_gemini_usage,
+        crate::services::session_usage_opencode::sync_opencode_usage,
+    ];
+
+    for (name, sync) in step_names.into_iter().zip(syncs) {
+        let db = db.clone();
+        run_blocking_step(name, move || sync(&db)).await;
     }
 }
 
@@ -2077,8 +2062,79 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_exit_request, enabled_proxy_apps_on_startup, ExitRequestAction};
+    use super::{
+        classify_exit_request, enabled_proxy_apps_on_startup, redact_url_for_log,
+        run_blocking_step, ExitRequestAction,
+    };
     use crate::database::Database;
+    use crate::error::AppError;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocking_step_does_not_starve_runtime() {
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticker = {
+            let ticks = ticks.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+
+        run_blocking_step("t", || {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(())
+        })
+        .await;
+        ticker.abort();
+
+        // Running the step inline would block the only runtime thread and leave this at 0.
+        let ticks = ticks.load(Ordering::SeqCst);
+        assert!(ticks >= 5, "runtime was starved: only {ticks} ticks");
+    }
+
+    #[tokio::test]
+    async fn run_blocking_step_survives_error_and_panic() {
+        run_blocking_step("failing step", || -> Result<(), AppError> {
+            Err(AppError::Message("boom".to_string()))
+        })
+        .await;
+
+        run_blocking_step("panicking step", || -> Result<(), AppError> {
+            panic!("boom");
+        })
+        .await;
+    }
+
+    #[test]
+    fn redact_url_hides_query_values() {
+        let redacted =
+            redact_url_for_log("ccswitch://v1/import?resource=provider&apiKey=sk-secret&name=x");
+
+        assert_eq!(redacted, "ccswitch://v1/import?[keys:apiKey,name,resource]");
+        assert!(!redacted.contains("sk-secret"));
+    }
+
+    #[test]
+    fn redact_url_handles_unparseable_input() {
+        assert_eq!(
+            redact_url_for_log("not a url?apiKey=sk"),
+            "not a url?[redacted]"
+        );
+    }
+
+    #[test]
+    fn redact_url_strips_fragment() {
+        assert_eq!(redact_url_for_log("not a url#frag"), "not a url");
+
+        let redacted = redact_url_for_log("ccswitch://v1/import#apiKey=sk");
+        assert!(!redacted.contains("sk"), "fragment leaked: {redacted}");
+        assert!(!redacted.contains('#'), "fragment leaked: {redacted}");
+    }
 
     #[test]
     fn no_code_keeps_app_alive_in_tray() {

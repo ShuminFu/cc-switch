@@ -8,8 +8,15 @@ use tauri::State;
 /// Parse a deep link URL and return the parsed request for frontend confirmation
 #[tauri::command]
 pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
-    log::info!("Parsing deep link URL: {url}");
+    log::info!("Parsing deep link URL: {}", crate::redact_url_for_log(&url));
     parse_deeplink_url(&url).map_err(|e| e.to_string())
+}
+
+/// Take the deep link request that was parsed before the frontend could receive the
+/// `deeplink-import` event (e.g. when a deep link launched the app). Returns it only once.
+#[tauri::command]
+pub fn take_pending_deeplink() -> Option<DeepLinkImportRequest> {
+    crate::deeplink::take_pending_deeplink()
 }
 
 /// Merge configuration from Base64/URL into a deep link request

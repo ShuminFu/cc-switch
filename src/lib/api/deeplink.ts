@@ -80,6 +80,18 @@ export const deeplinkApi = {
   },
 
   /**
+   * Take the deep link request the backend handled before the UI could receive
+   * the `deeplink-import` event (e.g. a link that launched the app).
+   * Each request is returned only once.
+   */
+  takePendingDeeplink: async (): Promise<DeepLinkImportRequest | null> => {
+    return (
+      (await invoke<DeepLinkImportRequest | null>("take_pending_deeplink")) ??
+      null
+    );
+  },
+
+  /**
    * Merge configuration from Base64/URL into a deep link request
    * This is used to show the complete configuration in the confirmation dialog
    * @param request The deep link import request

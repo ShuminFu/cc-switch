@@ -19,6 +19,7 @@ mod utils;
 mod tests;
 
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 
 // Re-export public API
 pub use mcp::import_mcp_from_deeplink;
@@ -135,4 +136,27 @@ pub struct DeepLinkImportRequest {
     /// Auto query interval in minutes (0 to disable)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_auto_interval: Option<u64>,
+}
+
+/// Latest successfully parsed deep link request not yet picked up by the frontend.
+///
+/// Tauri events are not buffered: when a deep link cold-starts the app, the backend may
+/// handle it before the webview has subscribed to `deeplink-import`. Keeping a copy here
+/// lets the frontend pull it via `take_pending_deeplink` once it has mounted.
+static PENDING_DEEPLINK: Mutex<Option<DeepLinkImportRequest>> = Mutex::new(None);
+
+/// Store a request for the frontend to pick up (the latest request wins).
+pub fn set_pending_deeplink(request: DeepLinkImportRequest) {
+    let mut slot = PENDING_DEEPLINK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Some(request);
+}
+
+/// Take the pending request, if any; each request is returned at most once.
+pub fn take_pending_deeplink() -> Option<DeepLinkImportRequest> {
+    PENDING_DEEPLINK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
 }
