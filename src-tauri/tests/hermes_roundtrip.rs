@@ -122,3 +122,33 @@ fn get_providers_surfaces_rate_limit_delay_and_key_env() {
         );
     });
 }
+
+#[test]
+fn test_home_is_per_process_and_ignores_redirecting_env_vars() {
+    let _guard = support::test_mutex().lock().expect("test mutex poisoned");
+    let home = support::ensure_test_home();
+    support::reset_test_fs();
+
+    let dir_name = home
+        .file_name()
+        .expect("test home has a name")
+        .to_string_lossy();
+    assert!(
+        dir_name.ends_with(&format!("-{}", std::process::id())),
+        "test home {} is not per-process",
+        home.display()
+    );
+    assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+    assert_eq!(
+        std::env::var_os("CC_SWITCH_TEST_HOME").as_deref(),
+        Some(home.as_os_str())
+    );
+    for var in support::REDIRECTING_ENV_VARS {
+        assert!(std::env::var_os(var).is_none(), "{var} must be unset");
+    }
+    assert!(
+        hermes_config::get_hermes_dir().starts_with(home),
+        "Hermes dir escaped the test home: {}",
+        hermes_config::get_hermes_dir().display()
+    );
+}
