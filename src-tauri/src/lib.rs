@@ -923,11 +923,12 @@ pub fn run() {
             log::info!("✓ Deep-link URL handler registered");
 
             // Windows/Linux 冷启动：插件在初始化时就解析了 argv 中的链接并发出
-            // deep-link://new-url，早于上面的 on_open_url 注册，需在此补处理
+            // deep-link://new-url，早于上面的 on_open_url 注册，需在此补处理。
+            // 此处不聚焦窗口：主窗口默认隐藏，由下方静默启动分支在同步装饰状态后统一显示
             let mut launched_by_deeplink = false;
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 for url in urls {
-                    if handle_deeplink_url(app.handle(), url.as_str(), true, "cold_start") {
+                    if handle_deeplink_url(app.handle(), url.as_str(), false, "cold_start") {
                         launched_by_deeplink = true;
                         break;
                     }
