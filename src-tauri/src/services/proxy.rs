@@ -923,29 +923,17 @@ impl ProxyService {
     pub fn disable_takeover_for_app_sync(&self, app_type: &AppType) -> Result<(), String> {
         let app_type_str = app_type.as_str();
 
-        // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）
-        futures::executor::block_on(self.restore_live_config_for_app_with_fallback_inner(app_type))
-            .map_err(|e| format!("恢复 {app_type_str} Live 配置失败: {e}"))?;
+        // 与热切换/接管开关串行：避免并发切换在“恢复 Live”与“删除备份”之间写入新备份。
+        let _guard = futures::executor::block_on(self.switch_locks.lock_for_app(app_type_str));
 
-        // 2) 删除该 app 的备份
-        futures::executor::block_on(self.db.delete_live_backup(app_type_str))
-            .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
+        // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）→ 删除备份 → 清除 enabled
+        futures::executor::block_on(self.release_takeover_for_app_locked(app_type, true))?;
 
-        // 3) 设置 proxy_config.enabled = false
-        let mut config =
-            futures::executor::block_on(self.db.get_proxy_config_for_app(app_type_str))
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-        if config.enabled {
-            config.enabled = false;
-            futures::executor::block_on(self.db.update_proxy_config_for_app(config))
-                .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
-        }
-
-        // 4) 清除该应用的健康状态
+        // 2) 清除该应用的健康状态
         futures::executor::block_on(self.db.clear_provider_health_for_app(app_type_str))
             .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
 
-        // 5) 清旧标志
+        // 3) 清旧标志
         let _ = futures::executor::block_on(self.db.set_live_takeover_active(false));
 
         Ok(())
@@ -1293,8 +1281,10 @@ impl ProxyService {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
-        // 2. 恢复原始 Live 配置
-        self.restore_live_configs().await?;
+        // 2. 逐个应用：恢复原始 Live 配置 → 删除备份 → 清除 enabled 状态
+        //    （用户手动关闭，不需要下次自动恢复）。某个应用失败不影响其它应用；
+        //    失败的应用保留备份与 enabled，下次启动时自动恢复。
+        let release_result = self.release_all_takeovers(true).await;
 
         // 3. 清除 proxy_config 表中的接管状态（兼容旧版）
         self.db
@@ -1302,29 +1292,15 @@ impl ProxyService {
             .await
             .map_err(|e| format!("清除接管状态失败: {e}"))?;
 
-        // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
-        for app_type in ["claude", "codex", "gemini", "grokbuild"] {
-            if let Ok(mut config) = self.db.get_proxy_config_for_app(app_type).await {
-                if config.enabled {
-                    config.enabled = false;
-                    if let Err(e) = self.db.update_proxy_config_for_app(config).await {
-                        log::warn!("清除 {app_type} enabled 状态失败: {e}");
-                    }
-                }
-            }
-        }
-
-        // 5. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
-
-        // 6. 重置健康状态（让健康徽章恢复为正常）
-        self.db
+        // 4. 重置健康状态（让健康徽章恢复为正常）
+        let health_result = self
+            .db
             .clear_all_provider_health()
             .await
-            .map_err(|e| format!("重置健康状态失败: {e}"))?;
+            .map_err(|e| format!("重置健康状态失败: {e}"));
+
+        release_result?;
+        health_result?;
 
         // 注意：不清除故障转移队列和开关状态，保留供下次开启代理时使用
         log::info!("代理已停止，Live 配置已恢复");
@@ -1340,17 +1316,12 @@ impl ProxyService {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
-        // 2. 恢复原始 Live 配置
-        //    注意：保留 proxy_config.enabled 状态，下次启动时自动恢复
-        self.restore_live_configs().await?;
+        // 2. 逐个应用：恢复原始 Live 配置 → 删除备份（Live 已恢复，备份不再需要）。
+        //    注意：保留 proxy_config.enabled 状态，下次启动时自动恢复；
+        //    恢复失败的应用保留备份，下次启动时由 recover_from_crash 重试。
+        self.release_all_takeovers(false).await?;
 
-        // 3. 删除备份（Live 配置已恢复，备份不再需要）
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
-
-        // 4. 重置健康状态
+        // 3. 重置健康状态
         self.db
             .clear_all_provider_health()
             .await
@@ -1743,7 +1714,7 @@ impl ProxyService {
         Ok(())
     }
 
-    /// 恢复原始 Live 配置
+    /// 恢复各应用的原始 Live 配置（不删除备份，由调用方决定何时清理）
     async fn restore_live_configs(&self) -> Result<(), String> {
         let mut errors = Vec::new();
 
@@ -1777,6 +1748,83 @@ impl ProxyService {
             .await
     }
 
+    /// 逐个释放所有应用的接管（每个应用在各自的切换锁内完成“恢复 + 删除备份”）。
+    ///
+    /// 某个应用失败不会阻止其它应用：成功的应用立即删除备份（避免下次启动用过期
+    /// 备份覆盖用户在 CC Switch 关闭期间的改动），失败的应用保留备份等待重试。
+    /// 返回所有失败应用的错误（以“；”连接）。
+    async fn release_all_takeovers(&self, clear_enabled: bool) -> Result<(), String> {
+        let mut errors = Vec::new();
+
+        for app_type in [
+            AppType::Claude,
+            AppType::Codex,
+            AppType::Gemini,
+            AppType::GrokBuild,
+        ] {
+            if let Err(e) = self
+                .release_takeover_for_app(&app_type, clear_enabled)
+                .await
+            {
+                errors.push(e);
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
+    }
+
+    async fn release_takeover_for_app(
+        &self,
+        app_type: &AppType,
+        clear_enabled: bool,
+    ) -> Result<(), String> {
+        let _guard = self.switch_locks.lock_for_app(app_type.as_str()).await;
+        self.release_takeover_for_app_locked(app_type, clear_enabled)
+            .await
+    }
+
+    /// 释放单个应用的接管：恢复 Live → 删除备份 →（可选）清除 enabled。
+    ///
+    /// 仅供已持有该应用切换锁的调用方使用（内部只调用 *_inner / DB 方法，不会再次加锁）。
+    /// 恢复失败时直接返回错误并保留备份，保证始终存在可回滚的来源。
+    async fn release_takeover_for_app_locked(
+        &self,
+        app_type: &AppType,
+        clear_enabled: bool,
+    ) -> Result<(), String> {
+        let app_type_str = app_type.as_str();
+
+        self.restore_live_config_for_app_with_fallback_inner(app_type)
+            .await
+            .map_err(|e| format!("恢复 {app_type_str} Live 配置失败: {e}"))?;
+
+        self.db
+            .delete_live_backup(app_type_str)
+            .await
+            .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
+
+        if clear_enabled {
+            let mut config = self
+                .db
+                .get_proxy_config_for_app(app_type_str)
+                .await
+                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+            if config.enabled {
+                config.enabled = false;
+                self.db
+                    .update_proxy_config_for_app(config)
+                    .await
+                    .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
+            }
+        }
+
+        Ok(())
+    }
+
     pub(crate) async fn restore_live_config_for_app_with_fallback_inner(
         &self,
         app_type: &AppType,
@@ -1790,20 +1838,25 @@ impl ProxyService {
             .await
             .map_err(|e| format!("获取 {app_type_str} Live 备份失败: {e}"))?;
         if let Some(backup) = backup {
-            let config: Value = serde_json::from_str(&backup.original_config)
-                .map_err(|e| format!("解析 {app_type_str} 备份失败: {e}"))?;
-
-            // 备份若是代理占位符（异常历史：上次 stop 失败导致 Live 留在了代理状态，
-            // 下次接管时又被错误地备份成"原始 Live"），不能直接用 — 否则 stop 后
-            // Live 永远卡在 127.0.0.1:15721。落到下面的 SSOT 兜底重建。
-            if Self::live_has_proxy_placeholder_for_app(app_type, &config) {
-                log::warn!(
-                    "{app_type_str} 备份本身已是代理占位符（异常历史状态），跳过备份，改走 SSOT 重建 Live"
-                );
-            } else {
-                self.write_live_config_for_app(app_type, &config)?;
-                log::info!("{app_type_str} Live 配置已从备份恢复");
-                return Ok(());
+            match serde_json::from_str::<Value>(&backup.original_config) {
+                // 备份若是代理占位符（异常历史：上次 stop 失败导致 Live 留在了代理状态，
+                // 下次接管时又被错误地备份成"原始 Live"），不能直接用 — 否则 stop 后
+                // Live 永远卡在 127.0.0.1:15721。落到下面的 SSOT 兜底重建。
+                Ok(config) if Self::live_has_proxy_placeholder_for_app(app_type, &config) => {
+                    log::warn!(
+                        "{app_type_str} 备份本身已是代理占位符（异常历史状态），跳过备份，改走 SSOT 重建 Live"
+                    );
+                }
+                Ok(config) => {
+                    self.write_live_config_for_app(app_type, &config)?;
+                    log::info!("{app_type_str} Live 配置已从备份恢复");
+                    return Ok(());
+                }
+                // 备份损坏（如数据库被外部修改）：同样走 SSOT 兜底，否则每次启动恢复都会失败，
+                // Live 永远停留在代理地址。坏备份由释放接管的调用方随后删除。
+                Err(e) => {
+                    log::warn!("{app_type_str} 备份无法解析（{e}），跳过备份，改走 SSOT 重建 Live");
+                }
             }
         }
 
@@ -2136,22 +2189,17 @@ impl ProxyService {
     /// 从异常退出中恢复（启动时调用）
     ///
     /// 检测到 Live 备份残留时调用此方法。
-    /// 会恢复 Live 配置、清除接管标志、删除备份。
+    /// 逐个应用恢复 Live 配置并删除其备份（保留 enabled，供启动时自动恢复接管），
+    /// 最后清除接管标志。某个应用恢复失败时，其它应用照常恢复，仅失败应用保留备份。
     pub async fn recover_from_crash(&self) -> Result<(), String> {
-        // 1. 恢复 Live 配置
-        self.restore_live_configs().await?;
+        // 1. 逐个应用恢复 Live 配置并删除备份
+        self.release_all_takeovers(false).await?;
 
         // 2. 清除接管标志
         self.db
             .set_live_takeover_active(false)
             .await
             .map_err(|e| format!("清除接管状态失败: {e}"))?;
-
-        // 3. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
 
         log::info!("已从异常退出中恢复 Live 配置");
         Ok(())
@@ -7043,6 +7091,309 @@ requires_openai_auth = true
                 .and_then(|v| v.as_str()),
             Some(PROXY_TOKEN_PLACEHOLDER),
             "Live must not still carry the proxy placeholder"
+        );
+    }
+
+    async fn set_app_takeover_enabled(db: &Database, app_type: &str, enabled: bool) {
+        let mut config = db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .expect("get app proxy config");
+        config.enabled = enabled;
+        db.update_proxy_config_for_app(config)
+            .await
+            .expect("set app takeover enabled");
+    }
+
+    async fn app_takeover_enabled(db: &Database, app_type: &str) -> bool {
+        db.get_proxy_config_for_app(app_type)
+            .await
+            .expect("get app proxy config")
+            .enabled
+    }
+
+    fn gemini_original_live() -> Value {
+        json!({
+            "env": {
+                "GEMINI_API_KEY": "gemini-real-key",
+                "GOOGLE_GEMINI_BASE_URL": "https://generativelanguage.googleapis.com"
+            }
+        })
+    }
+
+    /// Seeds a Gemini takeover: original backup + placeholder `.env`.
+    async fn seed_restorable_gemini_takeover(db: &Database, service: &ProxyService) {
+        db.save_live_backup(
+            "gemini",
+            &serde_json::to_string(&gemini_original_live()).expect("serialize gemini backup"),
+        )
+        .await
+        .expect("seed gemini backup");
+        service
+            .write_gemini_live(&json!({
+                "env": {
+                    "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER,
+                    "GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:15721"
+                }
+            }))
+            .expect("seed taken-over gemini live");
+    }
+
+    /// Seeds a restorable Gemini takeover plus a Claude backup whose restore is
+    /// guaranteed to fail: `settings.json` is a directory, so the atomic rename
+    /// fails even when tests run as root. Returns the Claude backup.
+    async fn seed_failing_claude_and_restorable_gemini(
+        db: &Database,
+        service: &ProxyService,
+    ) -> String {
+        std::fs::create_dir_all(get_claude_settings_path()).expect("block claude settings path");
+        let claude_backup = serde_json::to_string(&json!({
+            "env": { "ANTHROPIC_API_KEY": "claude-real-key" }
+        }))
+        .expect("serialize claude backup");
+        db.save_live_backup("claude", &claude_backup)
+            .await
+            .expect("seed claude backup");
+
+        seed_restorable_gemini_takeover(db, service).await;
+        claude_backup
+    }
+
+    fn assert_gemini_live_restored() {
+        let env = std::fs::read_to_string(crate::gemini_config::get_gemini_env_path())
+            .expect("read gemini .env");
+        assert!(
+            !env.contains(PROXY_TOKEN_PLACEHOLDER),
+            "gemini .env must no longer carry the proxy placeholder: {env}"
+        );
+        assert!(env.contains("gemini-real-key"), "gemini .env: {env}");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn recover_from_crash_deletes_backups_of_apps_that_restored() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+        let claude_backup = seed_failing_claude_and_restorable_gemini(&db, &service).await;
+
+        let err = service
+            .recover_from_crash()
+            .await
+            .expect_err("claude restore must fail");
+        assert!(err.contains("claude"), "unexpected error: {err}");
+
+        assert!(
+            db.get_live_backup("gemini")
+                .await
+                .expect("get gemini backup")
+                .is_none(),
+            "a successfully restored app must not keep its (now stale) backup"
+        );
+        assert_gemini_live_restored();
+
+        let claude_after = db
+            .get_live_backup("claude")
+            .await
+            .expect("get claude backup")
+            .expect("failed app keeps its backup for the next recovery");
+        assert_eq!(claude_after.original_config, claude_backup);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn stop_with_restore_clears_enabled_only_for_released_apps() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+        seed_failing_claude_and_restorable_gemini(&db, &service).await;
+        set_app_takeover_enabled(&db, "claude", true).await;
+        set_app_takeover_enabled(&db, "gemini", true).await;
+
+        service
+            .stop_with_restore()
+            .await
+            .expect_err("claude restore must fail");
+
+        assert!(app_takeover_enabled(&db, "claude").await);
+        assert!(db
+            .get_live_backup("claude")
+            .await
+            .expect("get claude backup")
+            .is_some());
+        assert!(!app_takeover_enabled(&db, "gemini").await);
+        assert!(db
+            .get_live_backup("gemini")
+            .await
+            .expect("get gemini backup")
+            .is_none());
+        assert_gemini_live_restored();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn stop_with_restore_keep_state_keeps_enabled_flags() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+        seed_restorable_gemini_takeover(&db, &service).await;
+        set_app_takeover_enabled(&db, "gemini", true).await;
+
+        service
+            .stop_with_restore_keep_state()
+            .await
+            .expect("stop with restore keep state");
+
+        assert!(
+            app_takeover_enabled(&db, "gemini").await,
+            "exit restore must keep enabled for startup auto-restore"
+        );
+        assert!(db
+            .get_live_backup("gemini")
+            .await
+            .expect("get gemini backup")
+            .is_none());
+        assert_gemini_live_restored();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn restore_with_unparsable_backup_falls_back_to_ssot() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+
+        let provider = Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://api.example.com/anthropic",
+                    "ANTHROPIC_API_KEY": "real-key-from-db"
+                }
+            }),
+            None,
+        );
+        db.save_provider("claude", &provider)
+            .expect("save provider");
+        db.set_current_provider("claude", "p1")
+            .expect("set current provider");
+
+        db.save_live_backup("claude", "not json")
+            .await
+            .expect("seed unparsable backup");
+        service
+            .write_claude_live(&json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
+                }
+            }))
+            .expect("seed taken-over live file");
+
+        service
+            .recover_from_crash()
+            .await
+            .expect("an unparsable backup must not abort recovery");
+
+        assert!(
+            db.get_live_backup("claude")
+                .await
+                .expect("get backup")
+                .is_none(),
+            "the unparsable backup row must be deleted after recovery"
+        );
+        let restored_env = service
+            .read_claude_live()
+            .expect("read live")
+            .get("env")
+            .cloned()
+            .expect("restored env");
+        assert_eq!(
+            restored_env
+                .get("ANTHROPIC_BASE_URL")
+                .and_then(|v| v.as_str()),
+            Some("https://api.example.com/anthropic")
+        );
+        assert_eq!(
+            restored_env
+                .get("ANTHROPIC_API_KEY")
+                .and_then(|v| v.as_str()),
+            Some("real-key-from-db")
+        );
+        assert!(restored_env.get("ANTHROPIC_AUTH_TOKEN").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn disable_takeover_sync_waits_for_switch_lock() {
+        use tokio::time::{timeout, Duration};
+
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+
+        let original_live = json!({ "env": { "ANTHROPIC_API_KEY": "original-key" } });
+        db.save_live_backup(
+            "claude",
+            &serde_json::to_string(&original_live).expect("serialize claude backup"),
+        )
+        .await
+        .expect("seed claude backup");
+        service
+            .write_claude_live(&json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
+                }
+            }))
+            .expect("seed taken-over live file");
+        set_app_takeover_enabled(&db, "claude", true).await;
+
+        let guard = service.lock_switch_for_test("claude").await;
+        let service_for_disable = service.clone();
+        let mut disable = tokio::task::spawn_blocking(move || {
+            service_for_disable.disable_takeover_for_app_sync(&AppType::Claude)
+        });
+
+        assert!(
+            timeout(Duration::from_millis(50), &mut disable)
+                .await
+                .is_err(),
+            "disable must wait while another holder owns the claude switch lock"
+        );
+        assert!(db
+            .get_live_backup("claude")
+            .await
+            .expect("get claude backup")
+            .is_some());
+
+        drop(guard);
+        timeout(Duration::from_secs(5), disable)
+            .await
+            .expect("disable finishes once the lock is released")
+            .expect("join disable task")
+            .expect("disable takeover");
+
+        assert!(db
+            .get_live_backup("claude")
+            .await
+            .expect("get claude backup")
+            .is_none());
+        assert!(!app_takeover_enabled(&db, "claude").await);
+        assert_eq!(
+            service.read_claude_live().expect("read restored live"),
+            original_live
         );
     }
 
