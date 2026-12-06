@@ -40,6 +40,87 @@ use tokio::sync::RwLock;
 
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 
+/// 默认请求超时（非流式超时配置为 0 时使用）
+const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// 上游错误响应体最多读取/保存的字节数
+const UPSTREAM_ERROR_BODY_MAX_BYTES: usize = 1024 * 1024;
+/// 2xx 响应体语义校验（validate_*_success_response）最多读取的字节数
+const VALIDATE_BODY_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// 错误响应体被截断（超限或读取超时）时追加的标记
+const TRUNCATED_BODY_MARKER: &str = "…[truncated]";
+
+/// `read_body_bounded` 的读取结果
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyReadOutcome {
+    /// 读到了 body 结尾
+    Complete,
+    /// 达到字节上限，后续数据被丢弃
+    Truncated,
+    /// 在截止时间前未读完，返回已读到的部分
+    TimedOut,
+}
+
+/// 在单一截止时间和字节上限内读取响应体。
+///
+/// - 超过 `max_bytes`：返回前 `max_bytes` 字节与 `Truncated`；
+/// - 到达 `deadline`：返回已读到的字节与 `TimedOut`；
+/// - 读取出错：返回 `ProxyError::ForwardFailed`。
+async fn read_body_bounded(
+    response: ProxyResponse,
+    deadline: std::time::Duration,
+    max_bytes: usize,
+) -> Result<(Bytes, BodyReadOutcome), ProxyError> {
+    let deadline_at = tokio::time::Instant::now() + deadline;
+    let mut stream = Box::pin(response.bytes_stream());
+    let mut body = bytes::BytesMut::new();
+
+    loop {
+        let next = match tokio::time::timeout_at(deadline_at, stream.next()).await {
+            Ok(next) => next,
+            Err(_) => return Ok((body.freeze(), BodyReadOutcome::TimedOut)),
+        };
+        let Some(chunk) = next else {
+            return Ok((body.freeze(), BodyReadOutcome::Complete));
+        };
+        let chunk = chunk
+            .map_err(|e| ProxyError::ForwardFailed(format!("Failed to read response body: {e}")))?;
+        let remaining = max_bytes.saturating_sub(body.len());
+        if chunk.len() > remaining {
+            body.extend_from_slice(&chunk[..remaining]);
+            return Ok((body.freeze(), BodyReadOutcome::Truncated));
+        }
+        body.extend_from_slice(&chunk);
+    }
+}
+
+/// 把（可能已解压的）上游错误响应体转成保存用的文本。
+///
+/// 结果最多 `UPSTREAM_ERROR_BODY_MAX_BYTES` 字节外加截断标记；被截断时会丢弃
+/// 末尾不完整的 UTF-8 序列并追加 `TRUNCATED_BODY_MARKER`。非 UTF-8 内容返回 `None`。
+fn bounded_error_body_text(mut decoded: Vec<u8>, mut truncated: bool) -> Option<String> {
+    if decoded.len() > UPSTREAM_ERROR_BODY_MAX_BYTES {
+        decoded.truncate(UPSTREAM_ERROR_BODY_MAX_BYTES);
+        truncated = true;
+    }
+
+    let mut text = match String::from_utf8(decoded) {
+        Ok(text) => text,
+        // 截断点落在多字节字符中间：保留之前的完整字符
+        Err(err) if truncated && err.utf8_error().error_len().is_none() => {
+            let valid_up_to = err.utf8_error().valid_up_to();
+            let mut bytes = err.into_bytes();
+            bytes.truncate(valid_up_to);
+            String::from_utf8(bytes).ok()?
+        }
+        Err(_) => return None,
+    };
+
+    if truncated {
+        text.push_str(TRUNCATED_BODY_MARKER);
+    }
+    Some(text)
+}
+
 fn validate_codex_official_authorization(headers: &http::HeaderMap) -> Result<(), ProxyError> {
     let authorization = headers
         .get(http::header::AUTHORIZATION)
@@ -2088,10 +2169,14 @@ impl RequestForwarder {
         }
 
         // 确定超时
-        let timeout = if self.non_streaming_timeout.is_zero() {
-            std::time::Duration::from_secs(600) // 默认 600 秒
+        let timeout = self.request_timeout();
+        // 等待响应头的超时：流式请求使用首包超时（与 reqwest 分支一致），
+        // 否则使用请求超时。hyper 路径同样遵守，避免上游挂起时阻塞故障转移 600s。
+        let header_timeout = if request_is_streaming && !self.streaming_first_byte_timeout.is_zero()
+        {
+            self.streaming_first_byte_timeout
         } else {
-            self.non_streaming_timeout
+            timeout
         };
 
         // 获取全局代理 URL
@@ -2131,11 +2216,6 @@ impl RequestForwarder {
             }
             let send = request.body(body_bytes).send();
             let send_result = if request_is_streaming {
-                let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-                    timeout
-                } else {
-                    self.streaming_first_byte_timeout
-                };
                 tokio::time::timeout(header_timeout, send)
                     .await
                     .map_err(|_| {
@@ -2161,7 +2241,7 @@ impl RequestForwarder {
                 ordered_headers,
                 extensions.clone(),
                 body_bytes,
-                timeout,
+                header_timeout,
                 upstream_proxy_url.as_deref(),
             )
             .await?
@@ -2204,8 +2284,19 @@ impl RequestForwarder {
             // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
             // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
             // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
+            //
+            // 错误体在单一截止时间（请求超时）与 1 MiB 上限内读取：上游发完错误响应头
+            // 后卡住或返回超大 body 时，保留已读部分并加截断标记，仍以已知状态码返回
+            // UpstreamError，保证按状态码分类的故障转移语义不变。
             let encoding = get_content_encoding(response.headers());
-            let raw = response.bytes().await?;
+            let (raw, outcome) =
+                read_body_bounded(response, timeout, UPSTREAM_ERROR_BODY_MAX_BYTES).await?;
+            if outcome != BodyReadOutcome::Complete {
+                log::warn!(
+                    "[{tag}] 上游错误响应体未完整读取 (status={status_code}, outcome={outcome:?}, read={} bytes)",
+                    raw.len()
+                );
+            }
             let decoded = match encoding {
                 Some(encoding) => match decompress_body(&encoding, &raw) {
                     Ok(Some(decompressed)) => decompressed,
@@ -2214,7 +2305,7 @@ impl RequestForwarder {
                 },
                 None => raw.to_vec(),
             };
-            let body_text = String::from_utf8(decoded).ok();
+            let body_text = bounded_error_body_text(decoded, outcome != BodyReadOutcome::Complete);
 
             Err(ProxyError::UpstreamError {
                 status: status_code,
@@ -2255,6 +2346,35 @@ impl RequestForwarder {
         Ok(ProxyResponse::buffered(status, headers, body))
     }
 
+    /// 请求超时：非流式超时配置为 0 时退回默认 600s。
+    fn request_timeout(&self) -> std::time::Duration {
+        if self.non_streaming_timeout.is_zero() {
+            DEFAULT_REQUEST_TIMEOUT
+        } else {
+            self.non_streaming_timeout
+        }
+    }
+
+    /// 为 2xx 语义校验读取剩余响应体：受请求超时与 64 MiB 上限约束。
+    ///
+    /// 流式请求返回 JSON 时，`prime_streaming_response` 只消费了首个 chunk，
+    /// 剩余部分在这里读取；超时返回 `Timeout`，超限返回 `ForwardFailed`，
+    /// 两者都会回到 retry loop 尝试下一家 provider。
+    async fn read_validate_body(&self, response: ProxyResponse) -> Result<Bytes, ProxyError> {
+        let deadline = self.request_timeout();
+        let (raw, outcome) = read_body_bounded(response, deadline, VALIDATE_BODY_MAX_BYTES).await?;
+        match outcome {
+            BodyReadOutcome::Complete => Ok(raw),
+            BodyReadOutcome::TimedOut => Err(ProxyError::Timeout(format!(
+                "响应体读取超时: {}s（上游发完响应头后 body 未读完）",
+                deadline.as_secs()
+            ))),
+            BodyReadOutcome::Truncated => Err(ProxyError::ForwardFailed(
+                "response body exceeds limit".to_string(),
+            )),
+        }
+    }
+
     /// Some Anthropic-compatible gateways return an Anthropic error envelope with
     /// HTTP 2xx. Validate it inside the retry loop so the request can fail over to
     /// the next provider; the response transformer runs too late for that.
@@ -2265,7 +2385,7 @@ impl RequestForwarder {
         let status = response.status();
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
-        let raw = response.bytes().await?;
+        let raw = self.read_validate_body(response).await?;
         let decoded = match encoding {
             Some(encoding) => match decompress_body(&encoding, &raw) {
                 Ok(Some(decompressed)) => decompressed,
@@ -2290,7 +2410,7 @@ impl RequestForwarder {
         let status = response.status();
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
-        let raw = response.bytes().await?;
+        let raw = self.read_validate_body(response).await?;
         let decoded = match encoding {
             Some(encoding) => match decompress_body(&encoding, &raw) {
                 Ok(Some(decompressed)) => decompressed,
@@ -3595,6 +3715,80 @@ mod tests {
         (format!("http://{addr}"), accepted)
     }
 
+    /// 读取一个完整的 HTTP/1.1 请求（头 + Content-Length 指定的 body）
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= head_end + 4 + content_length {
+                    return;
+                }
+            }
+            match socket.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    }
+
+    /// 本地 mock 上游：读完请求后写出 `response`，然后保持连接不关闭（模拟 body 卡住）。
+    async fn spawn_stalling_upstream(response: Vec<u8>) -> String {
+        install_rustls_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock upstream");
+        let addr = listener.local_addr().expect("mock upstream addr");
+        let response = Arc::new(response);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let response = response.clone();
+                tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+                    read_http_request(&mut socket).await;
+                    let _ = socket.write_all(&response).await;
+                    let _ = socket.flush().await;
+                    // 保持连接打开，直到测试 runtime 结束
+                    std::future::pending::<()>().await;
+                    drop(socket);
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    async fn forward_single_claude(
+        fwd: &RequestForwarder,
+        base_url: &str,
+        stream: bool,
+        extensions: Extensions,
+    ) -> ProxyError {
+        let provider = claude_provider_with_base_url("p1", base_url);
+        match fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                claude_messages_body(stream),
+                HeaderMap::new(),
+                extensions,
+                vec![provider],
+            )
+            .await
+        {
+            Ok(_) => panic!("request to the mock upstream should fail"),
+            Err(err) => err.error,
+        }
+    }
+
     fn claude_messages_body(stream: bool) -> Value {
         json!({
             "model": "claude-test",
@@ -4012,6 +4206,206 @@ mod tests {
         let allow = fwd.router.allow_provider_request("p1", "claude").await;
         assert!(allow.allowed);
         assert!(allow.used_half_open_permit());
+    }
+
+    #[tokio::test]
+    async fn hyper_fallback_streaming_header_wait_uses_first_byte_timeout() {
+        let (url, accepted) = spawn_silent_upstream().await;
+        let fwd = test_forwarder(Duration::from_secs(30), Duration::from_millis(200));
+
+        let started = std::time::Instant::now();
+        let err = forward_single_claude(&fwd, &url, true, Extensions::new()).await;
+
+        assert!(matches!(err, ProxyError::Timeout(_)), "got {err:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
+    async fn hyper_raw_streaming_header_wait_uses_first_byte_timeout() {
+        let (url, accepted) = spawn_silent_upstream().await;
+        let fwd = test_forwarder(Duration::from_secs(30), Duration::from_millis(200));
+        let mut extensions = Extensions::new();
+        extensions.insert(
+            crate::proxy::hyper_client::OriginalHeaderCases::from_raw_bytes(
+                b"POST / HTTP/1.1\r\nHost: x\r\n\r\n",
+            ),
+        );
+
+        let started = std::time::Instant::now();
+        let err = forward_single_claude(&fwd, &url, true, extensions).await;
+
+        assert!(matches!(err, ProxyError::Timeout(_)), "got {err:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
+    async fn non_streaming_header_wait_still_uses_request_timeout() {
+        let (url, _accepted) = spawn_silent_upstream().await;
+        // 首包超时只作用于流式请求：非流式请求在 300ms 的请求超时处失败
+        let fwd = test_forwarder(Duration::from_millis(300), Duration::from_secs(30));
+
+        let started = std::time::Instant::now();
+        let err = forward_single_claude(&fwd, &url, false, Extensions::new()).await;
+
+        assert!(matches!(err, ProxyError::Timeout(_)), "got {err:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn error_body_stall_returns_upstream_error_within_deadline() {
+        let url = spawn_stalling_upstream(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\n".to_vec(),
+        )
+        .await;
+        let fwd = test_forwarder(Duration::from_millis(300), Duration::from_secs(30));
+
+        let started = std::time::Instant::now();
+        let err = forward_single_claude(&fwd, &url, false, Extensions::new()).await;
+
+        match err {
+            ProxyError::UpstreamError { status, body } => {
+                assert_eq!(status, 500);
+                assert!(body.unwrap_or_default().ends_with(TRUNCATED_BODY_MARKER));
+            }
+            other => panic!("expected UpstreamError, got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn error_body_is_size_capped() {
+        let body_len = 2 * 1024 * 1024;
+        let mut response = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {body_len}\r\n\r\n"
+        )
+        .into_bytes();
+        response.extend(std::iter::repeat_n(b'x', body_len));
+        let url = spawn_stalling_upstream(response).await;
+        let fwd = test_forwarder(Duration::from_secs(10), Duration::from_secs(30));
+
+        let err = forward_single_claude(&fwd, &url, false, Extensions::new()).await;
+
+        match err {
+            ProxyError::UpstreamError { status, body } => {
+                assert_eq!(status, 500);
+                let body = body.expect("error body should be kept");
+                assert!(body.len() <= UPSTREAM_ERROR_BODY_MAX_BYTES + TRUNCATED_BODY_MARKER.len());
+                assert!(body.ends_with(TRUNCATED_BODY_MARKER));
+                assert!(body.starts_with("xxxx"));
+            }
+            other => panic!("expected UpstreamError, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn small_error_body_is_kept_verbatim() {
+        let payload = r#"{"error":{"message":"bad key"}}"#;
+        let response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        );
+        let url = spawn_stalling_upstream(response.into_bytes()).await;
+        let fwd = test_forwarder(Duration::from_secs(10), Duration::from_secs(30));
+
+        let err = forward_single_claude(&fwd, &url, false, Extensions::new()).await;
+
+        match err {
+            ProxyError::UpstreamError { status, body } => {
+                assert_eq!(status, 401);
+                assert_eq!(body.as_deref(), Some(payload));
+            }
+            other => panic!("expected UpstreamError, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn read_body_bounded_reports_complete_truncated_and_timed_out() {
+        let complete = ProxyResponse::streamed(
+            StatusCode::OK,
+            HeaderMap::new(),
+            futures::stream::iter(vec![
+                Ok::<Bytes, std::io::Error>(Bytes::from_static(b"ab")),
+                Ok(Bytes::from_static(b"cd")),
+            ]),
+        );
+        let (body, outcome) = read_body_bounded(complete, Duration::from_secs(1), 4)
+            .await
+            .unwrap();
+        assert_eq!(body, Bytes::from_static(b"abcd"));
+        assert_eq!(outcome, BodyReadOutcome::Complete);
+
+        let oversized = ProxyResponse::streamed(
+            StatusCode::OK,
+            HeaderMap::new(),
+            futures::stream::iter(vec![
+                Ok::<Bytes, std::io::Error>(Bytes::from_static(b"abc")),
+                Ok(Bytes::from_static(b"def")),
+            ]),
+        );
+        let (body, outcome) = read_body_bounded(oversized, Duration::from_secs(1), 4)
+            .await
+            .unwrap();
+        assert_eq!(body, Bytes::from_static(b"abcd"));
+        assert_eq!(outcome, BodyReadOutcome::Truncated);
+
+        let stalled = ProxyResponse::streamed(
+            StatusCode::OK,
+            HeaderMap::new(),
+            futures::stream::once(async { Ok::<Bytes, std::io::Error>(Bytes::from_static(b"ab")) })
+                .chain(futures::stream::pending()),
+        );
+        let (body, outcome) = read_body_bounded(stalled, Duration::from_millis(50), 4)
+            .await
+            .unwrap();
+        assert_eq!(body, Bytes::from_static(b"ab"));
+        assert_eq!(outcome, BodyReadOutcome::TimedOut);
+    }
+
+    #[test]
+    fn bounded_error_body_text_trims_partial_utf8_and_marks_truncation() {
+        assert_eq!(
+            bounded_error_body_text(b"plain".to_vec(), false).as_deref(),
+            Some("plain")
+        );
+        // "错" = E9 94 99；截断在第二个字节之后
+        let partial = vec![b'o', b'k', 0xE9, 0x94];
+        assert_eq!(
+            bounded_error_body_text(partial, true),
+            Some(format!("ok{TRUNCATED_BODY_MARKER}"))
+        );
+        assert_eq!(bounded_error_body_text(vec![0xFF, 0xFE], false), None);
+
+        let oversized = vec![b'y'; UPSTREAM_ERROR_BODY_MAX_BYTES + 10];
+        let text = bounded_error_body_text(oversized, false).unwrap();
+        assert_eq!(
+            text.len(),
+            UPSTREAM_ERROR_BODY_MAX_BYTES + TRUNCATED_BODY_MARKER.len()
+        );
+        assert!(text.ends_with(TRUNCATED_BODY_MARKER));
+    }
+
+    #[tokio::test]
+    async fn validate_body_stall_returns_timeout() {
+        let fwd = test_forwarder(Duration::from_millis(100), Duration::from_secs(30));
+        let response = ProxyResponse::streamed(
+            StatusCode::OK,
+            HeaderMap::new(),
+            futures::stream::once(async {
+                Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{\"id\":"))
+            })
+            .chain(futures::stream::pending()),
+        );
+
+        let started = std::time::Instant::now();
+        let err = match fwd.validate_responses_success_response(response).await {
+            Ok(_) => panic!("stalled body should not validate"),
+            Err(err) => err,
+        };
+
+        assert!(matches!(err, ProxyError::Timeout(_)), "got {err:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
