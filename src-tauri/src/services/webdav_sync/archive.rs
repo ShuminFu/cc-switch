@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use tempfile::{tempdir, TempDir};
@@ -44,14 +44,14 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
 
     if source.exists() {
         let canonical_root = fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
-        let mut visited = HashSet::new();
-        mark_visited_dir(&canonical_root, &mut visited)?;
+        let mut dir_stack = HashSet::from([canonical_root.clone()]);
         zip_dir_recursive(
             &canonical_root,
             &canonical_root,
+            "",
             &mut writer,
             options,
-            &mut visited,
+            &mut dir_stack,
         )?;
     }
 
@@ -204,12 +204,18 @@ pub(crate) fn restore_skills_from_backup(backup: &SkillsBackup) -> Result<(), Ap
     Ok(())
 }
 
+/// Archives `current` (a canonical directory inside `root`) under the logical
+/// ZIP prefix `prefix`. Entry names follow the path as seen from the skills
+/// root, so a symlink is stored under its own name with its target's content.
+/// `dir_stack` holds the canonical directories being archived on the current
+/// path; a link back into one of them would never terminate and is skipped.
 fn zip_dir_recursive(
     root: &Path,
     current: &Path,
+    prefix: &str,
     writer: &mut zip::ZipWriter<fs::File>,
     options: SimpleFileOptions,
-    visited: &mut HashSet<PathBuf>,
+    dir_stack: &mut HashSet<PathBuf>,
 ) -> Result<(), AppError> {
     let mut entries: Vec<_> = fs::read_dir(current)
         .map_err(|e| AppError::io(current, e))?
@@ -235,31 +241,27 @@ fn zip_dir_recursive(
                 );
                 continue;
             }
+            Err(e) if entry.file_type().is_ok_and(|t| t.is_symlink()) => {
+                log::warn!("[WebDAV] Skipping dangling symlink {}: {e}", path.display());
+                continue;
+            }
             Err(_) => path.clone(),
         };
 
-        let rel = real_path
-            .strip_prefix(root)
-            .or_else(|_| path.strip_prefix(root))
-            .map_err(|e| {
-                localized(
-                    "webdav.sync.zip_relative_path_failed",
-                    format!("生成 ZIP 相对路径失败: {e}"),
-                    format!("Failed to build relative ZIP path: {e}"),
-                )
-            })?;
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let logical = format!("{prefix}{}", name_str.replace('\\', "/"));
 
         if real_path.is_dir() {
-            if !mark_visited_dir(&real_path, visited)? {
+            if dir_stack.contains(&real_path) {
                 log::warn!(
-                    "[WebDAV] Skipping already visited directory: {}",
-                    real_path.display()
+                    "[WebDAV] Skipping symlink that loops back to {}: {}",
+                    real_path.display(),
+                    path.display()
                 );
                 continue;
             }
+            let dir_prefix = format!("{logical}/");
             writer
-                .add_directory(format!("{rel_str}/"), options)
+                .add_directory(dir_prefix.as_str(), options)
                 .map_err(|e| {
                     localized(
                         "webdav.sync.zip_add_directory_failed",
@@ -267,24 +269,25 @@ fn zip_dir_recursive(
                         format!("Failed to write ZIP directory entry: {e}"),
                     )
                 })?;
-            zip_dir_recursive(root, &real_path, writer, options, visited)?;
+            dir_stack.insert(real_path.clone());
+            let result =
+                zip_dir_recursive(root, &real_path, &dir_prefix, writer, options, dir_stack);
+            dir_stack.remove(&real_path);
+            result?;
         } else {
-            writer.start_file(&rel_str, options).map_err(|e| {
+            let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
+            writer.start_file(logical.as_str(), options).map_err(|e| {
                 localized(
                     "webdav.sync.zip_start_file_failed",
                     format!("写入 ZIP 文件头失败: {e}"),
                     format!("Failed to start ZIP file entry: {e}"),
                 )
             })?;
-            let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
-                .map_err(|e| AppError::io(&real_path, e))?;
-            writer.write_all(&buf).map_err(|e| {
+            io::copy(&mut file, writer).map_err(|e| {
                 localized(
                     "webdav.sync.zip_write_file_failed",
-                    format!("写入 ZIP 文件内容失败: {e}"),
-                    format!("Failed to write ZIP file content: {e}"),
+                    format!("写入 ZIP 文件内容失败（{logical}）: {e}"),
+                    format!("Failed to write ZIP file content ({logical}): {e}"),
                 )
             })?;
         }
@@ -368,11 +371,152 @@ fn copy_entry_with_total_limit<R: Read, W: Write>(
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_entry_with_total_limit, mark_visited_dir};
-    use std::collections::HashSet;
+    use super::{
+        copy_entry_with_total_limit, mark_visited_dir, restore_skills_zip, zip_skills_ssot,
+    };
+    use crate::services::skill::SkillService;
+    use crate::settings::{update_settings, AppSettings};
+    use serial_test::serial;
+    use std::collections::{BTreeSet, HashSet};
+    use std::ffi::OsString;
+    use std::fs;
     use std::io::Cursor;
-    use std::path::Path;
-    use tempfile::tempdir;
+    use std::path::{Path, PathBuf};
+    use tempfile::{tempdir, TempDir};
+
+    /// Points the skills SSOT at `$CC_SWITCH_TEST_HOME/.cc-switch/skills` for the
+    /// guard's lifetime and restores the previous test home on drop.
+    struct TestHome {
+        _home: TempDir,
+        previous: Option<OsString>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let home = tempdir().expect("tempdir");
+            let previous = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+            update_settings(AppSettings::default()).expect("reset settings");
+            Self {
+                _home: home,
+                previous,
+            }
+        }
+
+        fn ssot(&self) -> PathBuf {
+            SkillService::get_ssot_dir().expect("resolve skills ssot")
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn write_file(path: &Path, content: &str) {
+        fs::create_dir_all(path.parent().expect("parent dir")).expect("create parent dir");
+        fs::write(path, content).expect("write file");
+    }
+
+    fn zip_ssot_bytes(out_dir: &Path, name: &str) -> Vec<u8> {
+        let dest = out_dir.join(name);
+        zip_skills_ssot(&dest).expect("zip skills ssot");
+        fs::read(&dest).expect("read skills zip")
+    }
+
+    fn zip_entry_names(bytes: &[u8]) -> BTreeSet<String> {
+        let archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("parse skills zip");
+        archive.file_names().map(str::to_string).collect()
+    }
+
+    fn string_set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn zip_skills_ssot_stores_symlinks_under_their_own_path() {
+        use std::os::unix::fs::symlink;
+
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        write_file(&ssot.join("skill-a/AGENTS.md"), "agents");
+        write_file(&ssot.join("skill-b/LICENSE"), "license");
+        write_file(&ssot.join("skill-b/shared/x"), "shared");
+        symlink("AGENTS.md", ssot.join("skill-a/CLAUDE.md")).expect("in-skill file link");
+        symlink("../skill-b/LICENSE", ssot.join("skill-a/LICENSE")).expect("cross-skill link");
+        symlink("../skill-b/shared", ssot.join("skill-a/shared")).expect("dir link");
+
+        let out = tempdir().expect("tempdir");
+        let first = zip_ssot_bytes(out.path(), "first.zip");
+        let second = zip_ssot_bytes(out.path(), "second.zip");
+        assert_eq!(first, second, "zipping the same SSOT must be deterministic");
+
+        assert_eq!(
+            zip_entry_names(&first),
+            string_set(&[
+                "skill-a/",
+                "skill-a/AGENTS.md",
+                "skill-a/CLAUDE.md",
+                "skill-a/LICENSE",
+                "skill-a/shared/",
+                "skill-a/shared/x",
+                "skill-b/",
+                "skill-b/LICENSE",
+                "skill-b/shared/",
+                "skill-b/shared/x",
+            ])
+        );
+
+        restore_skills_zip(&first).expect("restore skills zip");
+        for (rel, content) in [
+            ("skill-a/AGENTS.md", "agents"),
+            ("skill-a/CLAUDE.md", "agents"),
+            ("skill-a/LICENSE", "license"),
+            ("skill-a/shared/x", "shared"),
+            ("skill-b/LICENSE", "license"),
+            ("skill-b/shared/x", "shared"),
+        ] {
+            let path = ssot.join(rel);
+            let meta = fs::symlink_metadata(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            assert!(meta.file_type().is_file(), "{rel} must be a regular file");
+            assert_eq!(fs::read_to_string(&path).expect("read"), content, "{rel}");
+        }
+        let shared = fs::symlink_metadata(ssot.join("skill-a/shared")).expect("skill-a/shared");
+        assert!(
+            shared.file_type().is_dir(),
+            "skill-a/shared must be a real dir"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn zip_skills_ssot_skips_cycles_dangling_and_outside_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        let outside = tempdir().expect("outside dir");
+        write_file(&outside.path().join("secret"), "outside");
+        write_file(&ssot.join("skill-a/SKILL.md"), "a");
+        symlink("..", ssot.join("skill-a/loop")).expect("cycle link");
+        symlink(".", ssot.join("skill-a/self")).expect("self link");
+        symlink("missing.md", ssot.join("skill-a/dangling.md")).expect("dangling link");
+        symlink(outside.path(), ssot.join("skill-a/outside")).expect("outside link");
+
+        let out = tempdir().expect("tempdir");
+        let bytes = zip_ssot_bytes(out.path(), "skills.zip");
+        assert_eq!(
+            zip_entry_names(&bytes),
+            string_set(&["skill-a/", "skill-a/SKILL.md"])
+        );
+    }
 
     #[test]
     fn mark_visited_dir_tracks_canonical_duplicates() {
