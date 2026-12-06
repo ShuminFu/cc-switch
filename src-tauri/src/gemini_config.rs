@@ -1,6 +1,7 @@
 use crate::config::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,34 +20,118 @@ pub fn get_gemini_env_path() -> PathBuf {
     get_gemini_dir().join(".env")
 }
 
-/// 解析 .env 文件内容为键值对
+/// 单行 .env 解析失败的原因（严格模式据此生成本地化错误）
+#[derive(Debug, PartialEq, Eq)]
+enum EnvLineError {
+    MissingEquals,
+    EmptyKey,
+    InvalidKey(String),
+}
+
+/// 按 dotenv 语义解析 .env 中的一行
 ///
-/// 此函数宽松地解析 .env 文件，跳过无效行。
-/// 对于需要严格验证的场景，请使用 `parse_env_file_strict`。
-pub fn parse_env_file(content: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+/// 空行与 `#` 注释行返回 `None`。规则：
+/// - 去掉行首空白与行尾 `\r`，允许可选的 `export ` 前缀；
+/// - 以第一个 `=` 分隔，key 只能包含字母、数字和下划线；
+/// - 单引号值按字面取到下一个单引号；双引号值取到下一个未转义的双引号，
+///   并还原 `\n`、`\r`、`\"`、`\\`；
+/// - 未加引号的值在第一个“前面是空白的 `#`”处截断（行内注释），因此 `abc#def` 保持不变。
+fn parse_env_line(line: &str) -> Option<Result<(String, String), EnvLineError>> {
+    let line = line.strip_suffix('\r').unwrap_or(line).trim_start();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
 
-    for line in content.lines() {
-        let line = line.trim();
+    let line = strip_export_prefix(line);
+    let Some((key, raw_value)) = line.split_once('=') else {
+        return Some(Err(EnvLineError::MissingEquals));
+    };
 
-        // 跳过空行和注释
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+    let key = key.trim();
+    if key.is_empty() {
+        return Some(Err(EnvLineError::EmptyKey));
+    }
+    if !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return Some(Err(EnvLineError::InvalidKey(key.to_string())));
+    }
 
-        // 解析 KEY=VALUE
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim().to_string();
-            let value = value.trim().to_string();
+    Some(Ok((key.to_string(), parse_env_value(raw_value))))
+}
 
-            // 验证 key 是否有效（不为空，只包含字母、数字和下划线）
-            if !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                map.insert(key, value);
+fn strip_export_prefix(line: &str) -> &str {
+    if let Some(rest) = line.strip_prefix("export") {
+        if rest.starts_with(char::is_whitespace) {
+            let rest = rest.trim_start();
+            // `export = value` 中的 export 是变量名本身
+            if !rest.starts_with('=') {
+                return rest;
             }
         }
     }
+    line
+}
 
-    map
+fn parse_env_value(raw: &str) -> String {
+    let trimmed = raw.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        if let Some(end) = rest.find('\'') {
+            return rest[..end].to_string();
+        }
+    } else if let Some(rest) = trimmed.strip_prefix('"') {
+        if let Some(value) = parse_double_quoted(rest) {
+            return value;
+        }
+    }
+
+    // 未加引号（或引号未闭合）：按字面处理并去掉行内注释
+    strip_inline_comment(raw).trim().to_string()
+}
+
+/// 解析双引号值（`rest` 不含开头的引号）；引号未闭合时返回 `None`
+fn parse_double_quoted(rest: &str) -> Option<String> {
+    let mut value = String::with_capacity(rest.len());
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(value),
+            '\\' => match chars.next() {
+                Some('n') => value.push('\n'),
+                Some('r') => value.push('\r'),
+                Some(escaped @ ('"' | '\\')) => value.push(escaped),
+                Some(other) => {
+                    value.push('\\');
+                    value.push(other);
+                }
+                None => return None,
+            },
+            other => value.push(other),
+        }
+    }
+    None
+}
+
+/// 在第一个前面是空白的 `#` 处截断
+fn strip_inline_comment(raw: &str) -> &str {
+    let mut prev_is_whitespace = false;
+    for (idx, c) in raw.char_indices() {
+        if c == '#' && prev_is_whitespace {
+            return &raw[..idx];
+        }
+        prev_is_whitespace = c.is_whitespace();
+    }
+    raw
+}
+
+/// 解析 .env 文件内容为键值对
+///
+/// 此函数宽松地解析 .env 文件（dotenv 语义，见 `parse_env_line`），跳过无效行。
+/// 对于需要严格验证的场景，请使用 `parse_env_file_strict`。
+pub fn parse_env_file(content: &str) -> HashMap<String, String> {
+    content
+        .lines()
+        .filter_map(parse_env_line)
+        .filter_map(Result::ok)
+        .collect()
 }
 
 /// 严格解析 .env 文件内容，返回详细的错误信息
@@ -74,52 +159,76 @@ pub fn parse_env_file(content: &str) -> HashMap<String, String> {
 pub fn parse_env_file_strict(content: &str) -> Result<HashMap<String, String>, AppError> {
     let mut map = HashMap::new();
 
-    for (line_num, line) in content.lines().enumerate() {
-        let line = line.trim();
+    for (line_num, raw_line) in content.lines().enumerate() {
         let line_number = line_num + 1; // 行号从 1 开始
 
-        // 跳过空行和注释
-        if line.is_empty() || line.starts_with('#') {
+        let Some(parsed) = parse_env_line(raw_line) else {
             continue;
-        }
+        };
+        let line = raw_line.trim();
 
-        // 检查是否包含 =
-        if !line.contains('=') {
-            return Err(AppError::localized(
-                "gemini.env.parse_error.no_equals",
-                format!("Gemini .env 文件格式错误（第 {line_number} 行）：缺少 '=' 分隔符\n行内容: {line}"),
-                format!("Invalid Gemini .env format (line {line_number}): missing '=' separator\nLine: {line}"),
-            ));
-        }
-
-        // 解析 KEY=VALUE
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let value = value.trim();
-
-            // 验证 key 不为空
-            if key.is_empty() {
+        match parsed {
+            Ok((key, value)) => {
+                map.insert(key, value);
+            }
+            Err(EnvLineError::MissingEquals) => {
+                return Err(AppError::localized(
+                    "gemini.env.parse_error.no_equals",
+                    format!("Gemini .env 文件格式错误（第 {line_number} 行）：缺少 '=' 分隔符\n行内容: {line}"),
+                    format!("Invalid Gemini .env format (line {line_number}): missing '=' separator\nLine: {line}"),
+                ));
+            }
+            Err(EnvLineError::EmptyKey) => {
                 return Err(AppError::localized(
                     "gemini.env.parse_error.empty_key",
                     format!("Gemini .env 文件格式错误（第 {line_number} 行）：环境变量名不能为空\n行内容: {line}"),
                     format!("Invalid Gemini .env format (line {line_number}): variable name cannot be empty\nLine: {line}"),
                 ));
             }
-
-            // 验证 key 只包含字母、数字和下划线
-            if !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            Err(EnvLineError::InvalidKey(key)) => {
                 return Err(AppError::localized(
                     "gemini.env.parse_error.invalid_key",
                     format!("Gemini .env 文件格式错误（第 {line_number} 行）：环境变量名只能包含字母、数字和下划线\n变量名: {key}"),
                     format!("Invalid Gemini .env format (line {line_number}): variable name can only contain letters, numbers, and underscores\nVariable: {key}"),
                 ));
             }
-
-            map.insert(key.to_string(), value.to_string());
         }
     }
 
     Ok(map)
+}
+
+/// 按需为 .env 值加引号，保证 `parse_env_file` 读回原值
+///
+/// 普通值（API Key、不含空格/`#` 的 URL 等）保持不加引号。Gemini CLI 用 Node dotenv
+/// 读取 .env：单引号内按字面读取，双引号内只展开 `\n`/`\r`，所以能用单引号时
+/// 优先用单引号；值本身含单引号或换行时才用带转义的双引号。
+fn format_env_value(value: &str) -> Cow<'_, str> {
+    let needs_quotes = !value.is_empty()
+        && (value.starts_with(char::is_whitespace)
+            || value.ends_with(char::is_whitespace)
+            || value.contains(['#', '\'', '"', '\\', '\n', '\r']));
+    if !needs_quotes {
+        return Cow::Borrowed(value);
+    }
+
+    if !value.contains(['\'', '\n', '\r']) {
+        return Cow::Owned(format!("'{value}'"));
+    }
+
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    Cow::Owned(quoted)
 }
 
 /// 将键值对序列化为 .env 格式
@@ -132,7 +241,7 @@ pub fn serialize_env_file(map: &HashMap<String, String>) -> String {
 
     for key in keys {
         if let Some(value) = map.get(key) {
-            lines.push(format!("{key}={value}"));
+            lines.push(format!("{key}={}", format_env_value(value)));
         }
     }
 
@@ -944,5 +1053,165 @@ KEY_WITH-DASH=value";
         for backup in [first, second] {
             assert_eq!(fs::read(&backup).expect("read backup"), b"{ // c\n}");
         }
+    }
+
+    fn env_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn parse_env_line_follows_dotenv_semantics() {
+        let cases: &[(&str, Option<(&str, &str)>)] = &[
+            ("", None),
+            ("   ", None),
+            ("\r", None),
+            ("# comment", None),
+            ("   # indented comment", None),
+            ("KEY=value", Some(("KEY", "value"))),
+            ("  KEY = value  ", Some(("KEY", "value"))),
+            ("export GEMINI_API_KEY=abc", Some(("GEMINI_API_KEY", "abc"))),
+            ("export\t KEY=v", Some(("KEY", "v"))),
+            ("export=1", Some(("export", "1"))),
+            ("export = 1", Some(("export", "1"))),
+            ("exportKEY=1", Some(("exportKEY", "1"))),
+            ("KEY=\"a b\"", Some(("KEY", "a b"))),
+            ("KEY= \"a b\"  # c", Some(("KEY", "a b"))),
+            ("KEY='a#b'", Some(("KEY", "a#b"))),
+            ("KEY='lit \\n \"x\"' # c", Some(("KEY", "lit \\n \"x\""))),
+            ("KEY=val # comment", Some(("KEY", "val"))),
+            ("KEY=val\t# comment", Some(("KEY", "val"))),
+            ("KEY=abc#def", Some(("KEY", "abc#def"))),
+            ("KEY= # only a comment", Some(("KEY", ""))),
+            ("KEY=", Some(("KEY", ""))),
+            ("KEY=value\r", Some(("KEY", "value"))),
+            ("KEY=\"quoted\"\r", Some(("KEY", "quoted"))),
+            ("KEY=\"l1\\nl2\"", Some(("KEY", "l1\nl2"))),
+            (
+                "KEY=\"say \\\"hi\\\" \\\\ ok \\t\" # c",
+                Some(("KEY", "say \"hi\" \\ ok \\t")),
+            ),
+            ("KEY=\"unterminated", Some(("KEY", "\"unterminated"))),
+            ("KEY='unterminated", Some(("KEY", "'unterminated"))),
+            (
+                "GOOGLE_GEMINI_BASE_URL=https://example.com/v1?a=b&c=d",
+                Some(("GOOGLE_GEMINI_BASE_URL", "https://example.com/v1?a=b&c=d")),
+            ),
+        ];
+
+        for (line, expected) in cases {
+            let actual = parse_env_line(line).map(|parsed| parsed.expect("valid line"));
+            let expected = expected.map(|(k, v)| (k.to_string(), v.to_string()));
+            assert_eq!(actual, expected, "line: {line:?}");
+        }
+    }
+
+    #[test]
+    fn parse_env_line_reports_invalid_lines() {
+        assert_eq!(
+            parse_env_line("NO_EQUALS"),
+            Some(Err(EnvLineError::MissingEquals))
+        );
+        assert_eq!(
+            parse_env_line("export ONLY_KEY"),
+            Some(Err(EnvLineError::MissingEquals))
+        );
+        assert_eq!(parse_env_line(" =value"), Some(Err(EnvLineError::EmptyKey)));
+        assert_eq!(
+            parse_env_line("BAD-KEY=v"),
+            Some(Err(EnvLineError::InvalidKey("BAD-KEY".to_string())))
+        );
+    }
+
+    #[test]
+    fn parse_env_file_handles_crlf_export_quotes_and_comments() {
+        let content = "# header\r\n\
+            export GEMINI_API_KEY=\"sk-quoted\"\r\n\
+            GOOGLE_GEMINI_BASE_URL=https://proxy.example.com # proxy\r\n\
+            GEMINI_MODEL='gemini-3.5-flash'\r\n\
+            BROKEN LINE\r\n";
+
+        let expected = env_map(&[
+            ("GEMINI_API_KEY", "sk-quoted"),
+            ("GOOGLE_GEMINI_BASE_URL", "https://proxy.example.com"),
+            ("GEMINI_MODEL", "gemini-3.5-flash"),
+        ]);
+        assert_eq!(parse_env_file(content), expected);
+
+        let strict_content = content.replace("BROKEN LINE\r\n", "");
+        assert_eq!(
+            parse_env_file_strict(&strict_content).expect("strict parse"),
+            expected
+        );
+    }
+
+    #[test]
+    fn serialize_env_file_round_trips_tricky_values() {
+        let values = [
+            "a b",
+            "x#y",
+            "q\"q",
+            "s'q",
+            "l1\nl2",
+            " lead",
+            "trail ",
+            "  ",
+            "#start",
+            "back\\slash",
+            "mixed ' \" \\ \n end",
+            "cr\rlf",
+            "tab\tinside",
+            "",
+        ];
+
+        for value in values {
+            let map = env_map(&[("KEY", value), ("OTHER", "plain")]);
+            let content = serialize_env_file(&map);
+            assert_eq!(
+                parse_env_file(&content),
+                map,
+                "value {value:?} serialized as {content:?}"
+            );
+            assert_eq!(
+                parse_env_file_strict(&content).expect("strict parse"),
+                map,
+                "value {value:?} serialized as {content:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn serialize_env_file_keeps_simple_values_unquoted() {
+        let map = env_map(&[
+            ("GEMINI_API_KEY", "sk-abc_123.XYZ"),
+            (
+                "GOOGLE_GEMINI_BASE_URL",
+                "https://proxy.example.com/v1beta?x=1&y=2",
+            ),
+            ("GEMINI_MODEL", "gemini-3.5-flash"),
+            ("EMPTY", ""),
+        ]);
+
+        assert_eq!(
+            serialize_env_file(&map),
+            "EMPTY=\n\
+             GEMINI_API_KEY=sk-abc_123.XYZ\n\
+             GEMINI_MODEL=gemini-3.5-flash\n\
+             GOOGLE_GEMINI_BASE_URL=https://proxy.example.com/v1beta?x=1&y=2"
+        );
+    }
+
+    #[test]
+    fn format_env_value_prefers_dotenv_compatible_quoting() {
+        assert_eq!(format_env_value("a b"), "a b");
+        assert_eq!(format_env_value("x#y"), "'x#y'");
+        assert_eq!(format_env_value(" lead"), "' lead'");
+        assert_eq!(format_env_value("q\"q"), "'q\"q'");
+        assert_eq!(format_env_value("back\\slash"), "'back\\slash'");
+        assert_eq!(format_env_value("s'q"), "\"s'q\"");
+        assert_eq!(format_env_value("l1\nl2"), "\"l1\\nl2\"");
+        assert_eq!(format_env_value("it's \"x\" \\"), "\"it's \\\"x\\\" \\\\\"");
     }
 }
