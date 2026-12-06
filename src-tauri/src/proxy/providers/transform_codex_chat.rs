@@ -545,6 +545,7 @@ fn append_responses_input_as_chat_messages(
     tool_context: &CodexToolContext,
 ) -> Result<(), ProxyError> {
     let mut pending_tool_calls = Vec::new();
+    let mut pending_tool_media = Vec::new();
     let mut pending_reasoning: Option<String> = None;
     let mut last_assistant_index: Option<usize> = None;
 
@@ -561,6 +562,7 @@ fn append_responses_input_as_chat_messages(
                     item,
                     messages,
                     &mut pending_tool_calls,
+                    &mut pending_tool_media,
                     &mut pending_reasoning,
                     &mut last_assistant_index,
                     tool_context,
@@ -572,6 +574,7 @@ fn append_responses_input_as_chat_messages(
                 input,
                 messages,
                 &mut pending_tool_calls,
+                &mut pending_tool_media,
                 &mut pending_reasoning,
                 &mut last_assistant_index,
                 tool_context,
@@ -580,6 +583,7 @@ fn append_responses_input_as_chat_messages(
         _ => {}
     }
 
+    flush_pending_tool_media(messages, &mut pending_tool_media);
     flush_pending_tool_calls(
         messages,
         &mut pending_tool_calls,
@@ -603,11 +607,20 @@ fn append_responses_item_as_chat_message(
     item: &Value,
     messages: &mut Vec<Value>,
     pending_tool_calls: &mut Vec<Value>,
+    pending_tool_media: &mut Vec<Value>,
     pending_reasoning: &mut Option<String>,
     last_assistant_index: &mut Option<usize>,
     tool_context: &CodexToolContext,
 ) -> Result<(), ProxyError> {
     let item_type = item.get("type").and_then(|v| v.as_str());
+    // 工具输出中的图片等媒体延迟到整组 tool 消息之后再以一条 user 消息转发，
+    // 保证 assistant tool_calls 之后的 tool 消息连续。
+    if !matches!(
+        item_type,
+        Some("function_call_output" | "custom_tool_call_output" | "tool_search_output")
+    ) {
+        flush_pending_tool_media(messages, pending_tool_media);
+    }
     match item_type {
         Some("function_call") => {
             append_unique_pending_reasoning(pending_reasoning, responses_item_reasoning_text(item));
@@ -634,6 +647,9 @@ fn append_responses_item_as_chat_message(
             let call_id = item.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
             let output = match item.get("output") {
                 Some(Value::String(s)) => canonicalize_json_string_if_parseable(s),
+                Some(v @ Value::Array(parts)) if is_responses_tool_output_content(parts) => {
+                    responses_tool_output_to_chat_tool_content(v, pending_tool_media)
+                }
                 Some(v) => canonical_json_string(v),
                 None => String::new(),
             };
@@ -763,6 +779,71 @@ fn flush_pending_tool_calls(
     attach_pending_reasoning_to_assistant(&mut message, pending_reasoning);
     *last_assistant_index = Some(messages.len());
     messages.push(message);
+}
+
+const TOOL_MEDIA_MESSAGE_PREFIX: &str = "Content returned by tool calls:";
+
+fn flush_pending_tool_media(messages: &mut Vec<Value>, media: &mut Vec<Value>) {
+    if media.is_empty() {
+        return;
+    }
+
+    let mut content = Vec::with_capacity(media.len() + 1);
+    content.push(json!({
+        "type": "text",
+        "text": TOOL_MEDIA_MESSAGE_PREFIX
+    }));
+    content.append(media);
+    messages.push(json!({
+        "role": "user",
+        "content": content
+    }));
+}
+
+/// Codex 对图像类工具（view_image、MCP 截图等）以 Responses 内容项数组作为
+/// `function_call_output.output`。仅当数组全部由这些内容项组成时才按内容解析，
+/// 其它 JSON 数组仍按原样序列化，避免误吞工具返回的结构化数据。
+fn is_responses_tool_output_content(parts: &[Value]) -> bool {
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            matches!(
+                part.get("type").and_then(|v| v.as_str()),
+                Some("input_text" | "input_image" | "input_file" | "input_audio")
+            )
+        })
+}
+
+/// Chat 的 tool 消息只可靠支持文本：文本部分拼接为 tool content，图片/文件/音频
+/// 部分移入 `pending_tool_media`，随后由 [`flush_pending_tool_media`] 以 user 消息转发，
+/// 避免把 base64 data URL 当作文本塞进上下文。
+fn responses_tool_output_to_chat_tool_content(
+    output: &Value,
+    pending_tool_media: &mut Vec<Value>,
+) -> String {
+    let parts = match responses_content_to_chat_content("user", output) {
+        Value::String(text) => return text,
+        Value::Array(parts) => parts,
+        other => return canonical_json_string(&other),
+    };
+
+    let mut texts = Vec::new();
+    let mut attachments = 0usize;
+    for part in parts {
+        if part.get("type").and_then(|v| v.as_str()) == Some("text") {
+            if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                texts.push(text.to_string());
+            }
+        } else {
+            pending_tool_media.push(part);
+            attachments += 1;
+        }
+    }
+
+    if texts.is_empty() {
+        format!("[tool returned {attachments} attachment(s); see the next user message]")
+    } else {
+        texts.join("\n")
+    }
 }
 
 fn responses_message_item_to_chat_message(
@@ -2929,6 +3010,144 @@ mod tests {
             "not json"
         );
         assert_eq!(messages[1]["content"], "plain text result");
+    }
+
+    #[test]
+    fn responses_function_call_output_text_array_flattened() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "input": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "exec",
+                    "arguments": "{}"
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": [{ "type": "input_text", "text": "ok" }]
+                }
+            ]
+        });
+
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert_eq!(messages[1]["content"], "ok");
+    }
+
+    #[test]
+    fn responses_function_call_output_image_forwarded_as_user_message() {
+        let data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+        let input = json!({
+            "model": "gpt-5.4",
+            "input": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "view_image",
+                    "arguments": "{\"path\":\"shot.png\"}"
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": [{ "type": "input_image", "image_url": data_url }]
+                }
+            ]
+        });
+
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        let tool_content = messages[1]["content"].as_str().unwrap();
+        assert!(!tool_content.contains("base64"));
+        assert_eq!(
+            tool_content,
+            "[tool returned 1 attachment(s); see the next user message]"
+        );
+
+        assert_eq!(messages[2]["role"], "user");
+        let parts = messages[2]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], TOOL_MEDIA_MESSAGE_PREFIX);
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], data_url);
+    }
+
+    #[test]
+    fn responses_parallel_outputs_with_images_keep_tool_messages_contiguous() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "input": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "view_image",
+                    "arguments": "{\"path\":\"a.png\"}"
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_2",
+                    "name": "screenshot",
+                    "arguments": "{}"
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": [
+                        { "type": "input_text", "text": "a.png" },
+                        { "type": "input_image", "image_url": "data:image/png;base64,AAAA" }
+                    ]
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_2",
+                    "output": [
+                        { "type": "input_image", "image_url": "data:image/jpeg;base64,BBBB", "detail": "high" }
+                    ]
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "Both images received." }]
+                }
+            ]
+        });
+
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(messages[0]["tool_calls"].as_array().unwrap().len(), 2);
+
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert_eq!(messages[1]["content"], "a.png");
+        assert_eq!(messages[2]["role"], "tool");
+        assert_eq!(messages[2]["tool_call_id"], "call_2");
+        assert_eq!(
+            messages[2]["content"],
+            "[tool returned 1 attachment(s); see the next user message]"
+        );
+
+        assert_eq!(messages[3]["role"], "user");
+        let parts = messages[3]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0]["text"], TOOL_MEDIA_MESSAGE_PREFIX);
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(parts[2]["image_url"]["url"], "data:image/jpeg;base64,BBBB");
+
+        assert_eq!(messages[4]["role"], "assistant");
+        assert_eq!(messages[4]["content"], "Both images received.");
     }
 
     #[test]

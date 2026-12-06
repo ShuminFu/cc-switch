@@ -283,13 +283,12 @@ impl AnthropicToResponsesState {
             return Vec::new();
         };
         let output_index = block.output_index;
-        let item_id = block.item_id.clone();
 
         match delta_type {
             "text_delta" => {
                 let text = delta.get("text").and_then(|t| t.as_str()).unwrap_or("");
                 block.accum.push_str(text);
-                vec![sse::output_text_delta(output_index, &item_id, text)]
+                vec![sse::output_text_delta(output_index, &block.item_id, text)]
             }
             "input_json_delta" => {
                 let partial = delta
@@ -303,17 +302,18 @@ impl AnthropicToResponsesState {
                 }
                 vec![sse::function_call_arguments_delta(
                     output_index,
-                    &item_id,
+                    &block.item_id,
                     partial,
                 )]
             }
             "thinking_delta" => {
                 let text = delta.get("thinking").and_then(|t| t.as_str()).unwrap_or("");
+                // source_block["thinking"] is filled once from accum in close_block;
+                // writing it per delta would copy the whole text each time (O(n^2)).
                 block.accum.push_str(text);
-                block.source_block["thinking"] = json!(block.accum);
                 vec![sse::reasoning_summary_text_delta(
                     output_index,
-                    &item_id,
+                    &block.item_id,
                     text,
                 )]
             }
@@ -1063,6 +1063,88 @@ mod tests {
         let block = decode_anthropic_thinking_block(encoded).unwrap();
         assert_eq!(block["signature"], "sig_abc");
         assert_eq!(block["thinking"], "hmm");
+    }
+
+    fn completed_response(merged: &str) -> Value {
+        let data = merged
+            .split("event: response.completed\n")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .and_then(|line| line.strip_prefix("data: "))
+            .expect("response.completed event");
+        serde_json::from_str::<Value>(data).unwrap()["response"].clone()
+    }
+
+    #[tokio::test]
+    async fn test_long_thinking_stream_reasoning_item_text() {
+        let mut input = String::from(concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_long\",\"model\":\"claude\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        ));
+        let mut expected = String::new();
+        for i in 0..2000 {
+            let chunk = format!("step {i}; ");
+            expected.push_str(&chunk);
+            let event = json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "thinking_delta", "thinking": chunk }
+            });
+            input.push_str(&format!("event: content_block_delta\ndata: {event}\n\n"));
+        }
+        input.push_str(concat!(
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_long\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        ));
+
+        let merged = run(&input).await;
+        let response = completed_response(&merged);
+        assert_eq!(response["status"], "completed");
+        let reasoning = response["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["type"] == "reasoning")
+            .expect("reasoning item");
+        assert_eq!(reasoning["summary"][0]["text"], expected.as_str());
+
+        let block =
+            decode_anthropic_thinking_block(reasoning["encrypted_content"].as_str().unwrap())
+                .expect("encrypted_content round-trips");
+        assert_eq!(block["thinking"], expected.as_str());
+        assert_eq!(block["signature"], "sig_long");
+    }
+
+    #[tokio::test]
+    async fn test_unsigned_thinking_then_truncation_is_incomplete() {
+        // Unsigned thinking yields no reasoning item at close, so only the block's
+        // accumulated text marks the truncated stream as having produced output.
+        let input = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_unsigned\",\"model\":\"claude\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"pondering\"}}\n\n"
+        );
+
+        let merged = run(input).await;
+        assert!(merged.contains("\"delta\":\"pondering\""));
+        assert!(!merged.contains("event: response.failed"));
+        let response = completed_response(&merged);
+        assert_eq!(response["status"], "incomplete");
+        assert_eq!(
+            response["incomplete_details"]["reason"],
+            "max_output_tokens"
+        );
     }
 
     #[tokio::test]
