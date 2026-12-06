@@ -1226,10 +1226,23 @@ pub fn get_effective_current_provider(
     app_type: &AppType,
 ) -> Result<Option<String>, AppError> {
     // 1. 从本地 settings 读取
-    if let Some(local_id) = get_current_provider(app_type) {
+    resolve_effective_current_provider(db, app_type, get_current_provider(app_type), || {
+        let _ = set_current_provider(app_type, None);
+    })
+}
+
+/// Validate `local_id` against the database (a cheap `EXISTS` query, no JSON
+/// parsing), clearing it through `clear_local` when it is stale, and fall back
+/// to the database `is_current` flag.
+fn resolve_effective_current_provider(
+    db: &crate::database::Database,
+    app_type: &AppType,
+    local_id: Option<String>,
+    clear_local: impl FnOnce(),
+) -> Result<Option<String>, AppError> {
+    if let Some(local_id) = local_id {
         // 2. 验证该 ID 在数据库中存在
-        let providers = db.get_all_providers(app_type.as_str())?;
-        if providers.contains_key(&local_id) {
+        if db.provider_exists(&local_id, app_type.as_str())? {
             // 存在，直接返回
             return Ok(Some(local_id));
         }
@@ -1240,7 +1253,7 @@ pub fn get_effective_current_provider(
             local_id,
             app_type.as_str()
         );
-        let _ = set_current_provider(app_type, None);
+        clear_local();
     }
 
     // Fallback 到数据库的 is_current
@@ -1642,6 +1655,87 @@ mod tests {
         }
         assert_eq!(settings.current_provider_claude.as_deref(), Some("id-0"));
         assert_eq!(settings.current_provider_hermes.as_deref(), Some("id-7"));
+    }
+
+    fn provider_db(
+        app_type: &AppType,
+        ids: &[&str],
+        current: Option<&str>,
+    ) -> crate::database::Database {
+        let db = crate::database::Database::memory().expect("memory db");
+        for id in ids {
+            let provider = crate::provider::Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                serde_json::json!({}),
+                None,
+            );
+            db.save_provider(app_type.as_str(), &provider)
+                .expect("save provider");
+        }
+        if let Some(current) = current {
+            db.set_current_provider(app_type.as_str(), current)
+                .expect("set current");
+        }
+        db
+    }
+
+    #[test]
+    fn effective_current_provider_prefers_valid_local_id() {
+        let app = AppType::Codex;
+        let db = provider_db(&app, &["local", "db-current"], Some("db-current"));
+        let mut cleared = false;
+
+        let effective =
+            resolve_effective_current_provider(&db, &app, Some("local".to_string()), || {
+                cleared = true;
+            })
+            .expect("resolve");
+
+        assert_eq!(effective.as_deref(), Some("local"));
+        assert!(!cleared, "a valid local id must not be cleared");
+    }
+
+    #[test]
+    fn effective_current_provider_clears_stale_local_id_and_falls_back_to_db() {
+        let app = AppType::Claude;
+        let db = provider_db(&app, &["db-current"], Some("db-current"));
+        // The same id under another app does not make the local id valid.
+        let other = crate::provider::Provider::with_id(
+            "stale".to_string(),
+            "stale".to_string(),
+            serde_json::json!({}),
+            None,
+        );
+        db.save_provider(AppType::Codex.as_str(), &other)
+            .expect("save other app provider");
+        let mut cleared = false;
+
+        let effective =
+            resolve_effective_current_provider(&db, &app, Some("stale".to_string()), || {
+                cleared = true;
+            })
+            .expect("resolve");
+
+        assert_eq!(effective.as_deref(), Some("db-current"));
+        assert!(cleared, "a stale local id must be cleared");
+    }
+
+    #[test]
+    fn effective_current_provider_without_local_id_uses_db() {
+        let app = AppType::Gemini;
+        let db = provider_db(&app, &["a", "b"], Some("b"));
+        let mut cleared = false;
+
+        let effective = resolve_effective_current_provider(&db, &app, None, || cleared = true)
+            .expect("resolve");
+        assert_eq!(effective.as_deref(), Some("b"));
+        assert!(!cleared);
+
+        let empty = provider_db(&app, &[], None);
+        let effective =
+            resolve_effective_current_provider(&empty, &app, None, || {}).expect("resolve empty");
+        assert!(effective.is_none());
     }
 
     #[test]

@@ -919,3 +919,33 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
 }
+
+#[test]
+fn provider_exists_checks_app_scope() {
+    let db = Database::memory().expect("create memory db");
+    let provider = Provider::with_id(
+        "shared-id".to_string(),
+        "Shared".to_string(),
+        json!({"env": {}}),
+        None,
+    );
+    db.save_provider("claude", &provider)
+        .expect("save claude provider");
+
+    assert!(db.provider_exists("shared-id", "claude").expect("exists"));
+    assert!(!db.provider_exists("shared-id", "codex").expect("other app"));
+    assert!(!db.provider_exists("missing", "claude").expect("missing id"));
+
+    // A row whose JSON cannot be parsed still counts as existing.
+    {
+        let conn = db.conn.lock().expect("lock conn");
+        conn.execute(
+            "UPDATE providers SET settings_config = 'not json', meta = 'not json' WHERE id = ?1",
+            params!["shared-id"],
+        )
+        .expect("corrupt row");
+    }
+    assert!(db
+        .provider_exists("shared-id", "claude")
+        .expect("exists despite corrupt json"));
+}

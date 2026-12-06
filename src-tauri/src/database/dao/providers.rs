@@ -535,6 +535,23 @@ impl Database {
         Ok(ids)
     }
 
+    /// 判断指定 app 下是否存在给定 id 的 provider。
+    ///
+    /// 只做 `EXISTS` 查询：不解析 settings_config / meta JSON，也没有
+    /// endpoint 子查询，适合高频的"当前供应商 id 是否有效"校验。
+    /// JSON 损坏的行同样算存在（与 `get_all_providers` 的键集合一致）。
+    pub fn provider_exists(&self, id: &str, app_type: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM providers WHERE id = ?1 AND app_type = ?2)",
+                params![id, app_type],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(exists)
+    }
+
     /// 判断指定 app 下是否已存在任意 provider。
     ///
     /// 启动阶段的 live import 需要使用这个更严格的判断：
