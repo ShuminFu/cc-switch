@@ -4322,9 +4322,11 @@ pub struct ProviderSortUpdate {
 use crate::provider::UniversalProvider;
 use std::collections::HashMap;
 
-/// Apps a universal provider projects child providers into. Each builder returns
-/// `None` when the app is disabled for the universal provider.
-const UNIVERSAL_CHILD_APPS: [(AppType, fn(&UniversalProvider) -> Option<Provider>); 3] = [
+/// Builds the child provider for one app; `None` when that app is disabled.
+type UniversalChildBuilder = fn(&UniversalProvider) -> Option<Provider>;
+
+/// Apps a universal provider projects child providers into.
+const UNIVERSAL_CHILD_APPS: [(AppType, UniversalChildBuilder); 3] = [
     (AppType::Claude, UniversalProvider::to_claude_provider),
     (AppType::Codex, UniversalProvider::to_codex_provider),
     (AppType::Gemini, UniversalProvider::to_gemini_provider),
