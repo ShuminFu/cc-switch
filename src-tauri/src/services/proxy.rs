@@ -4091,6 +4091,60 @@ mod tests {
         assert!(service.running_runtime_config_for_test().await.is_none());
     }
 
+    #[tokio::test]
+    #[serial]
+    async fn enabling_failover_does_not_resurrect_takeover_disabled_during_p1_switch() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = crate::store::AppState::new(db.clone());
+        let provider = Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "provider-key",
+                    "ANTHROPIC_BASE_URL": "https://api.example.com"
+                }
+            }),
+            None,
+        );
+        db.save_provider("claude", &provider)
+            .expect("save provider");
+        db.set_current_provider("claude", "p1")
+            .expect("set db current provider");
+        db.set_proxy_flags_sync("claude", true, false)
+            .expect("mark claude as taken over");
+
+        let switch_guard = state.proxy_service.lock_switch_for_app("claude").await;
+        let enable_failover =
+            crate::commands::set_auto_failover_enabled_internal(&state, "claude", true);
+        let disable_takeover = async {
+            // `enable_failover` has passed its takeover check and is parked on the switch lock.
+            tokio::task::yield_now().await;
+            db.set_proxy_flags_sync("claude", false, false)
+                .expect("disable takeover while the P1 switch waits");
+            drop(switch_guard);
+        };
+        let (result, ()) = tokio::join!(enable_failover, disable_takeover);
+        assert_eq!(
+            result.expect("enable failover"),
+            Some("p1".to_string()),
+            "failover should switch to the auto-added P1"
+        );
+
+        let config = db
+            .get_proxy_config_for_app("claude")
+            .await
+            .expect("read claude proxy config");
+        assert!(
+            !config.enabled,
+            "a takeover disabled while the P1 switch waited must not be resurrected"
+        );
+        assert!(config.auto_failover_enabled);
+    }
+
     #[test]
     #[serial]
     fn codex_custom_provider_live_write_preserves_oauth_auth_json() {

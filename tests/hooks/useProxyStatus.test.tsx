@@ -116,4 +116,25 @@ describe("useProxyStatus", () => {
       { closeButton: true },
     );
   });
+
+  it("invalidates the per-app proxy config after toggling takeover", async () => {
+    const { wrapper, queryClient } = createWrapper();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const { result } = renderHook(() => useProxyStatus(), { wrapper });
+
+    await act(async () => {
+      await result.current.setTakeoverForApp({
+        appType: "codex",
+        enabled: true,
+      });
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("set_proxy_takeover_for_app", {
+      appType: "codex",
+      enabled: true,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["appProxyConfig", "codex"],
+    });
+  });
 });

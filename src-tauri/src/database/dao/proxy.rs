@@ -313,6 +313,67 @@ impl Database {
         Ok(())
     }
 
+    /// 仅更新应用级的重试/超时/熔断调优字段
+    ///
+    /// 不触碰 `enabled`（由接管开关维护）与 `auto_failover_enabled`（由故障转移开关维护），
+    /// 避免前端用过期缓存保存调优参数时覆盖这两个状态标志。
+    pub async fn update_proxy_tuning_for_app(
+        &self,
+        config: &AppProxyConfig,
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+
+        conn.execute(
+            "UPDATE proxy_config SET
+                max_retries = ?2,
+                streaming_first_byte_timeout = ?3,
+                streaming_idle_timeout = ?4,
+                non_streaming_timeout = ?5,
+                circuit_failure_threshold = ?6,
+                circuit_success_threshold = ?7,
+                circuit_timeout_seconds = ?8,
+                circuit_error_rate_threshold = ?9,
+                circuit_min_requests = ?10,
+                updated_at = datetime('now')
+             WHERE app_type = ?1",
+            rusqlite::params![
+                config.app_type,
+                config.max_retries as i32,
+                config.streaming_first_byte_timeout as i32,
+                config.streaming_idle_timeout as i32,
+                config.non_streaming_timeout as i32,
+                config.circuit_failure_threshold as i32,
+                config.circuit_success_threshold as i32,
+                config.circuit_timeout_seconds as i32,
+                config.circuit_error_rate_threshold,
+                config.circuit_min_requests as i32,
+            ],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    /// 仅更新指定应用的 `auto_failover_enabled` 标志
+    pub async fn set_auto_failover_enabled_flag(
+        &self,
+        app_type: &str,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+
+        conn.execute(
+            "UPDATE proxy_config SET
+                auto_failover_enabled = ?2,
+                updated_at = datetime('now')
+             WHERE app_type = ?1",
+            rusqlite::params![app_type, if enabled { 1 } else { 0 }],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
     /// 确保指定 app_type 的 proxy_config 行存在（同步版本，用于 set_* 函数）
     ///
     /// 使用与 schema.rs seed 相同的 per-app 默认值
@@ -979,6 +1040,83 @@ mod tests {
         }
 
         assert_eq!(db.get_global_proxy_config().await?.listen_port, 43210);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn update_proxy_tuning_for_app_leaves_flags_untouched() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.set_proxy_flags_sync("codex", true, true)?;
+        let claude_before = db.get_proxy_config_for_app("claude").await?;
+
+        let mut stale = db.get_proxy_config_for_app("codex").await?;
+        stale.enabled = false;
+        stale.auto_failover_enabled = false;
+        stale.max_retries = 1;
+        stale.streaming_first_byte_timeout = 33;
+        stale.streaming_idle_timeout = 44;
+        stale.non_streaming_timeout = 55;
+        stale.circuit_failure_threshold = 7;
+        stale.circuit_success_threshold = 5;
+        stale.circuit_timeout_seconds = 99;
+        stale.circuit_error_rate_threshold = 0.25;
+        stale.circuit_min_requests = 21;
+        db.update_proxy_tuning_for_app(&stale).await?;
+
+        let after = db.get_proxy_config_for_app("codex").await?;
+        assert!(after.enabled, "takeover flag must not be overwritten");
+        assert!(
+            after.auto_failover_enabled,
+            "failover flag must not be overwritten"
+        );
+        assert_eq!(after.max_retries, 1);
+        assert_eq!(after.streaming_first_byte_timeout, 33);
+        assert_eq!(after.streaming_idle_timeout, 44);
+        assert_eq!(after.non_streaming_timeout, 55);
+        assert_eq!(after.circuit_failure_threshold, 7);
+        assert_eq!(after.circuit_success_threshold, 5);
+        assert_eq!(after.circuit_timeout_seconds, 99);
+        assert_eq!(after.circuit_error_rate_threshold, 0.25);
+        assert_eq!(after.circuit_min_requests, 21);
+
+        let claude_after = db.get_proxy_config_for_app("claude").await?;
+        assert_eq!(claude_after.max_retries, claude_before.max_retries);
+        assert_eq!(
+            claude_after.non_streaming_timeout,
+            claude_before.non_streaming_timeout
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_auto_failover_enabled_flag_only_touches_flag() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let mut tuned = db.get_proxy_config_for_app("gemini").await?;
+        tuned.max_retries = 2;
+        tuned.non_streaming_timeout = 321;
+        db.update_proxy_tuning_for_app(&tuned).await?;
+        db.set_proxy_flags_sync("gemini", false, false)?;
+
+        db.set_auto_failover_enabled_flag("gemini", true).await?;
+        let enabled = db.get_proxy_config_for_app("gemini").await?;
+        assert!(enabled.auto_failover_enabled);
+        assert!(!enabled.enabled, "takeover flag must stay as it was");
+        assert_eq!(enabled.max_retries, 2);
+        assert_eq!(enabled.non_streaming_timeout, 321);
+
+        db.set_proxy_flags_sync("gemini", true, true)?;
+        db.set_auto_failover_enabled_flag("gemini", false).await?;
+        let disabled = db.get_proxy_config_for_app("gemini").await?;
+        assert!(!disabled.auto_failover_enabled);
+        assert!(disabled.enabled, "takeover flag must stay as it was");
+
+        assert!(
+            !db.get_proxy_config_for_app("claude")
+                .await?
+                .auto_failover_enabled
+        );
 
         Ok(())
     }
