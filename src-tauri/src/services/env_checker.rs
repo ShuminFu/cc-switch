@@ -1,6 +1,9 @@
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "windows"))]
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -9,6 +12,54 @@ pub struct EnvConflict {
     pub var_value: String,
     pub source_type: String, // "system" | "file"
     pub source_path: String, // Registry path or file path
+    /// The exact original shell-config line (without its line terminator).
+    /// Used to verify the line before deleting it and to restore it verbatim.
+    /// Absent for system variables and for backups written by older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_line: Option<String>,
+}
+
+/// `NAME=` or `export NAME=` at the start of a line (leading blanks allowed).
+static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=").expect("valid assignment regex")
+});
+
+/// Parse a shell assignment line into `(name, raw value)`.
+///
+/// Only `NAME=value` and `export NAME=value` count; test expressions
+/// (`[ "$X" = y ]`), aliases and other commands that merely contain `=` do
+/// not. The value is returned as written (quotes and trailing text included).
+pub(crate) fn parse_assignment(line: &str) -> Option<(&str, &str)> {
+    let caps = ASSIGNMENT_RE.captures(line)?;
+    let name = caps.get(1)?.as_str();
+    let value = &line[caps.get(0)?.end()..];
+    Some((name, value))
+}
+
+/// The content of one `split_inclusive('\n')` segment without its line
+/// terminator (`\n` or `\r\n`). Shared by the checker and the line remover so
+/// that both number and compare lines identically.
+pub(crate) fn line_body(segment: &str) -> &str {
+    segment
+        .strip_suffix("\r\n")
+        .or_else(|| segment.strip_suffix('\n'))
+        .unwrap_or(segment)
+}
+
+/// Shell configuration files that are scanned for conflicting variables.
+///
+/// This list is also the allow-list of files that delete/restore may edit.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+pub(crate) fn shell_config_candidates(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join(".bashrc"),
+        home.join(".bash_profile"),
+        home.join(".zshrc"),
+        home.join(".zprofile"),
+        home.join(".profile"),
+        PathBuf::from("/etc/profile"),
+        PathBuf::from("/etc/bashrc"),
+    ]
 }
 
 #[cfg(target_os = "windows")]
@@ -55,6 +106,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                     var_value: value.to_string(),
                     source_type: "system".to_string(),
                     source_path: "HKEY_CURRENT_USER\\Environment".to_string(),
+                    raw_line: None,
                 });
             }
         }
@@ -71,6 +123,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                     var_value: value.to_string(),
                     source_type: "system".to_string(),
                     source_path: "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment".to_string(),
+                    raw_line: None,
                 });
             }
         }
@@ -91,6 +144,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                 var_value: value,
                 source_type: "system".to_string(),
                 source_path: "Process Environment".to_string(),
+                raw_line: None,
             });
         }
     }
@@ -101,54 +155,43 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
 /// Check shell configuration files for environment variable exports (Unix only)
 #[cfg(not(target_os = "windows"))]
 fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
+    let home = crate::config::get_home_dir();
     let mut conflicts = Vec::new();
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let config_files = vec![
-        format!("{}/.bashrc", home),
-        format!("{}/.bash_profile", home),
-        format!("{}/.zshrc", home),
-        format!("{}/.zprofile", home),
-        format!("{}/.profile", home),
-        "/etc/profile".to_string(),
-        "/etc/bashrc".to_string(),
-    ];
-
-    for file_path in config_files {
+    for file_path in shell_config_candidates(&home) {
         if let Ok(content) = fs::read_to_string(&file_path) {
-            // Parse lines for export statements
-            for (line_num, line) in content.lines().enumerate() {
-                let trimmed = line.trim();
-
-                // Match patterns like: export VAR=value or VAR=value
-                if trimmed.starts_with("export ")
-                    || (!trimmed.starts_with('#') && trimmed.contains('='))
-                {
-                    let export_line = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-
-                    if let Some(eq_pos) = export_line.find('=') {
-                        let var_name = export_line[..eq_pos].trim();
-                        let var_value = export_line[eq_pos + 1..].trim();
-
-                        // Check if variable name contains any keyword
-                        if keywords.iter().any(|k| var_name.to_uppercase().contains(k)) {
-                            conflicts.push(EnvConflict {
-                                var_name: var_name.to_string(),
-                                var_value: var_value
-                                    .trim_matches('"')
-                                    .trim_matches('\'')
-                                    .to_string(),
-                                source_type: "file".to_string(),
-                                source_path: format!("{}:{}", file_path, line_num + 1),
-                            });
-                        }
-                    }
-                }
-            }
+            conflicts.extend(scan_shell_config(&file_path, &content, keywords));
         }
     }
 
     Ok(conflicts)
+}
+
+/// Collect the assignments in `content` whose name contains one of `keywords`.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn scan_shell_config(file_path: &Path, content: &str, keywords: &[&str]) -> Vec<EnvConflict> {
+    let mut conflicts = Vec::new();
+    for (index, segment) in content.split_inclusive('\n').enumerate() {
+        let line = line_body(segment);
+        let Some((var_name, raw_value)) = parse_assignment(line) else {
+            continue;
+        };
+        if !keywords.iter().any(|k| var_name.to_uppercase().contains(k)) {
+            continue;
+        }
+        conflicts.push(EnvConflict {
+            var_name: var_name.to_string(),
+            var_value: raw_value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string(),
+            source_type: "file".to_string(),
+            source_path: format!("{}:{}", file_path.display(), index + 1),
+            raw_line: Some(line.to_string()),
+        });
+    }
+    conflicts
 }
 
 #[cfg(test)]
@@ -164,5 +207,66 @@ mod tests {
             vec!["GEMINI", "GOOGLE_GEMINI"]
         );
         assert_eq!(get_keywords_for_app("unknown"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn checker_ignores_test_expressions_and_aliases() {
+        for line in [
+            r#"if [ "$ANTHROPIC_X" = y ]; then"#,
+            "alias a='ANTHROPIC_X=1 cmd'",
+            "# export ANTHROPIC_X=commented",
+            "echo ANTHROPIC_X=1",
+            "  [[ $ANTHROPIC_X == y ]] && echo ok",
+            "export",
+            "",
+        ] {
+            assert_eq!(parse_assignment(line), None, "{line:?}");
+        }
+
+        let content = "if [ \"$ANTHROPIC_X\" = y ]; then\n  :\nfi\nalias a='ANTHROPIC_X=1 cmd'\n";
+        let conflicts = scan_shell_config(Path::new("/home/u/.zshrc"), content, &["ANTHROPIC"]);
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+    }
+
+    #[test]
+    fn checker_accepts_export_and_plain_assignment() {
+        assert_eq!(
+            parse_assignment(r#"export ANTHROPIC_X="v""#),
+            Some(("ANTHROPIC_X", r#""v""#))
+        );
+        assert_eq!(
+            parse_assignment("ANTHROPIC_X=v"),
+            Some(("ANTHROPIC_X", "v"))
+        );
+        assert_eq!(
+            parse_assignment("  export\tANTHROPIC_X=v"),
+            Some(("ANTHROPIC_X", "v"))
+        );
+
+        let content = "export ANTHROPIC_X=\"v\"\r\nPATH=/bin\r\nANTHROPIC_Y=w";
+        let conflicts = scan_shell_config(Path::new("/home/u/.bashrc"), content, &["ANTHROPIC"]);
+        assert_eq!(conflicts.len(), 2);
+        assert_eq!(conflicts[0].var_name, "ANTHROPIC_X");
+        assert_eq!(conflicts[0].var_value, "v");
+        assert_eq!(conflicts[0].source_path, "/home/u/.bashrc:1");
+        assert_eq!(
+            conflicts[0].raw_line.as_deref(),
+            Some("export ANTHROPIC_X=\"v\""),
+            "raw line excludes the CRLF terminator"
+        );
+        assert_eq!(conflicts[1].var_name, "ANTHROPIC_Y");
+        assert_eq!(conflicts[1].source_path, "/home/u/.bashrc:3");
+        assert_eq!(conflicts[1].raw_line.as_deref(), Some("ANTHROPIC_Y=w"));
+    }
+
+    #[test]
+    fn env_conflict_without_raw_line_still_deserializes() {
+        let legacy: EnvConflict = serde_json::from_str(
+            r#"{"varName":"A","varValue":"b","sourceType":"file","sourcePath":"/x:1"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.raw_line, None);
+        let json = serde_json::to_value(&legacy).unwrap();
+        assert!(json.get("rawLine").is_none());
     }
 }
