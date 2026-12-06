@@ -235,12 +235,12 @@ describe("ProviderList Component", () => {
     // Drag attributes from useSortable
     expect(
       providerCardRenderSpy.mock.calls[0][0].dragHandleProps?.attributes[
-      "data-dnd-id"
+        "data-dnd-id"
       ],
     ).toBe("b");
     expect(
       providerCardRenderSpy.mock.calls[1][0].dragHandleProps?.attributes[
-      "data-dnd-id"
+        "data-dnd-id"
       ],
     ).toBe("a");
 
@@ -305,5 +305,160 @@ describe("ProviderList Component", () => {
     expect(
       screen.getByText("No providers match your search."),
     ).toBeInTheDocument();
+  });
+
+  describe("search", () => {
+    const renderList = (
+      providers: Provider[],
+      appId: "claude" | "openclaw" = "claude",
+    ) => {
+      useDragSortMock.mockReturnValue({
+        sortedProviders: providers,
+        sensors: [],
+        handleDragEnd: vi.fn(),
+      });
+
+      renderWithQueryClient(
+        <ProviderList
+          providers={Object.fromEntries(providers.map((p) => [p.id, p]))}
+          currentProviderId=""
+          appId={appId}
+          onSwitch={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onDuplicate={vi.fn()}
+          onOpenWebsite={vi.fn()}
+        />,
+      );
+    };
+
+    const openSearch = () => {
+      fireEvent.keyDown(window, { key: "f", metaKey: true });
+      return screen.getByPlaceholderText(
+        "Search name, notes, or URL...",
+      ) as HTMLInputElement;
+    };
+
+    const lastSortableOptions = (id: string) =>
+      useSortableMock.mock.calls
+        .map(([options]) => options as { id: string; disabled?: boolean })
+        .filter((options) => options.id === id)
+        .at(-1);
+
+    it("clears the filter when search is closed with Escape", () => {
+      renderList([
+        createProvider({ id: "alpha", name: "Alpha Labs" }),
+        createProvider({ id: "beta", name: "Beta Works" }),
+      ]);
+
+      fireEvent.change(openSearch(), { target: { value: "beta" } });
+      expect(
+        screen.queryByTestId("provider-card-alpha"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(screen.getByTestId("provider-card-alpha")).toBeInTheDocument();
+      expect(screen.getByTestId("provider-card-beta")).toBeInTheDocument();
+      expect(openSearch().value).toBe("");
+    });
+
+    it("clears the filter when search is closed with the close button", () => {
+      renderList([
+        createProvider({ id: "alpha", name: "Alpha Labs" }),
+        createProvider({ id: "beta", name: "Beta Works" }),
+      ]);
+
+      fireEvent.change(openSearch(), { target: { value: "gamma" } });
+      expect(
+        screen.getByText("No providers match your search."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close provider search" }),
+      );
+
+      expect(screen.getByTestId("provider-card-alpha")).toBeInTheDocument();
+      expect(screen.getByTestId("provider-card-beta")).toBeInTheDocument();
+      expect(openSearch().value).toBe("");
+    });
+
+    it("disables drag sorting while a search term is active", () => {
+      renderList([
+        createProvider({ id: "alpha", name: "Alpha Labs" }),
+        createProvider({ id: "beta", name: "Beta Works" }),
+      ]);
+
+      expect(lastSortableOptions("alpha")).toMatchObject({ disabled: false });
+      expect(lastSortableOptions("beta")).toMatchObject({ disabled: false });
+
+      fireEvent.change(openSearch(), { target: { value: "beta" } });
+
+      expect(lastSortableOptions("beta")).toMatchObject({ disabled: true });
+      expect(
+        providerCardRenderSpy.mock.calls.at(-1)?.[0].dragHandleProps?.listeners,
+      ).toBeUndefined();
+
+      fireEvent.change(screen.getByDisplayValue("beta"), {
+        target: { value: "  " },
+      });
+
+      expect(lastSortableOptions("alpha")).toMatchObject({ disabled: false });
+      expect(lastSortableOptions("beta")).toMatchObject({ disabled: false });
+    });
+
+    it("matches a Claude provider by its ANTHROPIC_BASE_URL", () => {
+      renderList([
+        createProvider({
+          id: "relay",
+          name: "Relay",
+          settingsConfig: {
+            env: { ANTHROPIC_BASE_URL: "https://relay.example.com" },
+          },
+        }),
+        createProvider({ id: "other", name: "Other" }),
+      ]);
+
+      fireEvent.change(openSearch(), { target: { value: "relay.example" } });
+
+      expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("provider-card-other"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("matches OpenClaw and Codex providers by their base URL", () => {
+      renderList(
+        [
+          createProvider({
+            id: "claw",
+            name: "Claw",
+            settingsConfig: { baseUrl: "https://claw-gateway.example.org/v1" },
+          }),
+          createProvider({
+            id: "codex",
+            name: "Codex Relay",
+            settingsConfig: {
+              config:
+                'model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://codex-host.example.net/v1"\n',
+            },
+          }),
+        ],
+        "openclaw",
+      );
+
+      const searchInput = openSearch();
+      fireEvent.change(searchInput, { target: { value: "claw-gateway" } });
+      expect(screen.getByTestId("provider-card-claw")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("provider-card-codex"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.change(searchInput, { target: { value: "codex-host" } });
+      expect(screen.getByTestId("provider-card-codex")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("provider-card-claw"),
+      ).not.toBeInTheDocument();
+    });
   });
 });
