@@ -3166,6 +3166,24 @@ impl ProxyService {
         Ok(())
     }
 
+    /// 更新全局代理配置（三行镜像写入数据库），并把可热更新的字段同步到运行中的服务器。
+    ///
+    /// 目前只有"启用日志"开关需要热更新：UI 上的开关只在代理运行时显示，
+    /// 若只写数据库，开关要等到代理重启才生效。监听地址/端口的变更仍需重启代理。
+    pub async fn update_global_config(&self, config: GlobalProxyConfig) -> Result<(), String> {
+        let enable_logging = config.enable_logging;
+        self.db
+            .update_global_proxy_config(config)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if let Some(server) = self.server.read().await.as_ref() {
+            server.set_runtime_enable_logging(enable_logging).await;
+            log::debug!("已实时应用代理日志开关: enable_logging={enable_logging}");
+        }
+        Ok(())
+    }
+
     /// 检查服务器是否正在运行
     pub async fn is_running(&self) -> bool {
         self.server.read().await.is_some()
@@ -3707,6 +3725,69 @@ mod tests {
                 .is_none(),
             "non-managed providers should retain the legacy fallback behavior"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn update_global_config_applies_logging_flag_to_running_server() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        // 未运行时只写数据库
+        let mut global = db.get_global_proxy_config().await.expect("global config");
+        global.enable_logging = true;
+        service
+            .update_global_config(global.clone())
+            .await
+            .expect("update while stopped");
+
+        async fn runtime_logging(service: &ProxyService) -> bool {
+            service
+                .server
+                .read()
+                .await
+                .as_ref()
+                .expect("server running")
+                .runtime_logging_enabled()
+                .await
+        }
+
+        service.start().await.expect("start proxy");
+        assert!(runtime_logging(&service).await);
+
+        // 运行中关闭：无需重启，运行中的服务器立即生效，且已写入数据库
+        let mut global = db.get_global_proxy_config().await.expect("global config");
+        let port_before = service.get_status().await.expect("status").port;
+        global.enable_logging = false;
+        service
+            .update_global_config(global.clone())
+            .await
+            .expect("disable logging");
+        assert!(!runtime_logging(&service).await);
+        assert!(
+            !db.get_global_proxy_config()
+                .await
+                .expect("global config")
+                .enable_logging
+        );
+        // 只切换日志开关，不影响监听端口
+        assert_eq!(
+            service.get_status().await.expect("status").port,
+            port_before
+        );
+
+        // 反向同样成立
+        global.enable_logging = true;
+        service
+            .update_global_config(global)
+            .await
+            .expect("enable logging");
+        assert!(runtime_logging(&service).await);
+
+        service.stop().await.expect("stop proxy");
     }
 
     #[tokio::test]
