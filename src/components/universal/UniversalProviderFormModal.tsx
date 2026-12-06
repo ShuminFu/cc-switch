@@ -17,6 +17,13 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { deepClone } from "@/utils/deepClone";
+import {
+  buildUniversalPreview,
+  UNIVERSAL_DEFAULT_CLAUDE_MODEL,
+  UNIVERSAL_DEFAULT_CODEX_MODEL,
+  UNIVERSAL_DEFAULT_CODEX_REASONING_EFFORT,
+  UNIVERSAL_DEFAULT_GEMINI_MODEL,
+} from "./universalPreview";
 
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
@@ -112,137 +119,44 @@ export function UniversalProviderFormModal({
     [isEditMode],
   );
 
-  // 更新模型配置
+  // 更新模型配置：清空的字段直接移除，让后端回退到默认模型，而不是写入空字符串
   const updateModel = useCallback(
     (app: "claude" | "codex" | "gemini", field: string, value: string) => {
-      setModels((prev) => ({
-        ...prev,
-        [app]: {
-          ...(prev[app] || {}),
-          [field]: value,
-        },
-      }));
+      setModels((prev) => {
+        const appModels: Record<string, string> = { ...(prev[app] || {}) };
+        if (value.trim() === "") {
+          delete appModels[field];
+        } else {
+          appModels[field] = value;
+        }
+        return { ...prev, [app]: appModels };
+      });
     },
     [],
   );
 
-  // 计算 Claude 配置 JSON 预览
-  const claudeConfigJson = useMemo(() => {
-    if (!claudeEnabled) return null;
-    const model = models.claude?.model || "claude-sonnet-4-20250514";
-    const haiku = models.claude?.haikuModel || "claude-haiku-4-20250514";
-    const sonnet = models.claude?.sonnetModel || "claude-sonnet-4-20250514";
-    const opus = models.claude?.opusModel || "claude-sonnet-4-20250514";
-    return {
-      env: {
-        ANTHROPIC_BASE_URL: baseUrl,
-        ANTHROPIC_AUTH_TOKEN: apiKey,
-        ANTHROPIC_MODEL: model,
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku,
-        ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet,
-        ANTHROPIC_DEFAULT_OPUS_MODEL: opus,
-      },
-    };
-  }, [claudeEnabled, baseUrl, apiKey, models.claude]);
+  // 配置 JSON 预览（与后端同步时的转换规则保持一致）
+  const preview = useMemo(
+    () =>
+      buildUniversalPreview({
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim(),
+        models,
+        apps: {
+          claude: claudeEnabled,
+          codex: codexEnabled,
+          gemini: geminiEnabled,
+        },
+      }),
+    [baseUrl, apiKey, models, claudeEnabled, codexEnabled, geminiEnabled],
+  );
+  const claudeConfigJson = preview.claude;
+  const codexConfigJson = preview.codex;
+  const geminiConfigJson = preview.gemini;
 
-  // 计算 Codex 配置 JSON 预览
-  const codexConfigJson = useMemo(() => {
-    if (!codexEnabled) return null;
-    const model = models.codex?.model || "gpt-5.5";
-    const reasoningEffort = models.codex?.reasoningEffort || "high";
-    // 确保 base_url 以 /v1 结尾（Codex 使用 OpenAI 兼容 API）
-    const codexBaseUrl = baseUrl.endsWith("/v1")
-      ? baseUrl
-      : `${baseUrl.replace(/\/+$/, "")}/v1`;
-    const configToml = `model_provider = "custom"
-model = "${model}"
-model_reasoning_effort = "${reasoningEffort}"
-disable_response_storage = true
-
-[model_providers.custom]
-name = "NewAPI"
-base_url = "${codexBaseUrl}"
-wire_api = "responses"
-requires_openai_auth = true`;
-    return {
-      auth: {
-        OPENAI_API_KEY: apiKey,
-      },
-      config: configToml,
-    };
-  }, [codexEnabled, baseUrl, apiKey, models.codex]);
-
-  // 计算 Gemini 配置 JSON 预览
-  const geminiConfigJson = useMemo(() => {
-    if (!geminiEnabled) return null;
-    const model = models.gemini?.model || "gemini-2.5-pro";
-    return {
-      env: {
-        GOOGLE_GEMINI_BASE_URL: baseUrl,
-        GEMINI_API_KEY: apiKey,
-        GEMINI_MODEL: model,
-      },
-    };
-  }, [geminiEnabled, baseUrl, apiKey, models.gemini]);
-
-  // 提交表单
-  const handleSubmit = useCallback(() => {
-    if (!name.trim() || !baseUrl.trim() || !apiKey.trim()) {
-      return;
-    }
-
-    const provider: UniversalProvider = editingProvider
-      ? {
-          ...editingProvider,
-          name: name.trim(),
-          baseUrl: baseUrl.trim(),
-          apiKey: apiKey.trim(),
-          websiteUrl: websiteUrl.trim() || undefined,
-          notes: notes.trim() || undefined,
-          apps: {
-            claude: claudeEnabled,
-            codex: codexEnabled,
-            gemini: geminiEnabled,
-          },
-          models,
-        }
-      : createUniversalProviderFromPreset(
-          selectedPreset || universalProviderPresets[0],
-          crypto.randomUUID(),
-          baseUrl.trim(),
-          apiKey.trim(),
-          name.trim(),
-        );
-
-    // 如果是新建，更新应用启用状态和模型
-    if (!editingProvider) {
-      provider.apps = {
-        claude: claudeEnabled,
-        codex: codexEnabled,
-        gemini: geminiEnabled,
-      };
-      provider.models = models;
-      provider.websiteUrl = websiteUrl.trim() || undefined;
-      provider.notes = notes.trim() || undefined;
-    }
-
-    onSave(provider);
-    onClose();
-  }, [
-    editingProvider,
-    name,
-    baseUrl,
-    apiKey,
-    websiteUrl,
-    notes,
-    claudeEnabled,
-    codexEnabled,
-    geminiEnabled,
-    models,
-    selectedPreset,
-    onSave,
-    onClose,
-  ]);
+  // Haiku/Sonnet/Opus 留空时后端回退到主模型
+  const claudeTierPlaceholder =
+    models.claude?.model?.trim() || UNIVERSAL_DEFAULT_CLAUDE_MODEL;
 
   // 构建 provider 对象的辅助函数
   const buildProvider = useCallback((): UniversalProvider | null => {
@@ -299,6 +213,15 @@ requires_openai_auth = true`;
     models,
     selectedPreset,
   ]);
+
+  // 提交表单
+  const handleSubmit = useCallback(() => {
+    const provider = buildProvider();
+    if (!provider) return;
+
+    onSave(provider);
+    onClose();
+  }, [buildProvider, onSave, onClose]);
 
   // 打开保存并同步确认弹窗
   const handleSaveAndSyncClick = useCallback(() => {
@@ -540,7 +463,7 @@ requires_openai_auth = true`;
                     onChange={(e) =>
                       updateModel("claude", "model", e.target.value)
                     }
-                    placeholder="claude-sonnet-4-20250514"
+                    placeholder={UNIVERSAL_DEFAULT_CLAUDE_MODEL}
                   />
                 </div>
                 <div className="space-y-1">
@@ -550,7 +473,7 @@ requires_openai_auth = true`;
                     onChange={(e) =>
                       updateModel("claude", "haikuModel", e.target.value)
                     }
-                    placeholder="claude-haiku-4-20250514"
+                    placeholder={claudeTierPlaceholder}
                   />
                 </div>
                 <div className="space-y-1">
@@ -560,7 +483,7 @@ requires_openai_auth = true`;
                     onChange={(e) =>
                       updateModel("claude", "sonnetModel", e.target.value)
                     }
-                    placeholder="claude-sonnet-4-20250514"
+                    placeholder={claudeTierPlaceholder}
                   />
                 </div>
                 <div className="space-y-1">
@@ -570,7 +493,7 @@ requires_openai_auth = true`;
                     onChange={(e) =>
                       updateModel("claude", "opusModel", e.target.value)
                     }
-                    placeholder="claude-sonnet-4-20250514"
+                    placeholder={claudeTierPlaceholder}
                   />
                 </div>
               </div>
@@ -594,7 +517,7 @@ requires_openai_auth = true`;
                     onChange={(e) =>
                       updateModel("codex", "model", e.target.value)
                     }
-                    placeholder="gpt-5.5"
+                    placeholder={UNIVERSAL_DEFAULT_CODEX_MODEL}
                   />
                 </div>
                 <div className="space-y-1">
@@ -604,7 +527,7 @@ requires_openai_auth = true`;
                     onChange={(e) =>
                       updateModel("codex", "reasoningEffort", e.target.value)
                     }
-                    placeholder="high"
+                    placeholder={UNIVERSAL_DEFAULT_CODEX_REASONING_EFFORT}
                   />
                 </div>
               </div>
@@ -627,7 +550,7 @@ requires_openai_auth = true`;
                   onChange={(e) =>
                     updateModel("gemini", "model", e.target.value)
                   }
-                  placeholder="gemini-2.5-pro"
+                  placeholder={UNIVERSAL_DEFAULT_GEMINI_MODEL}
                 />
               </div>
             </div>
