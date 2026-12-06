@@ -476,6 +476,10 @@ pub struct AppSettings {
     /// Maximum number of backup files to retain (default 10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_retain_count: Option<u32>,
+    /// Days of per-request usage logs to keep before they are summarized into
+    /// daily rollups (default 30, clamped to 30..=365)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_log_retain_days: Option<u32>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -548,6 +552,7 @@ impl Default for AppSettings {
             webdav_backup: None,
             backup_interval_hours: None,
             backup_retain_count: None,
+            usage_log_retain_days: None,
             preferred_terminal: None,
             local_migrations: None,
         }
@@ -1086,6 +1091,32 @@ pub fn effective_backup_retain_count() -> usize {
         .unwrap_or(10)
 }
 
+/// Default number of days detailed request logs are kept before rollup.
+const DEFAULT_USAGE_LOG_RETAIN_DAYS: i64 = 30;
+/// Upper bound for the detailed request log retention.
+const MAX_USAGE_LOG_RETAIN_DAYS: i64 = 365;
+
+/// The lower bound equals the default so the 30-day dashboard range always
+/// has full per-request detail.
+fn clamp_usage_log_retain_days(days: Option<u32>) -> i64 {
+    days.map_or(DEFAULT_USAGE_LOG_RETAIN_DAYS, |d| {
+        i64::from(d).clamp(DEFAULT_USAGE_LOG_RETAIN_DAYS, MAX_USAGE_LOG_RETAIN_DAYS)
+    })
+}
+
+/// Get the effective detailed request log retention in days (default 30, clamped to 30..=365)
+pub fn effective_usage_log_retain_days() -> i64 {
+    clamp_usage_log_retain_days(
+        settings_store()
+            .read()
+            .unwrap_or_else(|e| {
+                log::warn!("设置锁已毒化，使用恢复值: {e}");
+                e.into_inner()
+            })
+            .usage_log_retain_days,
+    )
+}
+
 // ===== 终端设置管理函数 =====
 
 /// 获取首选终端应用
@@ -1177,5 +1208,40 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    #[test]
+    fn usage_log_retain_days_defaults_and_clamps() {
+        assert_eq!(clamp_usage_log_retain_days(None), 30);
+        assert_eq!(clamp_usage_log_retain_days(Some(0)), 30);
+        assert_eq!(clamp_usage_log_retain_days(Some(7)), 30);
+        assert_eq!(clamp_usage_log_retain_days(Some(30)), 30);
+        assert_eq!(clamp_usage_log_retain_days(Some(90)), 90);
+        assert_eq!(clamp_usage_log_retain_days(Some(365)), 365);
+        assert_eq!(clamp_usage_log_retain_days(Some(1000)), 365);
+        assert_eq!(clamp_usage_log_retain_days(Some(u32::MAX)), 365);
+    }
+
+    #[test]
+    fn usage_log_retain_days_round_trips_as_camel_case() {
+        let defaults = serde_json::to_value(AppSettings::default()).expect("serialize defaults");
+        assert!(
+            defaults.get("usageLogRetainDays").is_none(),
+            "an unset retention must not be written out"
+        );
+
+        let settings = AppSettings {
+            usage_log_retain_days: Some(90),
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_value(&settings).expect("serialize settings");
+        assert_eq!(json["usageLogRetainDays"], serde_json::json!(90));
+
+        let parsed: AppSettings = serde_json::from_value(json).expect("deserialize settings");
+        assert_eq!(parsed.usage_log_retain_days, Some(90));
+
+        let legacy: AppSettings =
+            serde_json::from_value(serde_json::json!({})).expect("deserialize legacy settings");
+        assert_eq!(legacy.usage_log_retain_days, None);
     }
 }

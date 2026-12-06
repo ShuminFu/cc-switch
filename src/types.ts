@@ -431,6 +431,8 @@ export interface Settings {
   backupIntervalHours?: number;
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
+  // Days of per-request usage logs kept before daily rollup (default 30, 30-365)
+  usageLogRetainDays?: number;
 
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）

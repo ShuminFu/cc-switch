@@ -457,6 +457,8 @@
       "safetyBackupId": "安全备份ID",
       "intervalLabel": "自动备份间隔",
       "retainLabel": "备份保留数量",
+      "usageLogRetainLabel": "请求明细保留时长",
+      "usageLogRetainHint": "超过该时长的请求会被汇总为按天统计，单条请求明细、延迟和按小时趋势将不再保留。保留越久数据库越大；调低后会在下次维护时汇总更早的请求，且无法恢复。",
       "intervalDisabled": "禁用",
       "intervalHours": "{{hours}} 小时",
       "intervalDays": "{{days}} 天",

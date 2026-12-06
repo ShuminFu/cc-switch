@@ -430,7 +430,7 @@ impl Database {
                 log::warn!("Periodic stream_check_logs cleanup failed: {e}");
             }
         }
-        match self.rollup_and_prune(30) {
+        match self.rollup_and_prune(crate::settings::effective_usage_log_retain_days()) {
             Ok(deleted) => {
                 reclaimed_rows += deleted;
             }
@@ -1344,6 +1344,71 @@ mod tests {
             Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
             None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
+
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn periodic_maintenance_respects_custom_log_retention() -> Result<(), AppError> {
+        let _home = TestHome::new(10);
+        let retain = |days: Option<u32>| {
+            update_settings(AppSettings {
+                backup_interval_hours: Some(0),
+                usage_log_retain_days: days,
+                ..AppSettings::default()
+            })
+            .expect("set usage log retention");
+        };
+        let state = |db: &Database| -> Result<(Vec<String>, i64), AppError> {
+            let rollups = {
+                let conn = crate::database::lock_conn!(db.conn);
+                conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |row| {
+                    row.get(0)
+                })?
+            };
+            Ok((request_log_ids(db)?, rollups))
+        };
+
+        let db = Database::memory()?;
+        {
+            let now = chrono::Utc::now().timestamp();
+            let conn = crate::database::lock_conn!(db.conn);
+            for (request_id, age_days) in [("old-req", 40), ("recent-req", 10)] {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (
+                        request_id, provider_id, app_type, model,
+                        input_tokens, output_tokens, total_cost_usd,
+                        latency_ms, status_code, created_at
+                    ) VALUES (?1, 'p1', 'claude', 'claude-3', 100, 50, '0.01', 100, 200, ?2)",
+                    rusqlite::params![request_id, now - age_days * 86400],
+                )?;
+            }
+        }
+
+        retain(Some(90));
+        db.periodic_backup_if_needed()?;
+        assert_eq!(
+            state(&db)?,
+            (vec!["old-req".to_string(), "recent-req".to_string()], 0),
+            "a 40-day-old request log must survive a 90-day retention"
+        );
+
+        retain(Some(30));
+        db.periodic_backup_if_needed()?;
+        assert_eq!(
+            state(&db)?,
+            (vec!["recent-req".to_string()], 1),
+            "a 30-day retention rolls the 40-day-old request log up"
+        );
+
+        retain(Some(7));
+        db.periodic_backup_if_needed()?;
+        assert_eq!(
+            state(&db)?,
+            (vec!["recent-req".to_string()], 1),
+            "a retention below 30 days is clamped to 30"
+        );
 
         Ok(())
     }
