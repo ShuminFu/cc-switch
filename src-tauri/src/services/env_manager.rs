@@ -1,13 +1,24 @@
 use super::env_checker::EnvConflict;
+use crate::config::{atomic_write_private, ensure_private_dir, get_app_config_dir};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[cfg(not(target_os = "windows"))]
+use super::env_checker::{parse_assignment, rc_files};
+#[cfg(not(target_os = "windows"))]
+use crate::config::{atomic_write, get_home_dir};
+#[cfg(not(target_os = "windows"))]
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(target_os = "windows")]
 use winreg::enums::*;
 #[cfg(target_os = "windows")]
 use winreg::RegKey;
+
+/// Upper bound on `-N` suffixes tried when backup names collide.
+const MAX_BACKUP_NAME_ATTEMPTS: usize = 1000;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,56 +30,91 @@ pub struct BackupInfo {
 
 /// Delete environment variables with automatic backup
 pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String> {
-    // Step 1: Create backup
+    // Validate every requested removal and compute the new file contents up front, so a
+    // rejected or stale request leaves both the rc files and the backup directory untouched.
+    #[cfg(not(target_os = "windows"))]
+    let edits = plan_rc_file_removals(&conflicts)?;
+
     let backup_info = create_backup(&conflicts)?;
 
-    // Step 2: Delete variables
-    for conflict in &conflicts {
-        match delete_single_env(conflict) {
-            Ok(_) => {}
-            Err(e) => {
-                // If deletion fails, we keep the backup but return error
-                return Err(format!(
-                    "删除环境变量失败: {}. 备份已保存到: {}",
-                    e, backup_info.backup_path
-                ));
-            }
-        }
-    }
+    #[cfg(not(target_os = "windows"))]
+    let result = write_rc_files(&edits);
+    #[cfg(target_os = "windows")]
+    let result = conflicts.iter().try_for_each(delete_single_env);
+
+    // If deletion fails, we keep the backup but return error
+    result.map_err(|e| {
+        format!(
+            "删除环境变量失败: {}. 备份已保存到: {}",
+            e, backup_info.backup_path
+        )
+    })?;
 
     Ok(backup_info)
 }
 
 /// Create backup file before deletion
 fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
-    // Get backup directory
-    let backup_dir = get_backup_dir()?;
+    let backup_dir = get_backup_dir();
     fs::create_dir_all(&backup_dir).map_err(|e| format!("创建备份目录失败: {e}"))?;
+    // Backups contain the removed values, which are usually API keys
+    ensure_private_dir(&backup_dir);
 
-    // Generate backup file name with timestamp
-    let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-    let backup_file = backup_dir.join(format!("env-backup-{timestamp}.json"));
+    let timestamp = Utc::now().format("%Y%m%d_%H%M%S%3f").to_string();
+    let backup_file = reserve_backup_file(&backup_dir, &timestamp)?;
 
-    // Create backup data
     let backup_info = BackupInfo {
         backup_path: backup_file.to_string_lossy().to_string(),
-        timestamp: timestamp.clone(),
+        timestamp,
         conflicts: conflicts.to_vec(),
     };
 
-    // Write backup file
-    let json = serde_json::to_string_pretty(&backup_info)
-        .map_err(|e| format!("序列化备份数据失败: {e}"))?;
-
-    fs::write(&backup_file, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
+    let written = serde_json::to_string_pretty(&backup_info)
+        .map_err(|e| format!("序列化备份数据失败: {e}"))
+        .and_then(|json| {
+            atomic_write_private(&backup_file, json.as_bytes())
+                .map_err(|e| format!("写入备份文件失败: {e}"))
+        });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&backup_file);
+        return Err(e);
+    }
 
     Ok(backup_info)
 }
 
+/// Claims an unused backup file name, appending `-N` when the timestamped name is taken.
+///
+/// The name is reserved with `create_new`, so concurrent backups never share a file.
+fn reserve_backup_file(dir: &Path, timestamp: &str) -> Result<PathBuf, String> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    for n in 0..MAX_BACKUP_NAME_ATTEMPTS {
+        let name = if n == 0 {
+            format!("env-backup-{timestamp}.json")
+        } else {
+            format!("env-backup-{timestamp}-{n}.json")
+        };
+        let path = dir.join(name);
+        match options.open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("创建备份文件失败 {}: {e}", path.display())),
+        }
+    }
+
+    Err("无法生成唯一的备份文件名".to_string())
+}
+
 /// Get backup directory path
-fn get_backup_dir() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or("无法获取用户主目录")?;
-    Ok(home.join(".cc-switch").join("backups"))
+fn get_backup_dir() -> PathBuf {
+    get_app_config_dir().join("backups")
 }
 
 /// Delete a single environment variable
@@ -101,51 +147,127 @@ fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
     }
 }
 
+/// New content for one rc file, computed before anything is written.
 #[cfg(not(target_os = "windows"))]
-fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
-    match conflict.source_type.as_str() {
-        "file" => {
-            // Parse file path and line number from source_path (format: "path:line")
-            let parts: Vec<&str> = conflict.source_path.split(':').collect();
-            if parts.len() < 2 {
-                return Err("无效的文件路径格式".to_string());
+struct RcFileEdit {
+    path: PathBuf,
+    content: String,
+}
+
+/// Validates the requested removals and computes the resulting rc file contents.
+///
+/// Removals are grouped per file (by canonical path, so a symlinked rc file is read and
+/// written once) and applied in descending line order so earlier line numbers stay valid.
+#[cfg(not(target_os = "windows"))]
+fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<Vec<RcFileEdit>, String> {
+    type Removals<'a> = BTreeSet<(usize, &'a str)>;
+    let mut per_file: BTreeMap<PathBuf, (PathBuf, Removals)> = BTreeMap::new();
+
+    for conflict in conflicts {
+        match conflict.source_type.as_str() {
+            "file" => {
+                let (path, line_no) = parse_source_path(&conflict.source_path)?;
+                let rc_file = resolve_rc_file(path)?;
+                per_file
+                    .entry(canonical_or_self(&rc_file))
+                    .or_insert_with(|| (rc_file, BTreeSet::new()))
+                    .1
+                    .insert((line_no, conflict.var_name.as_str()));
             }
-
-            let file_path = parts[0];
-
-            // Read file content
-            let content = fs::read_to_string(file_path)
-                .map_err(|e| format!("读取文件失败 {file_path}: {e}"))?;
-
-            // Filter out the line containing the environment variable
-            let new_content: Vec<String> = content
-                .lines()
-                .filter(|line| {
-                    let trimmed = line.trim();
-                    let export_line = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-
-                    // Check if this line sets the target variable
-                    if let Some(eq_pos) = export_line.find('=') {
-                        let var_name = export_line[..eq_pos].trim();
-                        var_name != conflict.var_name
-                    } else {
-                        true
-                    }
-                })
-                .map(|s| s.to_string())
-                .collect();
-
-            // Write back to file
-            fs::write(file_path, new_content.join("\n"))
-                .map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
-
-            Ok(())
-        }
-        "system" => {
             // On Unix, we can't directly delete process environment variables
-            Ok(())
+            "system" => {}
+            other => return Err(format!("未知的环境变量来源类型: {other}")),
         }
-        _ => Err(format!("未知的环境变量来源类型: {}", conflict.source_type)),
+    }
+
+    per_file
+        .into_values()
+        .map(|(path, removals)| {
+            let mut content = fs::read_to_string(&path)
+                .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
+            for (line_no, var_name) in removals.into_iter().rev() {
+                content = remove_assignment_line(&content, line_no, var_name)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            Ok(RcFileEdit { path, content })
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn write_rc_files(edits: &[RcFileEdit]) -> Result<(), String> {
+    edits.iter().try_for_each(|edit| {
+        atomic_write(&edit.path, edit.content.as_bytes())
+            .map_err(|e| format!("写入文件失败 {}: {e}", edit.path.display()))
+    })
+}
+
+/// Splits a `"{path}:{line}"` source path; the path itself may contain `:`.
+#[cfg(not(target_os = "windows"))]
+fn parse_source_path(source_path: &str) -> Result<(&Path, usize), String> {
+    source_path
+        .rsplit_once(':')
+        .and_then(|(path, line)| {
+            let line_no = line.parse::<usize>().ok().filter(|n| *n > 0)?;
+            Some((Path::new(path), line_no))
+        })
+        .ok_or_else(|| format!("无效的文件路径格式: {source_path}"))
+}
+
+/// Maps `path` to the home rc file it refers to, rejecting every other file.
+#[cfg(not(target_os = "windows"))]
+fn resolve_rc_file(path: &Path) -> Result<PathBuf, String> {
+    let requested = canonical_or_self(path);
+    rc_files(&get_home_dir())
+        .into_iter()
+        .find(|rc| canonical_or_self(rc) == requested)
+        .ok_or_else(|| {
+            format!(
+                "拒绝修改 {}: 仅支持用户主目录下的 .bashrc、.bash_profile、.zshrc、.zprofile、.profile，请手动编辑该文件",
+                path.display()
+            )
+        })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn canonical_or_self(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Removes the 1-based line `line_no`, which must still assign `var_name`.
+///
+/// Every other line keeps its exact bytes and line ending (`\n` or `\r\n`), and the file's
+/// trailing-newline state is preserved.
+#[cfg(not(target_os = "windows"))]
+fn remove_assignment_line(content: &str, line_no: usize, var_name: &str) -> Result<String, String> {
+    let stale =
+        || format!("第 {line_no} 行已不是 {var_name} 的赋值语句，文件可能已被修改，请重新检测");
+
+    let mut lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let index = line_no
+        .checked_sub(1)
+        .filter(|index| *index < lines.len())
+        .ok_or_else(stale)?;
+    match parse_assignment(strip_line_ending(lines[index])) {
+        Some((name, _)) if name == var_name => {}
+        _ => return Err(stale()),
+    }
+
+    let removed = lines.remove(index);
+    if !removed.ends_with('\n') {
+        if let Some(last) = lines.last_mut() {
+            *last = strip_line_ending(last);
+        }
+    }
+
+    Ok(lines.concat())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn strip_line_ending(line: &str) -> &str {
+    match line.strip_suffix('\n') {
+        Some(line) => line.strip_suffix('\r').unwrap_or(line),
+        None => line,
     }
 }
 
@@ -157,11 +279,14 @@ pub fn restore_from_backup(backup_path: String) -> Result<(), String> {
     let backup_info: BackupInfo =
         serde_json::from_str(&content).map_err(|e| format!("解析备份文件失败: {e}"))?;
 
-    // Restore each variable
-    for conflict in &backup_info.conflicts {
+    restore_conflicts(&backup_info.conflicts)
+}
+
+#[cfg(target_os = "windows")]
+fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
+    for conflict in conflicts {
         restore_single_env(conflict)?;
     }
-
     Ok(())
 }
 
@@ -196,36 +321,74 @@ fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
     }
 }
 
+/// Re-appends file-sourced variables as `export NAME='value'` lines.
+///
+/// All entries are validated before any file is written. Process-environment ("system")
+/// entries cannot be restored on Unix and are skipped.
 #[cfg(not(target_os = "windows"))]
-fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
-    match conflict.source_type.as_str() {
-        "file" => {
-            // Parse file path from source_path
-            let parts: Vec<&str> = conflict.source_path.split(':').collect();
-            if parts.is_empty() {
-                return Err("无效的文件路径格式".to_string());
+fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
+    let mut targets = Vec::new();
+    for conflict in conflicts {
+        match conflict.source_type.as_str() {
+            "file" => {
+                let (path, _) = parse_source_path(&conflict.source_path)?;
+                let rc_file = resolve_rc_file(path)?;
+                if !is_shell_var_name(&conflict.var_name) {
+                    return Err(format!("无效的环境变量名: {}", conflict.var_name));
+                }
+                targets.push((rc_file, conflict));
             }
-
-            let file_path = parts[0];
-
-            // Read file content
-            let mut content = fs::read_to_string(file_path)
-                .map_err(|e| format!("读取文件失败 {file_path}: {e}"))?;
-
-            // Append the environment variable line
-            let export_line = format!("\nexport {}={}", conflict.var_name, conflict.var_value);
-            content.push_str(&export_line);
-
-            // Write back to file
-            fs::write(file_path, content).map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
-
-            Ok(())
+            "system" => log::warn!(
+                "跳过恢复进程环境变量 {}：无法写回运行中进程的环境",
+                conflict.var_name
+            ),
+            other => return Err(format!("无法恢复类型为 {other} 的环境变量")),
         }
-        _ => Err(format!(
-            "无法恢复类型为 {} 的环境变量",
-            conflict.source_type
-        )),
     }
+
+    for (rc_file, conflict) in targets {
+        append_export_line(&rc_file, &conflict.var_name, &conflict.var_value)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn append_export_line(path: &Path, var_name: &str, value: &str) -> Result<(), String> {
+    let mut content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("读取文件失败 {}: {e}", path.display())),
+    };
+
+    let uses_crlf = content
+        .find('\n')
+        .is_some_and(|end| content[..end].ends_with('\r'));
+    let newline = if uses_crlf { "\r\n" } else { "\n" };
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push_str(newline);
+    }
+    content.push_str(&format!(
+        "export {var_name}={}{newline}",
+        shell_single_quote(value)
+    ));
+
+    atomic_write(path, content.as_bytes())
+        .map_err(|e| format!("写入文件失败 {}: {e}", path.display()))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_shell_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// Quotes `value` for POSIX shells so it is taken literally (no expansion or word splitting).
+#[cfg(not(target_os = "windows"))]
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -233,8 +396,333 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_backup_dir_creation() {
-        let backup_dir = get_backup_dir();
-        assert!(backup_dir.is_ok());
+    fn test_backup_dir_is_under_app_config_dir() {
+        assert_eq!(get_backup_dir(), get_app_config_dir().join("backups"));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    mod unix {
+        use super::super::*;
+        use serial_test::serial;
+
+        #[test]
+        fn remove_assignment_line_removes_only_the_given_line() {
+            let content = "export OPENAI_API_KEY=a\nf() {\n  OPENAI_API_KEY=b\n}\n";
+            assert_eq!(
+                remove_assignment_line(content, 1, "OPENAI_API_KEY").unwrap(),
+                "f() {\n  OPENAI_API_KEY=b\n}\n"
+            );
+            assert_eq!(
+                remove_assignment_line(content, 3, "OPENAI_API_KEY").unwrap(),
+                "export OPENAI_API_KEY=a\nf() {\n}\n"
+            );
+        }
+
+        #[test]
+        fn remove_assignment_line_preserves_crlf_and_trailing_newline_state() {
+            let crlf = "# rc\r\nexport A=1\r\nB=2\r\n";
+            assert_eq!(
+                remove_assignment_line(crlf, 2, "A").unwrap(),
+                "# rc\r\nB=2\r\n"
+            );
+
+            let no_trailing = "# rc\r\nA=1";
+            assert_eq!(remove_assignment_line(no_trailing, 2, "A").unwrap(), "# rc");
+
+            let only_line = "A=1\n";
+            assert_eq!(remove_assignment_line(only_line, 1, "A").unwrap(), "");
+        }
+
+        #[test]
+        fn remove_assignment_line_rejects_stale_line() {
+            let content = "if [ \"$A\" = x ]; then\nexport A=1\nexport B=1\n";
+            for (line_no, name) in [(1, "A"), (3, "A"), (0, "A"), (4, "A"), (2, "AB")] {
+                let err = remove_assignment_line(content, line_no, name).unwrap_err();
+                assert!(err.contains("请重新检测"), "{err}");
+            }
+        }
+
+        #[test]
+        fn shell_single_quote_escapes_single_quotes() {
+            assert_eq!(shell_single_quote("a b $c #d"), "'a b $c #d'");
+            assert_eq!(shell_single_quote("it's"), r"'it'\''s'");
+            assert_eq!(shell_single_quote(""), "''");
+        }
+
+        #[test]
+        fn parse_source_path_uses_last_colon() {
+            assert_eq!(
+                parse_source_path("/a:b/.zshrc:12").unwrap(),
+                (Path::new("/a:b/.zshrc"), 12)
+            );
+            assert!(parse_source_path("/a/.zshrc").is_err());
+            assert!(parse_source_path("/a/.zshrc:0").is_err());
+            assert!(parse_source_path("/a/.zshrc:x").is_err());
+        }
+
+        /// Points `get_home_dir()` (and thus the default app config dir) at a temp dir.
+        struct TestHome {
+            dir: tempfile::TempDir,
+            previous: Option<std::ffi::OsString>,
+        }
+
+        impl TestHome {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let previous = std::env::var_os("CC_SWITCH_TEST_HOME");
+                std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+                Self { dir, previous }
+            }
+
+            fn path(&self) -> &Path {
+                self.dir.path()
+            }
+
+            fn write(&self, name: &str, content: &str) -> PathBuf {
+                let path = self.path().join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, content).unwrap();
+                path
+            }
+        }
+
+        impl Drop for TestHome {
+            fn drop(&mut self) {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+
+        fn file_conflict(name: &str, value: &str, path: &Path, line: usize) -> EnvConflict {
+            EnvConflict {
+                var_name: name.to_string(),
+                var_value: value.to_string(),
+                source_type: "file".to_string(),
+                source_path: format!("{}:{line}", path.display()),
+            }
+        }
+
+        fn backup_files() -> Vec<PathBuf> {
+            let Ok(entries) = fs::read_dir(get_backup_dir()) else {
+                return Vec::new();
+            };
+            let mut files: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("env-backup-"))
+                })
+                .collect();
+            files.sort();
+            files
+        }
+
+        #[test]
+        #[serial]
+        fn delete_env_vars_removes_only_reported_line() {
+            let home = TestHome::new();
+            let zshrc = home.write(
+                ".zshrc",
+                "export OPENAI_API_KEY=a\r\nf() {\r\n  OPENAI_API_KEY=b\r\n}\r\nexport OPENAI_BASE_URL=u\r\n",
+            );
+            let system = EnvConflict {
+                var_name: "OPENAI_API_KEY".to_string(),
+                var_value: "a".to_string(),
+                source_type: "system".to_string(),
+                source_path: "Process Environment".to_string(),
+            };
+
+            let info = delete_env_vars(vec![
+                file_conflict("OPENAI_API_KEY", "a", &zshrc, 1),
+                file_conflict("OPENAI_BASE_URL", "u", &zshrc, 5),
+                system,
+            ])
+            .expect("delete");
+
+            assert_eq!(
+                fs::read_to_string(&zshrc).unwrap(),
+                "f() {\r\n  OPENAI_API_KEY=b\r\n}\r\n"
+            );
+            let backup_path = PathBuf::from(&info.backup_path);
+            assert_eq!(backup_path.parent().unwrap(), get_backup_dir());
+            let saved: BackupInfo =
+                serde_json::from_str(&fs::read_to_string(&backup_path).unwrap()).unwrap();
+            assert_eq!(saved.conflicts.len(), 3);
+        }
+
+        #[test]
+        #[serial]
+        fn delete_env_vars_keeps_symlinked_rc_file() {
+            let home = TestHome::new();
+            let target = home.write(
+                "dotfiles/zshrc",
+                "export ANTHROPIC_API_KEY=k\nexport KEEP=1\n",
+            );
+            let link = home.path().join(".zshrc");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+
+            delete_env_vars(vec![file_conflict("ANTHROPIC_API_KEY", "k", &link, 1)])
+                .expect("delete");
+
+            assert!(fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "export KEEP=1\n");
+        }
+
+        #[test]
+        #[serial]
+        fn delete_env_vars_rejects_stale_line_without_changes() {
+            let home = TestHome::new();
+            let original = "export OPENAI_API_KEY=a\nexport KEEP=1\n";
+            let bashrc = home.write(".bashrc", original);
+
+            let err = delete_env_vars(vec![file_conflict("OPENAI_API_KEY", "a", &bashrc, 2)])
+                .unwrap_err();
+
+            assert!(err.contains("请重新检测"), "{err}");
+            assert_eq!(fs::read_to_string(&bashrc).unwrap(), original);
+            assert!(backup_files().is_empty());
+        }
+
+        #[test]
+        #[serial]
+        fn delete_env_vars_rejects_files_outside_home_rc_list() {
+            let home = TestHome::new();
+            let original = "OPENAI_API_KEY=a\n";
+            let zshrc = home.write(".zshrc", original);
+            let ssh_config = home.write(".ssh/config", original);
+            let etc_profile = Path::new("/etc/profile");
+
+            for outside in [ssh_config.as_path(), etc_profile] {
+                let err = delete_env_vars(vec![
+                    file_conflict("OPENAI_API_KEY", "a", &zshrc, 1),
+                    file_conflict("OPENAI_API_KEY", "a", outside, 1),
+                ])
+                .unwrap_err();
+                assert!(err.contains("拒绝修改"), "{err}");
+            }
+
+            assert_eq!(fs::read_to_string(&zshrc).unwrap(), original);
+            assert_eq!(fs::read_to_string(&ssh_config).unwrap(), original);
+            assert!(backup_files().is_empty());
+        }
+
+        #[test]
+        #[serial]
+        fn backups_created_in_the_same_second_are_distinct() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let _home = TestHome::new();
+            let conflicts = vec![file_conflict("A", "1", Path::new("/x/.zshrc"), 1)];
+
+            let first = create_backup(&conflicts).expect("first backup");
+            let second = create_backup(&conflicts).expect("second backup");
+            let third = create_backup(&conflicts).expect("third backup");
+
+            assert_ne!(first.backup_path, second.backup_path);
+            assert_ne!(second.backup_path, third.backup_path);
+            let files = backup_files();
+            assert_eq!(files.len(), 3, "{files:?}");
+            for file in &files {
+                let saved: BackupInfo =
+                    serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+                assert_eq!(saved.conflicts.len(), 1);
+                let mode = fs::metadata(file).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
+
+        #[test]
+        #[serial]
+        fn same_timestamp_gets_numbered_suffix() {
+            let home = TestHome::new();
+            let dir = home.path().join("backups");
+            fs::create_dir_all(&dir).unwrap();
+
+            let first = reserve_backup_file(&dir, "20260101_000000000").unwrap();
+            let second = reserve_backup_file(&dir, "20260101_000000000").unwrap();
+
+            assert_eq!(first, dir.join("env-backup-20260101_000000000.json"));
+            assert_eq!(second, dir.join("env-backup-20260101_000000000-1.json"));
+        }
+
+        fn write_backup(home: &TestHome, conflicts: Vec<EnvConflict>) -> String {
+            let path = home.path().join("backup.json");
+            let info = BackupInfo {
+                backup_path: path.to_string_lossy().to_string(),
+                timestamp: "t".to_string(),
+                conflicts,
+            };
+            fs::write(&path, serde_json::to_string(&info).unwrap()).unwrap();
+            path.to_string_lossy().to_string()
+        }
+
+        #[test]
+        #[serial]
+        fn restore_quotes_values_for_the_shell() {
+            let home = TestHome::new();
+            let zshrc = home.write(".zshrc", "# rc");
+            let system = EnvConflict {
+                var_name: "OPENAI_API_KEY".to_string(),
+                var_value: "sk".to_string(),
+                source_type: "system".to_string(),
+                source_path: "Process Environment".to_string(),
+            };
+            let backup = write_backup(
+                &home,
+                vec![
+                    system,
+                    file_conflict("VAR", "a b $c #d", &zshrc, 3),
+                    file_conflict("QUOTED", "it's \"x\"", &zshrc, 4),
+                ],
+            );
+
+            restore_from_backup(backup).expect("restore");
+
+            let content = fs::read_to_string(&zshrc).unwrap();
+            assert!(
+                content.starts_with("# rc\nexport VAR='a b $c #d'\n"),
+                "{content}"
+            );
+            assert!(content.ends_with('\n'));
+
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(". \"$1\"; printf %s \"$VAR\"; printf '|'; printf %s \"$QUOTED\"")
+                .arg("sh")
+                .arg(&zshrc)
+                .output()
+                .expect("run sh");
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "a b $c #d|it's \"x\""
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn restore_rejects_disallowed_entries_without_changes() {
+            let home = TestHome::new();
+            let original = "# rc\n";
+            let zshrc = home.write(".zshrc", original);
+
+            let cases = [
+                file_conflict("VAR", "x", Path::new("/etc/profile"), 1),
+                file_conflict("VAR", "x", &home.path().join(".ssh/config"), 1),
+                file_conflict("VAR=1; touch /tmp/x; Y", "x", &zshrc, 1),
+            ];
+            for bad in cases {
+                let backup = write_backup(&home, vec![file_conflict("OK", "1", &zshrc, 1), bad]);
+                assert!(restore_from_backup(backup).is_err());
+            }
+
+            assert_eq!(fs::read_to_string(&zshrc).unwrap(), original);
+            assert!(!home.path().join(".ssh/config").exists());
+        }
     }
 }
