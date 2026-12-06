@@ -1,7 +1,7 @@
 use rquickjs::{Context, Ctx, Function, Runtime};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use url::{Host, Url};
@@ -124,18 +124,90 @@ pub(crate) async fn execute_usage_script_with(
 /// 等待 JS 阶段时在 `stage_timeout` 之外额外给予的宽限时间
 const STAGE_JOIN_GRACE: Duration = Duration::from_secs(1);
 
+/// 超时后被放弃、但阻塞线程仍在执行的 JS 阶段数量上限。
+///
+/// 只限制被放弃的阶段：正常阶段毫秒级完成，托盘可能并行查询多个供应商，
+/// 限制全部运行中的阶段会误拒正常查询。
+const MAX_ABANDONED_JS_STAGES: usize = 2;
+
+static ABANDONED_JS_STAGES: AbandonedStages = AbandonedStages::new(MAX_ABANDONED_JS_STAGES);
+
+/// 统计超时后仍占用阻塞线程的 JS 阶段，达到上限后拒绝启动新阶段。
+struct AbandonedStages {
+    count: AtomicUsize,
+    max: usize,
+}
+
+impl AbandonedStages {
+    const fn new(max: usize) -> Self {
+        Self {
+            count: AtomicUsize::new(0),
+            max,
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.count.load(Ordering::Acquire) >= self.max
+    }
+}
+
+const STAGE_RUNNING: u8 = 0;
+const STAGE_DONE: u8 = 1;
+const STAGE_ABANDONED: u8 = 2;
+
+/// 随阶段闭包一起移入阻塞线程：阶段返回、panic，或任务在开始前被取消而丢弃
+/// 闭包时都会 Drop；若该阶段已被计为放弃，此时才从计数中移除。
+struct StageCompletion {
+    state: Arc<AtomicU8>,
+    abandoned: &'static AbandonedStages,
+}
+
+impl Drop for StageCompletion {
+    fn drop(&mut self) {
+        if self.state.swap(STAGE_DONE, Ordering::AcqRel) == STAGE_ABANDONED {
+            self.abandoned.count.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 /// 在 tokio 阻塞线程池中运行一个 JS 阶段（rquickjs Runtime 为 !Send，须在闭包内创建）。
 ///
 /// 中断处理器只在执行 JS 字节码时被调用，正则回溯、对超长类数组对象调用
 /// `Array.prototype.indexOf` 等原生循环无法被它打断，因此等待本身也设上限：
 /// 超过 `stage_timeout` + 宽限时间即报告超时并放弃结果（已在运行的阻塞线程
-/// 无法被强行终止，尚未开始的任务会被取消）。
+/// 无法被强行终止，尚未开始的任务会被取消）。被放弃且仍在运行的阶段最多
+/// [`MAX_ABANDONED_JS_STAGES`] 个，达到上限时直接报错而不再启动新阶段，避免
+/// 反复查询把 CPU 和共享的阻塞线程池耗尽。
 async fn run_js_stage<T, F>(stage_timeout: Duration, stage: F) -> Result<T, AppError>
 where
     F: FnOnce() -> Result<T, AppError> + Send + 'static,
     T: Send + 'static,
 {
-    let mut task = tokio::task::spawn_blocking(stage);
+    run_js_stage_in(&ABANDONED_JS_STAGES, stage_timeout, stage).await
+}
+
+async fn run_js_stage_in<T, F>(
+    abandoned: &'static AbandonedStages,
+    stage_timeout: Duration,
+    stage: F,
+) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    if abandoned.is_full() {
+        return Err(script_busy_error());
+    }
+
+    let state = Arc::new(AtomicU8::new(STAGE_RUNNING));
+    let completion = StageCompletion {
+        state: state.clone(),
+        abandoned,
+    };
+    let mut task = tokio::task::spawn_blocking(move || {
+        let _completion = completion;
+        stage()
+    });
     match tokio::time::timeout(stage_timeout + STAGE_JOIN_GRACE, &mut task).await {
         Ok(joined) => joined.map_err(|e| {
             AppError::localized(
@@ -146,9 +218,30 @@ where
         })?,
         Err(_) => {
             task.abort();
+            // 先计数再标记：StageCompletion 只会撤销已经计入的放弃，计数不会下溢
+            abandoned.count.fetch_add(1, Ordering::AcqRel);
+            if state
+                .compare_exchange(
+                    STAGE_RUNNING,
+                    STAGE_ABANDONED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                abandoned.count.fetch_sub(1, Ordering::AcqRel);
+            }
             Err(script_timeout_error())
         }
     }
+}
+
+fn script_busy_error() -> AppError {
+    AppError::localized(
+        "usage_script.busy",
+        "之前超时的用量脚本仍在运行，请稍后再试",
+        "Previous usage scripts are still running after timing out; try again later",
+    )
 }
 
 fn script_timeout_error() -> AppError {
@@ -1021,6 +1114,95 @@ mod tests {
             "waited {:?} for a stuck stage",
             started.elapsed()
         );
+    }
+
+    /// 无法中断的阶段超时后仍占用阻塞线程：超过上限时新查询立即失败且不再启动阶段，
+    /// 被放弃的阶段真正结束后恢复正常
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn abandoned_stages_are_capped() {
+        static ABANDONED: AbandonedStages = AbandonedStages::new(2);
+
+        // 丢弃发送端即放行对应阶段（断言失败时随栈展开一并放行，避免运行时关闭时卡住）
+        let mut releases = Vec::new();
+        let mut stuck = Vec::new();
+        for _ in 0..ABANDONED.max {
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            releases.push(release);
+            stuck.push(run_js_stage_in(
+                &ABANDONED,
+                Duration::from_millis(50),
+                move || {
+                    let _ = wait.recv();
+                    Ok(())
+                },
+            ));
+        }
+        for result in futures::future::join_all(stuck).await {
+            assert_eq!(
+                localized_key(result.expect_err("stuck stage must time out")),
+                "usage_script.timeout"
+            );
+        }
+        assert_eq!(ABANDONED.count.load(Ordering::SeqCst), ABANDONED.max);
+
+        let ran = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let result: Result<(), AppError> =
+            run_js_stage_in(&ABANDONED, Duration::from_millis(50), {
+                let ran = ran.clone();
+                move || {
+                    ran.store(true, Ordering::SeqCst);
+                    Ok(())
+                }
+            })
+            .await;
+        assert_eq!(
+            localized_key(result.expect_err("cap reached")),
+            "usage_script.busy"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "busy check waited {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "busy stage must not be spawned"
+        );
+
+        drop(releases);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ABANDONED.count.load(Ordering::SeqCst) > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "abandoned stages were not released"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let value = run_js_stage_in(&ABANDONED, Duration::from_millis(50), || Ok(42))
+            .await
+            .expect("stage must run once abandoned stages have finished");
+        assert_eq!(value, 42);
+    }
+
+    /// 在超时前完成或 panic 的阶段不计入放弃数
+    #[tokio::test]
+    async fn finished_stages_are_not_counted_as_abandoned() {
+        static ABANDONED: AbandonedStages = AbandonedStages::new(1);
+
+        let ok: Result<u8, AppError> =
+            run_js_stage_in(&ABANDONED, Duration::from_millis(50), || Ok(1)).await;
+        assert_eq!(ok.expect("fast stage succeeds"), 1);
+
+        let panicked: Result<(), AppError> =
+            run_js_stage_in(&ABANDONED, Duration::from_millis(50), || panic!("boom")).await;
+        assert_eq!(
+            localized_key(panicked.expect_err("panicking stage fails")),
+            "usage_script.runtime_task_failed"
+        );
+
+        assert_eq!(ABANDONED.count.load(Ordering::SeqCst), 0);
     }
 
     #[test]
