@@ -648,6 +648,92 @@ fn parse_agents_lock() -> HashMap<String, LockRepoInfo> {
     parsed
 }
 
+/// 同步恢复中途崩溃的善后：SSOT 缺失或为空、且恰好存在一个旧 SSOT 备份兄弟目录
+/// （`<name>.bak-<nonce>`，或旧版本使用的 `<name>.bak`）时，把备份重命名回 SSOT。
+///
+/// 存在多个候选备份时无法判断哪个是正确的，只记录警告；任何情况下都不会自动删除备份。
+/// 由当前进程创建的备份（nonce 以当前 pid 开头）可能属于正在进行的换入，不参与恢复。
+fn recover_interrupted_ssot_swap(dir: &Path) {
+    let missing_or_empty = match fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    if !missing_or_empty {
+        return;
+    }
+
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let Ok(siblings) = fs::read_dir(parent) else {
+        return;
+    };
+
+    let legacy_name = format!("{name}.bak");
+    let prefix = format!("{name}.bak-");
+    let own_nonce_prefix = format!("{}-", std::process::id());
+    let incoming_prefix = format!(".{name}.incoming-");
+    let mut leftover_incoming: Vec<PathBuf> = Vec::new();
+    let candidates: Vec<PathBuf> = siblings
+        .flatten()
+        .filter(|entry| {
+            let file_name = entry.file_name();
+            let file_name = file_name.to_string_lossy();
+            if file_name.starts_with(&incoming_prefix) {
+                leftover_incoming.push(entry.path());
+                return false;
+            }
+            let is_backup = file_name == legacy_name.as_str()
+                || file_name
+                    .strip_prefix(&prefix)
+                    .is_some_and(|nonce| !nonce.starts_with(&own_nonce_prefix));
+            is_backup && entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+        })
+        .map(|entry| entry.path())
+        .collect();
+    if !candidates.is_empty() && !leftover_incoming.is_empty() {
+        log::warn!(
+            "发现未完成的 Skills 同步临时目录（可能包含本地保留的条目，请手动检查）: {}",
+            leftover_incoming
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
+    match candidates.as_slice() {
+        [] => {}
+        [backup] => {
+            if dir.exists() {
+                if let Err(e) = fs::remove_dir(dir) {
+                    log::warn!("无法移除空的 Skills SSOT 目录 {}: {e}", dir.display());
+                    return;
+                }
+            }
+            match fs::rename(backup, dir) {
+                Ok(()) => log::warn!(
+                    "检测到中断的 Skills 同步恢复，已从 {} 恢复 SSOT 目录 {}",
+                    backup.display(),
+                    dir.display()
+                ),
+                Err(e) => log::warn!("从 {} 恢复 Skills SSOT 目录失败: {e}", backup.display()),
+            }
+        }
+        _ => log::warn!(
+            "Skills SSOT 目录 {} 为空，但存在多个备份目录，无法自动恢复，请手动处理: {}",
+            dir.display(),
+            candidates
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 // ========== SkillService ==========
 
 pub struct SkillService;
@@ -697,6 +783,8 @@ impl SkillService {
                 crate::config::get_home_dir().join(".agents").join("skills")
             }
         };
+        // 必须在 create_dir_all 之前：否则崩溃后任何调用方（包括自动上传打包）都会看到并上传空 SSOT
+        recover_interrupted_ssot_swap(&dir);
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -3547,6 +3635,106 @@ mod tests {
         }
         assert!(repo("o", "n", &"b".repeat(256)).validate().is_err());
         assert!(repo("o", "n", &"b".repeat(255)).validate().is_ok());
+    }
+
+    // ---------- SSOT 崩溃恢复 ----------
+
+    /// 把 CC_SWITCH_TEST_HOME 指向临时目录，drop 时恢复
+    struct TestHome {
+        dir: tempfile::TempDir,
+        original: Option<std::ffi::OsString>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempdir().expect("tempdir");
+            let original = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            Self { dir, original }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.original.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    /// 解析（并创建）SSOT，返回 (ssot, parent, name)
+    fn ssot_under_test_home(home: &TestHome) -> (PathBuf, PathBuf, String) {
+        let ssot = SkillService::get_ssot_dir().expect("resolve ssot");
+        assert!(
+            ssot.starts_with(home.dir.path()),
+            "SSOT must live under the test home, got {}",
+            ssot.display()
+        );
+        let parent = ssot.parent().expect("parent").to_path_buf();
+        let name = ssot.file_name().unwrap().to_string_lossy().to_string();
+        (ssot, parent, name)
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn get_ssot_dir_recovers_single_backup_when_empty() {
+        let home = TestHome::new();
+        let (ssot, parent, name) = ssot_under_test_home(&home);
+        assert_eq!(fs::read_dir(&ssot).unwrap().count(), 0);
+
+        // 空 SSOT + 恰好一个 `<name>.bak-<nonce>`
+        let bak = parent.join(format!("{name}.bak-123"));
+        write_skill(&bak.join("restored"), "Restored");
+        assert_eq!(SkillService::get_ssot_dir().expect("recover"), ssot);
+        assert!(ssot.join("restored").join("SKILL.md").is_file());
+        assert!(!bak.exists());
+
+        // SSOT 缺失 + 旧版本的 `<name>.bak`
+        fs::remove_dir_all(&ssot).unwrap();
+        let legacy = parent.join(format!("{name}.bak"));
+        write_skill(&legacy.join("legacy"), "Legacy");
+        SkillService::get_ssot_dir().expect("recover legacy");
+        assert!(ssot.join("legacy").join("SKILL.md").is_file());
+        assert!(!legacy.exists());
+
+        // SSOT 非空时从不动备份
+        let stale = parent.join(format!("{name}.bak-456"));
+        write_skill(&stale.join("stale"), "Stale");
+        SkillService::get_ssot_dir().expect("resolve");
+        assert!(stale.join("stale").join("SKILL.md").is_file());
+        assert!(!ssot.join("stale").exists());
+        assert!(ssot.join("legacy").join("SKILL.md").is_file());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn get_ssot_dir_ignores_ambiguous_backups() {
+        let home = TestHome::new();
+        let (ssot, parent, name) = ssot_under_test_home(&home);
+
+        let bak1 = parent.join(format!("{name}.bak-123"));
+        let bak2 = parent.join(format!("{name}.bak-456"));
+        write_skill(&bak1.join("one"), "One");
+        write_skill(&bak2.join("two"), "Two");
+
+        assert_eq!(SkillService::get_ssot_dir().expect("resolve"), ssot);
+        assert_eq!(
+            fs::read_dir(&ssot).unwrap().count(),
+            0,
+            "ambiguous backups must not be restored"
+        );
+        assert!(bak1.join("one").join("SKILL.md").is_file());
+        assert!(bak2.join("two").join("SKILL.md").is_file());
+
+        // 当前进程创建的备份可能属于正在进行的换入：不参与恢复，也不计入候选
+        fs::remove_dir_all(&bak2).unwrap();
+        let own = parent.join(format!("{name}.bak-{}-999", std::process::id()));
+        write_skill(&own.join("own"), "Own");
+        SkillService::get_ssot_dir().expect("resolve");
+        assert!(ssot.join("one").join("SKILL.md").is_file());
+        assert!(own.join("own").join("SKILL.md").is_file());
+        assert!(!bak1.exists());
     }
 
     // ---------- 归档解压加固 ----------

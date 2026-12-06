@@ -2,7 +2,7 @@
 //!
 //! Shared by WebDAV, S3, and future transports. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::process::Command;
 
@@ -14,9 +14,7 @@ use tempfile::tempdir;
 use crate::error::AppError;
 
 // Re-export archive functions for use by transport layers.
-pub(crate) use super::webdav_sync::archive::{
-    backup_current_skills, restore_skills_from_backup, restore_skills_zip, zip_skills_ssot,
-};
+pub(crate) use super::webdav_sync::archive::{restore_skills_zip_into, zip_skills_ssot};
 
 // ─── Protocol constants ──────────────────────────────────────
 
@@ -318,13 +316,28 @@ pub(crate) fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
-    let skills_backup = backup_current_skills()?;
+    let ssot = crate::services::skill::SkillService::get_ssot_dir().map_err(|e| {
+        localized(
+            "webdav.sync.skills_ssot_dir_failed",
+            format!("获取 Skills SSOT 目录失败: {e}"),
+            format!("Failed to resolve Skills SSOT directory: {e}"),
+        )
+    })?;
+    // Skills managed by the local DB *before* the import: only these may be removed from the
+    // SSOT. Unmanaged entries (e.g. installed by other tools into ~/.agents/skills) and hidden
+    // entries are preserved unless the archive brings an entry with the same name.
+    let managed: HashSet<String> = db
+        .get_all_installed_skills()?
+        .values()
+        .map(|skill| skill.directory.to_lowercase())
+        .collect();
 
-    // Replace skills first, then import database; roll back skills on DB failure.
-    restore_skills_zip(skills_zip)?;
+    // Swap skills in first (rename on the same filesystem), then import the database;
+    // roll the swap back on DB failure.
+    let swap = restore_skills_zip_into(&ssot, skills_zip, &managed)?;
 
     if let Err(db_err) = db.import_sql_string_for_sync(sql_str) {
-        if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
+        if let Err(rollback_err) = swap.rollback() {
             return Err(localized(
                 "sync.db_import_and_rollback_failed",
                 format!("导入数据库失败: {db_err}; 同时回滚 Skills 失败: {rollback_err}"),
@@ -336,6 +349,7 @@ pub(crate) fn apply_snapshot(
         return Err(db_err);
     }
 
+    swap.commit();
     Ok(())
 }
 
@@ -644,5 +658,91 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn apply_snapshot_rolls_back_skills_when_db_import_fails() {
+        use crate::app_config::{InstalledSkill, SkillApps};
+        use std::io::Write;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+        let home = tempdir().expect("tempdir");
+        let _guard = HomeGuard(std::env::var_os("CC_SWITCH_TEST_HOME"));
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+        let ssot = crate::services::skill::SkillService::get_ssot_dir().expect("ssot");
+        assert!(ssot.starts_with(home.path()), "{}", ssot.display());
+        for (rel, body) in [
+            ("a/SKILL.md", "managed a"),
+            ("foreign/SKILL.md", "foreign"),
+            (".hidden/state.json", "{}"),
+        ] {
+            let path = ssot.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, body).unwrap();
+        }
+        let snapshot = |dir: &std::path::Path| {
+            let mut files = BTreeMap::new();
+            for top in fs::read_dir(dir).unwrap().flatten() {
+                for entry in fs::read_dir(top.path()).unwrap().flatten() {
+                    files.insert(
+                        entry.path().strip_prefix(dir).unwrap().to_path_buf(),
+                        fs::read(entry.path()).unwrap(),
+                    );
+                }
+            }
+            files
+        };
+        let before = snapshot(&ssot);
+
+        let db = crate::database::Database::memory().expect("memory db");
+        db.save_skill(&InstalledSkill {
+            id: "local:a".to_string(),
+            name: "A".to_string(),
+            description: None,
+            directory: "a".to_string(),
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps::default(),
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        })
+        .expect("save skill");
+
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("b/SKILL.md", options).unwrap();
+        writer.write_all(b"remote b").unwrap();
+        let skills_zip = writer.finish().unwrap().into_inner();
+
+        let err = apply_snapshot(&db, b"-- not a cc-switch export\n", &skills_zip)
+            .expect_err("invalid SQL must fail the import");
+        assert!(!err.to_string().is_empty());
+
+        assert_eq!(
+            snapshot(&ssot),
+            before,
+            "SSOT must be restored byte-for-byte"
+        );
+        let parent = ssot.parent().unwrap();
+        let leftovers: Vec<String> = fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".incoming-") || n.contains(".bak-") || n.contains(".failed-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
