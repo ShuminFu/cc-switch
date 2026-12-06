@@ -287,7 +287,9 @@ fn build_system_instruction(
     let mut texts = Vec::new();
 
     if let Some(system) = system {
-        collect_system_texts(system, &mut texts)?;
+        // Only the top-level `system` field carries Claude Code's rotating
+        // billing header line; strip it so the prompt prefix stays stable.
+        collect_system_texts(system, &mut texts, true)?;
     }
 
     if let Some(messages) = messages {
@@ -296,7 +298,7 @@ fn build_system_instruction(
                 continue;
             }
             if let Some(content) = message.get("content") {
-                collect_system_texts(content, &mut texts)?;
+                collect_system_texts(content, &mut texts, false)?;
             }
         }
     }
@@ -310,11 +312,32 @@ fn build_system_instruction(
     })))
 }
 
-fn collect_system_texts(value: &Value, texts: &mut Vec<String>) -> Result<(), ProxyError> {
+/// Collect system text from a string or an array of text blocks.
+///
+/// With `strip_billing_header`, a leading Claude Code
+/// `x-anthropic-billing-header: …; cch=…` line is removed from the string and
+/// from each text block (see
+/// [`super::transform::strip_leading_anthropic_billing_header`]): it rotates on
+/// every request, and `systemInstruction` is the very start of the Gemini
+/// prompt, so forwarding it defeats implicit prefix caching (#2350). Texts
+/// that become empty are skipped. Only the top-level `system` field sets the
+/// flag; `role:"system"` messages are forwarded verbatim.
+fn collect_system_texts(
+    value: &Value,
+    texts: &mut Vec<String>,
+    strip_billing_header: bool,
+) -> Result<(), ProxyError> {
+    let normalize = |text: &str| -> Option<String> {
+        let text = if strip_billing_header {
+            super::transform::strip_leading_anthropic_billing_header(text)
+        } else {
+            text
+        };
+        (!text.is_empty()).then(|| text.to_string())
+    };
+
     if let Some(text) = value.as_str() {
-        if !text.is_empty() {
-            texts.push(text.to_string());
-        }
+        texts.extend(normalize(text));
         return Ok(());
     }
 
@@ -328,8 +351,7 @@ fn collect_system_texts(value: &Value, texts: &mut Vec<String>) -> Result<(), Pr
         blocks
             .iter()
             .filter_map(|block| block.get("text").and_then(|value| value.as_str()))
-            .filter(|text| !text.is_empty())
-            .map(ToString::to_string),
+            .filter_map(normalize),
     );
 
     Ok(())
@@ -1215,6 +1237,111 @@ mod tests {
         assert_eq!(result["contents"].as_array().unwrap().len(), 1);
         assert_eq!(result["contents"][0]["role"], "user");
         assert_eq!(result["contents"][0]["parts"][0]["text"], "Hello");
+    }
+
+    const BILLING_HEADER: &str =
+        "x-anthropic-billing-header: cc_version=2.1.119.47e; cc_entrypoint=sdk-cli; cch=a7754;";
+
+    fn system_instruction_text(input: Value) -> Value {
+        let result = anthropic_to_gemini_with_shadow(input, None, None, None).unwrap();
+        result["systemInstruction"]["parts"][0]["text"].clone()
+    }
+
+    #[test]
+    fn strips_leading_billing_header_from_system_string() {
+        let text = system_instruction_text(json!({
+            "model": "gemini-2.5-pro",
+            "system": format!("{BILLING_HEADER}\n\nYou are a helpful assistant."),
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }));
+
+        assert_eq!(text, "You are a helpful assistant.");
+    }
+
+    #[test]
+    fn strips_billing_header_from_system_array_parts() {
+        let input = json!({
+            "model": "gemini-2.5-pro",
+            "system": [
+                { "type": "text", "text": format!("{BILLING_HEADER}\n") },
+                { "type": "text", "text": "Stable prompt" },
+                { "type": "text", "text": format!("{BILLING_HEADER}\n\nStable prompt part 2") }
+            ],
+            "messages": [{ "role": "user", "content": "Hello" }]
+        });
+        let result = anthropic_to_gemini_with_shadow(input, None, None, None).unwrap();
+
+        assert_eq!(
+            result["systemInstruction"]["parts"][0]["text"],
+            "Stable prompt\n\nStable prompt part 2"
+        );
+        assert!(!result.to_string().contains("x-anthropic-billing-header"));
+    }
+
+    #[test]
+    fn strips_billing_header_only_system_string_drops_system_instruction() {
+        let result = anthropic_to_gemini_with_shadow(
+            json!({
+                "model": "gemini-2.5-pro",
+                "system": BILLING_HEADER,
+                "messages": [{ "role": "user", "content": "Hello" }]
+            }),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert!(result.get("systemInstruction").is_none());
+    }
+
+    #[test]
+    fn keeps_non_leading_billing_header_text() {
+        let text = system_instruction_text(json!({
+            "model": "gemini-2.5-pro",
+            "system": "Keep this literal:\nx-anthropic-billing-header: example",
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }));
+
+        assert_eq!(
+            text,
+            "Keep this literal:\nx-anthropic-billing-header: example"
+        );
+    }
+
+    #[test]
+    fn strips_billing_header_with_crlf() {
+        let text = system_instruction_text(json!({
+            "model": "gemini-2.5-pro",
+            "system": [
+                { "type": "text", "text": format!("{BILLING_HEADER}\r\n\r\nYou are a helpful assistant.") }
+            ],
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }));
+
+        assert_eq!(text, "You are a helpful assistant.");
+    }
+
+    #[test]
+    fn does_not_strip_role_system_messages() {
+        let message_system = format!("{BILLING_HEADER}\nMessage system.");
+        let text = system_instruction_text(json!({
+            "model": "gemini-2.5-pro",
+            "system": format!("{BILLING_HEADER}\nTop level system."),
+            "messages": [
+                { "role": "system", "content": message_system.clone() },
+                {
+                    "role": "system",
+                    "content": [{ "type": "text", "text": message_system.clone() }]
+                },
+                { "role": "user", "content": "Hello" }
+            ]
+        }));
+
+        assert_eq!(
+            text,
+            format!("Top level system.\n\n{message_system}\n\n{message_system}")
+        );
     }
 
     #[test]
