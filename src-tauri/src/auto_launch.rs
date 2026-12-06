@@ -118,8 +118,9 @@ const DESKTOP_EXEC_RESERVED: &[char] = &[
 
 /// 将路径转义为 Desktop Entry `Exec` 中的单个参数。
 ///
-/// - 含保留字符时用双引号包裹；引号内 `"`、`` ` ``、`$` 前加一个反斜杠，
-///   `\` 写作四个反斜杠（字符串转义先于 Exec 引号规则生效）。
+/// - 含保留字符时用双引号包裹。规范规定字符串转义（`\\` → `\`）先于 Exec
+///   引号规则生效，因此引号内 `"`、`` ` ``、`$` 写作 `\\"`、`` \\` ``、`\\$`，
+///   `\` 写作四个反斜杠（规范给出的无歧义写法；单个 `\$` 在字符串层是未定义的转义）。
 /// - 任何情况下 `%` 都写作 `%%`（避免被当作字段代码）。
 /// - 换行/回车写作字符串转义 `\n`/`\r`，避免破坏 desktop 文件的行结构。
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -133,7 +134,7 @@ fn desktop_exec_quote(path: &str) -> String {
         match ch {
             '%' => out.push_str("%%"),
             '"' | '`' | '$' if needs_quotes => {
-                out.push('\\');
+                out.push_str("\\\\");
                 out.push(ch);
             }
             '\\' if needs_quotes => out.push_str("\\\\\\\\"),
@@ -300,9 +301,10 @@ mod tests {
 
     #[test]
     fn exec_escapes_quote_and_dollar() {
-        assert_eq!(desktop_exec_quote("/opt/a\"b"), r#""/opt/a\"b""#);
-        assert_eq!(desktop_exec_quote("/opt/$HOME"), r#""/opt/\$HOME""#);
-        assert_eq!(desktop_exec_quote("/opt/a`b"), r#""/opt/a\`b""#);
+        // 字符串转义先于引号规则：文件中的 `\\$` → 字符串 `\$` → 参数 `$`
+        assert_eq!(desktop_exec_quote("/opt/a\"b"), r#""/opt/a\\"b""#);
+        assert_eq!(desktop_exec_quote("/opt/$HOME"), r#""/opt/\\$HOME""#);
+        assert_eq!(desktop_exec_quote("/opt/a`b"), r#""/opt/a\\`b""#);
         // 反斜杠写作四个反斜杠
         assert_eq!(desktop_exec_quote("/opt/a\\b"), r#""/opt/a\\\\b""#);
         // 换行使用字符串转义，不破坏 desktop 文件行结构
@@ -323,6 +325,76 @@ mod tests {
             quoted,
             &desktop_exec_quote("/home/u/My Apps/CC Switch.AppImage")
         ));
+    }
+
+    /// 按 Desktop Entry 规范严格解码单个 `Exec` 参数：先做字符串转义（未定义的
+    /// 转义序列视为错误），再去引号，最后把 `%%` 还原为 `%`。
+    fn decode_desktop_exec_arg(value: &str) -> Option<String> {
+        let mut unescaped = String::new();
+        let mut chars = value.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                unescaped.push(ch);
+                continue;
+            }
+            match chars.next()? {
+                's' => unescaped.push(' '),
+                'n' => unescaped.push('\n'),
+                't' => unescaped.push('\t'),
+                'r' => unescaped.push('\r'),
+                '\\' => unescaped.push('\\'),
+                _ => return None,
+            }
+        }
+
+        let unquoted = match unescaped
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+        {
+            Some(inner) => {
+                let mut out = String::new();
+                let mut chars = inner.chars();
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\\' => match chars.next()? {
+                            c @ ('"' | '`' | '$' | '\\') => out.push(c),
+                            _ => return None,
+                        },
+                        '"' | '`' | '$' => return None,
+                        c => out.push(c),
+                    }
+                }
+                out
+            }
+            None if unescaped.contains(DESKTOP_EXEC_RESERVED) => return None,
+            None => unescaped,
+        };
+
+        Some(unquoted.replace("%%", "%"))
+    }
+
+    #[test]
+    fn exec_quote_round_trips_per_spec() {
+        for path in [
+            "/usr/bin/cc-switch",
+            "/home/u/My Apps/CC Switch.AppImage",
+            "/opt/100% sure/cc",
+            "/opt/a\"b",
+            "/opt/$HOME/cc",
+            "/opt/a`b",
+            "/opt/a\\b",
+            "/opt/it's (x) & y; z|w <a> ~ * ? #",
+            "/opt/tab\there",
+            "/opt/new\nline\rcr",
+        ] {
+            let encoded = desktop_exec_quote(path);
+            assert!(!encoded.contains('\n') && !encoded.contains('\r'));
+            assert_eq!(
+                decode_desktop_exec_arg(&encoded).as_deref(),
+                Some(path),
+                "{path:?} encoded as {encoded:?}"
+            );
+        }
     }
 
     #[test]
