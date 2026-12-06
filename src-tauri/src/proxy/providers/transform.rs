@@ -3,11 +3,88 @@
 //! 实现 Anthropic ↔ OpenAI 格式转换，用于 OpenRouter 支持
 //! 参考: anthropic-proxy-rs
 
-use super::codex_chat_common::extract_reasoning_field_text;
+use super::codex_chat_common::{
+    extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
+};
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 
 const ANTHROPIC_BILLING_HEADER_PREFIX: &str = "x-anthropic-billing-header:";
+
+/// Prefix of tool ids that [`anthropic_safe_tool_id`] re-encoded because the
+/// upstream id is outside Anthropic's `^[a-zA-Z0-9_-]+$` charset.
+const ENCODED_TOOL_ID_PREFIX: &str = "ccsx_";
+
+/// Prefix of tool ids synthesized for upstream tool calls that carry no id.
+const SYNTHESIZED_TOOL_ID_PREFIX: &str = "toolu_ccs_";
+
+fn is_anthropic_tool_id_charset(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn decode_encoded_tool_id(id: &str) -> Option<String> {
+    let encoded = id.strip_prefix(ENCODED_TOOL_ID_PREFIX)?;
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Make an upstream Chat Completions tool-call id valid as an Anthropic
+/// `tool_use.id` (`^[a-zA-Z0-9_-]+$`).
+///
+/// - An empty id becomes a unique `toolu_ccs_<uuid>`.
+/// - A valid id is returned byte-identical.
+/// - Anything else (e.g. Kimi-style `functions.Bash:0`) becomes `ccsx_` +
+///   base64url-no-pad of the raw id; [`upstream_tool_id`] reverses it when the
+///   history is sent back to a Chat upstream. A valid id that would itself
+///   decode as `ccsx_` is encoded too, so the mapping is always reversible.
+///
+/// The encoding is deterministic on purpose (reversibility and prompt-cache
+/// stability), so upstream ids that repeat across turns stay repeated.
+/// Encoded ids reach Responses and Gemini upstreams unchanged if a session
+/// later fails over to them; they are opaque ids there, which is fine.
+pub(crate) fn anthropic_safe_tool_id(raw: &str) -> String {
+    if raw.is_empty() {
+        return format!(
+            "{SYNTHESIZED_TOOL_ID_PREFIX}{}",
+            uuid::Uuid::new_v4().simple()
+        );
+    }
+    if is_anthropic_tool_id_charset(raw) && decode_encoded_tool_id(raw).is_none() {
+        return raw.to_string();
+    }
+    format!(
+        "{ENCODED_TOOL_ID_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(raw.as_bytes())
+    )
+}
+
+/// Reverse [`anthropic_safe_tool_id`] for ids sent back to a Chat upstream.
+///
+/// Decodes only a `ccsx_` id whose suffix is valid base64url-no-pad of UTF-8;
+/// every other id is passed through unchanged.
+pub(crate) fn upstream_tool_id(id: &str) -> Cow<'_, str> {
+    match decode_encoded_tool_id(id) {
+        Some(decoded) => Cow::Owned(decoded),
+        None => Cow::Borrowed(id),
+    }
+}
+
+/// Anthropic clients expect `stop_reason: "tool_use"` whenever a message
+/// carries tool_use blocks. Chat upstreams often finish tool turns with
+/// `finish_reason: "stop"`, so a mapped `end_turn` is promoted when tool_use
+/// blocks were emitted; `max_tokens` and every other reason are kept.
+pub(crate) fn promote_end_turn_for_tool_use(stop_reason: &str, has_tool_use: bool) -> &str {
+    if has_tool_use && stop_reason == "end_turn" {
+        "tool_use"
+    } else {
+        stop_reason
+    }
+}
 
 /// Strip only a leading Claude Code attribution line from system text.
 ///
@@ -67,6 +144,21 @@ pub fn supports_reasoning_effort(model: &str) -> bool {
             .strip_prefix("gpt-")
             .and_then(|rest| rest.chars().next())
             .is_some_and(|c| c.is_ascii_digit() && c >= '5')
+}
+
+/// Detect models that need `max_completion_tokens` instead of `max_tokens` on
+/// Chat Completions.
+///
+/// OpenAI reasoning models (o-series and GPT-5+) reject `max_tokens` with HTTP
+/// 400, so this is the same family as [`supports_reasoning_effort`]. The check
+/// runs on the already-mapped upstream model name; vendor-prefixed names such
+/// as OpenRouter's `openai/gpt-5` keep `max_tokens`.
+///
+/// Note: when the Copilot vendor lookup fails, Copilot requests fall back to
+/// `openai_chat`, so bare `gpt-5*` models there also receive
+/// `max_completion_tokens`. That Copilot accepts it is an untested assumption.
+pub fn uses_max_completion_tokens(model: &str) -> bool {
+    supports_reasoning_effort(model)
 }
 
 /// Resolve the appropriate OpenAI `reasoning_effort` from an Anthropic request body.
@@ -172,10 +264,10 @@ pub fn anthropic_to_openai_with_reasoning_content(
     normalize_openai_system_messages(&mut messages);
     result["messages"] = json!(messages);
 
-    // 转换参数 — o-series 模型需要 max_completion_tokens
+    // 转换参数 — o-series / GPT-5 等推理模型需要 max_completion_tokens
     let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("");
     if let Some(v) = body.get("max_tokens") {
-        if is_openai_o_series(model) {
+        if uses_max_completion_tokens(model) {
             result["max_completion_tokens"] = v.clone();
         } else {
             result["max_tokens"] = v.clone();
@@ -555,7 +647,8 @@ fn convert_message_to_openai(
                     }
                 }
                 "tool_use" => {
-                    let id = block.get("id").and_then(|i| i.as_str()).unwrap_or("");
+                    let id =
+                        upstream_tool_id(block.get("id").and_then(|i| i.as_str()).unwrap_or(""));
                     let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("");
                     let input = block.get("input").cloned().unwrap_or(json!({}));
                     tool_calls.push(json!({
@@ -571,10 +664,12 @@ fn convert_message_to_openai(
                     // tool_result 变成单独的 tool role 消息；其中的图片不能放进 tool 消息
                     // （Chat 的 tool content 只支持文本），改为附加到本条消息的 content_parts，
                     // 由其在所有 tool 消息之后作为一条 user 消息发出，保持 tool 消息连续。
-                    let tool_use_id = block
-                        .get("tool_use_id")
-                        .and_then(|i| i.as_str())
-                        .unwrap_or("");
+                    let tool_use_id = upstream_tool_id(
+                        block
+                            .get("tool_use_id")
+                            .and_then(|i| i.as_str())
+                            .unwrap_or(""),
+                    );
                     let (content_str, media) = convert_tool_result_to_chat(block);
                     result.push(json!({
                         "role": "tool",
@@ -729,6 +824,26 @@ pub(crate) fn openai_usage_to_anthropic(usage: &Value) -> Value {
     usage_json
 }
 
+/// Split a leading inline `<think>…</think>` (R1-style models, vLLM without a
+/// reasoning parser) out of Chat `content` into Anthropic blocks: a thinking
+/// block, then a text block for the answer. An unterminated `<think>` yields a
+/// thinking block only. Returns `None` when the content does not start with
+/// `<think>`. Empty pieces produce no block.
+fn inline_think_blocks(text: &str) -> Option<Vec<Value>> {
+    let (reasoning, answer) = match split_leading_think_block(text) {
+        Some(split) => split,
+        None => (strip_leading_think_open_tag(text)?, String::new()),
+    };
+    let mut blocks = Vec::new();
+    if !reasoning.is_empty() {
+        blocks.push(json!({"type": "thinking", "thinking": reasoning}));
+    }
+    if !answer.is_empty() {
+        blocks.push(json!({"type": "text", "text": answer}));
+    }
+    Some(blocks)
+}
+
 /// OpenAI 响应 → Anthropic 响应
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let choices = body
@@ -749,14 +864,24 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
 
     // 思考内容：DeepSeek 使用 message.reasoning_content，OpenRouter 等使用
     // message.reasoning（字符串或对象）或 reasoning_details。
-    if let Some(reasoning) = extract_reasoning_field_text(message) {
+    let reasoning_field = extract_reasoning_field_text(message);
+    let has_reasoning_field = reasoning_field.is_some();
+    if let Some(reasoning) = reasoning_field {
         content.push(json!({"type": "thinking", "thinking": reasoning}));
     }
 
     // 文本/拒绝内容
     if let Some(msg_content) = message.get("content") {
         if let Some(text) = msg_content.as_str() {
-            if !text.is_empty() {
+            // 无独立 reasoning 字段时，正文开头的内联 <think>…</think> 拆为 thinking 块。
+            let inline_think = if has_reasoning_field {
+                None
+            } else {
+                inline_think_blocks(text)
+            };
+            if let Some(blocks) = inline_think {
+                content.extend(blocks);
+            } else if !text.is_empty() {
                 content.push(json!({"type": "text", "text": text}));
             }
         } else if let Some(parts) = msg_content.as_array() {
@@ -795,7 +920,7 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
             has_tool_use = true;
         }
         for tc in tool_calls {
-            let id = tc.get("id").and_then(|i| i.as_str()).unwrap_or("");
+            let id = anthropic_safe_tool_id(tc.get("id").and_then(|i| i.as_str()).unwrap_or(""));
             let empty_obj = json!({});
             let func = tc.get("function").unwrap_or(&empty_obj);
             let name = func.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -816,10 +941,12 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     // 兼容旧格式（function_call）
     if !has_tool_use {
         if let Some(function_call) = message.get("function_call") {
-            let id = function_call
-                .get("id")
-                .and_then(|i| i.as_str())
-                .unwrap_or("");
+            let id = anthropic_safe_tool_id(
+                function_call
+                    .get("id")
+                    .and_then(|i| i.as_str())
+                    .unwrap_or(""),
+            );
             let name = function_call
                 .get("name")
                 .and_then(|n| n.as_str())
@@ -844,7 +971,7 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
         }
     }
 
-    // 映射 finish_reason → stop_reason
+    // 映射 finish_reason → stop_reason；含 tool_use 块时 end_turn 提升为 tool_use
     let stop_reason = choice
         .get("finish_reason")
         .and_then(|r| r.as_str())
@@ -860,6 +987,7 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
                 "end_turn"
             }
         })
+        .map(|reason| promote_end_turn_for_tool_use(reason, has_tool_use))
         .or(if has_tool_use { Some("tool_use") } else { None });
 
     // usage — map cache tokens from OpenAI format to Anthropic format
@@ -2179,6 +2307,342 @@ mod tests {
         assert_eq!(result["stop_reason"], "tool_use");
     }
 
+    fn chat_response_with_tool_calls(tool_calls: Value, finish_reason: &str) -> Value {
+        json!({
+            "id": "chatcmpl-tools",
+            "model": "kimi-k2",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Let me check.",
+                    "tool_calls": tool_calls
+                },
+                "finish_reason": finish_reason
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+    }
+
+    fn is_anthropic_tool_id(id: &str) -> bool {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_stop_with_tool_calls_is_tool_use() {
+        let input = chat_response_with_tool_calls(
+            json!([{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": "{\"command\":\"ls\"}"}
+            }]),
+            "stop",
+        );
+        let result = openai_to_anthropic(input).unwrap();
+        assert_eq!(result["content"][1]["type"], "tool_use");
+        assert_eq!(result["stop_reason"], "tool_use");
+
+        // Legacy function_call with finish_reason "stop" is promoted too.
+        let input = json!({
+            "id": "chatcmpl-legacy",
+            "model": "gpt-4",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "function_call": {"name": "get_weather", "arguments": "{}"}
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let result = openai_to_anthropic(input).unwrap();
+        assert_eq!(result["stop_reason"], "tool_use");
+
+        // max_tokens is kept.
+        let input = chat_response_with_tool_calls(
+            json!([{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": "{}"}
+            }]),
+            "length",
+        );
+        let result = openai_to_anthropic(input).unwrap();
+        assert_eq!(result["stop_reason"], "max_tokens");
+    }
+
+    #[test]
+    fn test_invalid_tool_call_id_round_trips_through_safe_encoding() {
+        let raw_ids = ["functions.Bash:0", "call 1/2", "调用#1", "ccsx_"];
+        let tool_calls: Vec<Value> = raw_ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                json!({
+                    "id": id,
+                    "type": "function",
+                    "function": {"name": format!("tool_{i}"), "arguments": "{}"}
+                })
+            })
+            .collect();
+        let anthropic = openai_to_anthropic(chat_response_with_tool_calls(
+            json!(tool_calls),
+            "tool_calls",
+        ))
+        .unwrap();
+        let blocks: Vec<&Value> = anthropic["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "tool_use")
+            .collect();
+        assert_eq!(blocks.len(), raw_ids.len());
+        for block in &blocks {
+            let id = block["id"].as_str().unwrap();
+            assert!(is_anthropic_tool_id(id), "not Anthropic-safe: {id}");
+            assert!(id.starts_with("ccsx_"), "{id}");
+        }
+
+        // Next turn: the assistant history and tool results go back upstream.
+        let tool_results: Vec<Value> = blocks
+            .iter()
+            .map(|block| {
+                json!({
+                    "type": "tool_result",
+                    "tool_use_id": block["id"],
+                    "content": "ok"
+                })
+            })
+            .collect();
+        let follow_up = json!({
+            "model": "kimi-k2",
+            "messages": [
+                {"role": "assistant", "content": anthropic["content"].clone()},
+                {"role": "user", "content": tool_results}
+            ]
+        });
+        let request = anthropic_to_openai(follow_up).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        let replayed_ids: Vec<&str> = messages[0]["tool_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(replayed_ids, raw_ids);
+        let result_ids: Vec<&str> = messages[1..]
+            .iter()
+            .map(|message| message["tool_call_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(result_ids, raw_ids);
+
+        // The helpers are inverse for any non-empty id.
+        for raw in raw_ids
+            .iter()
+            .copied()
+            .chain(["call_abc123", "ccsx_Zm9v", "ccsx_!!", "a"])
+        {
+            let safe = anthropic_safe_tool_id(raw);
+            assert!(is_anthropic_tool_id(&safe), "{raw} -> {safe}");
+            assert_eq!(upstream_tool_id(&safe), raw, "{raw} -> {safe}");
+        }
+    }
+
+    #[test]
+    fn test_missing_tool_call_id_is_synthesized() {
+        let input = chat_response_with_tool_calls(
+            json!([
+                {"type": "function", "function": {"name": "Read", "arguments": "{}"}},
+                {"id": "", "type": "function", "function": {"name": "Read", "arguments": "{}"}}
+            ]),
+            "tool_calls",
+        );
+        let first = openai_to_anthropic(input.clone()).unwrap();
+        let second = openai_to_anthropic(input).unwrap();
+        let mut ids: Vec<String> = Vec::new();
+        for result in [&first, &second] {
+            for block in result["content"].as_array().unwrap() {
+                if block["type"] == "tool_use" {
+                    ids.push(block["id"].as_str().unwrap().to_string());
+                }
+            }
+        }
+        assert_eq!(ids.len(), 4);
+        for id in &ids {
+            assert!(id.starts_with("toolu_ccs_"), "{id}");
+            assert!(is_anthropic_tool_id(id), "{id}");
+        }
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), 4, "synthesized ids must be unique: {ids:?}");
+
+        // Legacy function_call without an id is synthesized as well.
+        let input = json!({
+            "id": "chatcmpl-legacy",
+            "model": "gpt-4",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "function_call": {"name": "f", "arguments": "{}"}},
+                "finish_reason": "function_call"
+            }]
+        });
+        let result = openai_to_anthropic(input).unwrap();
+        let id = result["content"][0]["id"].as_str().unwrap();
+        assert!(id.starts_with("toolu_ccs_"), "{id}");
+    }
+
+    #[test]
+    fn test_valid_tool_call_id_is_untouched() {
+        for id in ["call_abc123", "toolu_01ABC-xyz", "call_0"] {
+            assert_eq!(anthropic_safe_tool_id(id), id);
+            assert!(matches!(upstream_tool_id(id), Cow::Borrowed(_)));
+        }
+        let result = openai_to_anthropic(chat_response_with_tool_calls(
+            json!([{
+                "id": "call_abc123",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": "{}"}
+            }]),
+            "tool_calls",
+        ))
+        .unwrap();
+        assert_eq!(result["content"][1]["id"], "call_abc123");
+    }
+
+    #[test]
+    fn test_non_prefixed_id_is_not_decoded() {
+        // Only `ccsx_` ids are decoded; ids that merely look like base64 or use
+        // another prefix pass through unchanged.
+        for id in [
+            "Zm9vYmFy",
+            "toolu_Zm9v",
+            "xccsx_Zm9v",
+            "CCSX_Zm9v",
+            "toolu_ccs_abc",
+        ] {
+            assert_eq!(upstream_tool_id(id), id);
+        }
+        // A `ccsx_` id that is not valid base64url / UTF-8 passes through too.
+        for id in ["ccsx_!!", "ccsx_Zm9v=", "ccsx__w"] {
+            assert_eq!(upstream_tool_id(id), id);
+        }
+
+        let request = anthropic_to_openai(json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "Zm9vYmFy", "name": "Bash", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "Zm9vYmFy", "content": "ok"}
+                ]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(request["messages"][0]["tool_calls"][0]["id"], "Zm9vYmFy");
+        assert_eq!(request["messages"][1]["tool_call_id"], "Zm9vYmFy");
+    }
+
+    fn chat_text_response(message: Value) -> Value {
+        json!({
+            "id": "chatcmpl-think",
+            "model": "deepseek-r1",
+            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_splits_leading_think_block() {
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": "\n<think>\nAdd the numbers.\n</think>\n\nThe answer is 4."
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([
+                {"type": "thinking", "thinking": "Add the numbers."},
+                {"type": "text", "text": "The answer is 4."}
+            ])
+        );
+        assert_eq!(result["stop_reason"], "end_turn");
+
+        // Unterminated think: thinking block only.
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": "<think>ran out of tokens "
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{"type": "thinking", "thinking": "ran out of tokens"}])
+        );
+
+        // Content that does not start with <think> is untouched.
+        let content = "  Use <think> tags like this: <think>x</think>";
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": content
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{"type": "text", "text": content}])
+        );
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_prefers_reasoning_field_over_inline_think() {
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "reasoning_content": "From the field.",
+            "content": "<think>inline</think>Answer"
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([
+                {"type": "thinking", "thinking": "From the field."},
+                {"type": "text", "text": "<think>inline</think>Answer"}
+            ])
+        );
+    }
+
+    #[test]
+    fn inline_think_is_not_resent_as_visible_assistant_text() {
+        let anthropic = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": "<think>secret plan</think>\n\nVisible answer"
+        })))
+        .unwrap();
+
+        let follow_up = json!({
+            "model": "deepseek-r1",
+            "messages": [
+                {"role": "user", "content": "2+2?"},
+                {"role": "assistant", "content": anthropic["content"].clone()},
+                {"role": "user", "content": "Thanks"}
+            ]
+        });
+        for preserve_reasoning_content in [false, true] {
+            let request = anthropic_to_openai_with_reasoning_content(
+                follow_up.clone(),
+                preserve_reasoning_content,
+            )
+            .unwrap();
+            let assistant = &request["messages"][1];
+            assert_eq!(assistant["role"], "assistant");
+            assert_eq!(assistant["content"], "Visible answer");
+            let serialized = request["messages"].to_string();
+            assert!(!serialized.contains("secret plan"), "{serialized}");
+            assert!(!serialized.contains("<think>"), "{serialized}");
+        }
+    }
+
     #[test]
     fn test_openai_to_anthropic_with_content_parts_and_refusal() {
         let input = json!({
@@ -2395,7 +2859,18 @@ mod tests {
 
     #[test]
     fn test_anthropic_to_openai_o_series_max_completion_tokens() {
-        for model in &["o1", "o3-mini", "o4-mini"] {
+        for model in &[
+            "o1",
+            "o3",
+            "o3-mini",
+            "o4-mini",
+            "gpt-5",
+            "GPT-5",
+            "gpt-5.1",
+            "gpt-5.4",
+            "gpt-5-codex",
+            "gpt-5-chat-latest",
+        ] {
             let input = json!({
                 "model": model,
                 "max_tokens": 4096,
@@ -2416,14 +2891,32 @@ mod tests {
 
     #[test]
     fn test_anthropic_to_openai_non_o_series_keeps_max_tokens() {
+        for model in &["gpt-4o", "gpt-4.1", "deepseek-chat", "kimi-k2"] {
+            let input = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "Hello"}]
+            });
+
+            let result = anthropic_to_openai(input).unwrap();
+            assert_eq!(result["max_tokens"], 1024, "{model} should keep max_tokens");
+            assert!(
+                result.get("max_completion_tokens").is_none(),
+                "{model} should not have max_completion_tokens"
+            );
+        }
+    }
+
+    #[test]
+    fn test_anthropic_to_openai_prefixed_gpt5_keeps_max_tokens() {
         let input = json!({
-            "model": "gpt-4o",
-            "max_tokens": 1024,
+            "model": "openai/gpt-5",
+            "max_tokens": 2048,
             "messages": [{"role": "user", "content": "Hello"}]
         });
 
         let result = anthropic_to_openai(input).unwrap();
-        assert_eq!(result["max_tokens"], 1024);
+        assert_eq!(result["max_tokens"], 2048);
         assert!(result.get("max_completion_tokens").is_none());
     }
 

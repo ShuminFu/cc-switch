@@ -2,8 +2,10 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
-use super::codex_chat_common::extract_reasoning_field_text;
-use super::transform::openai_usage_to_anthropic;
+use super::codex_chat_common::{extract_reasoning_field_text, InlineThinkSplitter, ThinkSegment};
+use super::transform::{
+    anthropic_safe_tool_id, openai_usage_to_anthropic, promote_end_turn_for_tool_use,
+};
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
@@ -12,7 +14,12 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 struct ToolBlockState {
-    anthropic_index: u32,
+    /// Anthropic content index, assigned when the block actually starts so
+    /// that `content_block_start` indices stay 0,1,2… in emission order.
+    anthropic_index: Option<u32>,
+    /// Order in which this tool call was first seen; late starts follow it.
+    first_seen: usize,
+    /// Raw upstream id; sanitized with [`anthropic_safe_tool_id`] on emission.
     id: String,
     name: String,
     started: bool,
@@ -156,6 +163,8 @@ struct ChatToAnthropicState {
     current_non_tool_block_type: Option<&'static str>,
     current_non_tool_block_index: Option<u32>,
     tool_blocks_by_index: HashMap<usize, ToolBlockState>,
+    /// Number of distinct tool calls seen so far (source of `first_seen`).
+    tool_calls_seen: usize,
     open_tool_block_indices: HashSet<u32>,
     /// Key of the most recently touched tool state, for continuation deltas
     /// that omit `index` and `id`.
@@ -164,6 +173,8 @@ struct ChatToAnthropicState {
     has_text_output: bool,
     /// At least one tool_use content block has been started.
     has_started_tool_block: bool,
+    /// Splits a leading inline `<think>…</think>` out of `delta.content`.
+    inline_think: InlineThinkSplitter,
     /// A terminal event (message_stop or error) has been emitted; all further
     /// input is ignored.
     terminated: bool,
@@ -263,6 +274,7 @@ impl ChatToAnthropicState {
         } else {
             // [DONE] without a finish_reason: close everything and finish the
             // message instead of leaving blocks dangling.
+            out.extend(self.flush_inline_think());
             out.extend(self.close_blocks_for_finish());
             let stop_reason = if self.has_started_tool_block {
                 "tool_use"
@@ -299,7 +311,14 @@ impl ChatToAnthropicState {
                     out.push(self.message_stop_event());
                 }
             }
-        } else if self.is_text_only_truncation() {
+            self.terminated = true;
+            return out;
+        }
+
+        // Content still held back by the inline-think splitter is flushed first,
+        // so the truncation decision sees every block.
+        out.extend(self.flush_inline_think());
+        if self.is_text_only_truncation() {
             // The output was cut off: keep the partial text and report it truthfully
             // as max_tokens instead of a successful end_turn.
             log::warn!("[Claude/OpenRouter] Upstream stream ended without finish_reason; finishing as max_tokens");
@@ -352,33 +371,42 @@ impl ChatToAnthropicState {
     }
 
     /// Late start for tool blocks that accumulated args before id/name arrived.
+    ///
+    /// Blocks start in first-seen order and take the next content index; a
+    /// missing id gets a unique synthesized one.
     fn start_pending_tool_blocks(&mut self) -> Vec<Bytes> {
         let mut out = Vec::new();
+        let mut pending_keys: Vec<(usize, usize)> = self
+            .tool_blocks_by_index
+            .iter()
+            .filter(|(_, state)| {
+                !state.started
+                    && (!state.pending_args.is_empty()
+                        || !state.id.is_empty()
+                        || !state.name.is_empty())
+            })
+            .map(|(key, state)| (state.first_seen, *key))
+            .collect();
+        pending_keys.sort_unstable();
+
         let mut late_tool_starts: Vec<(u32, String, String, String)> = Vec::new();
-        for (tool_idx, state) in self.tool_blocks_by_index.iter_mut() {
-            if state.started {
+        for (_, key) in pending_keys {
+            let Some(state) = self.tool_blocks_by_index.get_mut(&key) else {
                 continue;
-            }
-            let has_payload =
-                !state.pending_args.is_empty() || !state.id.is_empty() || !state.name.is_empty();
-            if !has_payload {
-                continue;
-            }
-            let fallback_id = if state.id.is_empty() {
-                format!("tool_call_{tool_idx}")
-            } else {
-                state.id.clone()
             };
-            let fallback_name = if state.name.is_empty() {
+            let index = self.next_content_index;
+            self.next_content_index += 1;
+            state.anthropic_index = Some(index);
+            state.started = true;
+            let id = anthropic_safe_tool_id(&state.id);
+            let name = if state.name.is_empty() {
                 "unknown_tool".to_string()
             } else {
                 state.name.clone()
             };
-            state.started = true;
             let pending = std::mem::take(&mut state.pending_args);
-            late_tool_starts.push((state.anthropic_index, fallback_id, fallback_name, pending));
+            late_tool_starts.push((index, id, name, pending));
         }
-        late_tool_starts.sort_unstable_by_key(|(index, _, _, _)| *index);
         for (index, id, name, pending) in late_tool_starts {
             out.push(anthropic_sse_event(
                 "content_block_start",
@@ -483,6 +511,69 @@ impl ChatToAnthropicState {
         out
     }
 
+    fn emit_thinking_delta(&mut self, thinking: &str) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        if self.current_non_tool_block_type != Some("thinking") {
+            out.extend(self.open_non_tool_block("thinking"));
+        }
+        if let Some(index) = self.current_non_tool_block_index {
+            out.push(anthropic_sse_event(
+                "content_block_delta",
+                &json!({
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {
+                        "type": "thinking_delta",
+                        "thinking": thinking
+                    }
+                }),
+            ));
+        }
+        out
+    }
+
+    fn emit_text_delta(&mut self, text: &str) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        if self.current_non_tool_block_type != Some("text") {
+            out.extend(self.open_non_tool_block("text"));
+        }
+        if let Some(index) = self.current_non_tool_block_index {
+            out.push(anthropic_sse_event(
+                "content_block_delta",
+                &json!({
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {
+                        "type": "text_delta",
+                        "text": text
+                    }
+                }),
+            ));
+            self.has_text_output = true;
+        }
+        out
+    }
+
+    fn emit_think_segments(&mut self, segments: Vec<ThinkSegment>) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        for segment in segments {
+            match segment {
+                ThinkSegment::Reasoning(thinking) => {
+                    out.extend(self.emit_thinking_delta(&thinking))
+                }
+                ThinkSegment::Text(text) => out.extend(self.emit_text_delta(&text)),
+            }
+        }
+        out
+    }
+
+    /// Flush content held back by the inline-think splitter. Called before
+    /// tool calls and before the message is finalized.
+    fn flush_inline_think(&mut self) -> Vec<Bytes> {
+        let segments = self.inline_think.finish();
+        self.emit_think_segments(segments)
+    }
+
     fn handle_chunk(&mut self, chunk: &Value) -> Vec<Bytes> {
         let mut out = Vec::new();
         log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
@@ -561,52 +652,26 @@ impl ChatToAnthropicState {
         // 处理 reasoning（thinking）：reasoning_content > reasoning（字符串/对象）> reasoning_details，
         // 空字符串不会开启 thinking block。
         if let Some(reasoning) = extract_reasoning_field_text(delta) {
-            if self.current_non_tool_block_type != Some("thinking") {
-                out.extend(self.open_non_tool_block("thinking"));
-            }
-
-            if let Some(index) = self.current_non_tool_block_index {
-                out.push(anthropic_sse_event(
-                    "content_block_delta",
-                    &json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {
-                            "type": "thinking_delta",
-                            "thinking": reasoning
-                        }
-                    }),
-                ));
-            }
+            // 上游已用独立字段返回 reasoning：不再把正文开头的 <think> 解释为思考内容
+            // （与非流式 openai_to_anthropic 的优先级一致）。
+            self.inline_think.disable_if_undecided();
+            out.extend(self.emit_thinking_delta(&reasoning));
         }
 
-        // 处理文本内容（非字符串 content 忽略，不丢弃整个 chunk）
+        // 处理文本内容（非字符串 content 忽略，不丢弃整个 chunk）。
+        // 开头的内联 <think>…</think>（R1 类模型 / 无 reasoning parser 的 vLLM）
+        // 拆为 thinking block，其余作为 text。
         if let Some(content) = delta.get("content").and_then(Value::as_str) {
             if !content.is_empty() {
-                if self.current_non_tool_block_type != Some("text") {
-                    out.extend(self.open_non_tool_block("text"));
-                }
-
-                if let Some(index) = self.current_non_tool_block_index {
-                    out.push(anthropic_sse_event(
-                        "content_block_delta",
-                        &json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": {
-                                "type": "text_delta",
-                                "text": content
-                            }
-                        }),
-                    ));
-                    self.has_text_output = true;
-                }
+                let segments = self.inline_think.push(content);
+                out.extend(self.emit_think_segments(segments));
             }
         }
 
         // 处理工具调用
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
             if !tool_calls.is_empty() {
+                out.extend(self.flush_inline_think());
                 out.extend(self.close_non_tool_block());
                 self.current_non_tool_block_type = None;
 
@@ -625,7 +690,7 @@ impl ChatToAnthropicState {
             .and_then(Value::as_str)
             .filter(|reason| !reason.is_empty())
         {
-            let stop_reason = map_stop_reason(Some(finish_reason));
+            let mapped_stop_reason = map_stop_reason(Some(finish_reason));
             let usage_json = chunk_usage_json
                 .clone()
                 .or_else(|| self.latest_usage.clone());
@@ -641,7 +706,14 @@ impl ChatToAnthropicState {
             }
             self.has_emitted_message_delta = true;
 
+            out.extend(self.flush_inline_think());
             out.extend(self.close_blocks_for_finish());
+
+            // 已发出 tool_use 块（含延迟启动）时，finish_reason "stop" 等映射出的
+            // end_turn 提升为 tool_use，保持与 Gemini/Responses 转换器一致。
+            let stop_reason = mapped_stop_reason.map(|reason| {
+                promote_end_turn_for_tool_use(&reason, self.has_started_tool_block).to_string()
+            });
 
             // 缓存 message_delta，等到 [DONE] 时发送（以便收集完整的 usage）
             self.pending_message_delta = Some((stop_reason, usage_json));
@@ -701,12 +773,13 @@ impl ChatToAnthropicState {
 
         let key = self.resolve_tool_key(upstream_index, call_id);
         self.last_tool_key = Some(key);
-        let next_content_index = &mut self.next_content_index;
+        let tool_calls_seen = &mut self.tool_calls_seen;
         let state = self.tool_blocks_by_index.entry(key).or_insert_with(|| {
-            let index = *next_content_index;
-            *next_content_index += 1;
+            let first_seen = *tool_calls_seen;
+            *tool_calls_seen += 1;
             ToolBlockState {
-                anthropic_index: index,
+                anthropic_index: None,
+                first_seen,
                 id: String::new(),
                 name: String::new(),
                 started: false,
@@ -730,7 +803,11 @@ impl ChatToAnthropicState {
 
         let should_start = !state.started && !state.id.is_empty() && !state.name.is_empty();
         if should_start {
+            // The content index is reserved only now, so any block started in
+            // the meantime keeps a lower index and indices stay in emission order.
             state.started = true;
+            state.anthropic_index = Some(self.next_content_index);
+            self.next_content_index += 1;
         }
         let pending_after_start = if should_start && !state.pending_args.is_empty() {
             Some(std::mem::take(&mut state.pending_args))
@@ -762,11 +839,14 @@ impl ChatToAnthropicState {
         } else {
             None
         };
-        let anthropic_index = state.anthropic_index;
-        let id = state.id.clone();
+        let Some(anthropic_index) = state.anthropic_index else {
+            // Not started yet: arguments were buffered in `pending_args`.
+            return out;
+        };
         let name = state.name.clone();
 
         if should_start {
+            let id = anthropic_safe_tool_id(&state.id);
             out.push(anthropic_sse_event(
                 "content_block_start",
                 &json!({
@@ -884,7 +964,7 @@ mod tests {
     use futures::stream;
     use futures::StreamExt;
     use serde_json::Value;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     async fn convert_to_raw_sse(input: &str) -> String {
         let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
@@ -1905,6 +1985,325 @@ mod tests {
             })
             .collect();
         assert_eq!(block_types, vec!["thinking", "text", "tool_use"]);
+    }
+
+    fn tool_use_starts(events: &[Value]) -> Vec<&Value> {
+        events_of_type(events, "content_block_start")
+            .into_iter()
+            .filter(|event| {
+                event
+                    .pointer("/content_block/type")
+                    .and_then(|v| v.as_str())
+                    == Some("tool_use")
+            })
+            .collect()
+    }
+
+    fn tool_use_ids(events: &[Value]) -> Vec<String> {
+        tool_use_starts(events)
+            .into_iter()
+            .filter_map(|event| event.pointer("/content_block/id").and_then(|v| v.as_str()))
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn stop_reason_of(events: &[Value]) -> Option<&str> {
+        events_of_type(events, "message_delta")
+            .first()
+            .and_then(|event| event.pointer("/delta/stop_reason"))
+            .and_then(|v| v.as_str())
+    }
+
+    fn is_anthropic_tool_id(id: &str) -> bool {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    }
+
+    #[tokio::test]
+    async fn stop_finish_with_tool_calls_maps_to_tool_use() {
+        let input = concat!(
+            "data: {\"id\":\"s1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Running\"}}]}\n\n",
+            "data: {\"id\":\"s1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"s1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(stop_reason_of(&events), Some("tool_use"));
+
+        // Late-started tool (no id until finish) also promotes end_turn.
+        let input = concat!(
+            "data: {\"id\":\"s2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"Bash\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"s2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(tool_use_starts(&events).len(), 1);
+        assert_eq!(stop_reason_of(&events), Some("tool_use"));
+
+        // max_tokens is kept even when tool calls were emitted.
+        let input = concat!(
+            "data: {\"id\":\"s3\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"s3\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(stop_reason_of(&events), Some("max_tokens"));
+
+        // Text-only stop stays end_turn.
+        let input = concat!(
+            "data: {\"id\":\"s4\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(stop_reason_of(&events), Some("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn missing_tool_id_gets_unique_synthesized_id_across_streams() {
+        // Two tool calls without ids in one stream; started late at finish.
+        let input = concat!(
+            "data: {\"id\":\"m1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"Read\",\"arguments\":\"{}\"}},{\"index\":1,\"function\":{\"name\":\"Read\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"m1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let first = tool_use_ids(&collect_anthropic_events(input).await);
+        let second = tool_use_ids(&collect_anthropic_events(input).await);
+        assert_eq!(first.len(), 2);
+        assert_eq!(second.len(), 2);
+
+        let all: Vec<&String> = first.iter().chain(second.iter()).collect();
+        for id in &all {
+            assert!(id.starts_with("toolu_ccs_"), "synthesized id: {id}");
+            assert!(is_anthropic_tool_id(id), "invalid charset: {id}");
+            assert!(!id.starts_with("tool_call_"));
+        }
+        let unique: HashSet<&String> = all.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            4,
+            "ids must be unique within and across streams"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_tool_id_is_encoded_in_stream() {
+        let input = concat!(
+            "data: {\"id\":\"k1\",\"model\":\"kimi-k2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"functions.Bash:0\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"id\":\"k1\",\"model\":\"kimi-k2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"k1\",\"model\":\"kimi-k2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_ok-1\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"k1\",\"model\":\"kimi-k2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        let ids = tool_use_ids(&events);
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().all(|id| is_anthropic_tool_id(id)), "{ids:?}");
+        assert!(ids[0].starts_with("ccsx_"));
+        assert_eq!(
+            crate::proxy::providers::transform::upstream_tool_id(&ids[0]),
+            "functions.Bash:0"
+        );
+        // A valid id is passed through byte-identical.
+        assert_eq!(ids[1], "call_ok-1");
+        // Continuation deltas still route to the encoded block.
+        let args: String = events
+            .iter()
+            .filter(|event| event.get("index").and_then(|v| v.as_u64()) == Some(0))
+            .filter_map(|event| {
+                event
+                    .pointer("/delta/partial_json")
+                    .and_then(|v| v.as_str())
+            })
+            .collect();
+        assert_eq!(args, "{\"command\":\"ls\"}");
+    }
+
+    #[tokio::test]
+    async fn tool_start_index_order_is_monotonic_when_text_interleaves() {
+        // Tool args arrive before id/name, text starts in between: the text
+        // block must take index 0 and the tool block index 1.
+        let input = concat!(
+            "data: {\"id\":\"o1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"a\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"o1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Working\"}}]}\n\n",
+            "data: {\"id\":\"o1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"Bash\"}}]}}]}\n\n",
+            "data: {\"id\":\"o1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"1}\"}}]}}]}\n\n",
+            "data: {\"id\":\"o1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        let starts: Vec<(u64, &str)> = events_of_type(&events, "content_block_start")
+            .into_iter()
+            .filter_map(|event| {
+                Some((
+                    event.get("index")?.as_u64()?,
+                    event.pointer("/content_block/type")?.as_str()?,
+                ))
+            })
+            .collect();
+        assert_eq!(starts, vec![(0, "text"), (1, "tool_use")]);
+        let args: String = events
+            .iter()
+            .filter(|event| event.get("index").and_then(|v| v.as_u64()) == Some(1))
+            .filter_map(|event| {
+                event
+                    .pointer("/delta/partial_json")
+                    .and_then(|v| v.as_str())
+            })
+            .collect();
+        assert_eq!(args, "{\"a\":1}");
+
+        // Late starts follow first-seen order, not the upstream index value.
+        let input = concat!(
+            "data: {\"id\":\"o2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":5,\"function\":{\"name\":\"First\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"o2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"text\"}}]}\n\n",
+            "data: {\"id\":\"o2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"Second\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"o2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        let names: Vec<(u64, &str)> = tool_use_starts(&events)
+            .into_iter()
+            .filter_map(|event| {
+                Some((
+                    event.get("index")?.as_u64()?,
+                    event.pointer("/content_block/name")?.as_str()?,
+                ))
+            })
+            .collect();
+        assert_eq!(names, vec![(1, "First"), (2, "Second")]);
+    }
+
+    fn text_deltas(events: &[Value]) -> String {
+        events
+            .iter()
+            .filter(|event| {
+                event.pointer("/delta/type").and_then(|v| v.as_str()) == Some("text_delta")
+            })
+            .filter_map(|event| event.pointer("/delta/text").and_then(|v| v.as_str()))
+            .collect()
+    }
+
+    /// Build a Chat SSE stream with one `delta.content` chunk per entry.
+    fn content_stream(contents: &[&str], tail: &str) -> String {
+        let mut input = String::new();
+        for content in contents {
+            let chunk = json!({
+                "id": "think_1",
+                "model": "deepseek-r1",
+                "choices": [{"index": 0, "delta": {"content": content}}]
+            });
+            input.push_str(&format!("data: {chunk}\n\n"));
+        }
+        input.push_str(tail);
+        input
+    }
+
+    const STOP_AND_DONE: &str = concat!(
+        "data: {\"id\":\"think_1\",\"model\":\"deepseek-r1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    #[tokio::test]
+    async fn inline_think_becomes_thinking_block() {
+        let input = content_stream(
+            &[
+                "<think>",
+                "\nLet me ",
+                "add.\n",
+                "</think>",
+                "\n\n",
+                "The answer is 4.",
+            ],
+            STOP_AND_DONE,
+        );
+        let raw = convert_to_raw_sse(&input).await;
+        assert_anthropic_sse_contract(&raw);
+        assert!(!raw.contains("think>"), "tag leaked: {raw}");
+        let events = parse_events(&raw);
+        assert_eq!(block_start_types(&events), vec!["thinking", "text"]);
+        assert_eq!(thinking_deltas(&events).concat(), "Let me add.");
+        // Reasoning streams before `</think>` arrives.
+        assert_eq!(thinking_deltas(&events)[0], "Let me");
+        assert_eq!(text_deltas(&events), "The answer is 4.");
+        assert_eq!(stop_reason_of(&events), Some("end_turn"));
+
+        // An unterminated think is flushed as thinking when the message finishes.
+        let input = content_stream(&["<think>still ", "thinking  "], STOP_AND_DONE);
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(block_start_types(&events), vec!["thinking"]);
+        assert_eq!(thinking_deltas(&events).concat(), "still thinking");
+
+        // Same when the stream ends with [DONE] only.
+        let input = content_stream(&["<think>plan"], "data: [DONE]\n\n");
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(thinking_deltas(&events).concat(), "plan");
+
+        // Content without a leading tag is byte-identical.
+        let input = content_stream(&["  \n", "Hello <think>x</think>"], STOP_AND_DONE);
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(block_start_types(&events), vec!["text"]);
+        assert_eq!(text_deltas(&events), "  \nHello <think>x</think>");
+
+        // A reasoning field wins: inline tags in content stay text.
+        let input = concat!(
+            "data: {\"id\":\"think_2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"field\"}}]}\n\n",
+            "data: {\"id\":\"think_2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<think>a</think>b\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(thinking_deltas(&events), vec!["field"]);
+        assert_eq!(text_deltas(&events), "<think>a</think>b");
+
+        // Held-back reasoning is flushed before a tool call starts.
+        let input = format!(
+            "{}{}",
+            content_stream(&["<think>use a </thi"], ""),
+            concat!(
+                "data: {\"id\":\"think_1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{}\"}}]}}]}\n\n",
+                "data: {\"id\":\"think_1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                "data: [DONE]\n\n"
+            )
+        );
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(block_start_types(&events), vec!["thinking", "tool_use"]);
+        assert_eq!(thinking_deltas(&events).concat(), "use a </thi");
+    }
+
+    #[tokio::test]
+    async fn inline_think_split_across_chunks_has_no_tag_leakage() {
+        let content = "<think>a</think>b";
+        for split in 0..=content.len() {
+            let input = content_stream(&[&content[..split], &content[split..]], STOP_AND_DONE);
+            let raw = convert_to_raw_sse(&input).await;
+            assert_anthropic_sse_contract(&raw);
+            let events = parse_events(&raw);
+            assert_eq!(thinking_deltas(&events).concat(), "a", "split at {split}");
+            assert_eq!(text_deltas(&events), "b", "split at {split}");
+            assert_eq!(
+                block_start_types(&events),
+                vec!["thinking", "text"],
+                "split at {split}"
+            );
+            assert!(
+                !raw.contains('<') && !raw.contains("think>"),
+                "split at {split}: {raw}"
+            );
+        }
+
+        // Truncated stream (EOF without finish_reason): reasoning held back by
+        // the splitter is still emitted before the truncation error.
+        let input = content_stream(&["<think>half a thought  "], "");
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(thinking_deltas(&events).concat(), "half a thought");
+        assert_single_terminal_error(&events, "stream_truncated");
+
+        // Text-only truncation still finishes as max_tokens after the flush.
+        let input = content_stream(&["<think>t</think>", "partial answer"], "");
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(text_deltas(&events), "partial answer");
+        assert_eq!(stop_reason_of(&events), Some("max_tokens"));
     }
 
     #[tokio::test]

@@ -237,3 +237,391 @@ pub(crate) fn strip_leading_think_open_tag(text: &str) -> Option<String> {
 fn strip_think_answer_separator(text: &str) -> &str {
     text.trim_start_matches(['\r', '\n', '\t', ' '])
 }
+
+/// One piece of Chat `content` classified by [`InlineThinkSplitter`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ThinkSegment {
+    Reasoning(String),
+    Text(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum InlineThinkPhase {
+    /// No non-whitespace content yet: buffering whitespace and any partial `<think>`.
+    #[default]
+    Detecting,
+    /// Inside `<think>`: the buffer holds trailing whitespace and any partial
+    /// `</think>` that must not be emitted yet.
+    Reasoning,
+    /// After `</think>`: dropping the answer separator (`\r\n\t `).
+    AfterClose,
+    /// Plain passthrough.
+    Text,
+}
+
+/// Incremental, protocol-agnostic splitter for a leading inline
+/// `<think>…</think>` block in streamed Chat `content`.
+///
+/// The concatenated output matches [`split_leading_think_block`] (or, for an
+/// unterminated think, [`strip_leading_think_open_tag`]) on the whole text:
+/// - It activates only when the first non-whitespace content starts with
+///   `<think>`; content that does not is passed through byte-identical,
+///   leading whitespace included.
+/// - Reasoning is trimmed exactly as `.trim()` would trim it: whitespace after
+///   `<think>` is dropped, and trailing whitespace is held back together with
+///   any suffix that could start `</think>`, so reasoning still streams
+///   incrementally before the close tag arrives.
+/// - `\r\n\t ` right after `</think>` is stripped.
+/// - [`finish`](Self::finish) flushes an unterminated think as reasoning
+///   (end-trimmed) and an undecided buffer as text.
+#[derive(Debug, Default)]
+pub(crate) struct InlineThinkSplitter {
+    phase: InlineThinkPhase,
+    buffer: String,
+    /// A non-empty reasoning segment has been emitted.
+    reasoning_started: bool,
+}
+
+impl InlineThinkSplitter {
+    /// Pass all further content through as text. Only takes effect before any
+    /// content was seen, e.g. because the upstream already sends a reasoning
+    /// field and a literal leading `<think>` must not be reinterpreted.
+    pub(crate) fn disable_if_undecided(&mut self) {
+        if self.phase == InlineThinkPhase::Detecting && self.buffer.is_empty() {
+            self.phase = InlineThinkPhase::Text;
+        }
+    }
+
+    /// Feed the next content delta.
+    pub(crate) fn push(&mut self, chunk: &str) -> Vec<ThinkSegment> {
+        let mut out = Vec::new();
+        if chunk.is_empty() {
+            return out;
+        }
+        match self.phase {
+            InlineThinkPhase::Text => out.push(ThinkSegment::Text(chunk.to_string())),
+            InlineThinkPhase::AfterClose => self.push_after_close(chunk, &mut out),
+            InlineThinkPhase::Reasoning => self.push_reasoning(chunk, &mut out),
+            InlineThinkPhase::Detecting => {
+                self.buffer.push_str(chunk);
+                let trimmed = self.buffer.trim_start();
+                if trimmed.is_empty() {
+                    return out;
+                }
+                if let Some(body) = trimmed.strip_prefix(THINK_OPEN_TAG) {
+                    let body = body.to_string();
+                    self.buffer.clear();
+                    self.phase = InlineThinkPhase::Reasoning;
+                    self.push_reasoning(&body, &mut out);
+                } else if !THINK_OPEN_TAG.starts_with(trimmed) {
+                    self.phase = InlineThinkPhase::Text;
+                    out.push(ThinkSegment::Text(std::mem::take(&mut self.buffer)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Flush everything still held back. Further content passes through as text.
+    pub(crate) fn finish(&mut self) -> Vec<ThinkSegment> {
+        let buffer = std::mem::take(&mut self.buffer);
+        let phase = std::mem::replace(&mut self.phase, InlineThinkPhase::Text);
+        match phase {
+            InlineThinkPhase::Detecting if !buffer.is_empty() => vec![ThinkSegment::Text(buffer)],
+            InlineThinkPhase::Reasoning => {
+                // Leading whitespace was already dropped while buffering.
+                let reasoning = buffer.trim_end();
+                if reasoning.is_empty() {
+                    Vec::new()
+                } else {
+                    self.reasoning_started = true;
+                    vec![ThinkSegment::Reasoning(reasoning.to_string())]
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn push_reasoning(&mut self, chunk: &str, out: &mut Vec<ThinkSegment>) {
+        self.buffer.push_str(chunk);
+        if !self.reasoning_started {
+            // Whitespace at the start of the reasoning is trimmed like `.trim()`.
+            let leading_ws = self.buffer.len() - self.buffer.trim_start().len();
+            self.buffer.drain(..leading_ws);
+        }
+
+        if let Some(close) = self.buffer.find(THINK_CLOSE_TAG) {
+            let reasoning = self.buffer[..close].trim_end();
+            if !reasoning.is_empty() {
+                out.push(ThinkSegment::Reasoning(reasoning.to_string()));
+                self.reasoning_started = true;
+            }
+            let rest = self.buffer[close + THINK_CLOSE_TAG.len()..].to_string();
+            self.buffer.clear();
+            self.phase = InlineThinkPhase::AfterClose;
+            self.push_after_close(&rest, out);
+            return;
+        }
+
+        // Hold back a possible partial `</think>` and the whitespace before it.
+        let partial_close = (1..THINK_CLOSE_TAG.len())
+            .rev()
+            .find(|len| self.buffer.ends_with(&THINK_CLOSE_TAG[..*len]))
+            .unwrap_or(0);
+        let safe_len = self.buffer[..self.buffer.len() - partial_close]
+            .trim_end()
+            .len();
+        if safe_len > 0 {
+            let reasoning: String = self.buffer.drain(..safe_len).collect();
+            out.push(ThinkSegment::Reasoning(reasoning));
+            self.reasoning_started = true;
+        }
+    }
+
+    fn push_after_close(&mut self, chunk: &str, out: &mut Vec<ThinkSegment>) {
+        let answer = strip_think_answer_separator(chunk);
+        if !answer.is_empty() {
+            self.phase = InlineThinkPhase::Text;
+            out.push(ThinkSegment::Text(answer.to_string()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Concatenate the splitter output into `(reasoning, text)` and check that
+    /// no segment is empty.
+    fn join_segments(segments: &[ThinkSegment]) -> (String, String) {
+        let mut reasoning = String::new();
+        let mut text = String::new();
+        for segment in segments {
+            match segment {
+                ThinkSegment::Reasoning(part) => {
+                    assert!(!part.is_empty(), "empty reasoning segment");
+                    reasoning.push_str(part);
+                }
+                ThinkSegment::Text(part) => {
+                    assert!(!part.is_empty(), "empty text segment");
+                    text.push_str(part);
+                }
+            }
+        }
+        (reasoning, text)
+    }
+
+    fn split_chunks(chunks: &[&str]) -> Vec<ThinkSegment> {
+        let mut splitter = InlineThinkSplitter::default();
+        let mut segments = Vec::new();
+        for chunk in chunks {
+            segments.extend(splitter.push(chunk));
+        }
+        segments.extend(splitter.finish());
+        segments
+    }
+
+    /// Expected `(reasoning, text)` for the whole content, from the
+    /// non-streaming helpers.
+    fn expected_split(text: &str) -> (String, String) {
+        if let Some(split) = split_leading_think_block(text) {
+            split
+        } else if let Some(reasoning) = strip_leading_think_open_tag(text) {
+            (reasoning, String::new())
+        } else {
+            (String::new(), text.to_string())
+        }
+    }
+
+    /// Every way to cut `text` into 1, 2 or 3 chunks at char boundaries.
+    fn all_chunkings(text: &str) -> Vec<Vec<&str>> {
+        let bounds: Vec<usize> = (0..=text.len())
+            .filter(|i| text.is_char_boundary(*i))
+            .collect();
+        let mut out = vec![vec![text]];
+        for &i in &bounds {
+            out.push(vec![&text[..i], &text[i..]]);
+            for &j in bounds.iter().filter(|j| **j >= i) {
+                out.push(vec![&text[..i], &text[i..j], &text[j..]]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn splitter_handles_tag_split_across_chunks() {
+        let text = "<think>a</think>b";
+        for chunks in all_chunkings(text) {
+            let segments = split_chunks(&chunks);
+            assert_eq!(
+                join_segments(&segments),
+                ("a".to_string(), "b".to_string()),
+                "chunks: {chunks:?}"
+            );
+            for segment in &segments {
+                let (ThinkSegment::Reasoning(part) | ThinkSegment::Text(part)) = segment;
+                assert!(
+                    !part.contains('<') && !part.contains('>'),
+                    "tag leaked: {chunks:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn splitter_passthrough_without_leading_tag() {
+        for text in [
+            "Hello <think>x</think>",
+            "  \n Hello",
+            "<b>bold</b>",
+            "<thinking>no</thinking>",
+            "<",
+            "  <thi",
+            "\n\n",
+            "答案 <think>",
+        ] {
+            for chunks in all_chunkings(text) {
+                let segments = split_chunks(&chunks);
+                assert!(
+                    segments
+                        .iter()
+                        .all(|segment| matches!(segment, ThinkSegment::Text(_))),
+                    "{text:?} {chunks:?}"
+                );
+                assert_eq!(join_segments(&segments).1, text, "{chunks:?}");
+            }
+        }
+
+        // Once decided, text is forwarded immediately and byte-identical.
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(
+            splitter.push(" Hi"),
+            vec![ThinkSegment::Text(" Hi".to_string())]
+        );
+        assert_eq!(
+            splitter.push("<think>"),
+            vec![ThinkSegment::Text("<think>".to_string())]
+        );
+        assert!(splitter.finish().is_empty());
+
+        // A disabled splitter never reinterprets a leading tag.
+        let mut splitter = InlineThinkSplitter::default();
+        splitter.disable_if_undecided();
+        assert_eq!(
+            splitter.push("<think>a</think>b"),
+            vec![ThinkSegment::Text("<think>a</think>b".to_string())]
+        );
+    }
+
+    #[test]
+    fn splitter_streams_reasoning_incrementally() {
+        let mut splitter = InlineThinkSplitter::default();
+        assert!(splitter.push("<think>").is_empty());
+        assert_eq!(
+            splitter.push("Let me"),
+            vec![ThinkSegment::Reasoning("Let me".to_string())]
+        );
+        // The trailing space is held back until more reasoning arrives.
+        assert_eq!(
+            splitter.push(" think "),
+            vec![ThinkSegment::Reasoning(" think".to_string())]
+        );
+        assert_eq!(
+            splitter.push("hard."),
+            vec![ThinkSegment::Reasoning(" hard.".to_string())]
+        );
+        assert_eq!(
+            splitter.push("</think>\n\nDone"),
+            vec![ThinkSegment::Text("Done".to_string())]
+        );
+        assert!(splitter.finish().is_empty());
+    }
+
+    #[test]
+    fn splitter_matches_split_leading_think_block_table() {
+        let table = [
+            "<think>a</think>b",
+            "<think>reason</think>\n\nanswer",
+            "  \n<think>\n  step 1\n  step 2\n</think>\n\nfinal answer\n",
+            "<think></think>answer",
+            "<think>   </think>  answer",
+            "<think>only reasoning</think>",
+            "<think>only reasoning</think>\r\n\t ",
+            "<think>a < b </th c</think>d",
+            "<think>x</think></think>y",
+            "<think>x\u{3000}</think>\u{3000}y",
+            "<think>多步 推理</think>\n答案",
+            "<think>a</think>\n\n<think>b</think>",
+            "<think>unterminated  ",
+            "<think>  partial close </thi",
+            "<think>",
+            "\t<think>",
+            "plain text",
+            "  leading spaces",
+        ];
+        for text in table {
+            let expected = expected_split(text);
+            for chunks in all_chunkings(text) {
+                let segments = split_chunks(&chunks);
+                assert_eq!(join_segments(&segments), expected, "{text:?} {chunks:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn splitter_holds_back_trailing_whitespace_before_close() {
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(
+            splitter.push("<think> a \n"),
+            vec![ThinkSegment::Reasoning("a".to_string())]
+        );
+        // Whitespace and a partial close tag are both held back.
+        assert!(splitter.push("  </thi").is_empty());
+        assert_eq!(
+            splitter.push("nk>  b"),
+            vec![ThinkSegment::Text("b".to_string())]
+        );
+
+        // A held-back partial tag that turns out not to be a tag is reasoning.
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(
+            splitter.push("<think>x </"),
+            vec![ThinkSegment::Reasoning("x".to_string())]
+        );
+        assert_eq!(
+            splitter.push("p> y"),
+            vec![ThinkSegment::Reasoning(" </p> y".to_string())]
+        );
+    }
+
+    #[test]
+    fn splitter_flushes_unterminated_think() {
+        let mut splitter = InlineThinkSplitter::default();
+        assert_eq!(
+            splitter.push("<think>still thinking"),
+            vec![ThinkSegment::Reasoning("still thinking".to_string())]
+        );
+        assert!(splitter.push("  \n</th").is_empty());
+        assert_eq!(
+            splitter.finish(),
+            vec![ThinkSegment::Reasoning("  \n</th".to_string())]
+        );
+
+        let mut splitter = InlineThinkSplitter::default();
+        assert!(splitter.push("<think>  ").is_empty());
+        assert!(splitter.finish().is_empty());
+
+        // An undecided buffer is flushed as text.
+        let mut splitter = InlineThinkSplitter::default();
+        assert!(splitter.push(" <thin").is_empty());
+        assert_eq!(
+            splitter.finish(),
+            vec![ThinkSegment::Text(" <thin".to_string())]
+        );
+        // After finish everything passes through.
+        assert_eq!(
+            splitter.push("<think>"),
+            vec![ThinkSegment::Text("<think>".to_string())]
+        );
+    }
+}
