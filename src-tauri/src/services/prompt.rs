@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use indexmap::IndexMap;
 
 use crate::app_config::AppType;
@@ -6,6 +8,19 @@ use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::prompt_files::prompt_file_path;
 use crate::store::AppState;
+
+/// 读取 live 提示词文件。文件缺失时视为空（`Some("")`）；文件存在但无法读取
+/// （权限、非 UTF-8 编码等）时返回 `None`——其内容无法回填，调用方不得清空它。
+fn read_live_prompt_file(path: &Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Some(content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(err) => {
+            log::warn!("读取 live 提示词文件失败 {}: {err}", path.display());
+            None
+        }
+    }
+}
 
 /// 安全地获取当前 Unix 时间戳
 fn get_unix_timestamp() -> Result<i64, AppError> {
@@ -29,32 +44,103 @@ impl PromptService {
         state: &AppState,
         app: AppType,
         _id: &str,
-        prompt: Prompt,
+        mut prompt: Prompt,
     ) -> Result<(), AppError> {
-        // 检查是否为已启用的提示词
-        let is_enabled = prompt.enabled;
-
-        state.db.save_prompt(app.as_str(), &prompt)?;
-
-        if is_enabled {
+        if prompt.enabled {
             // 启用提示词：写入内容到文件
+            state.db.save_prompt(app.as_str(), &prompt)?;
             let target_path = prompt_file_path(&app)?;
             write_text_file(&target_path, &prompt.content)?;
-        } else {
-            // 禁用提示词：检查是否还有其他已启用的提示词
-            let prompts = state.db.get_prompts(app.as_str())?;
-            let any_enabled = prompts.values().any(|p| p.enabled);
+            return Ok(());
+        }
 
-            if !any_enabled {
-                // 所有提示词都已禁用，清空文件
-                let target_path = prompt_file_path(&app)?;
-                if target_path.exists() {
-                    write_text_file(&target_path, "")?;
-                }
+        // 只有「已启用 → 禁用」的切换才可能清空 live 文件。新建、导入或编辑
+        // 一个本就禁用的提示词时，live 文件可能是用户自己维护、未存入数据库的
+        // 内容，绝不能触碰。
+        let prev = state.db.get_prompts(app.as_str())?.shift_remove(&prompt.id);
+        let Some(prev) = prev.filter(|p| p.enabled) else {
+            state.db.save_prompt(app.as_str(), &prompt)?;
+            return Ok(());
+        };
+
+        // 清空前先保留 live 文件中的外部修改（/memory、手动编辑等）。
+        let target_path = prompt_file_path(&app)?;
+        let Some(live) = read_live_prompt_file(&target_path) else {
+            // 无法读取的内容既不能回填也不能备份：只保存禁用状态，保留 live 文件原样。
+            log::warn!(
+                "live 提示词文件无法读取，禁用 {} 时保留该文件: {}",
+                prompt.id,
+                target_path.display()
+            );
+            state.db.save_prompt(app.as_str(), &prompt)?;
+            return Ok(());
+        };
+        let live_trimmed = live.trim();
+        if !live_trimmed.is_empty() && live_trimmed != prev.content.trim() {
+            if prompt.content == prev.content {
+                // 单纯的禁用切换：把外部修改回填到该提示词
+                log::info!("禁用前回填 live 提示词内容: {}", prompt.id);
+                prompt.content = live;
+                prompt.updated_at = Some(get_unix_timestamp()?);
+            } else if live_trimmed != prompt.content.trim() {
+                // 编辑器内容与 live 文件都被修改：保留编辑内容，live 内容另存为备份
+                Self::save_live_backup_prompt(state, &app, live)?;
             }
         }
 
+        state.db.save_prompt(app.as_str(), &prompt)?;
+
+        let any_enabled = state
+            .db
+            .get_prompts(app.as_str())?
+            .values()
+            .any(|p| p.enabled);
+        if !any_enabled && target_path.exists() {
+            // 所有提示词都已禁用，清空文件
+            write_text_file(&target_path, "")?;
+        }
+
         Ok(())
+    }
+
+    /// 将 live 文件内容保存为一个禁用的备份提示词（内容已存在时跳过，避免重复备份）。
+    fn save_live_backup_prompt(
+        state: &AppState,
+        app: &AppType,
+        live_content: String,
+    ) -> Result<(), AppError> {
+        let prompts = state.db.get_prompts(app.as_str())?;
+        let content_exists = prompts
+            .values()
+            .any(|p| p.content.trim() == live_content.trim());
+        if content_exists {
+            return Ok(());
+        }
+
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let mut backup_id = format!("backup-{timestamp}");
+        let mut suffix = 1;
+        while prompts.contains_key(&backup_id) {
+            backup_id = format!("backup-{timestamp}-{suffix}");
+            suffix += 1;
+        }
+        let backup_prompt = Prompt {
+            id: backup_id.clone(),
+            name: format!(
+                "原始提示词 {}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M")
+            ),
+            content: live_content,
+            description: Some("自动备份的原始提示词".to_string()),
+            enabled: false,
+            created_at: Some(timestamp),
+            updated_at: Some(timestamp),
+        };
+        log::info!("回填 live 提示词内容，创建备份: {backup_id}");
+        state.db.save_prompt(app.as_str(), &backup_prompt)
     }
 
     pub fn delete_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
@@ -91,30 +177,7 @@ impl PromptService {
                         state.db.save_prompt(app.as_str(), enabled_prompt)?;
                     } else {
                         // 没有已启用的提示词，则创建一次备份（避免重复备份）
-                        let content_exists = prompts
-                            .values()
-                            .any(|p| p.content.trim() == live_content.trim());
-                        if !content_exists {
-                            let timestamp = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs() as i64;
-                            let backup_id = format!("backup-{timestamp}");
-                            let backup_prompt = Prompt {
-                                id: backup_id.clone(),
-                                name: format!(
-                                    "原始提示词 {}",
-                                    chrono::Local::now().format("%Y-%m-%d %H:%M")
-                                ),
-                                content: live_content,
-                                description: Some("自动备份的原始提示词".to_string()),
-                                enabled: false,
-                                created_at: Some(timestamp),
-                                updated_at: Some(timestamp),
-                            };
-                            log::info!("回填 live 提示词内容，创建备份: {backup_id}");
-                            state.db.save_prompt(app.as_str(), &backup_prompt)?;
-                        }
+                        Self::save_live_backup_prompt(state, &app, live_content)?;
                     }
                 }
             }

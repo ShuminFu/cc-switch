@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use indexmap::IndexMap;
 use tauri::State;
 
 use crate::openclaw_config;
@@ -63,14 +63,14 @@ pub fn set_openclaw_default_model(
 /// Get OpenClaw model catalog/allowlist (agents.defaults.models)
 #[tauri::command]
 pub fn get_openclaw_model_catalog(
-) -> Result<Option<HashMap<String, openclaw_config::OpenClawModelCatalogEntry>>, String> {
+) -> Result<Option<IndexMap<String, openclaw_config::OpenClawModelCatalogEntry>>, String> {
     openclaw_config::get_model_catalog().map_err(|e| e.to_string())
 }
 
 /// Set OpenClaw model catalog/allowlist (agents.defaults.models)
 #[tauri::command]
 pub fn set_openclaw_model_catalog(
-    catalog: HashMap<String, openclaw_config::OpenClawModelCatalogEntry>,
+    catalog: IndexMap<String, openclaw_config::OpenClawModelCatalogEntry>,
 ) -> Result<openclaw_config::OpenClawWriteOutcome, String> {
     openclaw_config::set_model_catalog(&catalog).map_err(|e| e.to_string())
 }

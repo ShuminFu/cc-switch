@@ -217,5 +217,13 @@ http_headers = { Authorization = "Bearer token" }
                 .and_then(toml_edit::Item::as_str),
             Some("Bearer token")
         );
+
+        let mut doc = toml_edit::DocumentMut::new();
+        doc["remote"] = toml_edit::Item::Table(table);
+        assert_eq!(
+            doc.to_string().matches("Bearer token").count(),
+            1,
+            "headers must be written exactly once"
+        );
     }
 }

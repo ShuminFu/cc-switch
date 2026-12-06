@@ -9,7 +9,10 @@ use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
 use serde_json::{json, Value};
 use std::fs;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
 use toml_edit::DocumentMut;
 
 pub const CC_SWITCH_CODEX_MODEL_PROVIDER_ID: &str = "custom";
@@ -633,15 +636,146 @@ fn find_codex_model_template(catalog: &Value) -> Option<Value> {
         .cloned()
 }
 
-fn load_codex_model_template_from_cache() -> Result<Option<Value>, AppError> {
+/// Look up the template in Codex's own `models_cache.json`.
+///
+/// Codex rewrites this file at runtime, so a half-written or otherwise broken
+/// cache is treated as "not found" (with a warning) and the caller falls back
+/// to the next template source instead of aborting the provider switch.
+/// Deliberately not memoized: the read is cheap and picks up Codex updates.
+fn load_codex_model_template_from_cache() -> Option<Value> {
     let path = get_codex_config_dir().join("models_cache.json");
     if !path.exists() {
-        return Ok(None);
+        return None;
     }
 
-    let text = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
-    let catalog: Value = serde_json::from_str(&text).map_err(|e| AppError::json(&path, e))?;
-    Ok(find_codex_model_template(&catalog))
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) => {
+            log::warn!(
+                "Failed to read Codex models cache {}: {err}; falling back",
+                path.display()
+            );
+            return None;
+        }
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(catalog) => find_codex_model_template(&catalog),
+        Err(err) => {
+            log::warn!(
+                "Failed to parse Codex models cache {}: {err}; falling back",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Upper bound for one `codex debug models --bundled` invocation.
+const CODEX_BUNDLED_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often `run_with_timeout` polls the child for exit.
+const RUN_WITH_TIMEOUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Extra time granted to the pipe readers after the child exited, so output
+/// written right before a near-deadline exit is still collected.
+const RUN_WITH_TIMEOUT_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// Process-lifetime memo for an expensive probe. `Some(None)` inside the
+/// `OnceLock` records "probed, nothing found", so a failed probe is not
+/// repeated on every call either.
+struct ProbeMemo(OnceLock<Option<Value>>);
+
+impl ProbeMemo {
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    fn get_or_probe(&self, probe: impl FnOnce() -> Option<Value>) -> Option<Value> {
+        self.0.get_or_init(probe).clone()
+    }
+}
+
+/// Read a child pipe to the end on a helper thread so the child never blocks
+/// on a full pipe buffer while the caller is polling for its exit.
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Err(err) = pipe.read_to_end(&mut buf) {
+            log::debug!("Failed to read child process pipe: {err}");
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// Run `cmd` with captured stdout/stderr, killing it if it has not exited
+/// within `timeout`.
+///
+/// Both pipes are drained on helper threads for the whole run, so outputs
+/// larger than the OS pipe buffer cannot deadlock the child. Returns `None`
+/// when the command cannot be spawned, times out, or its output cannot be
+/// collected (e.g. a grandchild keeps the pipes open after the child exited);
+/// reader threads still blocked at that point are detached rather than joined.
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Option<Output> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            log::debug!("Failed to spawn `{program}`: {err}");
+            return None;
+        }
+    };
+    let stdout_rx = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_rx = child.stderr.take().map(spawn_pipe_reader);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    log::warn!("`{program}` did not exit within {timeout:?}; killing it");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(RUN_WITH_TIMEOUT_POLL_INTERVAL.min(deadline - now));
+            }
+            Err(err) => {
+                log::debug!("Failed to wait for `{program}`: {err}");
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+
+    let drain_deadline = deadline.max(Instant::now()) + RUN_WITH_TIMEOUT_DRAIN_GRACE;
+    let collect = |rx: Option<mpsc::Receiver<Vec<u8>>>| -> Option<Vec<u8>> {
+        let Some(rx) = rx else {
+            return Some(Vec::new());
+        };
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(buf) => Some(buf),
+            Err(err) => {
+                log::warn!("Timed out collecting output of `{program}`: {err}");
+                None
+            }
+        }
+    };
+    let stdout = collect(stdout_rx)?;
+    let stderr = collect(stderr_rx)?;
+
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Fixed candidates for locating the `codex` CLI when it is not on the process
@@ -804,18 +938,17 @@ fn codex_cli_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn load_codex_model_template_from_bundled() -> Result<Option<Value>, AppError> {
+/// Ask each installed `codex` CLI for its bundled catalog. Every invocation is
+/// bounded by `CODEX_BUNDLED_PROBE_TIMEOUT`; a candidate that fails, hangs or
+/// prints no usable template is skipped.
+fn probe_codex_model_template_from_bundled() -> Option<Value> {
     for candidate in codex_cli_candidates() {
         let candidate_label = candidate.to_string_lossy();
-        let output = match Command::new(&candidate)
-            .args(["debug", "models", "--bundled"])
-            .output()
-        {
-            Ok(output) => output,
-            Err(err) => {
-                log::debug!("failed to run `{candidate_label} debug models --bundled`: {err}");
-                continue;
-            }
+        let mut command = Command::new(&candidate);
+        command.args(["debug", "models", "--bundled"]);
+        let Some(output) = run_with_timeout(command, CODEX_BUNDLED_PROBE_TIMEOUT) else {
+            log::debug!("`{candidate_label} debug models --bundled` produced no result");
+            continue;
         };
 
         if !output.status.success() {
@@ -834,11 +967,19 @@ fn load_codex_model_template_from_bundled() -> Result<Option<Value>, AppError> {
             }
         };
         if let Some(template) = find_codex_model_template(&catalog) {
-            return Ok(Some(template));
+            return Some(template);
         }
     }
 
-    Ok(None)
+    None
+}
+
+/// Bundled-CLI template, probed at most once per process (including a
+/// "nothing found" result). Installing the Codex CLI mid-session therefore
+/// takes effect after a restart.
+fn load_codex_model_template_from_bundled() -> Option<Value> {
+    static BUNDLED_TEMPLATE: ProbeMemo = ProbeMemo::new();
+    BUNDLED_TEMPLATE.get_or_probe(probe_codex_model_template_from_bundled)
 }
 
 fn load_codex_model_template_static() -> Option<Value> {
@@ -866,11 +1007,11 @@ fn load_codex_native_responses_template() -> Value {
 
 fn load_codex_model_catalog_template() -> Result<Value, AppError> {
     // ① models_cache.json (created by Codex when it connects to OpenAI)
-    if let Some(template) = load_codex_model_template_from_cache()? {
+    if let Some(template) = load_codex_model_template_from_cache() {
         return Ok(template);
     }
-    // ② codex CLI (PATH + platform-specific common paths)
-    if let Some(template) = load_codex_model_template_from_bundled()? {
+    // ② codex CLI (PATH + platform-specific common paths), memoized
+    if let Some(template) = load_codex_model_template_from_bundled() {
         return Ok(template);
     }
     // ③ Static fallback bundled at compile time
@@ -3493,5 +3634,105 @@ model_catalog_json = "cc-switch-model-catalog.json"
             parsed.get("model_catalog_json").is_none(),
             "None arm should remove relative cc-switch-owned field"
         );
+    }
+
+    #[test]
+    fn probe_memo_runs_once_and_caches_none() {
+        let memo = ProbeMemo::new();
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            let result = memo.get_or_probe(|| {
+                calls.set(calls.get() + 1);
+                None
+            });
+            assert!(result.is_none());
+        }
+        assert_eq!(calls.get(), 1, "a `None` probe result must be memoized");
+
+        let memo = ProbeMemo::new();
+        let calls = std::cell::Cell::new(0);
+        let template = json!({ "slug": "gpt-5.5" });
+        for _ in 0..3 {
+            let result = memo.get_or_probe(|| {
+                calls.set(calls.get() + 1);
+                Some(template.clone())
+            });
+            assert_eq!(result.as_ref(), Some(&template));
+        }
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn catalog_template_falls_back_when_cache_is_corrupt() {
+        let temp_home = tempfile::tempdir().expect("create temp home");
+        let old_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp_home.path());
+
+        let result = std::panic::catch_unwind(|| {
+            let codex_dir = get_codex_config_dir();
+            fs::create_dir_all(&codex_dir).expect("create codex dir");
+            fs::write(codex_dir.join("models_cache.json"), "{").expect("write corrupt cache");
+
+            assert!(load_codex_model_template_from_cache().is_none());
+
+            let settings = json!({
+                "modelCatalog": { "models": [{ "model": "deepseek-v4-flash" }] }
+            });
+            let config_text = prepare_codex_config_text_with_model_catalog(
+                &settings,
+                "model = \"deepseek-v4-flash\"\n",
+                CodexCatalogToolProfile::ProxyChat,
+            )
+            .expect("a corrupt models_cache.json must not abort the live write");
+            assert!(config_text.contains("model_catalog_json"));
+
+            let catalog: Value = serde_json::from_str(
+                &fs::read_to_string(get_codex_model_catalog_path()).expect("catalog written"),
+            )
+            .expect("catalog is JSON");
+            assert_eq!(catalog["models"][0]["slug"], json!("deepseek-v4-flash"));
+        });
+
+        match old_test_home {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[test]
+    fn run_with_timeout_returns_none_when_spawn_fails() {
+        let command = Command::new("/nonexistent/cc-switch-test-binary");
+        assert!(run_with_timeout(command, Duration::from_secs(1)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_kills_hung_child() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 30"]);
+        let started = Instant::now();
+        let output = run_with_timeout(command, Duration::from_millis(500));
+        assert!(output.is_none(), "a hung child must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "timeout must not wait for the child (took {:?})",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_drains_large_output() {
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"head -c 200000 /dev/zero | tr "\0" a"#]);
+        let output = run_with_timeout(command, Duration::from_secs(5))
+            .expect("output larger than the pipe buffer must not deadlock");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 200_000);
+        assert!(output.stdout.iter().all(|byte| *byte == b'a'));
     }
 }
