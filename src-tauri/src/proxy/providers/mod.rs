@@ -8,7 +8,6 @@
 //! - `claude`: Claude (Anthropic) 适配器
 //! - `codex`: Codex (OpenAI) 适配器
 //! - `gemini`: Gemini (Google) 适配器
-//! - `models`: API 数据模型
 //! - `transform`: 格式转换
 
 mod adapter;
@@ -24,7 +23,6 @@ pub mod copilot_model_map;
 mod gemini;
 pub(crate) mod gemini_schema;
 pub mod gemini_shadow;
-pub mod models;
 pub(crate) mod reasoning_bridge;
 #[cfg(test)]
 mod stream_conformance_tests;
@@ -88,94 +86,14 @@ pub enum ProviderType {
 }
 
 impl ProviderType {
-    /// 是否需要格式转换
-    ///
-    /// 过去 OpenRouter 需要将 Anthropic 格式转换为 OpenAI 格式；
-    /// 现在默认关闭转换（因为 OpenRouter 已支持 Claude Code 兼容接口）。
-    /// GitHub Copilot 需要转换（Anthropic → OpenAI 格式）。
-    #[allow(dead_code)]
-    pub fn needs_transform(&self) -> bool {
-        match self {
-            ProviderType::GitHubCopilot => true,
-            ProviderType::CodexOAuth => true,
-            ProviderType::OpenRouter => false,
-            _ => false,
-        }
-    }
-
-    /// 获取默认端点
-    #[allow(dead_code)]
-    pub fn default_endpoint(&self) -> &'static str {
-        match self {
-            ProviderType::Claude | ProviderType::ClaudeAuth => "https://api.anthropic.com",
-            ProviderType::Codex => "https://api.openai.com",
-            ProviderType::Gemini | ProviderType::GeminiCli => {
-                "https://generativelanguage.googleapis.com"
-            }
-            ProviderType::OpenRouter => "https://openrouter.ai/api",
-            ProviderType::GitHubCopilot => "https://api.githubcopilot.com",
-            ProviderType::CodexOAuth => CHATGPT_CODEX_BASE_URL,
-        }
-    }
-
     /// 从 AppType 和 Provider 配置推断供应商类型
     ///
-    /// 根据配置中的 base_url、auth_mode、api_key 格式等信息推断具体的供应商类型
-    #[allow(dead_code)]
+    /// 根据配置中的 base_url、auth_mode、api_key 格式等信息推断具体的供应商类型。
+    /// Claude 系应用直接复用 [`ClaudeAdapter::provider_type`]，避免两份检测逻辑漂移。
     pub fn from_app_type_and_config(app_type: &AppType, provider: &Provider) -> Self {
         match app_type {
             AppType::Claude | AppType::ClaudeDesktop => {
-                if get_claude_api_format(provider) == "gemini_native" {
-                    let adapter = ClaudeAdapter::new();
-                    return match adapter.extract_auth(provider).map(|auth| auth.strategy) {
-                        Some(AuthStrategy::GoogleOAuth) => ProviderType::GeminiCli,
-                        _ => ProviderType::Gemini,
-                    };
-                }
-
-                // 检测是否为 GitHub Copilot
-                if let Some(meta) = provider.meta.as_ref() {
-                    if meta.provider_type.as_deref() == Some("github_copilot") {
-                        return ProviderType::GitHubCopilot;
-                    }
-                    if meta.provider_type.as_deref() == Some("codex_oauth") {
-                        return ProviderType::CodexOAuth;
-                    }
-                }
-
-                // 检测 base_url 是否为 GitHub Copilot
-                let adapter = ClaudeAdapter::new();
-                if let Ok(base_url) = adapter.extract_base_url(provider) {
-                    if base_url.contains("githubcopilot.com") {
-                        return ProviderType::GitHubCopilot;
-                    }
-                    // 检测是否为 OpenRouter
-                    if base_url.contains("openrouter.ai") {
-                        return ProviderType::OpenRouter;
-                    }
-                }
-                // 检测是否为中转服务（仅 Bearer 认证）
-                // 注意：ProviderMeta 没有直接的 auth_mode 字段，
-                // 我们通过检查 settings_config 中的配置来判断
-                // 检查 settings_config 中的 auth_mode
-                if let Some(auth_mode) = provider
-                    .settings_config
-                    .get("auth_mode")
-                    .and_then(|v| v.as_str())
-                {
-                    if auth_mode == "bearer_only" {
-                        return ProviderType::ClaudeAuth;
-                    }
-                }
-                // 检查 env 中的 auth_mode
-                if let Some(env) = provider.settings_config.get("env") {
-                    if let Some(auth_mode) = env.get("AUTH_MODE").and_then(|v| v.as_str()) {
-                        if auth_mode == "bearer_only" {
-                            return ProviderType::ClaudeAuth;
-                        }
-                    }
-                }
-                ProviderType::Claude
+                ClaudeAdapter::new().provider_type(provider)
             }
             AppType::Codex => ProviderType::Codex,
             AppType::Gemini => {
@@ -251,23 +169,10 @@ pub fn get_adapter(app_type: &AppType) -> Box<dyn ProviderAdapter> {
     }
 }
 
-/// 根据 ProviderType 获取对应的适配器
-#[allow(dead_code)]
-pub fn get_adapter_for_provider_type(provider_type: &ProviderType) -> Box<dyn ProviderAdapter> {
-    match provider_type {
-        ProviderType::Claude
-        | ProviderType::ClaudeAuth
-        | ProviderType::OpenRouter
-        | ProviderType::GitHubCopilot
-        | ProviderType::CodexOAuth => Box::new(ClaudeAdapter::new()),
-        ProviderType::Codex => Box::new(CodexAdapter::new()),
-        ProviderType::Gemini | ProviderType::GeminiCli => Box::new(GeminiAdapter::new()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::ProviderMeta;
     use serde_json::json;
 
     fn create_provider(config: serde_json::Value) -> Provider {
@@ -285,49 +190,6 @@ mod tests {
             icon_color: None,
             in_failover_queue: false,
         }
-    }
-
-    #[test]
-    fn test_provider_type_needs_transform() {
-        assert!(!ProviderType::Claude.needs_transform());
-        assert!(!ProviderType::ClaudeAuth.needs_transform());
-        assert!(!ProviderType::Codex.needs_transform());
-        assert!(!ProviderType::Gemini.needs_transform());
-        assert!(!ProviderType::GeminiCli.needs_transform());
-        assert!(!ProviderType::OpenRouter.needs_transform());
-        assert!(ProviderType::GitHubCopilot.needs_transform());
-    }
-
-    #[test]
-    fn test_provider_type_default_endpoint() {
-        assert_eq!(
-            ProviderType::Claude.default_endpoint(),
-            "https://api.anthropic.com"
-        );
-        assert_eq!(
-            ProviderType::ClaudeAuth.default_endpoint(),
-            "https://api.anthropic.com"
-        );
-        assert_eq!(
-            ProviderType::Codex.default_endpoint(),
-            "https://api.openai.com"
-        );
-        assert_eq!(
-            ProviderType::Gemini.default_endpoint(),
-            "https://generativelanguage.googleapis.com"
-        );
-        assert_eq!(
-            ProviderType::GeminiCli.default_endpoint(),
-            "https://generativelanguage.googleapis.com"
-        );
-        assert_eq!(
-            ProviderType::OpenRouter.default_endpoint(),
-            "https://openrouter.ai/api"
-        );
-        assert_eq!(
-            ProviderType::GitHubCopilot.default_endpoint(),
-            "https://api.githubcopilot.com"
-        );
     }
 
     #[test]
@@ -498,26 +360,134 @@ mod tests {
     }
 
     #[test]
-    fn test_get_adapter_for_provider_type() {
-        let adapter = get_adapter_for_provider_type(&ProviderType::Claude);
-        assert_eq!(adapter.name(), "Claude");
+    fn test_from_app_type_claude_matches_claude_adapter_detection() {
+        fn with_meta(config: serde_json::Value, meta: ProviderMeta) -> Provider {
+            Provider {
+                meta: Some(meta),
+                ..create_provider(config)
+            }
+        }
 
-        let adapter = get_adapter_for_provider_type(&ProviderType::ClaudeAuth);
-        assert_eq!(adapter.name(), "Claude");
+        let cases = [
+            (
+                "copilot meta",
+                with_meta(
+                    json!({ "env": { "ANTHROPIC_BASE_URL": "https://proxy.example.com" } }),
+                    ProviderMeta {
+                        provider_type: Some("github_copilot".to_string()),
+                        ..Default::default()
+                    },
+                ),
+                ProviderType::GitHubCopilot,
+            ),
+            (
+                "copilot base_url",
+                create_provider(json!({
+                    "env": { "ANTHROPIC_BASE_URL": "https://api.githubcopilot.com" }
+                })),
+                ProviderType::GitHubCopilot,
+            ),
+            (
+                "codex_oauth meta",
+                with_meta(
+                    json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.githubcopilot.com" } }),
+                    ProviderMeta {
+                        provider_type: Some("codex_oauth".to_string()),
+                        ..Default::default()
+                    },
+                ),
+                ProviderType::CodexOAuth,
+            ),
+            (
+                "openrouter base_url",
+                create_provider(json!({
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                        "OPENROUTER_API_KEY": "sk-or-test"
+                    }
+                })),
+                ProviderType::OpenRouter,
+            ),
+            (
+                "bearer_only in settings",
+                create_provider(json!({
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "https://some-proxy.com",
+                        "ANTHROPIC_AUTH_TOKEN": "sk-test"
+                    },
+                    "auth_mode": "bearer_only"
+                })),
+                ProviderType::ClaudeAuth,
+            ),
+            (
+                "bearer_only in env",
+                create_provider(json!({
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "https://some-proxy.com",
+                        "ANTHROPIC_AUTH_TOKEN": "sk-test",
+                        "AUTH_MODE": "bearer_only"
+                    }
+                })),
+                ProviderType::ClaudeAuth,
+            ),
+            (
+                "gemini_native with ya29 key",
+                with_meta(
+                    json!({
+                        "env": {
+                            "ANTHROPIC_BASE_URL": "https://generativelanguage.googleapis.com",
+                            "ANTHROPIC_API_KEY": "ya29.test-access-token"
+                        }
+                    }),
+                    ProviderMeta {
+                        api_format: Some("gemini_native".to_string()),
+                        ..Default::default()
+                    },
+                ),
+                ProviderType::GeminiCli,
+            ),
+            (
+                "gemini_native with api key",
+                with_meta(
+                    json!({
+                        "env": {
+                            "ANTHROPIC_BASE_URL": "https://generativelanguage.googleapis.com",
+                            "ANTHROPIC_API_KEY": "AIza-test-key"
+                        }
+                    }),
+                    ProviderMeta {
+                        api_format: Some("gemini_native".to_string()),
+                        ..Default::default()
+                    },
+                ),
+                ProviderType::Gemini,
+            ),
+            (
+                "plain anthropic",
+                create_provider(json!({
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+                        "ANTHROPIC_API_KEY": "sk-ant-test"
+                    }
+                })),
+                ProviderType::Claude,
+            ),
+        ];
 
-        let adapter = get_adapter_for_provider_type(&ProviderType::OpenRouter);
-        assert_eq!(adapter.name(), "Claude");
-
-        let adapter = get_adapter_for_provider_type(&ProviderType::GitHubCopilot);
-        assert_eq!(adapter.name(), "Claude");
-
-        let adapter = get_adapter_for_provider_type(&ProviderType::Codex);
-        assert_eq!(adapter.name(), "Codex");
-
-        let adapter = get_adapter_for_provider_type(&ProviderType::Gemini);
-        assert_eq!(adapter.name(), "Gemini");
-
-        let adapter = get_adapter_for_provider_type(&ProviderType::GeminiCli);
-        assert_eq!(adapter.name(), "Gemini");
+        let adapter = ClaudeAdapter::new();
+        for (label, provider, expected) in cases {
+            let adapter_type = adapter.provider_type(&provider);
+            assert_eq!(
+                adapter_type, expected,
+                "{label}: ClaudeAdapter::provider_type"
+            );
+            for app_type in [AppType::Claude, AppType::ClaudeDesktop] {
+                assert_eq!(
+                    ProviderType::from_app_type_and_config(&app_type, &provider),
+                    adapter_type,
+                    "{label}: from_app_type_and_config({app_type:?})"
+                );
+            }
+        }
     }
 }
