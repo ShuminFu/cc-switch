@@ -16,7 +16,9 @@ use crate::store::AppState;
 fn persist_sync_error(settings: &mut WebDavSyncSettings, error: &AppError, source: &str) {
     settings.status.last_error = Some(error.to_string());
     settings.status.last_error_source = Some(source.to_string());
-    let _ = settings::update_webdav_sync_status(settings.status.clone());
+    // `settings` was read before waiting for the sync lock; writing its whole status
+    // back could undo the remote hash another sync recorded meanwhile.
+    let _ = settings::update_webdav_sync_error(error.to_string(), source);
 }
 
 fn webdav_not_configured_error() -> String {
@@ -213,7 +215,7 @@ mod tests {
         resolve_password_for_request, run_with_webdav_lock, webdav_sync_mutex,
     };
     use crate::error::AppError;
-    use crate::settings::{AppSettings, WebDavSyncSettings};
+    use crate::settings::{AppSettings, WebDavSyncSettings, WebDavSyncStatus};
     use serial_test::serial;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -425,6 +427,66 @@ mod tests {
             "status error should be updated"
         );
         assert_eq!(after.status.last_error_source.as_deref(), Some("manual"));
+    }
+
+    /// A manual sync reads its settings before waiting for the sync lock. When it then
+    /// fails, only the error may be recorded: the status a sync that held the lock
+    /// meanwhile stored (here the remote hash H1) must survive.
+    #[test]
+    #[serial]
+    fn persist_sync_error_keeps_status_recorded_by_another_sync() {
+        let test_home = std::env::temp_dir().join("cc-switch-sync-error-keeps-remote-hash-test");
+        let _ = std::fs::remove_dir_all(&test_home);
+        std::fs::create_dir_all(&test_home).expect("create test home");
+        std::env::set_var("CC_SWITCH_TEST_HOME", &test_home);
+
+        crate::settings::update_settings(AppSettings::default()).expect("reset settings");
+        let mut stale = WebDavSyncSettings {
+            enabled: true,
+            base_url: "https://dav.example.com/dav/".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        stale.status = WebDavSyncStatus {
+            last_sync_at: Some(100),
+            last_remote_manifest_hash: Some("H0".to_string()),
+            last_local_manifest_hash: Some("H0".to_string()),
+            last_remote_etag: Some("etag-0".to_string()),
+            ..WebDavSyncStatus::default()
+        };
+        let mut stored = stale.clone();
+        stored.status = WebDavSyncStatus {
+            last_sync_at: Some(200),
+            last_remote_manifest_hash: Some("H1".to_string()),
+            last_local_manifest_hash: Some("H1".to_string()),
+            last_remote_etag: Some("etag-1".to_string()),
+            ..WebDavSyncStatus::default()
+        };
+        crate::settings::set_webdav_sync_settings(Some(stored)).expect("seed settings");
+
+        persist_sync_error(
+            &mut stale,
+            &AppError::Config("network down".to_string()),
+            "manual",
+        );
+
+        let after = crate::settings::get_webdav_sync_settings()
+            .expect("read settings")
+            .status;
+        assert_eq!(after.last_remote_manifest_hash.as_deref(), Some("H1"));
+        assert_eq!(after.last_local_manifest_hash.as_deref(), Some("H1"));
+        assert_eq!(after.last_remote_etag.as_deref(), Some("etag-1"));
+        assert_eq!(after.last_sync_at, Some(200));
+        assert!(
+            after
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("network down"),
+            "the error must still be recorded"
+        );
+        assert_eq!(after.last_error_source.as_deref(), Some("manual"));
     }
 
     #[test]

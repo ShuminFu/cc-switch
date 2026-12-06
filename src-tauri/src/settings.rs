@@ -1280,6 +1280,16 @@ pub fn update_webdav_sync_status(status: WebDavSyncStatus) -> Result<(), AppErro
     })
 }
 
+/// 仅记录 WebDAV 同步错误，保留已存储状态中的其他字段（如另一次同步刚写入的远端哈希）
+pub fn update_webdav_sync_error(message: String, source: &str) -> Result<(), AppError> {
+    mutate_settings(|current| {
+        if let Some(sync) = current.webdav_sync.as_mut() {
+            sync.status.last_error = Some(message);
+            sync.status.last_error_source = Some(source.to_string());
+        }
+    })
+}
+
 // ===== S3 同步设置管理函数 =====
 
 pub fn get_s3_sync_settings() -> Option<S3SyncSettings> {
@@ -1296,6 +1306,16 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
     mutate_settings(|current| {
         if let Some(s3) = current.s3_sync.as_mut() {
             s3.status = status;
+        }
+    })
+}
+
+/// 仅记录 S3 同步错误，保留已存储状态中的其他字段（如另一次同步刚写入的远端哈希）
+pub fn update_s3_sync_error(message: String, source: &str) -> Result<(), AppError> {
+    mutate_settings(|current| {
+        if let Some(s3) = current.s3_sync.as_mut() {
+            s3.status.last_error = Some(message);
+            s3.status.last_error_source = Some(source.to_string());
         }
     })
 }

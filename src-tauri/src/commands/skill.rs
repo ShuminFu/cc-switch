@@ -31,6 +31,29 @@ fn parse_app_type(app: &str) -> Result<AppType, String> {
 /// 网络型命令（安装/更新/检查更新）不持有它，避免长时间下载阻塞开关等操作。
 static SKILL_FS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 把 Skill 服务错误转换为返回前端的字符串，保留完整错误链。
+///
+/// `to_string()` 只输出最外层 context，会丢掉“移走旧 Skill 目录失败”等错误背后的
+/// IO 原因，因此这里像 `{:#}` 一样用 ": " 拼接整条原因链。`AppError::Io`、
+/// `ZipError::Io` 等错误的 Display 已包含其 source，紧随其后的相同文本会被跳过，
+/// 避免同一原因出现两次。`format_skill_error` 生成的结构化错误没有原因链，
+/// 输出的仍是同一个 JSON 字符串，前端照常解析。
+fn skill_error_message(err: anyhow::Error) -> String {
+    let mut message = String::new();
+    let mut previous = String::new();
+    for cause in err.chain() {
+        let text = cause.to_string();
+        if !previous.ends_with(&text) {
+            if !message.is_empty() {
+                message.push_str(": ");
+            }
+            message.push_str(&text);
+        }
+        previous = text;
+    }
+    message
+}
+
 /// 持有 [`SKILL_FS_LOCK`] 并在阻塞线程池中执行 Skill 文件系统操作，避免卡住 UI 线程。
 async fn run_skill_fs_task<T, F>(task: F) -> Result<T, String>
 where
@@ -41,7 +64,7 @@ where
     tauri::async_runtime::spawn_blocking(task)
         .await
         .map_err(|e| format!("Skill task failed to complete: {e}"))?
-        .map_err(|e| e.to_string())
+        .map_err(skill_error_message)
 }
 
 // ========== 统一管理命令 ==========
@@ -81,7 +104,7 @@ pub async fn install_skill_unified(
         .0
         .install(&app_state.db, &skill, &app_type)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(skill_error_message)
 }
 
 /// 卸载 Skill（新版统一卸载）
@@ -164,7 +187,7 @@ pub async fn check_skill_updates(
         .0
         .check_updates(&app_state.db)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(skill_error_message)
 }
 
 /// 更新单个 Skill
@@ -178,7 +201,7 @@ pub async fn update_skill(
         .0
         .update_skill(&app_state.db, &id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(skill_error_message)
 }
 
 /// 迁移 Skill 存储位置
@@ -281,7 +304,7 @@ pub async fn install_skill_for_app(
         .0
         .install(&app_state.db, &skill, &app_type)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(skill_error_message)?;
 
     Ok(true)
 }
@@ -365,7 +388,8 @@ pub async fn install_skills_from_zip(
 
 #[cfg(test)]
 mod tests {
-    use super::{run_skill_fs_task, SKILL_FS_LOCK};
+    use super::{run_skill_fs_task, skill_error_message, SKILL_FS_LOCK};
+    use crate::error::format_skill_error;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -411,5 +435,56 @@ mod tests {
         let result: Result<(), String> =
             run_skill_fs_task(|| Err(anyhow::anyhow!("disk full"))).await;
         assert_eq!(result, Err("disk full".to_string()));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn run_skill_fs_task_keeps_error_cause() {
+        let result: Result<(), String> = run_skill_fs_task(|| {
+            let cause = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "file is locked");
+            Err(anyhow::Error::from(cause).context("移走旧 Skill 目录失败"))
+        })
+        .await;
+        assert_eq!(
+            result,
+            Err("移走旧 Skill 目录失败: file is locked".to_string())
+        );
+    }
+
+    #[test]
+    fn skill_error_message_keeps_structured_errors_parseable() {
+        let structured = format_skill_error(
+            "SKILL_NOT_FOUND",
+            &[("directory", "foo")],
+            Some("checkRepoUrl"),
+        );
+        let message = skill_error_message(anyhow::anyhow!(structured.clone()));
+        assert_eq!(message, structured);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&message).expect("structured error stays JSON");
+        assert_eq!(parsed["code"], "SKILL_NOT_FOUND");
+    }
+
+    /// Errors whose Display already embeds their source (AppError::Io, ZipError::Io)
+    /// must not repeat the OS cause in the message.
+    #[test]
+    fn skill_error_message_does_not_repeat_embedded_causes() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied");
+        let err = anyhow::Error::from(crate::error::AppError::io("/skills/foo", io_err))
+            .context("迁移 Skill 失败");
+        assert_eq!(
+            skill_error_message(err),
+            "迁移 Skill 失败: IO 错误: /skills/foo: access denied"
+        );
+
+        let zip_err = zip::result::ZipError::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "truncated",
+        ));
+        let err = anyhow::Error::from(zip_err).context("Failed to read ZIP file: a.zip");
+        assert_eq!(
+            skill_error_message(err),
+            "Failed to read ZIP file: a.zip: i/o error: truncated"
+        );
     }
 }
