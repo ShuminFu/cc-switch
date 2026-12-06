@@ -1945,6 +1945,197 @@ fn switch_google_official_gemini_preserves_env_vars() {
     );
 }
 
+fn gemini_state_with_current_provider(
+    settings_config: serde_json::Value,
+) -> cc_switch_lib::AppState {
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Gemini)
+            .expect("gemini manager");
+        manager.current = "gemini-generic".to_string();
+        manager.providers.insert(
+            "gemini-generic".to_string(),
+            Provider::with_id(
+                "gemini-generic".to_string(),
+                "Generic Gemini".to_string(),
+                settings_config,
+                None,
+            ),
+        );
+    }
+    create_test_state_with_config(&config).expect("create test state")
+}
+
+fn gemini_settings_backups(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .expect("read gemini dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("settings.json.cc-switch-bak-"))
+        })
+        .collect()
+}
+
+#[test]
+fn switch_gemini_rejects_unparseable_settings_json_without_writing() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    let env_path = gemini_dir.join(".env");
+    let broken = r#"{"mcpServers":{"a":{}},"#;
+    let env_before = "GEMINI_API_KEY=old-key\nGEMINI_MODEL=old-model";
+    std::fs::write(&settings_path, broken).expect("seed settings.json");
+    std::fs::write(&env_path, env_before).expect("seed .env");
+
+    // The provider carries a `config` object, which is the path that used to wipe the file.
+    let state =
+        gemini_state_with_current_provider(json!({"env": {"GEMINI_API_KEY": "k"}, "config": {}}));
+
+    let err = ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect_err("switching must fail when settings.json cannot be parsed");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("settings.json"),
+        "error should name the settings file, got: {msg}"
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read settings.json"),
+        broken,
+        "settings.json must stay byte-for-byte unchanged"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&env_path).expect("read .env"),
+        env_before,
+        ".env must stay byte-for-byte unchanged"
+    );
+    assert!(gemini_settings_backups(&gemini_dir).is_empty());
+}
+
+#[test]
+fn switch_gemini_preserves_settings_json_with_comments() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    let jsonc = r#"{
+  // user MCP servers
+  "mcpServers": { "a": { "command": "npx" }, },
+  "theme": "GitHub",
+}
+"#;
+    std::fs::write(&settings_path, jsonc).expect("seed settings.json");
+
+    let state = gemini_state_with_current_provider(json!({
+        "env": {"GEMINI_API_KEY": "k"},
+        "config": {"model": {"name": "gemini-2.5-pro"}}
+    }));
+
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect("JSON5 settings.json should be accepted");
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings.json"))
+            .expect("settings.json is plain JSON after the switch");
+    assert_eq!(value["mcpServers"]["a"]["command"], "npx");
+    assert_eq!(value["theme"], "GitHub");
+    assert_eq!(value["model"]["name"], "gemini-2.5-pro");
+    assert_eq!(
+        value
+            .pointer("/security/auth/selectedType")
+            .and_then(|v| v.as_str()),
+        Some("gemini-api-key")
+    );
+
+    let backups = gemini_settings_backups(&gemini_dir);
+    assert_eq!(backups.len(), 1, "exactly one backup expected: {backups:?}");
+    assert_eq!(
+        std::fs::read_to_string(&backups[0]).expect("read backup"),
+        jsonc,
+        "backup keeps the original bytes (with comments)"
+    );
+
+    // The file is plain JSON now, so a second switch creates no further backup.
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect("second switch succeeds");
+    assert_eq!(gemini_settings_backups(&gemini_dir).len(), 1);
+    let env_content =
+        std::fs::read_to_string(gemini_dir.join(".env")).expect("read .env after switch");
+    assert!(
+        env_content.contains("GEMINI_API_KEY=k"),
+        "got: {env_content}"
+    );
+}
+
+#[test]
+fn switch_gemini_treats_empty_settings_json_as_missing() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    std::fs::write(&settings_path, "").expect("seed empty settings.json");
+
+    let state =
+        gemini_state_with_current_provider(json!({"env": {"GEMINI_API_KEY": "k"}, "config": {}}));
+
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect("an empty settings.json is treated as missing");
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings.json"))
+            .expect("parse settings.json");
+    assert_eq!(
+        value,
+        json!({"security": {"auth": {"selectedType": "gemini-api-key"}}})
+    );
+    assert!(gemini_settings_backups(&gemini_dir).is_empty());
+}
+
+#[test]
+fn switch_gemini_validates_before_any_write() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    let env_path = gemini_dir.join(".env");
+    let settings_before = r#"{"theme":"dark"}"#;
+    let env_before = "GEMINI_API_KEY=old-key";
+    std::fs::write(&settings_path, settings_before).expect("seed settings.json");
+    std::fs::write(&env_path, env_before).expect("seed .env");
+
+    // Non-empty env without GEMINI_API_KEY fails strict validation.
+    let state = gemini_state_with_current_provider(
+        json!({"env": {"GOOGLE_GEMINI_BASE_URL": "https://x"}, "config": {"theme": "light"}}),
+    );
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect_err("missing API key must fail");
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read settings.json"),
+        settings_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(&env_path).expect("read .env"),
+        env_before
+    );
+}
+
 #[test]
 fn provider_service_switch_claude_updates_live_and_state() {
     let _guard = lock_test_mutex();

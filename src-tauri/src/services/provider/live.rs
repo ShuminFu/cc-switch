@@ -16,9 +16,7 @@ use crate::provider::Provider;
 use crate::services::mcp::McpService;
 use crate::store::AppState;
 
-use super::gemini_auth::{
-    detect_gemini_auth_type, ensure_google_oauth_security_flag, GeminiAuthType,
-};
+use super::gemini_auth::{detect_gemini_auth_type, gemini_selected_type, GeminiAuthType};
 use super::normalize_claude_models_in_value;
 
 /// ChatGPT Codex catalogs gpt-5.6 at a 372K context window with a ~353K
@@ -1580,82 +1578,72 @@ pub fn should_import_default_config_on_startup(
 }
 
 /// Write Gemini live configuration with authentication handling
+///
+/// All validation happens before any file is touched. `~/.gemini/settings.json` is read
+/// with `read_gemini_settings_value`, which refuses (instead of silently replacing with `{}`)
+/// a file that is neither JSON nor JSON5, so a broken file never wipes the user's
+/// `mcpServers`/theme/tool settings. `.env` is written first, then settings.json exactly once
+/// (provider `config` merge and `security.auth.selectedType` are applied to the same value).
 pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
     use crate::gemini_config::{
-        get_gemini_settings_path, json_to_env, validate_gemini_settings_strict,
-        write_gemini_env_atomic,
+        get_gemini_settings_path, json_to_env, read_gemini_settings_value, set_selected_type,
+        validate_gemini_settings_strict, write_gemini_env_atomic,
     };
 
     // One-time auth type detection to avoid repeated detection
     let auth_type = detect_gemini_auth_type(provider);
 
+    // 1. Validate and compute everything up front; no writes yet.
     let env_map = json_to_env(&provider.settings_config)?;
+    match auth_type {
+        // Google Official uses OAuth, no API key validation needed.
+        // User's env vars (e.g. GEMINI_MODEL, custom vars) are written as-is.
+        GeminiAuthType::GoogleOfficial => {}
+        // API Key mode -- require GEMINI_API_KEY
+        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
+            validate_gemini_settings_strict(&provider.settings_config)?;
+        }
+    }
 
-    // Prepare config to write to ~/.gemini/settings.json
-    // Behavior:
-    // - config is object: use it (merge with existing to preserve mcpServers etc.)
-    // - config is null or absent: preserve existing file content
-    let settings_path = get_gemini_settings_path();
-    let mut config_to_write: Option<Value> = None;
-
-    if let Some(config_value) = provider.settings_config.get("config") {
-        if config_value.is_object() {
-            // Merge with existing settings to preserve mcpServers and other fields
-            let mut merged = if settings_path.exists() {
-                read_json_file::<Value>(&settings_path).unwrap_or_else(|_| json!({}))
-            } else {
-                json!({})
-            };
-
-            // Merge provider config into existing settings
-            if let (Some(merged_obj), Some(config_obj)) =
-                (merged.as_object_mut(), config_value.as_object())
-            {
-                for (k, v) in config_obj {
-                    merged_obj.insert(k.clone(), v.clone());
-                }
-            }
-            config_to_write = Some(merged);
-        } else if !config_value.is_null() {
+    // Provider `config` behavior:
+    // - object: merge its top-level keys into the existing settings (keeps mcpServers etc.)
+    // - null or absent: keep the existing file content
+    let config_obj = match provider.settings_config.get("config") {
+        Some(Value::Object(obj)) => Some(obj),
+        Some(Value::Null) | None => None,
+        Some(_) => {
             return Err(AppError::localized(
                 "gemini.validation.invalid_config",
                 "Gemini 配置格式错误: config 必须是对象或 null",
                 "Gemini config invalid: config must be an object or null",
             ));
         }
-        // config is null: don't modify existing settings.json (preserve mcpServers etc.)
-    }
-
-    // If no config specified or config is null, preserve existing file
-    if config_to_write.is_none() && settings_path.exists() {
-        config_to_write = Some(read_json_file(&settings_path)?);
-    }
-
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => {
-            // Google Official uses OAuth, no API key validation needed.
-            // Write user's env vars as-is (e.g. GEMINI_MODEL, custom vars).
-            write_gemini_env_atomic(&env_map)?;
-        }
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            // API Key mode -- require GEMINI_API_KEY
-            validate_gemini_settings_strict(&provider.settings_config)?;
-            write_gemini_env_atomic(&env_map)?;
-        }
-    }
-
-    if let Some(config_value) = config_to_write {
-        write_json_file(&settings_path, &config_value)?;
-    }
+    };
 
     // Set security.auth.selectedType based on auth type
     // - Google Official: OAuth mode
     // - All others: API Key mode
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => ensure_google_oauth_security_flag(provider)?,
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            crate::gemini_config::write_packycode_settings()?;
+    let selected_type = gemini_selected_type(provider, auth_type);
+
+    // 2. Read the existing settings.json (errors on unparseable content, never `{}`).
+    let settings_path = get_gemini_settings_path();
+    let existing = read_gemini_settings_value(&settings_path)?;
+    let should_write_settings =
+        existing.is_some() || config_obj.is_some() || selected_type.is_some();
+    let mut settings_value = existing.unwrap_or_else(|| json!({}));
+    if let (Some(target), Some(config_obj)) = (settings_value.as_object_mut(), config_obj) {
+        for (k, v) in config_obj {
+            target.insert(k.clone(), v.clone());
         }
+    }
+    if let Some(selected_type) = selected_type {
+        set_selected_type(&mut settings_value, selected_type);
+    }
+
+    // 3. Write .env, then settings.json exactly once.
+    write_gemini_env_atomic(&env_map)?;
+    if should_write_settings {
+        write_json_file(&settings_path, &settings_value)?;
     }
 
     Ok(())

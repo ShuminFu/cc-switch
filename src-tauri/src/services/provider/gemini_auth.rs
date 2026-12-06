@@ -2,7 +2,6 @@
 //!
 //! Detects whether a Gemini provider uses PackyCode API Key, Google OAuth, or generic API Key.
 
-use crate::error::AppError;
 use crate::provider::Provider;
 
 /// Gemini authentication type enumeration
@@ -98,25 +97,13 @@ pub(crate) fn is_google_official_gemini(provider: &Provider) -> bool {
     detect_gemini_auth_type(provider) == GeminiAuthType::GoogleOfficial
 }
 
-/// Ensure Google Official Gemini provider security flag is correctly set (OAuth mode)
+/// Value to write to `security.auth.selectedType` in `~/.gemini/settings.json`
+/// for this provider, or `None` when the flag must be left untouched.
 ///
-/// Google Official Gemini uses OAuth personal authentication, no API Key needed.
-///
-/// # What it does
-///
-/// Writes to **`~/.gemini/settings.json`** (Gemini client config).
-///
-/// # Value set
-///
-/// ```json
-/// {
-///   "security": {
-///     "auth": {
-///       "selectedType": "oauth-personal"
-///     }
-///   }
-/// }
-/// ```
+/// - Google Official (OAuth personal login) → `"oauth-personal"`, but only when
+///   `is_google_official_gemini` confirms it (the same guard the old
+///   `ensure_google_oauth_security_flag` applied).
+/// - PackyCode / generic providers (API key) → `"gemini-api-key"`.
 ///
 /// # OAuth authentication flow
 ///
@@ -125,18 +112,16 @@ pub(crate) fn is_google_official_gemini(provider: &Provider) -> bool {
 /// 3. User's first use of Gemini CLI will auto-open browser for OAuth login
 /// 4. After successful login, credentials saved in Gemini credential store
 /// 5. Subsequent requests auto-use saved credentials
-///
-/// # Error handling
-///
-/// If provider is not Google Official, function returns `Ok(())` immediately without any operation.
-pub(crate) fn ensure_google_oauth_security_flag(provider: &Provider) -> Result<(), AppError> {
-    if !is_google_official_gemini(provider) {
-        return Ok(());
+pub(crate) fn gemini_selected_type(
+    provider: &Provider,
+    auth_type: GeminiAuthType,
+) -> Option<&'static str> {
+    use crate::gemini_config::{GEMINI_API_KEY_SELECTED_TYPE, GOOGLE_OAUTH_SELECTED_TYPE};
+
+    match auth_type {
+        GeminiAuthType::GoogleOfficial => {
+            is_google_official_gemini(provider).then_some(GOOGLE_OAUTH_SELECTED_TYPE)
+        }
+        GeminiAuthType::Packycode | GeminiAuthType::Generic => Some(GEMINI_API_KEY_SELECTED_TYPE),
     }
-
-    // Write to Gemini directory settings.json (~/.gemini/settings.json)
-    use crate::gemini_config::write_google_oauth_settings;
-    write_google_oauth_settings()?;
-
-    Ok(())
 }
