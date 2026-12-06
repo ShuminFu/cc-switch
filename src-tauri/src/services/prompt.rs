@@ -9,15 +9,17 @@ use crate::prompt::Prompt;
 use crate::prompt_files::prompt_file_path;
 use crate::store::AppState;
 
-/// 读取 live 提示词文件；文件缺失或不可读时视为空。
-fn read_live_prompt_file(path: &Path) -> String {
-    if !path.exists() {
-        return String::new();
+/// 读取 live 提示词文件。文件缺失时视为空（`Some("")`）；文件存在但无法读取
+/// （权限、非 UTF-8 编码等）时返回 `None`——其内容无法回填，调用方不得清空它。
+fn read_live_prompt_file(path: &Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Some(content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(err) => {
+            log::warn!("读取 live 提示词文件失败 {}: {err}", path.display());
+            None
+        }
     }
-    std::fs::read_to_string(path).unwrap_or_else(|err| {
-        log::warn!("读取 live 提示词文件失败 {}: {err}", path.display());
-        String::new()
-    })
 }
 
 /// 安全地获取当前 Unix 时间戳
@@ -63,7 +65,16 @@ impl PromptService {
 
         // 清空前先保留 live 文件中的外部修改（/memory、手动编辑等）。
         let target_path = prompt_file_path(&app)?;
-        let live = read_live_prompt_file(&target_path);
+        let Some(live) = read_live_prompt_file(&target_path) else {
+            // 无法读取的内容既不能回填也不能备份：只保存禁用状态，保留 live 文件原样。
+            log::warn!(
+                "live 提示词文件无法读取，禁用 {} 时保留该文件: {}",
+                prompt.id,
+                target_path.display()
+            );
+            state.db.save_prompt(app.as_str(), &prompt)?;
+            return Ok(());
+        };
         let live_trimmed = live.trim();
         if !live_trimmed.is_empty() && live_trimmed != prev.content.trim() {
             if prompt.content == prev.content {

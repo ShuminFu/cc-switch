@@ -186,3 +186,29 @@ fn import_from_file_does_not_clear_live_file() {
     assert_eq!(imported.content, "user notes");
     assert!(!imported.enabled);
 }
+
+#[test]
+fn disabling_keeps_unreadable_live_file() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create state");
+
+    let live_path = seed_enabled_prompt(&state, "base");
+    // Not valid UTF-8 (e.g. re-saved in a legacy encoding): it cannot be
+    // back-filled, so it must not be cleared either.
+    let unreadable: &[u8] = b"\xff\xfebase\nmemo";
+    fs::write(&live_path, unreadable).expect("external edit");
+
+    let toggled = Prompt {
+        enabled: false,
+        ..stored(&state, "a")
+    };
+    PromptService::upsert_prompt(&state, AppType::Claude, "a", toggled).expect("disable");
+
+    let saved = stored(&state, "a");
+    assert!(!saved.enabled);
+    assert_eq!(saved.content, "base");
+    assert!(backup_prompts(&state).is_empty());
+    assert_eq!(fs::read(&live_path).unwrap(), unreadable);
+}
