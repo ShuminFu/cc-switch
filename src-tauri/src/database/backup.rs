@@ -8,14 +8,54 @@ use crate::error::AppError;
 use chrono::{Local, Utc};
 use regex::Regex;
 use rusqlite::backup::Backup;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tempfile::NamedTempFile;
 
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
+
+/// The only pragmas `dump_sql` emits; any other pragma in an imported dump is rejected.
+const IMPORT_ALLOWED_PRAGMAS: &[&str] = &["foreign_keys", "user_version"];
+
+/// Authorizer installed while an imported or synced SQL dump runs on the staging database.
+///
+/// A dump only needs to create tables/indexes and insert rows into `main`. Everything that
+/// can reach other files (`ATTACH`, and `VACUUM INTO`, which attaches internally), touch
+/// another schema, or leave executable objects behind (triggers, views, virtual tables)
+/// is denied, as is every pragma the exporter never writes (e.g. `writable_schema`).
+fn sql_import_authorization(ctx: AuthContext<'_>) -> Authorization {
+    if ctx.database_name.is_some_and(|db| db != "main") {
+        return Authorization::Deny;
+    }
+
+    match ctx.action {
+        AuthAction::Attach { .. }
+        | AuthAction::Detach { .. }
+        | AuthAction::CreateTrigger { .. }
+        | AuthAction::CreateTempTrigger { .. }
+        | AuthAction::CreateView { .. }
+        | AuthAction::CreateTempView { .. }
+        | AuthAction::CreateVtable { .. }
+        | AuthAction::CreateTempTable { .. }
+        | AuthAction::CreateTempIndex { .. }
+        | AuthAction::AlterTable { .. } => Authorization::Deny,
+        AuthAction::Pragma { pragma_name, .. } => {
+            if IMPORT_ALLOWED_PRAGMAS
+                .iter()
+                .any(|allowed| pragma_name.eq_ignore_ascii_case(allowed))
+            {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }
+        _ => Authorization::Allow,
+    }
+}
 
 /// File names produced by `backup_database_file`; only these take part in retention.
 static AUTO_BACKUP_NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -131,11 +171,31 @@ impl Database {
         Self::validate_cc_switch_sql_export(sql_content)?;
 
         let (staging_file, staging) = Self::new_staging_db()?;
-        staging
-            .execute_batch(sql_content)
-            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        Self::execute_import_sql(&staging, sql_content)?;
         Self::finalize_staging(&staging, true)?;
         Ok((staging_file, staging))
+    }
+
+    /// 在 `sql_import_authorization` 沙箱中执行导入的 SQL。
+    ///
+    /// 授权器只在执行导入文本期间生效，随后的建表、迁移和校验不受限制。
+    fn execute_import_sql(conn: &Connection, sql: &str) -> Result<(), AppError> {
+        conn.authorizer(Some(sql_import_authorization));
+        let result = conn.execute_batch(sql);
+        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+
+        result.map_err(|e| {
+            if e.sqlite_error_code() == Some(ErrorCode::AuthorizationForStatementDenied) {
+                log::warn!("SQL 导入包含被拒绝的语句: {e}");
+                AppError::localized(
+                    "backup.sql.forbidden_statement",
+                    "SQL 备份包含不允许的语句（ATTACH、触发器、PRAGMA 等），已拒绝导入。",
+                    "The SQL backup contains a forbidden statement (ATTACH, trigger, PRAGMA, ...) and was rejected.",
+                )
+            } else {
+                AppError::Database(format!("执行 SQL 导入失败: {e}"))
+            }
+        })
     }
 
     /// 创建内存快照以避免长时间持有数据库锁
@@ -792,10 +852,14 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, CC_SWITCH_SQL_EXPORT_HEADER, SCHEMA_VERSION, SYNC_PRESERVE_TABLES};
+    use super::{
+        sql_import_authorization, Database, CC_SWITCH_SQL_EXPORT_HEADER, SCHEMA_VERSION,
+        SYNC_PRESERVE_TABLES,
+    };
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
     use rusqlite::backup::Backup;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
     use rusqlite::Connection;
     use serial_test::serial;
     use std::collections::BTreeSet;
@@ -1477,6 +1541,296 @@ mod tests {
         );
         assert_eq!(provider_ids(&live)?, vec!["live-provider".to_string()]);
         Ok(())
+    }
+
+    /// A genuine full export with `extra` appended after its last statement, i.e. outside
+    /// the dump's own transaction (where ATTACH and VACUUM are allowed by SQLite).
+    fn export_with(extra: &str) -> Result<String, AppError> {
+        let dump = db_with_providers(&["remote-provider"])?.export_sql_string()?;
+        assert!(dump.starts_with(CC_SWITCH_SQL_EXPORT_HEADER));
+        Ok(format!("{dump}{extra}\n"))
+    }
+
+    fn assert_import_forbidden(
+        home: &TestHome,
+        live: &Database,
+        dump: &str,
+    ) -> Result<(), AppError> {
+        let err = live
+            .import_sql_string(dump)
+            .expect_err("dump with a forbidden statement must be rejected");
+        assert_eq!(localized_key(err), "backup.sql.forbidden_statement");
+        assert_eq!(provider_ids(live)?, vec!["live-provider".to_string()]);
+        assert!(
+            home.db_files().is_empty(),
+            "rejected imports must not back up"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_attach() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let live = db_with_providers(&["live-provider"])?;
+        let evil = home.dir.path().join("evil.db");
+
+        let dump = export_with(&format!(
+            "ATTACH DATABASE '{}' AS e;\nCREATE TABLE e.t(x);",
+            evil.display()
+        ))?;
+        assert_import_forbidden(&home, &live, &dump)?;
+        assert!(!evil.exists(), "ATTACH must not create files");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_vacuum_into() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let live = db_with_providers(&["live-provider"])?;
+        let copy = home.dir.path().join("copy.db");
+
+        let dump = export_with(&format!("VACUUM INTO '{}';", copy.display()))?;
+        assert_import_forbidden(&home, &live, &dump)?;
+        assert!(!copy.exists(), "VACUUM INTO must not create files");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_trigger_and_view() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let live = db_with_providers(&["live-provider"])?;
+
+        for statement in [
+            "CREATE TRIGGER wipe_providers AFTER INSERT ON mcp_servers BEGIN DELETE FROM providers; END;",
+            "CREATE TEMP TRIGGER wipe_temp AFTER INSERT ON providers BEGIN SELECT 1; END;",
+            "CREATE VIEW provider_names AS SELECT name FROM providers;",
+            "CREATE TEMP TABLE scratch (x);",
+        ] {
+            assert_import_forbidden(&home, &live, &export_with(statement)?)?;
+        }
+
+        // Also rejected when hidden inside the dump's own transaction.
+        let dump = db_with_providers(&["remote-provider"])?.export_sql_string()?;
+        let commit = dump.rfind("COMMIT;").expect("dump ends with COMMIT");
+        let injected = format!(
+            "{}CREATE TRIGGER keep_me AFTER DELETE ON providers BEGIN SELECT 1; END;\n{}",
+            &dump[..commit],
+            &dump[commit..]
+        );
+        assert_import_forbidden(&home, &live, &injected)?;
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_unlisted_pragma() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let live = db_with_providers(&["live-provider"])?;
+
+        for statement in ["PRAGMA writable_schema=1;", "PRAGMA trusted_schema=ON;"] {
+            assert_import_forbidden(&home, &live, &export_with(statement)?)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_roundtrip_still_works() -> Result<(), AppError> {
+        let _home = TestHome::new(10);
+        let source = db_with_providers(&["exported-provider"])?;
+        insert_request_log(&source, "req-exported")?;
+        insert_session_cursor(&source, "/home/u/.claude/projects/a.jsonl", 111, 7)?;
+        {
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute(
+                "INSERT INTO provider_endpoints (provider_id, app_type, url, added_at)
+                 VALUES ('exported-provider', 'claude', 'https://example.com', 1)",
+                [],
+            )?;
+        }
+
+        let live = db_with_providers(&["live-provider"])?;
+        live.import_sql_string(&source.export_sql_string()?)?;
+        assert_eq!(provider_ids(&live)?, vec!["exported-provider".to_string()]);
+        assert_eq!(request_log_ids(&live)?, vec!["req-exported".to_string()]);
+        assert_eq!(session_cursors(&live)?.len(), 1);
+
+        let synced = db_with_providers(&["synced-provider"])?;
+        live.import_sql_string_for_sync(&synced.export_sql_string_for_sync()?)?;
+        assert_eq!(provider_ids(&live)?, vec!["synced-provider".to_string()]);
+        assert_eq!(request_log_ids(&live)?, vec!["req-exported".to_string()]);
+
+        // Pragma names are matched case-insensitively.
+        let shouted = source
+            .export_sql_string()?
+            .replace("PRAGMA foreign_keys=", "PRAGMA FOREIGN_KEYS=")
+            .replace("PRAGMA user_version=", "PRAGMA User_Version=");
+        live.import_sql_string(&shouted)?;
+        assert_eq!(provider_ids(&live)?, vec!["exported-provider".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    fn authorization_policy_unit() {
+        fn ctx<'a>(action: AuthAction<'a>, database_name: Option<&'a str>) -> AuthContext<'a> {
+            AuthContext {
+                action,
+                database_name,
+                accessor: None,
+            }
+        }
+
+        let allowed = [
+            ctx(
+                AuthAction::CreateTable {
+                    table_name: "providers",
+                },
+                Some("main"),
+            ),
+            ctx(
+                AuthAction::CreateIndex {
+                    index_name: "idx_providers_app",
+                    table_name: "providers",
+                },
+                Some("main"),
+            ),
+            ctx(
+                AuthAction::Insert {
+                    table_name: "providers",
+                },
+                Some("main"),
+            ),
+            ctx(
+                AuthAction::Insert {
+                    table_name: "sqlite_master",
+                },
+                Some("main"),
+            ),
+            ctx(
+                AuthAction::Read {
+                    table_name: "providers",
+                    column_name: "id",
+                },
+                Some("main"),
+            ),
+            ctx(
+                AuthAction::Pragma {
+                    pragma_name: "foreign_keys",
+                    pragma_value: Some("OFF"),
+                },
+                None,
+            ),
+            ctx(
+                AuthAction::Pragma {
+                    pragma_name: "USER_VERSION",
+                    pragma_value: Some("9"),
+                },
+                None,
+            ),
+            ctx(
+                AuthAction::Transaction {
+                    operation: TransactionOperation::Begin,
+                },
+                None,
+            ),
+            ctx(
+                AuthAction::Function {
+                    function_name: "strftime",
+                },
+                None,
+            ),
+            ctx(AuthAction::Select, None),
+        ];
+        for context in allowed {
+            assert_eq!(
+                sql_import_authorization(context),
+                Authorization::Allow,
+                "{context:?} should be allowed"
+            );
+        }
+
+        let denied = [
+            ctx(
+                AuthAction::Attach {
+                    filename: "/tmp/evil.db",
+                },
+                None,
+            ),
+            ctx(AuthAction::Detach { database_name: "e" }, None),
+            ctx(
+                AuthAction::CreateTrigger {
+                    trigger_name: "t",
+                    table_name: "providers",
+                },
+                Some("main"),
+            ),
+            ctx(
+                AuthAction::CreateTempTrigger {
+                    trigger_name: "t",
+                    table_name: "providers",
+                },
+                Some("temp"),
+            ),
+            ctx(AuthAction::CreateView { view_name: "v" }, Some("main")),
+            ctx(AuthAction::CreateTempView { view_name: "v" }, Some("temp")),
+            ctx(
+                AuthAction::CreateTempTable { table_name: "t" },
+                Some("temp"),
+            ),
+            ctx(
+                AuthAction::CreateTempIndex {
+                    index_name: "i",
+                    table_name: "t",
+                },
+                Some("temp"),
+            ),
+            ctx(
+                AuthAction::CreateVtable {
+                    table_name: "t",
+                    module_name: "fts5",
+                },
+                Some("main"),
+            ),
+            ctx(
+                AuthAction::AlterTable {
+                    database_name: "main",
+                    table_name: "providers",
+                },
+                None,
+            ),
+            ctx(
+                AuthAction::Pragma {
+                    pragma_name: "writable_schema",
+                    pragma_value: Some("1"),
+                },
+                None,
+            ),
+            ctx(
+                AuthAction::Pragma {
+                    pragma_name: "foreign_keys",
+                    pragma_value: Some("ON"),
+                },
+                Some("temp"),
+            ),
+            ctx(AuthAction::Insert { table_name: "t" }, Some("e")),
+            ctx(
+                AuthAction::Read {
+                    table_name: "moz_places",
+                    column_name: "url",
+                },
+                Some("e"),
+            ),
+        ];
+        for context in denied {
+            assert_eq!(
+                sql_import_authorization(context),
+                Authorization::Deny,
+                "{context:?} should be denied"
+            );
+        }
     }
 
     fn touch_backup(home: &TestHome, name: &str, age: Duration) {
