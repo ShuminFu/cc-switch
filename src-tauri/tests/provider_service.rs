@@ -1,8 +1,9 @@
 use serde_json::json;
 
 use cc_switch_lib::{
-    get_claude_settings_path, read_json_file, write_codex_live_atomic, AppError, AppType, McpApps,
-    McpServer, MultiAppConfig, Provider, ProviderMeta, ProviderService,
+    get_claude_settings_path, read_json_file, update_settings, write_codex_live_atomic, AppError,
+    AppSettings, AppType, McpApps, McpServer, MultiAppConfig, Provider, ProviderMeta,
+    ProviderService,
 };
 
 #[path = "support.rs"]
@@ -2718,6 +2719,165 @@ fn provider_service_switch_codex_missing_auth_returns_error() {
         ),
         other => panic!("expected config error, got {other:?}"),
     }
+}
+
+fn codex_test_provider(id: &str, api_key: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        id.to_uppercase(),
+        json!({
+            "auth": { "OPENAI_API_KEY": api_key },
+            "config": format!(
+                "model_provider = \"{id}\"\nmodel = \"gpt-5\"\n\n\
+                 [model_providers.{id}]\nname = \"{id}\"\n\
+                 base_url = \"https://{id}.example.com/v1\"\nwire_api = \"responses\"\n"
+            )
+        }),
+        None,
+    )
+}
+
+#[test]
+fn switch_failure_keeps_previous_current_and_does_not_corrupt_target_on_next_switch() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    for provider in [
+        codex_test_provider("a", "key-a"),
+        codex_test_provider("c", "key-c"),
+    ] {
+        state
+            .db
+            .save_provider(AppType::Codex.as_str(), &provider)
+            .expect("save valid codex provider");
+    }
+    // Imported/synced rows can bypass add/update validation and lack `auth`.
+    let broken = Provider::with_id(
+        "b".to_string(),
+        "B".to_string(),
+        json!({ "config": "model = \"gpt-5\"\n" }),
+        None,
+    );
+    state
+        .db
+        .save_provider(AppType::Codex.as_str(), &broken)
+        .expect("save broken codex provider");
+
+    ProviderService::switch(&state, AppType::Codex, "a").expect("switch to a");
+
+    let b_before = state
+        .db
+        .get_provider_by_id("b", AppType::Codex.as_str())
+        .expect("read b")
+        .expect("b exists")
+        .settings_config;
+
+    let err = ProviderService::switch(&state, AppType::Codex, "b")
+        .expect_err("switching to a provider without auth should fail");
+    assert!(
+        matches!(&err, AppError::Config(msg) if msg.contains("auth")),
+        "expected missing auth config error, got {err:?}"
+    );
+
+    assert_eq!(
+        state
+            .db
+            .get_current_provider(AppType::Codex.as_str())
+            .expect("read db current")
+            .as_deref(),
+        Some("a"),
+        "DB current must be rolled back to the previous provider"
+    );
+    assert_eq!(
+        ProviderService::current(&state, AppType::Codex).expect("effective current"),
+        "a",
+        "local current must be rolled back to the previous provider"
+    );
+
+    ProviderService::switch(&state, AppType::Codex, "c").expect("switch to c");
+
+    let b_after = state
+        .db
+        .get_provider_by_id("b", AppType::Codex.as_str())
+        .expect("read b")
+        .expect("b exists")
+        .settings_config;
+    assert_eq!(
+        b_after, b_before,
+        "the next switch must not backfill the previous live config into the failed target"
+    );
+
+    let a_after = state
+        .db
+        .get_provider_by_id("a", AppType::Codex.as_str())
+        .expect("read a")
+        .expect("a exists");
+    assert_eq!(
+        a_after
+            .settings_config
+            .pointer("/auth/OPENAI_API_KEY")
+            .and_then(|v| v.as_str()),
+        Some("key-a"),
+        "the provider that actually owned live is the one backfilled"
+    );
+}
+
+#[test]
+fn add_respects_effective_current_provider() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    let existing = Provider::with_id(
+        "x".to_string(),
+        "X".to_string(),
+        json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "token-x" } }),
+        None,
+    );
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &existing)
+        .expect("save existing provider");
+    // Local pointer set, DB is_current empty (e.g. after a cloud-sync import).
+    update_settings(AppSettings {
+        current_provider_claude: Some("x".into()),
+        ..Default::default()
+    })
+    .expect("set local current provider");
+
+    let settings_path = get_claude_settings_path();
+    std::fs::create_dir_all(settings_path.parent().expect("settings dir"))
+        .expect("create claude dir");
+    let sentinel = "{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"live-x\"\n  }\n}\n";
+    std::fs::write(&settings_path, sentinel).expect("write sentinel live settings");
+
+    let added = Provider::with_id(
+        "y".to_string(),
+        "Y".to_string(),
+        json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "token-y" } }),
+        None,
+    );
+    ProviderService::add(&state, AppType::Claude, added, false).expect("add provider");
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read live settings"),
+        sentinel,
+        "adding a provider must not overwrite live while another provider is current"
+    );
+    assert_eq!(
+        state
+            .db
+            .get_current_provider(AppType::Claude.as_str())
+            .expect("read db current"),
+        None
+    );
+    assert_eq!(
+        ProviderService::current(&state, AppType::Claude).expect("effective current"),
+        "x"
+    );
 }
 
 #[test]

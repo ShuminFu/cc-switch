@@ -2520,14 +2520,15 @@ impl ProviderService {
             return Ok(true);
         }
 
-        // For other apps: Check if sync is needed (if this is current provider, or no current provider)
-        let current = state.db.get_current_provider(app_type.as_str())?;
-        if current.is_none() {
-            // No current provider, set as current and sync
+        // For other apps: adopt the new provider only when this device has no effective
+        // current provider (local pointer first, then DB). Live is written before the
+        // pointer so a failed write never leaves current pointing at a provider whose
+        // config was not applied (the next switch would backfill the wrong live into it).
+        if crate::settings::get_effective_current_provider(&state.db, &app_type)?.is_none() {
+            write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
             state
                 .db
                 .set_current_provider(app_type.as_str(), &provider.id)?;
-            write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
         }
 
         Ok(true)
@@ -3074,16 +3075,43 @@ impl ProviderService {
         }
 
         // Additive mode apps skip setting is_current (no such concept)
-        if !app_type.is_additive_mode() {
+        let previous_pointers = if app_type.is_additive_mode() {
+            None
+        } else {
+            let prev_local = crate::settings::get_current_provider(&app_type);
+            let prev_db = state.db.get_current_provider(app_type.as_str())?;
+
             // Update local settings (device-level, takes priority)
             crate::settings::set_current_provider(&app_type, Some(id))?;
 
             // Update database is_current (as default for new devices)
-            state.db.set_current_provider(app_type.as_str(), id)?;
-        }
+            if let Err(e) = state.db.set_current_provider(app_type.as_str(), id) {
+                if let Err(rollback_err) =
+                    crate::settings::set_current_provider(&app_type, prev_local.as_deref())
+                {
+                    log::error!(
+                        "Failed to restore local current provider for {} after DB update error: {rollback_err}",
+                        app_type.as_str()
+                    );
+                }
+                return Err(e);
+            }
+
+            Some((prev_local, prev_db))
+        };
 
         // Sync to live (write_gemini_live handles security flag internally for Gemini)
-        write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+        if let Err(e) = write_live_with_common_config(state.db.as_ref(), &app_type, provider) {
+            if let Some((prev_local, prev_db)) = &previous_pointers {
+                Self::restore_current_pointers(
+                    state,
+                    &app_type,
+                    prev_local.as_deref(),
+                    prev_db.as_deref(),
+                );
+            }
+            return Err(e);
+        }
 
         // Hermes is additive, so "switching" doesn't overwrite a live config file
         // — we instead update the top-level `model:` section to point at this
@@ -3151,6 +3179,36 @@ impl ProviderService {
         }
 
         Ok(result)
+    }
+
+    /// Restore the local and DB current-provider pointers after a switch failed to
+    /// write live config. Live still holds the previous provider's config, so leaving
+    /// the pointers on the failed target would make the next switch backfill that
+    /// config into the wrong provider. Rollback failures are only logged; the caller
+    /// returns the original error.
+    fn restore_current_pointers(
+        state: &AppState,
+        app_type: &AppType,
+        prev_local: Option<&str>,
+        prev_db: Option<&str>,
+    ) {
+        if let Err(e) = crate::settings::set_current_provider(app_type, prev_local) {
+            log::error!(
+                "Failed to restore local current provider for {} to {prev_local:?}: {e}",
+                app_type.as_str()
+            );
+        }
+
+        let db_result = match prev_db {
+            Some(prev) => state.db.set_current_provider(app_type.as_str(), prev),
+            None => state.db.clear_current_provider(app_type.as_str()),
+        };
+        if let Err(e) = db_result {
+            log::error!(
+                "Failed to restore DB current provider for {} to {prev_db:?}: {e}",
+                app_type.as_str()
+            );
+        }
     }
 
     /// Sync current provider to live configuration (re-export)
