@@ -243,28 +243,59 @@ describe("ProviderForm submit payloads", () => {
       });
     });
 
-    it("invalid auth JSON: saves the stale default settingsConfig", async () => {
+    it.each(["{ not json", "[1]", "null"])(
+      "auth %j: blocks the save instead of persisting the stale default",
+      async (auth) => {
+        const { container, user, onSubmit, waitForReady } = renderProviderForm({
+          appId: "codex",
+        });
+        await waitForReady();
+
+        changeValue(nameInput(container), "Broken Codex");
+        changeValue(
+          byId(container, "codexBaseUrl"),
+          "https://codex.example.com/v1",
+        );
+        changeValue(
+          screen.getByPlaceholderText("codexConfig.authJsonPlaceholder"),
+          auth,
+        );
+        await clickSubmit(user);
+
+        expect(toast.error).toHaveBeenCalledWith(
+          "providerForm.codexAuthInvalid",
+        );
+        expect(onSubmit).not.toHaveBeenCalled();
+        // Hard reject: the soft-issue dialog (empty API key) is not shown.
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      },
+    );
+
+    it("empty auth: saves auth {} together with the edited TOML", async () => {
       const { container, user, onSubmit, waitForReady } = renderProviderForm({
         appId: "codex",
       });
       await waitForReady();
 
-      changeValue(nameInput(container), "Broken Codex");
+      changeValue(nameInput(container), "Keyless Codex");
       changeValue(
         byId(container, "codexBaseUrl"),
         "https://codex.example.com/v1",
       );
       changeValue(
         screen.getByPlaceholderText("codexConfig.authJsonPlaceholder"),
-        "{ not json",
+        "",
       );
       await clickSubmit(user);
+      // Empty API key -> soft issue.
       await confirmSoftIssues(user);
 
       const { settings } = await getSubmittedPayload(onSubmit);
-      // TODO(FEP-02): the save should be blocked with an error toast instead of
-      // silently persisting the add-mode default and dropping the TOML edits.
-      expect(settings).toEqual({ auth: {}, config: "" });
+      expect(settings.auth).toEqual({});
+      expect(
+        (parseToml(settings.config) as Record<string, any>).model_providers
+          .custom.base_url,
+      ).toBe("https://codex.example.com/v1");
       expect(toast.error).not.toHaveBeenCalled();
     });
   });
@@ -294,6 +325,27 @@ describe("ProviderForm submit payloads", () => {
         endpointAutoSelect: true,
       });
     });
+
+    it.each(["{ not json", "[1]"])(
+      "config %j: blocks the save",
+      async (config) => {
+        const { container, user, onSubmit, waitForReady } = renderProviderForm({
+          appId: "gemini",
+        });
+        await waitForReady();
+
+        changeValue(nameInput(container), "Broken Gemini");
+        changeValue(byId(container, "apiKey"), "gm-key");
+        changeValue(byId(container, "baseUrl"), "https://gemini.example.com");
+        changeValue(screen.getByPlaceholderText(/"timeout": 30000/), config);
+        await clickSubmit(user);
+
+        expect(toast.error).toHaveBeenCalledWith(
+          "providerForm.geminiConfigInvalid",
+        );
+        expect(onSubmit).not.toHaveBeenCalled();
+      },
+    );
 
     it("Google Official preset: persists its partnerPromotionKey", async () => {
       const { user, onSubmit, waitForReady } = renderProviderForm({

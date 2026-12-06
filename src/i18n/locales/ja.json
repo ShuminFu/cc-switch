@@ -1168,7 +1168,9 @@
     "fetchModelsAuthFailed": "API Key が無効か、権限がありません",
     "fetchModelsNotSupported": "このプロバイダーはモデル一覧の取得に対応していません",
     "fetchModelsEndpointNotFound": "利用可能なモデル一覧エンドポイントが見つかりません。Base URL を確認するか、プロバイダーが該当 API を公開しているかご確認ください",
-    "fetchModelsTimeout": "リクエストがタイムアウトしました。ネットワーク接続を確認してください"
+    "fetchModelsTimeout": "リクエストがタイムアウトしました。ネットワーク接続を確認してください",
+    "codexAuthInvalid": "auth.json は有効な JSON オブジェクトである必要があります。修正してから保存してください",
+    "geminiConfigInvalid": "config.json は有効な JSON オブジェクトである必要があります。修正してから保存してください"
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",
