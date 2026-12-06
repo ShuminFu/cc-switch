@@ -4,10 +4,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cc_switch_lib::{update_settings, AppSettings, AppState, Database, MultiAppConfig};
 
 /// 为测试设置隔离的 HOME 目录，避免污染真实用户数据。
+///
+/// 目录名带上当前进程 PID：每个测试进程首次调用时都会清空自己的 HOME，
+/// 共用固定路径会让并发运行的测试进程互相删掉对方正在使用的目录。
 pub fn ensure_test_home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
-        let base = std::env::temp_dir().join("cc-switch-test-home");
+        let base = std::env::temp_dir().join(format!("cc-switch-test-home-{}", std::process::id()));
         if base.exists() {
             let _ = std::fs::remove_dir_all(&base);
         }
@@ -18,10 +21,24 @@ pub fn ensure_test_home() -> &'static Path {
         std::env::set_var("HOME", &base);
         #[cfg(windows)]
         std::env::set_var("USERPROFILE", &base);
+        for var in REDIRECTING_ENV_VARS {
+            std::env::remove_var(var);
+        }
         base
     })
     .as_path()
 }
+
+/// 会把应用目录重定向到 HOME 之外的环境变量，`ensure_test_home()` 会将其清除
+/// （与 lib 单测中 hermes_config 的 `with_test_home` 一致）。
+/// Windows 上 Hermes 默认目录取自 `%LOCALAPPDATA%`，清除后回退到 HOME 下的 `AppData\Local`。
+pub const REDIRECTING_ENV_VARS: &[&str] = &[
+    "HERMES_HOME",
+    "OPENCODE_DB",
+    "XDG_DATA_HOME",
+    #[cfg(windows)]
+    "LOCALAPPDATA",
+];
 
 /// 清理测试目录中生成的配置文件与缓存。
 pub fn reset_test_fs() {
@@ -34,7 +51,11 @@ pub fn reset_test_fs() {
         ".grok",
         ".config",
         ".openclaw",
+        ".hermes",
+        ".local",
         "profiles",
+        #[cfg(windows)]
+        "AppData",
     ] {
         let path = home.join(sub);
         if path.exists() {
