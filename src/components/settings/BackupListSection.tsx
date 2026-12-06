@@ -404,6 +404,11 @@ export function BackupListSection({
             ))}
           </div>
         )}
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t("settings.backupManager.renamedKeptHint", {
+            defaultValue: "Renamed backups are kept until you delete them.",
+          })}
+        </p>
       </div>
 
       {/* Restore Confirmation Dialog */}

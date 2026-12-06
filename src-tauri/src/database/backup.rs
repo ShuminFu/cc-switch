@@ -2,18 +2,25 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
-use super::{lock_conn, Database};
+use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use chrono::{Local, Utc};
+use regex::Regex;
 use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use tempfile::NamedTempFile;
 
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
+
+/// File names produced by `backup_database_file`; only these take part in retention.
+static AUTO_BACKUP_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^db_backup_[0-9]{8}_[0-9]{6}(_[0-9]+)?\.db$").expect("valid backup name regex")
+});
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
 const SYNC_SKIP_TABLES: &[&str] = &[
@@ -99,45 +106,25 @@ impl Database {
         let sql_content = sql_raw.trim_start_matches('\u{feff}');
         Self::validate_cc_switch_sql_export(sql_content)?;
 
-        // 导入前备份现有数据库
-        let backup_path = self.backup_database_file()?;
-
         let local_snapshot = if preserve_tables.is_empty() {
             None
         } else {
             Some(self.snapshot_to_memory()?)
         };
 
-        // 在临时数据库执行导入，确保失败不会污染主库
-        let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
-            context: "创建临时数据库文件失败".to_string(),
-            source: e,
-        })?;
-        let temp_path = temp_file.path().to_path_buf();
-        let temp_conn =
-            Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
-
-        temp_conn
+        // 在临时数据库执行导入并完成校验，确保失败既不会污染主库，也不会产生/轮换备份
+        let (_staging_file, staging) = Self::new_staging_db()?;
+        staging
             .execute_batch(sql_content)
             .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
-
-        // 补齐缺失表/索引并进行基础校验
-        Self::create_tables_on_conn(&temp_conn)?;
-        Self::apply_schema_migrations_on_conn(&temp_conn)?;
-        Self::validate_basic_state(&temp_conn)?;
+        Self::finalize_staging(&staging, true)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
-            Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
+            Self::restore_tables(local_snapshot, &staging, preserve_tables)?;
         }
 
-        // 使用 Backup 将临时库原子写回主库
-        {
-            let mut main_conn = lock_conn!(self.conn);
-            let backup = Backup::new(&temp_conn, &mut main_conn)
-                .map_err(|e| AppError::Database(e.to_string()))?;
-            backup
-                .step(-1)
-                .map_err(|e| AppError::Database(e.to_string()))?;
-        }
+        // 校验通过后才备份现有数据库，再原子替换主库
+        let backup_path = self.backup_database_file()?;
+        self.swap_in_staging(&staging)?;
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -161,6 +148,86 @@ impl Database {
         }
 
         Ok(snapshot)
+    }
+
+    /// 创建临时的暂存数据库，导入/恢复的数据先写入这里并完成校验，再整体替换主库。
+    ///
+    /// 返回的临时文件句柄必须与连接一起存活，否则文件会被提前删除。
+    fn new_staging_db() -> Result<(NamedTempFile, Connection), AppError> {
+        let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
+            context: "创建临时数据库文件失败".to_string(),
+            source: e,
+        })?;
+        let conn =
+            Connection::open(temp_file.path()).map_err(|e| AppError::Database(e.to_string()))?;
+        // auto_vacuum 必须在建表前设置才无需 VACUUM 重建
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA auto_vacuum = INCREMENTAL;")
+            .map_err(|e| AppError::Database(format!("初始化临时数据库失败: {e}")))?;
+        Ok((temp_file, conn))
+    }
+
+    /// 校验暂存数据库并将其升级到当前 Schema；任何一步失败都不会触及主库。
+    fn finalize_staging(conn: &Connection, require_basic_state: bool) -> Result<(), AppError> {
+        Self::quick_check(conn)?;
+
+        let version = Self::get_user_version(conn)?;
+        if version > SCHEMA_VERSION {
+            return Err(AppError::localized(
+                "backup.restore.too_new",
+                format!(
+                    "备份的数据库版本（{version}）高于当前应用支持的版本（{SCHEMA_VERSION}），请升级 CC Switch 后再恢复。"
+                ),
+                format!(
+                    "The backup uses database version {version}, which is newer than the version supported by this app ({SCHEMA_VERSION}). Please update CC Switch before restoring it."
+                ),
+            ));
+        }
+
+        Self::create_tables_on_conn(conn)?;
+        Self::apply_schema_migrations_on_conn(conn)?;
+        Self::ensure_model_pricing_seeded_on_conn(conn)?;
+        if require_basic_state {
+            Self::validate_basic_state(conn)?;
+        }
+
+        // Backup 会把暂存库的文件头（含 auto_vacuum 模式）一并复制到主库
+        Self::ensure_incremental_auto_vacuum_on_conn(conn)?;
+        Ok(())
+    }
+
+    fn quick_check(conn: &Connection) -> Result<(), AppError> {
+        let results = conn
+            .prepare("PRAGMA quick_check")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(Self::corrupt_backup_error)?;
+
+        if results.len() == 1 && results[0] == "ok" {
+            Ok(())
+        } else {
+            Err(Self::corrupt_backup_error(results.join("; ")))
+        }
+    }
+
+    fn corrupt_backup_error(detail: impl std::fmt::Display) -> AppError {
+        AppError::localized(
+            "backup.restore.corrupt",
+            format!("备份数据库已损坏或不是有效的 SQLite 数据库：{detail}"),
+            format!("The backup is corrupted or is not a valid SQLite database: {detail}"),
+        )
+    }
+
+    /// 用已校验的暂存数据库整体替换主库内容
+    fn swap_in_staging(&self, staging: &Connection) -> Result<(), AppError> {
+        let mut main_conn = lock_conn!(self.conn);
+        let backup =
+            Backup::new(staging, &mut main_conn).map_err(|e| AppError::Database(e.to_string()))?;
+        backup
+            .step(-1)
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
     }
 
     fn validate_cc_switch_sql_export(sql: &str) -> Result<(), AppError> {
@@ -333,34 +400,39 @@ impl Database {
         Ok(Some(backup_path))
     }
 
-    /// 清理旧的数据库备份，保留最新的 N 个
+    /// 清理旧的自动备份，保留最新的 N 个。
+    ///
+    /// 只有符合自动命名规则的文件参与轮换；用户重命名过的备份会一直保留到手动删除。
     fn cleanup_db_backups(dir: &Path) -> Result<(), AppError> {
         let retain = crate::settings::effective_backup_retain_count();
-        let entries = match fs::read_dir(dir) {
+        let mut auto_backups = match fs::read_dir(dir) {
             Ok(iter) => iter
                 .filter_map(|entry| entry.ok())
                 .filter(|entry| {
                     entry
-                        .path()
-                        .extension()
-                        .map(|ext| ext == "db")
-                        .unwrap_or(false)
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| AUTO_BACKUP_NAME.is_match(name))
+                })
+                .map(|entry| {
+                    let modified = entry.metadata().and_then(|m| m.modified()).ok();
+                    (entry.path(), modified)
                 })
                 .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
         };
 
-        if entries.len() <= retain {
+        if auto_backups.len() <= retain {
             return Ok(());
         }
 
-        let remove_count = entries.len().saturating_sub(retain);
-        let mut sorted = entries;
-        sorted.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+        let remove_count = auto_backups.len() - retain;
+        // 无法读取修改时间的条目视为最新，避免被优先删除
+        auto_backups.sort_by_key(|(_, modified)| (modified.is_none(), *modified));
 
-        for entry in sorted.into_iter().take(remove_count) {
-            if let Err(err) = fs::remove_file(entry.path()) {
-                log::warn!("删除旧数据库备份失败 {}: {}", entry.path().display(), err);
+        for (path, _) in auto_backups.into_iter().take(remove_count) {
+            if let Err(err) = fs::remove_file(&path) {
+                log::warn!("删除旧数据库备份失败 {}: {}", path.display(), err);
             }
         }
         Ok(())
@@ -570,29 +642,38 @@ impl Database {
             )));
         }
 
-        // Step 1: Create safety backup of current database
+        // Step 1: Copy the backup into a staging database before anything else
+        // touches backups/ — the safety backup below may rotate this very file out.
+        // Read-only open never creates a missing file.
+        let (_staging_file, mut staging) = Self::new_staging_db()?;
+        {
+            let source = Connection::open_with_flags(
+                &backup_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(Self::corrupt_backup_error)?;
+            if !Self::table_exists(&source, "providers").map_err(Self::corrupt_backup_error)? {
+                return Err(AppError::localized(
+                    "backup.restore.not_cc_switch",
+                    format!("{filename} 不是 CC Switch 数据库备份。"),
+                    format!("{filename} is not a CC Switch database backup."),
+                ));
+            }
+            let backup = Backup::new(&source, &mut staging).map_err(Self::corrupt_backup_error)?;
+            backup.step(-1).map_err(Self::corrupt_backup_error)?;
+        }
+
+        // Step 2: Validate and migrate the staged copy (backup may be from an older version)
+        Self::finalize_staging(&staging, false)?;
+
+        // Step 3: Create safety backup of current database
         let safety_backup = self.backup_database_file()?;
         let safety_id = safety_backup
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
 
-        // Step 2: Open the backup file and restore it to the main database
-        let source_conn =
-            Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
-
-        {
-            let mut main_conn = lock_conn!(self.conn);
-            let backup = Backup::new(&source_conn, &mut main_conn)
-                .map_err(|e| AppError::Database(e.to_string()))?;
-            backup
-                .step(-1)
-                .map_err(|e| AppError::Database(e.to_string()))?;
-        }
-
-        // Step 3: Run schema migrations (backup may be from an older version)
-        self.create_tables()?;
-        self.apply_schema_migrations()?;
-        self.ensure_model_pricing_seeded()?;
+        // Step 4: Replace the main database with the validated copy
+        self.swap_in_staging(&staging)?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
         Ok(safety_id)
@@ -689,13 +770,142 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::Database;
+    use super::{Database, CC_SWITCH_SQL_EXPORT_HEADER, SCHEMA_VERSION};
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
+    use rusqlite::backup::Backup;
+    use rusqlite::Connection;
     use serial_test::serial;
+    use std::collections::BTreeSet;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    /// Isolated `CC_SWITCH_TEST_HOME` with a placeholder `cc-switch.db` (so
+    /// `backup_database_file` really writes) and a fixed backup retention.
+    struct TestHome {
+        dir: tempfile::TempDir,
+        old_home: Option<OsString>,
+        old_settings: AppSettings,
+    }
+
+    impl TestHome {
+        fn new(retain: u32) -> Self {
+            let dir = tempfile::tempdir().expect("create test home");
+            let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            let old_settings = crate::settings::get_settings();
+
+            let app_dir = dir.path().join(".cc-switch");
+            fs::create_dir_all(app_dir.join("backups")).expect("create backups dir");
+            fs::write(app_dir.join("cc-switch.db"), b"").expect("create placeholder db");
+            update_settings(AppSettings {
+                backup_retain_count: Some(retain),
+                ..AppSettings::default()
+            })
+            .expect("set backup retention");
+
+            Self {
+                dir,
+                old_home,
+                old_settings,
+            }
+        }
+
+        fn backup_dir(&self) -> PathBuf {
+            self.dir.path().join(".cc-switch").join("backups")
+        }
+
+        fn backup_path(&self, name: &str) -> PathBuf {
+            self.backup_dir().join(name)
+        }
+
+        fn db_files(&self) -> BTreeSet<String> {
+            fs::read_dir(self.backup_dir())
+                .expect("read backups dir")
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .filter(|name| name.ends_with(".db"))
+                .collect()
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            let _ = update_settings(self.old_settings.clone());
+            match self.old_home.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    /// In-memory database at the current schema version holding the given providers.
+    fn db_with_providers(ids: &[&str]) -> Result<Database, AppError> {
+        let db = Database::memory()?;
+        db.apply_schema_migrations()?;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            for id in ids {
+                conn.execute(
+                    "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                     VALUES (?1, 'claude', ?1, '{}', '{}')",
+                    [id],
+                )?;
+            }
+        }
+        Ok(db)
+    }
+
+    fn write_db_file(db: &Database, path: &Path) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let mut dest = Connection::open(path)?;
+        Backup::new(&conn, &mut dest)?.step(-1)?;
+        Ok(())
+    }
+
+    fn set_mtime(path: &Path, age: Duration) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(SystemTime::now() - age))
+            .expect("set backup mtime");
+    }
+
+    fn provider_ids(db: &Database) -> Result<Vec<String>, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let mut stmt = conn.prepare("SELECT id FROM providers ORDER BY id")?;
+        let ids = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(ids)
+    }
+
+    fn user_version(db: &Database) -> Result<i32, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        Database::get_user_version(&conn)
+    }
+
+    fn auto_vacuum(db: &Database) -> Result<i32, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        Database::get_auto_vacuum_mode(&conn)
+    }
+
+    fn localized_key(err: AppError) -> &'static str {
+        match err {
+            AppError::Localized { key, .. } => key,
+            other => panic!("expected localized error, got {other:?}"),
+        }
+    }
+
+    const DAY: Duration = Duration::from_secs(86400);
 
     #[test]
+    #[serial]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
+        // The import writes a pre-import backup; keep it out of the real ~/.cc-switch.
+        let _home = TestHome::new(10);
         let remote_db = Database::memory()?;
         {
             let conn = crate::database::lock_conn!(remote_db.conn);
@@ -855,6 +1065,342 @@ mod tests {
             None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
 
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_oldest_backup_survives_rotation() -> Result<(), AppError> {
+        let home = TestHome::new(2);
+        let older = "db_backup_20240101_000000.db";
+        let newer = "db_backup_20240102_000000.db";
+        write_db_file(
+            &db_with_providers(&["restored-provider"])?,
+            &home.backup_path(older),
+        )?;
+        write_db_file(
+            &db_with_providers(&["newer-provider"])?,
+            &home.backup_path(newer),
+        )?;
+        set_mtime(&home.backup_path(older), 2 * DAY);
+        set_mtime(&home.backup_path(newer), DAY);
+
+        let live = db_with_providers(&["live-provider"])?;
+        let safety_id = live.restore_from_backup(older)?;
+
+        assert_eq!(provider_ids(&live)?, vec!["restored-provider".to_string()]);
+        assert!(!safety_id.is_empty(), "a safety backup should be created");
+        let safety_conn = Connection::open(home.backup_path(&format!("{safety_id}.db")))?;
+        let safety_provider: String =
+            safety_conn.query_row("SELECT id FROM providers", [], |row| row.get(0))?;
+        assert_eq!(safety_provider, "live-provider");
+        assert_eq!(home.db_files().len(), 2, "retention still applies");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_future_schema_backup() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let future = db_with_providers(&["future-provider"])?;
+        {
+            let conn = crate::database::lock_conn!(future.conn);
+            Database::set_user_version(&conn, SCHEMA_VERSION + 1)?;
+        }
+        let name = "db_backup_20240101_000000.db";
+        write_db_file(&future, &home.backup_path(name))?;
+        let files_before = home.db_files();
+
+        let live = db_with_providers(&["live-provider"])?;
+        let err = live
+            .restore_from_backup(name)
+            .expect_err("backup from a newer schema must be rejected");
+
+        assert_eq!(localized_key(err), "backup.restore.too_new");
+        assert_eq!(provider_ids(&live)?, vec!["live-provider".to_string()]);
+        assert_eq!(user_version(&live)?, SCHEMA_VERSION);
+        assert_eq!(home.db_files(), files_before, "no safety backup expected");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_foreign_sqlite_file() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        {
+            let foreign = Connection::open(home.backup_path("foreign.db"))?;
+            foreign.execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);")?;
+        }
+        fs::write(
+            home.backup_path("garbage.db"),
+            b"this is definitely not an sqlite database file",
+        )
+        .expect("write garbage file");
+        let files_before = home.db_files();
+
+        let live = db_with_providers(&["live-provider"])?;
+        let err = live
+            .restore_from_backup("foreign.db")
+            .expect_err("foreign sqlite file must be rejected");
+        assert_eq!(localized_key(err), "backup.restore.not_cc_switch");
+        let err = live
+            .restore_from_backup("garbage.db")
+            .expect_err("non-sqlite file must be rejected");
+        assert_eq!(localized_key(err), "backup.restore.corrupt");
+
+        assert_eq!(provider_ids(&live)?, vec!["live-provider".to_string()]);
+        assert_eq!(home.db_files(), files_before);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_missing_file_is_not_created() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let live = db_with_providers(&["live-provider"])?;
+
+        assert!(live.restore_from_backup("db_backup_missing.db").is_err());
+
+        assert!(!home.backup_path("db_backup_missing.db").exists());
+        assert!(home.db_files().is_empty());
+        assert_eq!(provider_ids(&live)?, vec!["live-provider".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_accepts_backup_without_providers() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let name = "db_backup_20240101_000000.db";
+        write_db_file(&db_with_providers(&[])?, &home.backup_path(name))?;
+
+        let live = db_with_providers(&["live-provider"])?;
+        live.restore_from_backup(name)?;
+
+        assert!(provider_ids(&live)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_migrates_older_backup() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let older = db_with_providers(&["old-provider"])?;
+        {
+            let conn = crate::database::lock_conn!(older.conn);
+            Database::set_user_version(&conn, SCHEMA_VERSION - 1)?;
+        }
+        let name = "db_backup_20240101_000000.db";
+        write_db_file(&older, &home.backup_path(name))?;
+
+        let live = db_with_providers(&["live-provider"])?;
+        live.restore_from_backup(name)?;
+
+        assert_eq!(user_version(&live)?, SCHEMA_VERSION);
+        assert_eq!(provider_ids(&live)?, vec!["old-provider".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_and_restore_keep_incremental_auto_vacuum() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let name = "db_backup_20240101_000000.db";
+        {
+            let conn = Connection::open(home.backup_path(name))?;
+            Database::create_tables_on_conn(&conn)?;
+            Database::apply_schema_migrations_on_conn(&conn)?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('restored-provider', 'claude', 'Restored', '{}', '{}')",
+                [],
+            )?;
+            assert_eq!(Database::get_auto_vacuum_mode(&conn)?, 0);
+        }
+
+        // A real file-backed database, like the app uses.
+        fs::remove_file(home.dir.path().join(".cc-switch").join("cc-switch.db"))
+            .expect("remove placeholder db");
+        let live = Database::init()?;
+        assert_eq!(auto_vacuum(&live)?, 2);
+
+        live.restore_from_backup(name)?;
+        assert_eq!(provider_ids(&live)?, vec!["restored-provider".to_string()]);
+        assert_eq!(
+            auto_vacuum(&live)?,
+            2,
+            "restore must keep incremental auto_vacuum"
+        );
+        assert_eq!(
+            user_version(&live)?,
+            SCHEMA_VERSION,
+            "the staging VACUUM must keep user_version"
+        );
+
+        let dump = db_with_providers(&["imported-provider"])?.export_sql_string()?;
+        live.import_sql_string(&dump)?;
+        assert_eq!(provider_ids(&live)?, vec!["imported-provider".to_string()]);
+        assert_eq!(
+            auto_vacuum(&live)?,
+            2,
+            "import must keep incremental auto_vacuum"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn failed_import_creates_no_backup() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let live = db_with_providers(&["live-provider"])?;
+
+        let empty_dump = db_with_providers(&[])?.export_sql_string()?;
+        assert!(live.import_sql_string(&empty_dump).is_err());
+
+        let broken_dump = format!("{CC_SWITCH_SQL_EXPORT_HEADER}\nTHIS IS NOT VALID SQL;\n");
+        assert!(live.import_sql_string(&broken_dump).is_err());
+
+        assert!(
+            home.db_files().is_empty(),
+            "failed imports must not back up"
+        );
+        assert_eq!(provider_ids(&live)?, vec!["live-provider".to_string()]);
+        Ok(())
+    }
+
+    fn touch_backup(home: &TestHome, name: &str, age: Duration) {
+        let path = home.backup_path(name);
+        fs::write(&path, name.as_bytes()).expect("write backup file");
+        set_mtime(&path, age);
+    }
+
+    fn is_invalid_input<T: std::fmt::Debug>(result: Result<T, AppError>) -> bool {
+        matches!(result, Err(AppError::InvalidInput(_)))
+    }
+
+    #[test]
+    #[serial]
+    fn cleanup_keeps_renamed_backups() -> Result<(), AppError> {
+        let home = TestHome::new(2);
+        touch_backup(&home, "keep-me.db", 10 * DAY);
+        touch_backup(&home, "db_backup_20240101_000000.db", 3 * DAY);
+        touch_backup(&home, "db_backup_20240102_000000.db", 2 * DAY);
+        touch_backup(&home, "db_backup_20240102_000000_1.db", DAY);
+
+        Database::cleanup_db_backups(&home.backup_dir())?;
+
+        let expected: BTreeSet<String> = [
+            "keep-me.db",
+            "db_backup_20240102_000000.db",
+            "db_backup_20240102_000000_1.db",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(home.db_files(), expected);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn rename_backup_validates_names() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let original = "db_backup_20240101_000000.db";
+        touch_backup(&home, original, DAY);
+        touch_backup(&home, "taken.db", DAY);
+
+        let too_long = "x".repeat(101);
+        for bad_name in [
+            "../x",
+            "a/b",
+            "a\\b",
+            "",
+            "   ",
+            too_long.as_str(),
+            "taken",
+            "taken.db",
+        ] {
+            assert!(
+                is_invalid_input(Database::rename_backup(original, bad_name)),
+                "rename to {bad_name:?} must be rejected"
+            );
+        }
+        for bad_source in ["../cc-switch.db", "sub/x.db", "sub\\x.db", "notes.txt"] {
+            assert!(
+                is_invalid_input(Database::rename_backup(bad_source, "renamed")),
+                "renaming {bad_source:?} must be rejected"
+            );
+        }
+        assert!(home.backup_path(original).exists());
+
+        let renamed = Database::rename_backup(original, " before-upgrade ")?;
+        assert_eq!(renamed, "before-upgrade.db");
+        assert!(home.backup_path("before-upgrade.db").exists());
+        assert!(!home.backup_path(original).exists());
+
+        let max_len = "y".repeat(100);
+        assert_eq!(
+            Database::rename_backup("taken.db", &max_len)?,
+            format!("{max_len}.db")
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn delete_backup_validates_names() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let name = "db_backup_20240101_000000.db";
+        touch_backup(&home, name, DAY);
+        fs::write(home.backup_path("notes.txt"), b"notes").expect("write notes");
+
+        for bad_name in [
+            "../cc-switch.db",
+            "a/b.db",
+            "a\\b.db",
+            "notes.txt",
+            "",
+            "db_backup_missing.db",
+        ] {
+            assert!(
+                is_invalid_input(Database::delete_backup(bad_name)),
+                "deleting {bad_name:?} must be rejected"
+            );
+        }
+        assert!(home
+            .dir
+            .path()
+            .join(".cc-switch")
+            .join("cc-switch.db")
+            .exists());
+        assert!(home.backup_path("notes.txt").exists());
+
+        Database::delete_backup(name)?;
+        assert!(!home.backup_path(name).exists());
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn list_backups_sorted_newest_first() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        touch_backup(&home, "db_backup_20240101_000000.db", 3 * DAY);
+        touch_backup(&home, "renamed.db", DAY);
+        touch_backup(&home, "db_backup_20240102_000000.db", 2 * DAY);
+        fs::write(home.backup_path("notes.txt"), b"notes").expect("write notes");
+
+        let names: Vec<String> = Database::list_backups()?
+            .into_iter()
+            .map(|entry| entry.filename)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "renamed.db".to_string(),
+                "db_backup_20240102_000000.db".to_string(),
+                "db_backup_20240101_000000.db".to_string(),
+            ]
+        );
         Ok(())
     }
 }

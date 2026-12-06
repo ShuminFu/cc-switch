@@ -479,7 +479,8 @@
       "deleteSuccess": "備份已刪除",
       "deleteFailed": "刪除失敗",
       "deleteConfirmTitle": "確認刪除備份",
-      "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。"
+      "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。",
+      "renamedKeptHint": "重新命名過的備份不會被自動清理，會一直保留到你手動刪除。"
     },
     "webdavSync": {
       "title": "WebDAV 雲端同步",

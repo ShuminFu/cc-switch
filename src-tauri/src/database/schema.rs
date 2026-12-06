@@ -2758,7 +2758,7 @@ impl Database {
         Self::ensure_model_pricing_seeded_on_conn(&conn)
     }
 
-    fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
+    pub(super) fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
         // 每次启动都执行 INSERT OR IGNORE，增量追加新模型；仅修复仍等于旧内置值的定价
         // （repair 只 UPDATE 已存在的行，不会复活用户删除的定价）。
         // 用 SAVEPOINT 让约 200 条语句共用一个写事务；它在外层事务内也可以嵌套。

@@ -479,7 +479,8 @@
       "deleteSuccess": "バックアップを削除しました",
       "deleteFailed": "削除に失敗しました",
       "deleteConfirmTitle": "バックアップの削除を確認",
-      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。"
+      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
+      "renamedKeptHint": "名前を変更したバックアップは自動削除されず、手動で削除するまで保持されます。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
