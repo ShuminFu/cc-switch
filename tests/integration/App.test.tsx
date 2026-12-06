@@ -1,8 +1,14 @@
 import { Suspense, type ComponentType } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  fireEvent,
+} from "@testing-library/react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { providersApi } from "@/lib/api/providers";
 import {
   resetProviderState,
@@ -265,6 +271,37 @@ describe("App integration with MSW", () => {
     expect(screen.getByTestId("app-switcher")).toHaveTextContent("claude");
     expect(localStorage.getItem(APP_STORAGE_KEY)).toBeNull();
     expect(screen.queryByTestId("add-provider-dialog")).toBeNull();
+  });
+
+  it("ignores app shortcuts while an App-owned provider panel is open", async () => {
+    setSettings({ firstRunNoticeConfirmed: true });
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    // The panel itself may leave the body unlocked (e.g. after a nested panel
+    // closed); App state alone must block switching the app underneath it.
+    fireEvent.click(screen.getByText("edit"));
+    expect(screen.getByTestId("edit-provider-dialog")).toBeInTheDocument();
+    expect(document.body.style.overflow).toBe("");
+
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+
+    expect(screen.getByTestId("app-switcher")).toHaveTextContent("claude");
+    expect(localStorage.getItem(APP_STORAGE_KEY)).toBeNull();
+    expect(screen.queryByTestId("add-provider-dialog")).toBeNull();
+
+    fireEvent.click(screen.getByText("close-edit"));
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("app-switcher")).toHaveTextContent("codex"),
+    );
   });
 
   it("covers basic provider flows via real hooks", async () => {
@@ -687,6 +724,75 @@ describe("App integration with MSW", () => {
     );
 
     expect(screen.getByTestId("provider-list").textContent).toContain(
+      "claude-1",
+    );
+    expect(screen.queryByText("provider.loadFailed")).toBeNull();
+  });
+
+  it("keeps the error panel while refetching a failed app instead of the previous app's providers", async () => {
+    const client = createNoRetryClient();
+    const { default: App } = await import("@/App");
+    renderApp(App, client);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_providers`, async ({ request }) => {
+        const { app } = (await request.clone().json()) as { app?: string };
+        if (app !== "codex") return undefined;
+        await delay(300);
+        return HttpResponse.text("db locked", { status: 500 });
+      }),
+    );
+
+    fireEvent.click(screen.getByText("switch-codex"));
+    expect(await screen.findByText("provider.loadFailed")).toBeInTheDocument();
+
+    const expectPanelWhileRefetching = async () => {
+      await waitFor(() =>
+        expect(screen.getByText("common.retry")).toBeDisabled(),
+      );
+      expect(client.getQueryState(["providers", "codex"])?.status).toBe(
+        "pending",
+      );
+      expect(screen.queryByTestId("provider-list")).toBeNull();
+      expect(screen.getByText("provider.loadFailed")).toBeInTheDocument();
+      expect(screen.getByText("db locked")).toBeInTheDocument();
+
+      await waitFor(() =>
+        expect(client.getQueryState(["providers", "codex"])?.status).toBe(
+          "error",
+        ),
+      );
+      await waitFor(() =>
+        expect(screen.getByText("common.retry")).not.toBeDisabled(),
+      );
+      expect(screen.queryByTestId("provider-list")).toBeNull();
+    };
+
+    // Manual retry
+    fireEvent.click(screen.getByText("common.retry"));
+    await expectPanelWhileRefetching();
+
+    // Background refetch (e.g. the 10 s interval while the proxy is running)
+    act(() => {
+      void client.invalidateQueries({ queryKey: ["providers", "codex"] });
+    });
+    await expectPanelWhileRefetching();
+
+    server.resetHandlers();
+    fireEvent.click(screen.getByText("common.retry"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "codex-1",
+      ),
+    );
+    expect(screen.getByTestId("provider-list").textContent).not.toContain(
       "claude-1",
     );
     expect(screen.queryByText("provider.loadFailed")).toBeNull();

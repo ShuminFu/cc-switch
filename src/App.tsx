@@ -317,15 +317,30 @@ function App() {
     isLoading,
     isError: isProvidersError,
     error: providersError,
+    isPlaceholderData,
+    errorUpdateCount,
+    isFetching: isFetchingProviders,
     refetch,
   } = useProvidersQuery(activeApp, {
     isProxyRunning,
   });
-  // Keep showing previously loaded providers when only a background refetch fails
-  const showProvidersLoadError = isProvidersError && data === undefined;
-  const providersLoadErrorMessage = showProvidersLoadError
-    ? extractErrorMessage(providersError)
-    : "";
+  // Keep showing previously loaded providers when only a background refetch
+  // fails. Refetching a list that failed to load clears its error, and
+  // keepPreviousData would then show the previous app's providers under this
+  // app, so keep the error panel up until this app's own data arrives.
+  const showProvidersLoadError =
+    data === undefined
+      ? isProvidersError
+      : isPlaceholderData && errorUpdateCount > 0;
+  const lastProvidersLoadError = useLastValidValue(
+    isProvidersError
+      ? { app: activeApp, message: extractErrorMessage(providersError) }
+      : null,
+  );
+  const providersLoadErrorMessage =
+    showProvidersLoadError && lastProvidersLoadError?.app === activeApp
+      ? lastProvidersLoadError.message
+      : "";
   const providers = useMemo(() => data?.providers ?? {}, [data]);
   const currentProviderId = data?.currentProviderId ?? "";
   const isOpenClawView =
@@ -670,6 +685,8 @@ function App() {
     currentViewRef.current = currentView;
   }, [currentView]);
 
+  const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
+
   useAppShortcuts({
     currentViewRef,
     visibleAppIds: APP_IDS.filter((id) => visibleApps[id]),
@@ -683,9 +700,16 @@ function App() {
       setActiveApp(app);
     },
     onAddProvider: () => setIsAddOpen(true),
+    // Nested FullScreenPanels or Radix dialogs can leave the body unlocked while
+    // these stay open; switching app under them would retarget their actions.
+    isBlocked:
+      isAddOpen ||
+      Boolean(editingProvider) ||
+      Boolean(usageProvider) ||
+      Boolean(confirmAction) ||
+      launchDashboardOpen,
   });
 
-  const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
   const openHermesWebUI = useOpenHermesWebUI(() =>
     setLaunchDashboardOpen(true),
   );
@@ -1077,6 +1101,7 @@ function App() {
                         <Button
                           variant="outline"
                           size="sm"
+                          disabled={isFetchingProviders}
                           onClick={() => void refetch()}
                         >
                           {t("common.retry")}

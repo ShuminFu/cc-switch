@@ -231,6 +231,8 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
         // Live 备份，无法恢复被接管的 Live 配置。因此必须趁旧实例的事件循环
         // 仍存活，在这里同步完成恢复（保留代理状态，新实例启动时自动重新接管）。
         crate::cleanup_before_exit(&app).await;
+        // app.restart() 会把 argv 原样转发给新进程，避免重放冷启动深链接
+        crate::mark_argv_deeplink_consumed_for_restart();
         app.restart();
     });
     Ok(true)
@@ -289,7 +291,10 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         crate::remove_tray_icon_before_exit(&app);
         crate::destroy_single_instance_lock(&app);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+        // 安装器会把 argv 原样转发给更新后的新进程，避免重放冷启动深链接
+        crate::mark_argv_deeplink_consumed_for_restart();
         update.install(bytes).map_err(|e| {
+            crate::clear_argv_deeplink_restart_marker();
             format!(
                 "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
             )

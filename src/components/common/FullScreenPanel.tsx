@@ -29,6 +29,12 @@ const DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px - match App.tsx
 const HEADER_HEIGHT = 64; // px - match App.tsx
 
 /**
+ * Open panels share one body scroll lock (panels nest, e.g. the endpoint speed
+ * test inside Edit provider); only the last one to close may release it.
+ */
+let openPanelCount = 0;
+
+/**
  * Reusable full-screen panel component
  * Handles portal rendering, header with back button, and footer
  * Uses solid theme colors without transparency
@@ -42,11 +48,14 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   contentClassName,
 }) => {
   React.useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = "hidden";
-    }
+    if (!isOpen) return;
+    openPanelCount += 1;
+    document.body.style.overflow = "hidden";
     return () => {
-      document.body.style.overflow = "";
+      openPanelCount = Math.max(0, openPanelCount - 1);
+      if (openPanelCount === 0) {
+        document.body.style.overflow = "";
+      }
     };
   }, [isOpen]);
 

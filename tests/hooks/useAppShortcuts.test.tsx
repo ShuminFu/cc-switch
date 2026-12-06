@@ -1,6 +1,7 @@
-import { renderHook } from "@testing-library/react";
+import { render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppId } from "@/lib/api";
+import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import {
   resolveAppShortcut,
   useAppShortcuts,
@@ -210,7 +211,11 @@ describe("useAppShortcuts", () => {
     document.body.removeAttribute("data-scroll-locked");
   });
 
-  const setup = (view = "providers", visibleAppIds: AppId[] = ALL_VISIBLE) => {
+  const setup = (
+    view = "providers",
+    visibleAppIds: AppId[] = ALL_VISIBLE,
+    isBlocked?: boolean,
+  ) => {
     const handlers = {
       onOpenSettings: vi.fn(),
       onBack: vi.fn(),
@@ -218,8 +223,15 @@ describe("useAppShortcuts", () => {
       onAddProvider: vi.fn(),
     };
     const currentViewRef = { current: view };
-    const hook = renderHook(() =>
-      useAppShortcuts({ currentViewRef, visibleAppIds, ...handlers }),
+    const hook = renderHook(
+      ({ blocked }: { blocked?: boolean }) =>
+        useAppShortcuts({
+          currentViewRef,
+          visibleAppIds,
+          ...handlers,
+          isBlocked: blocked,
+        }),
+      { initialProps: { blocked: isBlocked } },
     );
     return { ...handlers, currentViewRef, ...hook };
   };
@@ -285,6 +297,49 @@ describe("useAppShortcuts", () => {
   ])("ignores shortcuts while %s is open", (_label, open) => {
     const { onSwitchApp, onAddProvider } = setup();
     open();
+
+    press({ key: "2", ctrlKey: true });
+    press({ key: "n", ctrlKey: true });
+
+    expect(onSwitchApp).not.toHaveBeenCalled();
+    expect(onAddProvider).not.toHaveBeenCalled();
+  });
+
+  it("ignores shortcuts while the caller reports an open panel", () => {
+    const { onSwitchApp, onAddProvider, onOpenSettings, rerender } = setup(
+      "providers",
+      ALL_VISIBLE,
+      true,
+    );
+    expect(document.body.style.overflow).toBe("");
+
+    press({ key: "2", ctrlKey: true });
+    press({ key: "n", ctrlKey: true });
+    expect(onSwitchApp).not.toHaveBeenCalled();
+    expect(onAddProvider).not.toHaveBeenCalled();
+
+    // Opening settings stays available, as with any other modal layer
+    press({ key: ",", ctrlKey: true });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    rerender({ blocked: false });
+    press({ key: "2", ctrlKey: true });
+    expect(onSwitchApp).toHaveBeenCalledWith("claude-desktop");
+  });
+
+  it("stays blocked after a nested full-screen panel closes", () => {
+    const { onSwitchApp, onAddProvider } = setup();
+    const panels = (innerMounted: boolean) => (
+      <FullScreenPanel isOpen title="edit provider" onClose={() => {}}>
+        {innerMounted && (
+          <FullScreenPanel isOpen title="speed test" onClose={() => {}}>
+            inner
+          </FullScreenPanel>
+        )}
+      </FullScreenPanel>
+    );
+    const { rerender } = render(panels(true));
+    rerender(panels(false));
 
     press({ key: "2", ctrlKey: true });
     press({ key: "n", ctrlKey: true });

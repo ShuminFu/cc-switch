@@ -68,6 +68,7 @@ pub use store::AppState;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use tauri::image::Image;
@@ -189,6 +190,67 @@ fn handle_deeplink_url(
     true
 }
 
+/// 冷启动 argv 中的深链接是否已由本进程（或重启前的父进程）处理过。
+///
+/// `tauri::process::restart`（`restart_process` 与 `AppHandle::restart` 都经由它）
+/// 会把当前进程的 argv 原样转发给新进程，Windows/Linux 冷启动用的 `ccswitch://`
+/// 链接因此仍在重启后的 argv 中，被深链接插件当作新的启动链接，导致导入对话框重复
+/// 弹出、静默启动失效。重启前通过 [`ARGV_DEEPLINK_CONSUMED_ENV`] 把该状态交给新进程。
+static ARGV_DEEPLINK_CONSUMED: AtomicBool = AtomicBool::new(false);
+
+/// 仅在进程重启自身前设置，新进程在 `run()` 开头读取后立即移除，避免泄漏给应用
+/// 启动的终端、浏览器等子进程（否则由它们触发的全新冷启动会被误跳过）。
+const ARGV_DEEPLINK_CONSUMED_ENV: &str = "CC_SWITCH_ARGV_DEEPLINK_CONSUMED";
+
+/// 继承父进程留下的"argv 深链接已处理"标记，并将其从环境变量中移除。
+/// 须在 `run()` 开头、尚未启动其它线程时调用。
+fn inherit_argv_deeplink_consumed_marker() {
+    if std::env::var_os(ARGV_DEEPLINK_CONSUMED_ENV).is_some() {
+        std::env::remove_var(ARGV_DEEPLINK_CONSUMED_ENV);
+        ARGV_DEEPLINK_CONSUMED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// 在通过 `tauri::process::restart` 重启自身前调用：若 argv 中的深链接已处理过，
+/// 让新进程跳过它。未处理过（例如数据库版本过新时 setup 提前返回）则不设置，
+/// 升级重启后的新进程仍会处理该链接。
+///
+/// Windows 自更新时安装器（NSIS `/ARGS`、MSI `LAUNCHAPPARGS`）同样转发 argv 并
+/// 重新拉起应用，安装前也会设置此标记；只有安装器链路继承本进程环境时才生效，
+/// 否则该链接可能在更新后重放一次。
+pub(crate) fn mark_argv_deeplink_consumed_for_restart() {
+    if ARGV_DEEPLINK_CONSUMED.load(Ordering::SeqCst) {
+        std::env::set_var(ARGV_DEEPLINK_CONSUMED_ENV, "1");
+    }
+}
+
+/// 撤回 [`mark_argv_deeplink_consumed_for_restart`] 设置的标记：重启没有发生、本进程
+/// 继续运行时调用（如 Windows 更新安装失败），避免标记泄漏给之后启动的子进程。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn clear_argv_deeplink_restart_marker() {
+    std::env::remove_var(ARGV_DEEPLINK_CONSUMED_ENV);
+}
+
+/// 处理冷启动 argv 中的深链接（只处理第一个 `ccswitch://` 链接），返回是否由深链接
+/// 启动。重启转发而来的、已处理过的链接会被跳过。
+fn handle_cold_start_deeplinks<I>(urls: I, mut handle: impl FnMut(&str) -> bool) -> bool
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    if ARGV_DEEPLINK_CONSUMED.load(Ordering::SeqCst) {
+        log::info!("跳过重启转发的冷启动深链接：已在重启前的进程中处理");
+        return false;
+    }
+    for url in urls {
+        if handle(url.as_ref()) {
+            ARGV_DEEPLINK_CONSUMED.store(true, Ordering::SeqCst);
+            return true;
+        }
+    }
+    false
+}
+
 /// 更新托盘菜单的Tauri命令
 #[tauri::command]
 async fn update_tray_menu(
@@ -226,6 +288,9 @@ fn macos_tray_icon() -> Option<Image<'static>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 必须先于任何线程启动：读取并移除重启标记（移除环境变量在多线程下不安全）
+    inherit_argv_deeplink_consumed_marker();
+
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();
 
@@ -925,15 +990,12 @@ pub fn run() {
             // Windows/Linux 冷启动：插件在初始化时就解析了 argv 中的链接并发出
             // deep-link://new-url，早于上面的 on_open_url 注册，需在此补处理。
             // 此处不聚焦窗口：主窗口默认隐藏，由下方静默启动分支在同步装饰状态后统一显示
-            let mut launched_by_deeplink = false;
-            if let Ok(Some(urls)) = app.deep_link().get_current() {
-                for url in urls {
-                    if handle_deeplink_url(app.handle(), url.as_str(), false, "cold_start") {
-                        launched_by_deeplink = true;
-                        break;
-                    }
-                }
-            }
+            let launched_by_deeplink = match app.deep_link().get_current() {
+                Ok(Some(urls)) => handle_cold_start_deeplinks(urls, |url| {
+                    handle_deeplink_url(app.handle(), url, false, "cold_start")
+                }),
+                _ => false,
+            };
 
             // 创建动态托盘菜单
             let menu = tray::create_tray_menu(app.handle(), &app_state)?;
@@ -2057,17 +2119,20 @@ pub fn destroy_single_instance_lock(app_handle: &tauri::AppHandle) {
 pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
     remove_tray_icon_before_exit(app_handle);
     destroy_single_instance_lock(app_handle);
+    mark_argv_deeplink_consumed_for_restart();
     tauri::process::restart(&app_handle.env());
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_exit_request, enabled_proxy_apps_on_startup, redact_url_for_log,
-        run_blocking_step, ExitRequestAction,
+        classify_exit_request, enabled_proxy_apps_on_startup, handle_cold_start_deeplinks,
+        mark_argv_deeplink_consumed_for_restart, redact_url_for_log, run_blocking_step,
+        ExitRequestAction,
     };
     use crate::database::Database;
     use crate::error::AppError;
+    use serial_test::serial;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -2108,6 +2173,70 @@ mod tests {
             panic!("boom");
         })
         .await;
+    }
+
+    /// 模拟 `tauri::process::restart` 换进程：静态状态清零，环境变量由子进程继承。
+    fn simulate_process_restart() {
+        super::ARGV_DEEPLINK_CONSUMED.store(false, Ordering::SeqCst);
+        super::inherit_argv_deeplink_consumed_marker();
+    }
+
+    fn reset_argv_deeplink_state() {
+        super::ARGV_DEEPLINK_CONSUMED.store(false, Ordering::SeqCst);
+        super::clear_argv_deeplink_restart_marker();
+    }
+
+    #[test]
+    #[serial]
+    fn in_app_restart_does_not_replay_cold_start_deeplink() {
+        const URL: &str = "ccswitch://v1/import?resource=provider&name=x&apiKey=sk-x";
+        reset_argv_deeplink_state();
+
+        let mut handled = Vec::new();
+        let mut handle = |url: &str| {
+            handled.push(url.to_string());
+            url.starts_with("ccswitch://")
+        };
+
+        // OS 冷启动：argv 中的链接被处理
+        assert!(handle_cold_start_deeplinks([URL], &mut handle));
+
+        // 重启后 argv 被原样转发，新进程不能再次处理
+        mark_argv_deeplink_consumed_for_restart();
+        simulate_process_restart();
+        assert!(
+            std::env::var_os(super::ARGV_DEEPLINK_CONSUMED_ENV).is_none(),
+            "marker must not leak to processes spawned by the restarted app"
+        );
+        assert!(!handle_cold_start_deeplinks([URL], &mut handle));
+
+        // 重启链中的后续重启同样跳过
+        mark_argv_deeplink_consumed_for_restart();
+        simulate_process_restart();
+        assert!(!handle_cold_start_deeplinks([URL], &mut handle));
+
+        assert_eq!(handled, vec![URL.to_string()]);
+        reset_argv_deeplink_state();
+    }
+
+    #[test]
+    #[serial]
+    fn restart_before_handling_cold_start_deeplink_keeps_it() {
+        const URL: &str = "ccswitch://v1/import?resource=provider&name=x";
+        reset_argv_deeplink_state();
+
+        // 例如数据库版本过新时 setup 提前返回、链接未处理，升级重启后的新进程仍应处理
+        mark_argv_deeplink_consumed_for_restart();
+        assert!(std::env::var_os(super::ARGV_DEEPLINK_CONSUMED_ENV).is_none());
+        simulate_process_restart();
+
+        let mut calls = 0;
+        assert!(handle_cold_start_deeplinks(["--minimized", URL], |url| {
+            calls += 1;
+            url.starts_with("ccswitch://")
+        }));
+        assert_eq!(calls, 2);
+        reset_argv_deeplink_state();
     }
 
     #[test]
