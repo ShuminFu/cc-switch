@@ -1808,12 +1808,12 @@ impl RequestForwarder {
             }
         }
 
-        // 确定超时
-        let timeout = if self.non_streaming_timeout.is_zero() {
-            std::time::Duration::from_secs(600) // 默认 600 秒
-        } else {
-            self.non_streaming_timeout
-        };
+        // 等待上游响应头的超时：流式请求用首包超时，其余用非流式超时
+        let header_timeout = upstream_header_timeout(
+            request_is_streaming,
+            self.non_streaming_timeout,
+            self.streaming_first_byte_timeout,
+        );
 
         // 获取全局代理 URL
         let upstream_proxy_url: Option<String> = super::http_client::get_current_proxy_url();
@@ -1852,19 +1852,9 @@ impl RequestForwarder {
             }
             let send = request.body(body_bytes).send();
             let send_result = if request_is_streaming {
-                let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-                    timeout
-                } else {
-                    self.streaming_first_byte_timeout
-                };
                 tokio::time::timeout(header_timeout, send)
                     .await
-                    .map_err(|_| {
-                        ProxyError::Timeout(format!(
-                            "流式响应首包超时: {}s（上游未返回响应头）",
-                            header_timeout.as_secs()
-                        ))
-                    })?
+                    .map_err(|_| streaming_header_timeout_error(header_timeout))?
             } else {
                 send.await
             };
@@ -1882,10 +1872,16 @@ impl RequestForwarder {
                 ordered_headers,
                 extensions.clone(),
                 body_bytes,
-                timeout,
+                header_timeout,
                 upstream_proxy_url.as_deref(),
             )
-            .await?
+            .await
+            .map_err(|error| match error {
+                ProxyError::Timeout(_) if request_is_streaming => {
+                    streaming_header_timeout_error(header_timeout)
+                }
+                other => other,
+            })?
         };
 
         // 检查响应状态
@@ -2918,6 +2914,31 @@ fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
     }
 }
 
+/// 等待上游响应头的超时。
+///
+/// 流式请求在配置了首包超时时以它为准（响应头未到同样算"首包未到"）；
+/// 否则使用非流式超时，两者都为 0 时兜底 600 秒，避免无限等待。
+fn upstream_header_timeout(
+    request_is_streaming: bool,
+    non_streaming: std::time::Duration,
+    first_byte: std::time::Duration,
+) -> std::time::Duration {
+    if request_is_streaming && !first_byte.is_zero() {
+        first_byte
+    } else if !non_streaming.is_zero() {
+        non_streaming
+    } else {
+        std::time::Duration::from_secs(600)
+    }
+}
+
+fn streaming_header_timeout_error(header_timeout: std::time::Duration) -> ProxyError {
+    ProxyError::Timeout(format!(
+        "流式响应首包超时: {}s（上游未返回响应头）",
+        header_timeout.as_secs()
+    ))
+}
+
 fn summarize_text_for_log(text: &str, max_chars: usize) -> String {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = normalized.trim();
@@ -3582,6 +3603,16 @@ mod tests {
         };
 
         assert!(matches!(err, ProxyError::ForwardFailed(_)));
+    }
+
+    #[test]
+    fn upstream_header_timeout_table() {
+        let secs = Duration::from_secs;
+        assert_eq!(upstream_header_timeout(true, secs(30), secs(1)), secs(1));
+        assert_eq!(upstream_header_timeout(true, secs(30), secs(0)), secs(30));
+        assert_eq!(upstream_header_timeout(false, secs(30), secs(1)), secs(30));
+        assert_eq!(upstream_header_timeout(true, secs(0), secs(0)), secs(600));
+        assert_eq!(upstream_header_timeout(false, secs(0), secs(0)), secs(600));
     }
 
     #[test]
@@ -5160,6 +5191,62 @@ mod tests {
             assert_eq!(a_stats.failed_requests, 0);
             let status = forwarder.status.read().await.clone();
             assert_eq!(status.failed_requests, 1);
+        }
+
+        // ===== PXC-01：原生 Claude（hyper）路径的响应头等待超时 =====
+
+        /// 接受连接但永不响应的上游：连接被任务持有，既不写也不关闭，
+        /// 因此请求只能以超时结束（EOF 会变成 ForwardFailed）。
+        async fn spawn_silent_upstream() -> SocketAddr {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind silent upstream");
+            let addr = listener.local_addr().expect("silent upstream addr");
+            tokio::spawn(async move {
+                let mut held = Vec::new();
+                while let Ok((stream, _)) = listener.accept().await {
+                    held.push(stream);
+                }
+            });
+            addr
+        }
+
+        async fn silent_upstream_timeout_message(
+            forwarder: &RequestForwarder,
+            stream: bool,
+        ) -> String {
+            let addr = spawn_silent_upstream().await;
+            let body = json!({ "model": "claude-x", "stream": stream, "messages": [] });
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                send(forwarder, providers_for(addr, &["/a"]), body),
+            )
+            .await
+            .expect("header wait must be bounded by the configured timeout");
+            match expect_err(result).error {
+                ProxyError::Timeout(message) => message,
+                other => panic!("expected Timeout, got {other}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn streaming_header_wait_uses_first_byte_timeout_on_hyper_path() {
+            let forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(1));
+
+            let message = silent_upstream_timeout_message(&forwarder, true).await;
+
+            assert_eq!(message, "流式响应首包超时: 1s（上游未返回响应头）");
+        }
+
+        #[tokio::test]
+        async fn non_streaming_header_wait_keeps_non_streaming_timeout_on_hyper_path() {
+            let forwarder = test_forwarder(Duration::from_secs(2), Duration::from_secs(1));
+            let started = std::time::Instant::now();
+
+            let message = silent_upstream_timeout_message(&forwarder, false).await;
+
+            assert_eq!(message, "请求超时: 2s");
+            assert!(started.elapsed() >= Duration::from_millis(1900));
         }
 
         // ===== PXC-10：attempt 成功/失败记账的特征测试 =====
