@@ -58,6 +58,9 @@ pub(crate) fn unquote_legacy_env_value(v: &str) -> &str {
 /// - 未加引号的值在第一个 `#` 处截断并去除首尾空白；
 /// - 空行、注释行与无法识别的行会被跳过；重复的键以最后一次出现为准。
 pub fn parse_env_file(content: &str) -> HashMap<String, String> {
+    // JavaScript's `\s` also matches a UTF-8 BOM (U+FEFF), so dotenv reads the first
+    // key of a file saved "with BOM"; Rust's `\s` does not, so strip it explicitly.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     // dotenv converts every line break to `\n` before matching.
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     let mut map = HashMap::new();
@@ -583,6 +586,12 @@ KEY_WITH-DASH=value2";
             ),
             ("K=\"unterminated", "K", "\"unterminated"),
             ("K=a\r\nOTHER=b", "K", "a"),
+            // A file saved with a UTF-8 BOM: dotenv still reads the first key.
+            (
+                "\u{feff}GEMINI_API_KEY=sk-bom\nB=2",
+                "GEMINI_API_KEY",
+                "sk-bom",
+            ),
         ];
 
         for (content, key, expected) in cases {
