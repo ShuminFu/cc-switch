@@ -671,7 +671,8 @@ function App() {
 
   const handleConfirmAction = async () => {
     if (!confirmAction || confirmInFlightRef.current) return;
-    const { provider, action } = confirmAction;
+    const pendingAction = confirmAction;
+    const { provider, action } = pendingAction;
     confirmInFlightRef.current = true;
 
     try {
@@ -717,7 +718,10 @@ function App() {
       }
     } finally {
       confirmInFlightRef.current = false;
-      setConfirmAction(null);
+      // Leave a confirm dialog opened for another provider in the meantime alone
+      setConfirmAction((current) =>
+        current === pendingAction ? null : current,
+      );
     }
   };
 
