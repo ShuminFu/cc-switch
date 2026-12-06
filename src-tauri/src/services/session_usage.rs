@@ -14,7 +14,9 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::usage_stats::{
-    effective_usage_log_filter, find_model_pricing, should_skip_session_insert, DedupKey,
+    effective_usage_log_filter, find_existing_row, find_model_pricing,
+    has_matching_proxy_usage_log, session_snapshot_supersedes, update_session_snapshot, DedupKey,
+    SessionCosts,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,8 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+const CLAUDE_SESSION_DATA_SOURCE: &str = "session_log";
 
 /// 同步结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -432,7 +436,9 @@ pub(crate) fn update_sync_state(
     Ok(())
 }
 
-/// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)
+/// 插入单条会话日志到 proxy_request_logs，或用更完整的快照更新已导入的同一消息。
+///
+/// 返回 true 表示新插入或已更新，false 表示已存在（无需变更）或与 proxy 日志重复。
 fn insert_session_log_entry(
     db: &Database,
     request_id: &str,
@@ -464,7 +470,15 @@ fn insert_session_log_entry(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
+    // 同一消息的 usage 可能跨两次同步才写完（message_start 中间快照在前、
+    // 最终 usage 在后）：已落库的本来源行遇到更完整的快照时原地更新，
+    // 其余已存在的行（含 proxy 行）一律跳过。
+    let existing = find_existing_row(&conn, request_id)?;
+    if let Some(row) = &existing {
+        if !session_snapshot_supersedes(row, &dedup_key, CLAUDE_SESSION_DATA_SOURCE) {
+            return Ok(false);
+        }
+    } else if has_matching_proxy_usage_log(&conn, &dedup_key)? {
         return Ok(false);
     }
 
@@ -478,28 +492,24 @@ fn insert_session_log_entry(
         message_id: None,
     };
 
-    let pricing = find_model_pricing_for_session(&conn, &msg.model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate(&usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
+    let costs = SessionCosts::from_breakdown(
+        find_model_pricing_for_session(&conn, &msg.model)
+            .map(|p| CostCalculator::calculate(&usage, &p, Decimal::from(1))),
+    );
+
+    if existing.is_some() {
+        let updated = update_session_snapshot(
+            &conn,
+            request_id,
+            CLAUDE_SESSION_DATA_SOURCE,
+            &dedup_key,
+            &costs,
+        )?;
+        if updated {
+            crate::usage_events::notify_log_recorded();
         }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
+        return Ok(updated);
+    }
 
     let inserted_rows = conn
         .execute(
@@ -520,11 +530,11 @@ fn insert_session_log_entry(
                 msg.output_tokens,
                 msg.cache_read_tokens,
                 msg.cache_creation_tokens,
-                input_cost,
-                output_cost,
-                cache_read_cost,
-                cache_creation_cost,
-                total_cost,
+                costs.input,
+                costs.output,
+                costs.cache_read,
+                costs.cache_creation,
+                costs.total,
                 0i64,               // latency_ms: 会话日志无此数据
                 Option::<i64>::None, // first_token_ms
                 200i64,             // status_code: 会话日志中的请求只要产生计费 token 即视为成功
@@ -534,7 +544,7 @@ fn insert_session_log_entry(
                 1i64,               // is_streaming: Claude Code 通常使用流式
                 "1.0",              // cost_multiplier
                 created_at,
-                "session_log",      // data_source
+                CLAUDE_SESSION_DATA_SOURCE,
             ],
         )
         .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
@@ -704,6 +714,121 @@ mod tests {
         assert_eq!(get_sync_state(&db, &file_key)?.1, 2);
         assert_eq!(stored_output_tokens(&db, "session:msg_second")?, vec![77]);
         assert_eq!(stored_output_tokens(&db, "session:msg_first")?, vec![40]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_sync_upgrades_partial_snapshot_on_next_pass() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+
+        // 第一次同步只看到 message_start 的中间快照（output 26、无 stop_reason）
+        fs::write(
+            &file,
+            format!("{}\n", assistant_line("msg_stream", 26, None)),
+        )
+        .unwrap();
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        let partial_cost: String = lock_conn!(db.conn).query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'session:msg_stream'",
+            [],
+            |row| row.get(0),
+        )?;
+
+        append(
+            &file,
+            &format!("{}\n", assistant_line("msg_stream", 1349, Some("end_turn"))),
+        );
+        bump_mtime(&file, 10);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        assert_eq!(stored_output_tokens(&db, "session:msg_stream")?, vec![1349]);
+        let conn = lock_conn!(db.conn);
+        let total_cost: String = conn.query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'session:msg_stream'",
+            [],
+            |row| row.get(0),
+        )?;
+        let pricing = find_model_pricing(&conn, "claude-sonnet-4-5").expect("seeded pricing");
+        let usage = TokenUsage {
+            input_tokens: 3,
+            output_tokens: 1349,
+            cache_read_tokens: 5000,
+            cache_creation_tokens: 10000,
+            model: Some("claude-sonnet-4-5".to_string()),
+            message_id: None,
+        };
+        let expected = CostCalculator::calculate(&usage, &pricing, Decimal::from(1));
+        assert_eq!(total_cost, expected.total_cost.to_string());
+        assert_ne!(total_cost, partial_cost);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_sync_never_downgrades_snapshot() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+
+        fs::write(
+            &file,
+            format!("{}\n", assistant_line("msg_final", 1349, Some("end_turn"))),
+        )
+        .unwrap();
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        // 之后出现的同 id 快照 output 更小：不得覆盖已落库的最终用量
+        append(
+            &file,
+            &format!("{}\n", assistant_line("msg_final", 26, None)),
+        );
+        bump_mtime(&file, 10);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+        assert_eq!(stored_output_tokens(&db, "session:msg_final")?, vec![1349]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_insert_never_modifies_proxy_row_with_same_request_id() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('session:msg_clash', 'p1', 'claude', 'claude-sonnet-4-5',
+                          'claude-sonnet-4-5', 1, 2, 3, 4, '0.5', 100, 200, 1000, 'proxy')",
+                [],
+            )?;
+        }
+
+        let msg = ParsedAssistantUsage {
+            message_id: "msg_clash".to_string(),
+            model: "claude-sonnet-4-5".to_string(),
+            input_tokens: 10,
+            output_tokens: 500,
+            cache_read_tokens: 30,
+            cache_creation_tokens: 40,
+            stop_reason: Some("end_turn".to_string()),
+            timestamp: Some("2026-06-07T13:01:23Z".to_string()),
+            session_id: None,
+        };
+        assert!(!insert_session_log_entry(&db, "session:msg_clash", &msg)?);
+
+        let conn = lock_conn!(db.conn);
+        let row: (i64, i64, String) = conn.query_row(
+            "SELECT input_tokens, output_tokens, total_cost_usd
+             FROM proxy_request_logs WHERE request_id = 'session:msg_clash'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(row, (1, 2, "0.5".to_string()));
 
         Ok(())
     }
