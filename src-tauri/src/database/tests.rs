@@ -938,7 +938,18 @@ fn chmod(path: &std::path::Path, mode: u32) {
 
 #[cfg(unix)]
 #[test]
-fn restrict_db_permissions_tightens_default_dir_db_and_sidecars() {
+fn prepare_db_dir_creates_missing_default_dir_owner_only() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let data_dir = temp.path().join(".cc-switch");
+
+    prepare_db_dir(&data_dir.join("cc-switch.db"), true).expect("prepare dir");
+
+    assert_eq!(mode_of(&data_dir), 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn db_permissions_tighten_default_dir_db_and_sidecars() {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().join(".cc-switch");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
@@ -950,7 +961,8 @@ fn restrict_db_permissions_tightens_default_dir_db_and_sidecars() {
         chmod(&path, 0o644);
     }
 
-    restrict_db_permissions(&db_path, true);
+    prepare_db_dir(&db_path, true).expect("prepare dir");
+    restrict_db_files(&db_path);
 
     assert_eq!(mode_of(&data_dir), 0o700);
     for name in ["cc-switch.db", "cc-switch.db-wal", "cc-switch.db-shm"] {
@@ -960,7 +972,7 @@ fn restrict_db_permissions_tightens_default_dir_db_and_sidecars() {
 
 #[cfg(unix)]
 #[test]
-fn restrict_db_permissions_leaves_override_dir_mode_alone() {
+fn db_permissions_leave_override_dir_mode_alone() {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().join("synced-folder");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
@@ -969,7 +981,8 @@ fn restrict_db_permissions_leaves_override_dir_mode_alone() {
     std::fs::write(&db_path, b"").expect("seed db");
     chmod(&db_path, 0o644);
 
-    restrict_db_permissions(&db_path, false);
+    prepare_db_dir(&db_path, false).expect("prepare dir");
+    restrict_db_files(&db_path);
 
     assert_eq!(mode_of(&data_dir), 0o755);
     assert_eq!(mode_of(&db_path), 0o600);
