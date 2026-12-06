@@ -59,6 +59,10 @@ pub enum ProxyError {
     #[error("无效的请求: {0}")]
     InvalidRequest(String),
 
+    /// 客户端请求体超过本地代理的大小上限
+    #[error("请求体过大")]
+    PayloadTooLarge,
+
     #[error("超时: {0}")]
     Timeout(String),
 
@@ -148,6 +152,9 @@ impl IntoResponse for ProxyError {
                         (StatusCode::UNPROCESSABLE_ENTITY, self.to_string())
                     }
                     ProxyError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
+                    ProxyError::PayloadTooLarge => {
+                        (StatusCode::PAYLOAD_TOO_LARGE, self.to_string())
+                    }
                     ProxyError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, self.to_string()),
                     ProxyError::StreamIdleTimeout(_) => {
                         (StatusCode::GATEWAY_TIMEOUT, self.to_string())
@@ -202,5 +209,22 @@ pub fn categorize_error(error: &reqwest::Error) -> ErrorCategory {
         }
     } else {
         ErrorCategory::Retryable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_too_large_into_response_is_413() {
+        let response = ProxyError::PayloadTooLarge.into_response();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn invalid_request_into_response_is_400() {
+        let response = ProxyError::InvalidRequest("bad json".into()).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
