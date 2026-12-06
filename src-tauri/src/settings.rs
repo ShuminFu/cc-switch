@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock, RwLockWriteGuard};
 
 use crate::app_config::AppType;
 use crate::error::AppError;
@@ -838,26 +838,39 @@ pub fn get_settings_for_frontend() -> AppSettings {
     settings
 }
 
-pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
-    new_settings.normalize_paths();
-    save_settings_file(&new_settings)?;
-
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
+fn write_settings_store() -> RwLockWriteGuard<'static, AppSettings> {
+    settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
-    });
-    *guard = new_settings;
-    Ok(())
+    })
+}
+
+/// 用新设置整体替换（持写锁完成保存与替换）。
+pub fn update_settings(new_settings: AppSettings) -> Result<(), AppError> {
+    update_settings_with(|_| new_settings).map(|_| ())
+}
+
+/// 在同一次写锁内完成"读取当前设置 → 计算新设置 → 保存 → 替换缓存"，
+/// 与切换供应商、同步状态写入等后台写入串行，避免基于旧快照合并导致的丢失更新。
+///
+/// 返回 `(previous, saved)`：修改前的设置与实际保存（已规范化）的设置。
+pub fn update_settings_with<F>(f: F) -> Result<(AppSettings, AppSettings), AppError>
+where
+    F: FnOnce(&AppSettings) -> AppSettings,
+{
+    let mut guard = write_settings_store();
+    let mut next = f(&guard);
+    next.normalize_paths();
+    save_settings_file(&next)?;
+    let previous = std::mem::replace(&mut *guard, next.clone());
+    Ok((previous, next))
 }
 
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
+    let mut guard = write_settings_store();
     let mut next = guard.clone();
     mutator(&mut next);
     next.normalize_paths();
@@ -962,11 +975,7 @@ pub fn clear_codex_unify_migrate_existing() -> Result<(), AppError> {
 /// 用于导入配置等场景，确保内存缓存与文件同步
 pub fn reload_settings() -> Result<(), AppError> {
     let fresh_settings = AppSettings::load_from_file();
-    let mut guard = settings_store().write().unwrap_or_else(|e| {
-        log::warn!("设置锁已毒化，使用恢复值: {e}");
-        e.into_inner()
-    });
-    *guard = fresh_settings;
+    *write_settings_store() = fresh_settings;
     Ok(())
 }
 
@@ -1460,5 +1469,47 @@ mod tests {
 
         let mode = fs::metadata(&path).expect("metadata").permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// 后台写入（如切换供应商）必须等到 update_settings_with 的读-改-写完成后再执行，
+    /// 双方的修改都要保留。
+    #[test]
+    #[serial_test::serial]
+    fn update_settings_with_does_not_lose_concurrent_writes() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        update_settings(AppSettings::default()).expect("reset settings");
+
+        let (lock_held_tx, lock_held_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            update_settings_with(|current| {
+                lock_held_tx.send(()).expect("signal lock held");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                AppSettings {
+                    language: Some("en".to_string()),
+                    ..current.clone()
+                }
+            })
+            .expect("update settings")
+        });
+
+        lock_held_rx.recv().expect("writer started");
+        set_current_provider(&AppType::Claude, Some("p2")).expect("set current provider");
+        let (previous, saved) = writer.join().expect("writer thread");
+
+        assert_eq!(previous.language, None);
+        assert_eq!(saved.language.as_deref(), Some("en"));
+        assert_eq!(saved.current_provider_claude, None);
+
+        let settings = get_settings();
+        assert_eq!(settings.language.as_deref(), Some("en"));
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("p2"));
+
+        let on_disk =
+            AppSettings::load_from_path(&home.path().join(".cc-switch").join("settings.json"));
+        assert_eq!(on_disk.language.as_deref(), Some("en"));
+        assert_eq!(on_disk.current_provider_claude.as_deref(), Some("p2"));
+
+        update_settings(AppSettings::default()).expect("reset settings");
     }
 }
