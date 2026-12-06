@@ -348,6 +348,141 @@ struct SkillBackupMetadata {
 
 const SKILL_BACKUP_RETAIN_COUNT: usize = 20;
 
+// ========== Skill 归档解压预算 ==========
+
+/// 单个 skill 归档允许的最大条目数（与同步归档 `MAX_EXTRACT_ENTRIES` 一致）
+const MAX_SKILL_ARCHIVE_ENTRIES: usize = 10_000;
+/// 单个 skill 归档允许的最大字节数：下载体积与解压后总字节数（含 symlink 物化的复制）
+/// 都受此上限约束（与 `MAX_SYNC_ARTIFACT_BYTES` 一致）
+const MAX_SKILL_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+/// 归档内 symlink 目标文本的最大长度
+const MAX_SKILL_SYMLINK_TARGET_BYTES: u64 = 4 * 1024;
+
+/// 归档解压预算：限制条目数与写入磁盘的总字节数。
+///
+/// 解压出的普通文件、目录、symlink 条目以及 symlink 物化时复制的每个文件/目录都会计入同一预算，
+/// 避免 zip bomb 或大量指向同一大目录的 symlink 把磁盘写满。
+#[derive(Debug)]
+struct ExtractBudget {
+    remaining_entries: usize,
+    remaining_bytes: u64,
+    max_entries: usize,
+    max_bytes: u64,
+    /// 超出预算时附带的前端建议码
+    suggestion: &'static str,
+}
+
+impl ExtractBudget {
+    fn new(max_entries: usize, max_bytes: u64, suggestion: &'static str) -> Self {
+        Self {
+            remaining_entries: max_entries,
+            remaining_bytes: max_bytes,
+            max_entries,
+            max_bytes,
+            suggestion,
+        }
+    }
+
+    /// 从 GitHub 下载的仓库归档
+    fn for_repo_archive() -> Self {
+        Self::new(
+            MAX_SKILL_ARCHIVE_ENTRIES,
+            MAX_SKILL_ARCHIVE_BYTES,
+            "checkRepoUrl",
+        )
+    }
+
+    /// 用户选择的本地 ZIP 文件
+    fn for_local_zip() -> Self {
+        Self::new(
+            MAX_SKILL_ARCHIVE_ENTRIES,
+            MAX_SKILL_ARCHIVE_BYTES,
+            "checkZipContent",
+        )
+    }
+
+    fn too_large(&self) -> anyhow::Error {
+        anyhow::Error::new(ArchiveTooLarge {
+            limit: format_byte_limit(self.max_bytes),
+            max_entries: self.max_entries,
+            suggestion: self.suggestion,
+        })
+    }
+
+    fn charge_entries(&mut self, count: usize) -> Result<()> {
+        match self.remaining_entries.checked_sub(count) {
+            Some(rest) => {
+                self.remaining_entries = rest;
+                Ok(())
+            }
+            None => Err(self.too_large()),
+        }
+    }
+
+    fn charge_bytes(&mut self, bytes: u64) -> Result<()> {
+        match self.remaining_bytes.checked_sub(bytes) {
+            Some(rest) => {
+                self.remaining_bytes = rest;
+                Ok(())
+            }
+            None => Err(self.too_large()),
+        }
+    }
+}
+
+/// 归档超出解压预算（条目数或字节数）。
+///
+/// `Display` 输出结构化的 `ARCHIVE_TOO_LARGE` 错误 JSON，前端据此展示本地化提示；
+/// 独立类型便于 `download_repo` 识别后停止尝试其他分支。
+#[derive(Debug)]
+struct ArchiveTooLarge {
+    limit: String,
+    max_entries: usize,
+    suggestion: &'static str,
+}
+
+impl std::fmt::Display for ArchiveTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&format_skill_error(
+            "ARCHIVE_TOO_LARGE",
+            &[
+                ("limit", &self.limit),
+                ("maxEntries", &self.max_entries.to_string()),
+            ],
+            Some(self.suggestion),
+        ))
+    }
+}
+
+impl std::error::Error for ArchiveTooLarge {}
+
+fn format_byte_limit(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= MIB && bytes % MIB == 0 {
+        format!("{} MB", bytes / MIB)
+    } else if bytes >= 1024 && bytes % 1024 == 0 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// 将 `enclosed_name()` 返回的路径规范化为仅包含 `Normal` 组件的相对路径。
+///
+/// `enclosed_name()` 允许 `a/../b` 这类不越界的 `..`，但剥离根目录后（`../b`）就会越界，
+/// 因此这里直接拒绝任何 `..`/根/前缀组件，并丢弃 `.`。
+fn normalize_archive_entry_path(path: &Path) -> Option<PathBuf> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => normalized.push(name),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(normalized)
+}
+
 /// 技能元数据 (从 SKILL.md 解析)
 #[derive(Debug, Clone, Deserialize)]
 pub struct SkillMetadata {
@@ -2326,19 +2461,27 @@ impl SkillService {
                     return Ok((temp_path, branch.to_string()));
                 }
                 Err(e) => {
+                    // 清掉失败分支可能留下的部分解压内容，避免与下一个分支混在一起
+                    let _ = fs::remove_dir_all(&temp_path);
+                    // 超出解压预算时不再尝试其他分支，否则真实原因会被后续的 404 掩盖
+                    if e.downcast_ref::<ArchiveTooLarge>().is_some() {
+                        return Err(e);
+                    }
+                    let _ = fs::create_dir_all(&temp_path);
                     last_error = Some(e);
                     continue;
                 }
             }
         }
 
+        let _ = fs::remove_dir_all(&temp_path);
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 
     /// 下载并解压 ZIP
     async fn download_and_extract(&self, url: &str, dest: &Path) -> Result<()> {
         let client = crate::proxy::http_client::get();
-        let response = client.get(url).send().await?;
+        let mut response = client.get(url).send().await?;
         if !response.status().is_success() {
             let status = response.status().as_u16().to_string();
             return Err(anyhow::anyhow!(format_skill_error(
@@ -2353,47 +2496,130 @@ impl SkillService {
             )));
         }
 
-        let bytes = response.bytes().await?;
-        let cursor = std::io::Cursor::new(bytes);
-        let mut archive = zip::ZipArchive::new(cursor)?;
+        let mut budget = ExtractBudget::for_repo_archive();
 
-        let root_name = if !archive.is_empty() {
-            let first_file = archive.by_index(0)?;
-            let name = first_file.name();
-            name.split('/').next().unwrap_or("").to_string()
-        } else {
+        // 限制下载体积：先看 Content-Length，再在流式读取时累计校验（Content-Length 可能缺失或不实）
+        if response
+            .content_length()
+            .is_some_and(|len| len > budget.max_bytes)
+        {
+            return Err(budget.too_large());
+        }
+        let mut body: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if (body.len() as u64).saturating_add(chunk.len() as u64) > budget.max_bytes {
+                return Err(budget.too_large());
+            }
+            body.extend_from_slice(&chunk);
+        }
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(body))?;
+        if archive.is_empty() {
             return Err(anyhow::anyhow!(format_skill_error(
                 "EMPTY_ARCHIVE",
                 &[],
                 Some("checkRepoUrl"),
             )));
-        };
+        }
 
-        // 第一遍：解压普通文件和目录，收集 symlink 条目
+        // GitHub 归档的所有条目都位于 `<repo>-<branch>/` 根目录下，解压时剥离该根目录
+        Self::extract_zip_with_symlinks(&mut archive, dest, true, &mut budget)
+    }
+
+    /// 解压 ZIP 并把其中的 symlink 条目物化为实际内容（两遍：先解压，再解析 symlink）
+    fn extract_zip_with_symlinks<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>,
+        dest: &Path,
+        strip_root: bool,
+        budget: &mut ExtractBudget,
+    ) -> Result<()> {
+        let symlinks = Self::extract_zip_archive(archive, dest, strip_root, budget)?;
+        Self::resolve_symlinks_in_dir(dest, &symlinks, budget)
+    }
+
+    /// 安全解压 ZIP 到 `dest`，返回收集到的 symlink 条目 `(链接位置, 目标文本)`。
+    ///
+    /// - 条目名经 `enclosed_name()` 并进一步规范化，任何 `..`、绝对路径条目都会被跳过；
+    /// - `strip_root` 为真时以第 0 个条目的首段作为根目录，丢弃根目录之外的条目并剥离根目录；
+    /// - 条目数与解压后的字节数计入 `budget`，超出时返回 `ARCHIVE_TOO_LARGE`；
+    /// - symlink 不会被创建为真实链接，只收集目标文本（上限 4 KiB）供后续物化。
+    fn extract_zip_archive<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>,
+        dest: &Path,
+        strip_root: bool,
+        budget: &mut ExtractBudget,
+    ) -> Result<Vec<(PathBuf, String)>> {
+        use std::io::Read;
+
+        if archive.len() > budget.remaining_entries {
+            return Err(budget.too_large());
+        }
+
+        let root: Option<PathBuf> = if strip_root && !archive.is_empty() {
+            let first = archive.by_index(0)?;
+            first
+                .enclosed_name()
+                .and_then(|path| normalize_archive_entry_path(&path))
+                .and_then(|path| {
+                    path.components()
+                        .next()
+                        .map(|c| PathBuf::from(c.as_os_str()))
+                })
+        } else {
+            None
+        };
+        if strip_root && root.is_none() {
+            log::warn!("无法确定归档根目录，跳过全部条目");
+        }
+
         let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
-            let file_path = file.name().to_string();
+            budget.charge_entries(1)?;
 
-            let relative_path =
-                if let Some(stripped) = file_path.strip_prefix(&format!("{root_name}/")) {
-                    stripped
-                } else {
+            let Some(entry_path) = file
+                .enclosed_name()
+                .and_then(|path| normalize_archive_entry_path(&path))
+            else {
+                log::warn!("跳过不安全的归档条目: {}", file.name());
+                continue;
+            };
+
+            let relative_path = if strip_root {
+                let Some(root) = root.as_deref() else {
                     continue;
                 };
+                match entry_path.strip_prefix(root) {
+                    Ok(rest) => rest.to_path_buf(),
+                    Err(_) => continue,
+                }
+            } else {
+                entry_path
+            };
 
-            if relative_path.is_empty() {
+            if relative_path.as_os_str().is_empty() {
                 continue;
             }
 
-            let outpath = dest.join(relative_path);
+            let outpath = dest.join(&relative_path);
+            if !outpath.starts_with(dest) {
+                log::warn!("跳过越界的归档条目: {}", file.name());
+                continue;
+            }
 
             if file.is_symlink() {
-                // 读取 symlink 目标路径
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
+                // 读取 symlink 目标路径（限制长度，避免把巨大条目读进内存）
+                let mut raw = Vec::new();
+                (&mut file)
+                    .take(MAX_SKILL_SYMLINK_TARGET_BYTES + 1)
+                    .read_to_end(&mut raw)?;
+                if raw.len() as u64 > MAX_SKILL_SYMLINK_TARGET_BYTES {
+                    log::warn!("symlink 目标过长，跳过: {}", file.name());
+                    continue;
+                }
+                let target = String::from_utf8_lossy(&raw).trim().to_string();
+                symlinks.push((outpath, target));
             } else if file.is_dir() {
                 fs::create_dir_all(&outpath)?;
             } else {
@@ -2401,14 +2627,14 @@ impl SkillService {
                     fs::create_dir_all(parent)?;
                 }
                 let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
+                // 多读 1 字节以检测超限；实际写入量不超过剩余预算 + 1
+                let limit = budget.remaining_bytes.saturating_add(1);
+                let written = std::io::copy(&mut (&mut file).take(limit), &mut outfile)?;
+                budget.charge_bytes(written)?;
             }
         }
 
-        // 第二遍：解析 symlink，将目标内容复制到 symlink 位置
-        Self::resolve_symlinks_in_dir(dest, &symlinks)?;
-
-        Ok(())
+        Ok(symlinks)
     }
 
     /// 递归复制目录
@@ -2573,7 +2799,14 @@ impl SkillService {
     /// GitHub ZIP 归档保留了 symlink 元数据，解压时可通过 `is_symlink()` 检测。
     /// 此方法将 symlink 解析为实际文件/目录内容（而非创建真实 symlink），
     /// 以确保跨平台兼容且 skill 内容自包含。
-    fn resolve_symlinks_in_dir(base_dir: &Path, symlinks: &[(PathBuf, String)]) -> Result<()> {
+    ///
+    /// 物化时复制的每个文件/目录都计入 `budget`；指向自身目录或祖先目录的 symlink
+    /// （如 `a/loop -> ..`）会被跳过，否则复制会把目录复制进自身并无限递归。
+    fn resolve_symlinks_in_dir(
+        base_dir: &Path,
+        symlinks: &[(PathBuf, String)],
+        budget: &mut ExtractBudget,
+    ) -> Result<()> {
         // 规范化 base_dir（macOS 上 /tmp → /private/tmp，需保持一致）
         let canonical_base = base_dir
             .canonicalize()
@@ -2607,16 +2840,64 @@ impl SkillService {
                 continue;
             }
 
-            // 复制目标内容到 symlink 位置
+            // symlink 本身从未落盘，无法 canonicalize；用规范化后的父目录 + 文件名得到其逻辑位置
+            let logical_link = match (parent.canonicalize(), link_path.file_name()) {
+                (Ok(canonical_parent), Some(file_name)) => canonical_parent.join(file_name),
+                _ => {
+                    log::warn!("无法解析 symlink 位置，跳过: {}", link_path.display());
+                    continue;
+                }
+            };
+
+            // 目标是链接所在目录或其祖先：复制会把目录复制进自身，跳过
+            if logical_link.starts_with(&resolved) {
+                log::warn!(
+                    "Symlink 指向自身所在目录或其祖先，跳过: {} -> {}",
+                    link_path.display(),
+                    target
+                );
+                continue;
+            }
+
+            // 复制目标内容到 symlink 位置（计入解压预算）
             if resolved.is_dir() {
-                Self::copy_dir_recursive(&resolved, link_path)?;
+                Self::copy_dir_with_budget(&resolved, link_path, budget)?;
             } else if resolved.is_file() {
+                budget.charge_entries(1)?;
+                budget.charge_bytes(fs::metadata(&resolved)?.len())?;
                 if let Some(parent) = link_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
                 fs::copy(&resolved, link_path)?;
             }
         }
+        Ok(())
+    }
+
+    /// 带预算的目录复制，仅用于在解压目录内物化 symlink。
+    ///
+    /// 每个复制的文件/目录都计入 `budget`；解压目录中不存在真实 symlink（解压时从不创建），
+    /// 若遇到则跳过而不跟随。通用的 `copy_dir_recursive` 保持不变，供安装/迁移/备份使用。
+    fn copy_dir_with_budget(src: &Path, dest: &Path, budget: &mut ExtractBudget) -> Result<()> {
+        fs::create_dir_all(dest)?;
+
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let path = entry.path();
+            let dest_path = dest.join(entry.file_name());
+
+            budget.charge_entries(1)?;
+            if file_type.is_dir() {
+                Self::copy_dir_with_budget(&path, &dest_path, budget)?;
+            } else if file_type.is_file() {
+                budget.charge_bytes(entry.metadata()?.len())?;
+                fs::copy(&path, &dest_path)?;
+            } else {
+                log::warn!("跳过非常规文件: {}", path.display());
+            }
+        }
+
         Ok(())
     }
 
@@ -2791,34 +3072,13 @@ impl SkillService {
         let temp_path = temp_dir.path().to_path_buf();
         let _ = temp_dir.keep(); // Keep the directory, we'll clean up later
 
-        let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let file_path = match file.enclosed_name() {
-                Some(path) => path.to_owned(),
-                None => continue,
-            };
-
-            let outpath = temp_path.join(&file_path);
-
-            if file.is_symlink() {
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
-            } else if file.is_dir() {
-                fs::create_dir_all(&outpath)?;
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
-            }
+        let mut budget = ExtractBudget::for_local_zip();
+        if let Err(err) =
+            Self::extract_zip_with_symlinks(&mut archive, &temp_path, false, &mut budget)
+        {
+            let _ = fs::remove_dir_all(&temp_path);
+            return Err(err);
         }
-
-        // 解析 symlink
-        Self::resolve_symlinks_in_dir(&temp_path, &symlinks)?;
 
         Ok(temp_path)
     }
@@ -3287,6 +3547,323 @@ mod tests {
         }
         assert!(repo("o", "n", &"b".repeat(256)).validate().is_err());
         assert!(repo("o", "n", &"b".repeat(255)).validate().is_ok());
+    }
+
+    // ---------- 归档解压加固 ----------
+
+    enum ZipEntry<'a> {
+        Dir(&'a str),
+        File(&'a str, &'a [u8]),
+        Symlink(&'a str, &'a str),
+    }
+
+    fn build_zip(entries: &[ZipEntry<'_>]) -> zip::ZipArchive<std::io::Cursor<Vec<u8>>> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        for entry in entries {
+            match entry {
+                ZipEntry::Dir(name) => writer.add_directory(*name, options).expect("add dir"),
+                ZipEntry::File(name, body) => {
+                    writer.start_file(*name, options).expect("start file");
+                    writer.write_all(body).expect("write body");
+                }
+                ZipEntry::Symlink(name, target) => writer
+                    .add_symlink(*name, *target, options)
+                    .expect("add symlink"),
+            }
+        }
+        let cursor = writer.finish().expect("finish zip");
+        zip::ZipArchive::new(std::io::Cursor::new(cursor.into_inner())).expect("read zip")
+    }
+
+    fn assert_archive_too_large(result: Result<()>) {
+        let err = result.expect_err("expected ARCHIVE_TOO_LARGE");
+        assert!(
+            err.downcast_ref::<ArchiveTooLarge>().is_some(),
+            "unexpected error type: {err:#}"
+        );
+        assert!(
+            err.to_string().contains("ARCHIVE_TOO_LARGE"),
+            "unexpected error: {err}"
+        );
+    }
+
+    fn dir_size(dir: &Path) -> u64 {
+        let mut total = 0;
+        for entry in fs::read_dir(dir).expect("read dir").flatten() {
+            let file_type = entry.file_type().expect("file type");
+            if file_type.is_dir() {
+                total += dir_size(&entry.path());
+            } else {
+                total += entry.metadata().expect("metadata").len();
+            }
+        }
+        total
+    }
+
+    #[test]
+    fn extract_rejects_parent_dir_entries() {
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("outer").join("inner").join("dest");
+        fs::create_dir_all(&dest).expect("create dest");
+
+        let mut archive = build_zip(&[
+            ZipEntry::Dir("root/"),
+            ZipEntry::File("root/ok.txt", b"ok"),
+            ZipEntry::File("root/../../escape.txt", b"pwned"),
+            // enclosed_name() 接受它，但剥离根目录后会变成 `../sibling.txt`
+            ZipEntry::File("root/../sibling.txt", b"pwned"),
+            ZipEntry::File("root/sub/../../../escape.txt", b"pwned"),
+        ]);
+        assert!(
+            archive.file_names().any(|n| n == "root/../sibling.txt"),
+            "the writer must keep the raw traversal name for this test to be meaningful"
+        );
+        let mut budget = ExtractBudget::for_repo_archive();
+        SkillService::extract_zip_with_symlinks(&mut archive, &dest, true, &mut budget)
+            .expect("unsafe entries are skipped, not fatal");
+
+        assert_eq!(fs::read(dest.join("ok.txt")).expect("ok.txt"), b"ok");
+        for dir in [
+            dest.as_path(),
+            dest.parent().unwrap(),
+            dest.parent().unwrap().parent().unwrap(),
+        ] {
+            assert!(!dir.join("escape.txt").exists(), "{}", dir.display());
+            assert!(!dir.join("sibling.txt").exists(), "{}", dir.display());
+        }
+
+        // 不剥离根目录时同样拒绝 `..`
+        let mut archive = build_zip(&[
+            ZipEntry::File("a/../../escape.txt", b"pwned"),
+            ZipEntry::File("SKILL.md", b"skill"),
+        ]);
+        let mut budget = ExtractBudget::for_local_zip();
+        SkillService::extract_zip_with_symlinks(&mut archive, &dest, false, &mut budget)
+            .expect("extract local zip");
+        assert!(dest.join("SKILL.md").is_file());
+        assert!(!dest.parent().unwrap().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn extract_rejects_absolute_entries() {
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("outer").join("dest");
+        fs::create_dir_all(&dest).expect("create dest");
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let abs_name = format!("/cc-switch-zip-slip-{nonce}.txt");
+
+        let mut archive = build_zip(&[
+            ZipEntry::Dir("root/"),
+            ZipEntry::File("root//abs/x", b"inside"),
+        ]);
+        let mut budget = ExtractBudget::for_repo_archive();
+        SkillService::extract_zip_with_symlinks(&mut archive, &dest, true, &mut budget)
+            .expect("extract");
+        // `root//abs/x` 的空段被忽略，只能落在 dest 内
+        assert_eq!(fs::read(dest.join("abs").join("x")).expect("x"), b"inside");
+        assert!(!temp.path().join("outer").join("abs").exists());
+
+        let mut archive = build_zip(&[
+            ZipEntry::File(&abs_name, b"pwned"),
+            ZipEntry::File("ok.txt", b"ok"),
+        ]);
+        assert!(archive.file_names().any(|n| n == abs_name));
+        let mut budget = ExtractBudget::for_local_zip();
+        SkillService::extract_zip_with_symlinks(&mut archive, &dest, false, &mut budget)
+            .expect("extract");
+        assert!(dest.join("ok.txt").is_file());
+        assert!(
+            !Path::new(&abs_name).exists(),
+            "absolute entry escaped dest"
+        );
+        assert!(
+            !dest.join(abs_name.trim_start_matches('/')).exists(),
+            "absolute entries are skipped rather than re-rooted"
+        );
+    }
+
+    #[test]
+    fn extract_enforces_total_size_cap() {
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("dest");
+        fs::create_dir_all(&dest).expect("create dest");
+
+        let big = vec![b'x'; 2048];
+        let mut archive = build_zip(&[
+            ZipEntry::Dir("root/"),
+            ZipEntry::File("root/small.txt", b"small"),
+            ZipEntry::File("root/big.bin", &big),
+        ]);
+        let mut budget = ExtractBudget::new(MAX_SKILL_ARCHIVE_ENTRIES, 1024, "checkRepoUrl");
+        assert_archive_too_large(SkillService::extract_zip_with_symlinks(
+            &mut archive,
+            &dest,
+            true,
+            &mut budget,
+        ));
+        assert!(
+            dir_size(&dest) <= 1024 + 1,
+            "extraction must stop at the byte budget, wrote {}",
+            dir_size(&dest)
+        );
+
+        // 默认预算的上限与文案
+        let err = ExtractBudget::for_repo_archive().too_large().to_string();
+        assert!(err.contains("512 MB"), "{err}");
+        assert!(err.contains("10000"), "{err}");
+    }
+
+    #[test]
+    fn extract_enforces_entry_count_cap() {
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("dest");
+        fs::create_dir_all(&dest).expect("create dest");
+
+        let names: Vec<String> = (0..10).map(|i| format!("root/f{i}.txt")).collect();
+        let mut entries = vec![ZipEntry::Dir("root/")];
+        entries.extend(names.iter().map(|n| ZipEntry::File(n, b"x")));
+        let mut archive = build_zip(&entries);
+
+        let mut budget = ExtractBudget::new(5, MAX_SKILL_ARCHIVE_BYTES, "checkRepoUrl");
+        assert_archive_too_large(SkillService::extract_zip_with_symlinks(
+            &mut archive,
+            &dest,
+            true,
+            &mut budget,
+        ));
+        assert_eq!(
+            fs::read_dir(&dest).expect("read dest").count(),
+            0,
+            "an over-limit archive is rejected before anything is written"
+        );
+
+        // 恰好在上限内则正常解压
+        let mut budget = ExtractBudget::new(11, MAX_SKILL_ARCHIVE_BYTES, "checkRepoUrl");
+        SkillService::extract_zip_with_symlinks(&mut archive, &dest, true, &mut budget)
+            .expect("within entry cap");
+        assert_eq!(fs::read_dir(&dest).expect("read dest").count(), 10);
+    }
+
+    #[test]
+    fn symlink_to_ancestor_is_skipped() {
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("dest");
+        fs::create_dir_all(&dest).expect("create dest");
+
+        let mut archive = build_zip(&[
+            ZipEntry::Dir("root/"),
+            ZipEntry::Dir("root/a/"),
+            ZipEntry::File("root/a/f.txt", b"data"),
+            ZipEntry::Symlink("root/a/loop", ".."),
+            ZipEntry::Symlink("root/a/self", "."),
+            ZipEntry::Symlink("root/a/up", "../a"),
+        ]);
+        assert!(archive.by_name("root/a/loop").expect("loop").is_symlink());
+        let started = std::time::Instant::now();
+        let mut budget = ExtractBudget::for_repo_archive();
+        SkillService::extract_zip_with_symlinks(&mut archive, &dest, true, &mut budget)
+            .expect("self-referential links are skipped");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "extraction took {:?}",
+            started.elapsed()
+        );
+
+        assert!(dest.join("a").join("f.txt").is_file());
+        assert!(!dest.join("a").join("loop").exists());
+        assert!(!dest.join("a").join("self").exists());
+        assert!(!dest.join("a").join("up").exists());
+    }
+
+    #[test]
+    fn symlink_amplification_hits_budget() {
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("dest");
+        fs::create_dir_all(&dest).expect("create dest");
+
+        let budget_bytes: u64 = 100 * 1024;
+        // 目标目录大于 budget/100，200 个链接的物化总量远超预算
+        let payload = vec![b'y'; 2 * 1024];
+        let names: Vec<String> = (0..200).map(|i| format!("root/link{i}")).collect();
+        let mut entries = vec![
+            ZipEntry::Dir("root/"),
+            ZipEntry::Dir("root/big/"),
+            ZipEntry::File("root/big/payload.bin", &payload),
+        ];
+        entries.extend(names.iter().map(|n| ZipEntry::Symlink(n, "big")));
+        let mut archive = build_zip(&entries);
+
+        let mut budget =
+            ExtractBudget::new(MAX_SKILL_ARCHIVE_ENTRIES, budget_bytes, "checkRepoUrl");
+        assert_archive_too_large(SkillService::extract_zip_with_symlinks(
+            &mut archive,
+            &dest,
+            true,
+            &mut budget,
+        ));
+        assert!(
+            dir_size(&dest) <= budget_bytes,
+            "symlink copies must stay within the budget, wrote {}",
+            dir_size(&dest)
+        );
+    }
+
+    #[test]
+    fn symlink_to_sibling_file_and_dir_is_materialised() {
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("dest");
+        fs::create_dir_all(&dest).expect("create dest");
+
+        let mut archive = build_zip(&[
+            ZipEntry::Dir("root/"),
+            ZipEntry::Dir("root/skill/"),
+            ZipEntry::File("root/skill/SKILL.md", b"---\nname: s\n---\n"),
+            ZipEntry::Dir("root/shared/"),
+            ZipEntry::File("root/shared/data.txt", b"shared data"),
+            ZipEntry::Dir("root/shared/nested/"),
+            ZipEntry::File("root/shared/nested/deep.txt", b"deep"),
+            ZipEntry::Symlink("root/skill/data.txt", "../shared/data.txt"),
+            ZipEntry::Symlink("root/skill/shared", "../shared"),
+            ZipEntry::Symlink("root/skill/missing", "../does-not-exist"),
+            ZipEntry::Symlink("root/skill/outside", "../../outside"),
+        ]);
+        let mut budget = ExtractBudget::for_repo_archive();
+        SkillService::extract_zip_with_symlinks(&mut archive, &dest, true, &mut budget)
+            .expect("extract");
+
+        let skill = dest.join("skill");
+        assert_eq!(
+            fs::read(skill.join("data.txt")).expect("file link"),
+            b"shared data"
+        );
+        assert_eq!(
+            fs::read(skill.join("shared").join("nested").join("deep.txt")).expect("dir link"),
+            b"deep"
+        );
+        for path in [skill.join("data.txt"), skill.join("shared")] {
+            assert!(
+                !fs::symlink_metadata(&path)
+                    .expect("metadata")
+                    .file_type()
+                    .is_symlink(),
+                "{} must be materialised, not linked",
+                path.display()
+            );
+        }
+        assert!(!skill.join("missing").exists());
+        assert!(!skill.join("outside").exists());
+        assert_eq!(
+            fs::read(dest.join("shared").join("data.txt")).expect("original"),
+            b"shared data"
+        );
     }
 
     #[test]
