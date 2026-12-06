@@ -7,8 +7,9 @@ use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use chrono::{Local, Utc};
 use rusqlite::backup::Backup;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -32,6 +33,52 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "proxy_live_backup",
     "usage_daily_rollups",
 ];
+
+/// The only pragmas an imported SQL dump may run. `dump_sql` emits exactly these.
+const IMPORT_ALLOWED_PRAGMAS: &[&str] = &["foreign_keys", "user_version"];
+
+/// SQLite authorizer installed while executing imported SQL text.
+///
+/// Imported SQL comes from user-picked files or remote sync storage and only
+/// passes a header check, so it is sandboxed:
+/// - `ATTACH`/`DETACH` are denied. This also blocks `VACUUM INTO`, whose internal
+///   `ATTACH` goes through the authorizer. Both could create or write SQLite files
+///   anywhere the user can write.
+/// - Every pragma except [`IMPORT_ALLOWED_PRAGMAS`] is denied (e.g. `writable_schema`).
+/// - Triggers, views and virtual tables are denied: `Backup` would copy them into
+///   the live DB. Temp triggers/views are denied too, because they live on the
+///   import connection and would fire during the migrations and local-table
+///   restore that run on it after the authorizer is removed.
+/// - Everything else (tables, indexes, inserts, function calls) is allowed.
+fn import_sql_authorizer(ctx: AuthContext<'_>) -> Authorization {
+    match ctx.action {
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
+        AuthAction::Pragma { pragma_name, .. } => {
+            if IMPORT_ALLOWED_PRAGMAS
+                .iter()
+                .any(|allowed| pragma_name.eq_ignore_ascii_case(allowed))
+            {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }
+        AuthAction::CreateTrigger { .. }
+        | AuthAction::CreateTempTrigger { .. }
+        | AuthAction::CreateView { .. }
+        | AuthAction::CreateTempView { .. }
+        | AuthAction::CreateVtable { .. } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }
+}
+
+fn forbidden_import_statement_error() -> AppError {
+    AppError::localized(
+        "backup.sql.forbidden_statement",
+        "SQL 备份包含不允许的语句（如 ATTACH、VACUUM INTO、触发器、视图或非白名单 PRAGMA），已拒绝导入。",
+        "The SQL backup contains a forbidden statement (such as ATTACH, VACUUM INTO, a trigger, a view or a non-allowlisted PRAGMA) and was rejected.",
+    )
+}
 
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
@@ -117,9 +164,21 @@ impl Database {
         let temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        temp_conn
-            .execute_batch(sql_content)
-            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        // Sandbox the untrusted SQL text. Any connection pragmas this import needs
+        // must be applied above this line, or the authorizer will deny them.
+        temp_conn.authorizer(Some(import_sql_authorizer));
+        let exec_result = temp_conn.execute_batch(sql_content);
+        // Our own schema work below needs pragmas (user_version, table_info).
+        temp_conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        exec_result.map_err(|e| {
+            if e.sqlite_error_code() == Some(ErrorCode::AuthorizationForStatementDenied) {
+                log::warn!("SQL 导入包含被拒绝的语句: {e}");
+                forbidden_import_statement_error()
+            } else {
+                AppError::Database(format!("执行 SQL 导入失败: {e}"))
+            }
+        })?;
+        Self::ensure_no_triggers_or_views(&temp_conn)?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
@@ -161,6 +220,24 @@ impl Database {
         }
 
         Ok(snapshot)
+    }
+
+    /// Second guard behind the import authorizer: the imported database must not
+    /// contain any trigger or view (persistent or temp).
+    fn ensure_no_triggers_or_views(conn: &Connection) -> Result<(), AppError> {
+        let count: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger','view'))
+                      + (SELECT COUNT(*) FROM sqlite_temp_master WHERE type IN ('trigger','view'))",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(format!("检查导入的触发器/视图失败: {e}")))?;
+        if count > 0 {
+            log::warn!("SQL 导入结果包含 {count} 个触发器或视图，已拒绝");
+            return Err(forbidden_import_statement_error());
+        }
+        Ok(())
     }
 
     fn validate_cc_switch_sql_export(sql: &str) -> Result<(), AppError> {
@@ -421,6 +498,12 @@ impl Database {
     }
 
     /// 导出数据库为 SQL 文本
+    ///
+    /// Note: this would also export triggers and views if the schema ever gained
+    /// any, but imports deny them (see [`import_sql_authorizer`]). If the schema
+    /// adds triggers/views, the export/import round-trip tests will fail and the
+    /// import deny list must be revisited. Likewise, any new pragma emitted here
+    /// must be added to [`IMPORT_ALLOWED_PRAGMAS`].
     fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
         let mut output = String::new();
         let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -1181,7 +1264,9 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
         let remote_db = Database::memory()?;
         {
             let conn = crate::database::lock_conn!(remote_db.conn);
@@ -1264,6 +1349,212 @@ mod tests {
             "local stream check logs should be preserved"
         );
 
+        Ok(())
+    }
+
+    fn assert_forbidden_statement(result: Result<String, AppError>) {
+        match result {
+            Err(AppError::Localized {
+                key: "backup.sql.forbidden_statement",
+                ..
+            }) => {}
+            other => panic!("expected forbidden_statement error, got {other:?}"),
+        }
+    }
+
+    /// A valid full export from another database, so that the malicious import
+    /// would otherwise pass `validate_basic_state`.
+    fn valid_export() -> Result<String, AppError> {
+        let source = Database::memory()?;
+        insert_provider(&source, "imported")?;
+        source.export_sql_string()
+    }
+
+    /// Header, then `evil_prefix`, then a complete valid export, then `evil_suffix`.
+    fn malicious_dump(evil_prefix: &str, evil_suffix: &str) -> Result<String, AppError> {
+        Ok(format!(
+            "{}\n{evil_prefix}\n{}\n{evil_suffix}\n",
+            super::CC_SWITCH_SQL_EXPORT_HEADER,
+            valid_export()?
+        ))
+    }
+
+    /// Imports `sql` into a DB holding provider `live` and asserts it is rejected
+    /// as a forbidden statement with the main DB unchanged.
+    fn assert_import_rejected(sql: &str) -> Result<(), AppError> {
+        let db = Database::memory()?;
+        insert_provider(&db, "live")?;
+        let version_before = live_user_version(&db)?;
+
+        assert_forbidden_statement(db.import_sql_string(sql));
+        assert_eq!(provider_ids(&db)?, vec!["live".to_string()]);
+        assert_eq!(live_user_version(&db)?, version_before);
+
+        assert_forbidden_statement(db.import_sql_string_for_sync(sql));
+        assert_eq!(provider_ids(&db)?, vec!["live".to_string()]);
+        assert_eq!(live_user_version(&db)?, version_before);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_attach_database_and_creates_no_file() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let evil_sql = |path: &Path| {
+            format!(
+                "ATTACH DATABASE '{}' AS e; CREATE TABLE e.t(x);",
+                path.display()
+            )
+        };
+
+        // Control: without the sandbox this statement really creates the file.
+        let control = env.dir.path().join("control.db");
+        Connection::open_in_memory()?.execute_batch(&evil_sql(&control))?;
+        assert!(control.exists(), "control ATTACH should create a file");
+
+        let evil = env.dir.path().join("evil.db");
+        assert_import_rejected(&malicious_dump(&evil_sql(&evil), "")?)?;
+        assert!(!evil.exists(), "rejected import must not create {evil:?}");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_vacuum_into() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let evil_sql = |path: &Path| format!("VACUUM INTO '{}';", path.display());
+
+        let control = env.dir.path().join("control2.db");
+        Connection::open_in_memory()?.execute_batch(&evil_sql(&control))?;
+        assert!(control.exists(), "control VACUUM INTO should create a file");
+
+        let evil = env.dir.path().join("evil2.db");
+        assert_import_rejected(&malicious_dump(&evil_sql(&evil), "")?)?;
+        assert!(!evil.exists(), "rejected import must not create {evil:?}");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_writable_schema_pragma_any_case() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        for evil in [
+            "PRAGMA writable_schema=ON;",
+            "PRAGMA Writable_Schema=1;",
+            "PRAGMA main.WRITABLE_SCHEMA = true;",
+        ] {
+            assert_import_rejected(&malicious_dump(evil, "")?)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_create_trigger() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        assert_import_rejected(&malicious_dump(
+            "",
+            "CREATE TRIGGER evil_trg AFTER INSERT ON providers BEGIN DELETE FROM mcp_servers; END;",
+        )?)?;
+        // Temp triggers would fire during migrations on the import connection.
+        assert_import_rejected(&malicious_dump(
+            "",
+            "CREATE TEMP TRIGGER evil_tmp AFTER INSERT ON main.proxy_request_logs BEGIN DELETE FROM main.providers; END;",
+        )?)
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_create_view() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        assert_import_rejected(&malicious_dump(
+            "",
+            "CREATE VIEW evil_view AS SELECT * FROM providers;",
+        )?)
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_virtual_table() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        assert_import_rejected(&malicious_dump(
+            "",
+            "CREATE VIRTUAL TABLE evil_vt USING fts5(x);",
+        )?)
+    }
+
+    #[test]
+    fn import_authorizer_denies_at_statement_preparation() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("CREATE TABLE providers (id TEXT);")?;
+        conn.authorizer(Some(super::import_sql_authorizer));
+
+        for denied in [
+            "ATTACH DATABASE ':memory:' AS e;",
+            "DETACH DATABASE e;",
+            "PRAGMA writable_schema=ON;",
+            "PRAGMA journal_mode=OFF;",
+            "PRAGMA table_info(providers);",
+            "CREATE TRIGGER t AFTER INSERT ON providers BEGIN SELECT 1; END;",
+            "CREATE TEMP TRIGGER t AFTER INSERT ON providers BEGIN SELECT 1; END;",
+            "CREATE VIEW v AS SELECT 1;",
+            "CREATE TEMP VIEW v AS SELECT 1;",
+        ] {
+            let err = conn
+                .execute_batch(denied)
+                .expect_err(&format!("{denied} should be denied"));
+            assert_eq!(
+                err.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::AuthorizationForStatementDenied),
+                "{denied}: {err}"
+            );
+        }
+
+        for allowed in [
+            "PRAGMA foreign_keys=OFF;",
+            "PRAGMA FOREIGN_KEYS=ON;",
+            "PRAGMA user_version=3;",
+            "BEGIN TRANSACTION;",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT (datetime('now')));",
+            "CREATE INDEX idx_t_ts ON t(ts);",
+            "INSERT INTO t (ts) VALUES (datetime('now'));",
+            "COMMIT;",
+        ] {
+            conn.execute_batch(allowed)
+                .unwrap_or_else(|e| panic!("{allowed} should be allowed: {e}"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn export_import_roundtrip_still_succeeds() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        let source = Database::memory()?;
+        source.apply_schema_migrations()?;
+        insert_provider(&source, "roundtrip")?;
+
+        // Full export -> import.
+        let target = Database::memory()?;
+        insert_provider(&target, "local")?;
+        target.import_sql_string(&source.export_sql_string()?)?;
+        assert_eq!(provider_ids(&target)?, vec!["roundtrip".to_string()]);
+        assert_eq!(live_user_version(&target)?, SCHEMA_VERSION);
+
+        // Sync export -> sync import.
+        let sync_target = Database::memory()?;
+        insert_provider(&sync_target, "local")?;
+        sync_target.import_sql_string_for_sync(&source.export_sql_string_for_sync()?)?;
+        assert_eq!(provider_ids(&sync_target)?, vec!["roundtrip".to_string()]);
+        assert_eq!(live_user_version(&sync_target)?, SCHEMA_VERSION);
+
+        // Allowed pragmas stay allowed regardless of case.
+        let mixed_case = source
+            .export_sql_string()?
+            .replace("PRAGMA foreign_keys=OFF;", "PRAGMA Foreign_Keys=OFF;");
+        let mixed_target = Database::memory()?;
+        mixed_target.import_sql_string(&mixed_case)?;
+        assert_eq!(provider_ids(&mixed_target)?, vec!["roundtrip".to_string()]);
         Ok(())
     }
 
