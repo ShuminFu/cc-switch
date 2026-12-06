@@ -3,6 +3,7 @@
 //! 实现 Anthropic ↔ OpenAI 格式转换，用于 OpenRouter 支持
 //! 参考: anthropic-proxy-rs
 
+use super::codex_chat_common::extract_reasoning_field_text;
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
@@ -525,6 +526,49 @@ fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
 }
 
 /// OpenAI 响应 → Anthropic 响应
+/// Map an OpenAI Chat Completions `usage` object to Anthropic usage.
+///
+/// OpenAI `prompt_tokens` includes cached tokens while Anthropic `input_tokens`
+/// does not, so cache reads and writes are subtracted (saturating) to make
+/// `input_tokens` the fresh input: input + cache_read + cache_creation ==
+/// prompt_tokens for inclusive upstreams. This path is billed as
+/// app_type="claude" (the calculator does not subtract again), so not
+/// subtracting would count cached tokens twice.
+///
+/// Direct Anthropic-style `cache_read_input_tokens` /
+/// `cache_creation_input_tokens` win over the nested OpenAI details
+/// (`prompt_tokens_details.cached_tokens`, `.cache_write_tokens`, then
+/// `input_tokens_details.cache_write_tokens`). `null` or missing numbers count
+/// as absent, and cache keys are only emitted when > 0. Shared by the
+/// streaming and non-streaming Chat → Anthropic converters.
+pub(crate) fn openai_usage_to_anthropic(usage: &Value) -> Value {
+    let number_at = |path: &str| usage.pointer(path).and_then(Value::as_u64);
+    let cached = number_at("/cache_read_input_tokens")
+        .or_else(|| number_at("/prompt_tokens_details/cached_tokens"))
+        .unwrap_or(0);
+    let cache_creation = number_at("/cache_creation_input_tokens")
+        .or_else(|| number_at("/prompt_tokens_details/cache_write_tokens"))
+        .or_else(|| number_at("/input_tokens_details/cache_write_tokens"))
+        .unwrap_or(0);
+    let input_tokens = number_at("/prompt_tokens")
+        .unwrap_or(0)
+        .saturating_sub(cached)
+        .saturating_sub(cache_creation);
+    let output_tokens = number_at("/completion_tokens").unwrap_or(0);
+
+    let mut usage_json = json!({
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens
+    });
+    if cached > 0 {
+        usage_json["cache_read_input_tokens"] = json!(cached);
+    }
+    if cache_creation > 0 {
+        usage_json["cache_creation_input_tokens"] = json!(cache_creation);
+    }
+    usage_json
+}
+
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let choices = body
         .get("choices")
@@ -542,11 +586,10 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let mut content = Vec::new();
     let mut has_tool_use = false;
 
-    // DeepSeek provider 会把思考内容放在 message.reasoning_content。
-    if let Some(reasoning_content) = message.get("reasoning_content").and_then(|r| r.as_str()) {
-        if !reasoning_content.is_empty() {
-            content.push(json!({"type": "thinking", "thinking": reasoning_content}));
-        }
+    // 思考内容：DeepSeek 使用 message.reasoning_content，OpenRouter 等使用
+    // message.reasoning（字符串或对象）或 reasoning_details。
+    if let Some(reasoning) = extract_reasoning_field_text(message) {
+        content.push(json!({"type": "thinking", "thinking": reasoning}));
     }
 
     // 文本/拒绝内容
@@ -659,54 +702,7 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
         .or(if has_tool_use { Some("tool_use") } else { None });
 
     // usage — map cache tokens from OpenAI format to Anthropic format
-    let usage = body.get("usage").cloned().unwrap_or(json!({}));
-    // OpenAI prompt_tokens 含缓存命中，Anthropic input_tokens 不含 → 减去 cache_read 与
-    // cache_creation，使 input 成为 fresh input。本路径以 app_type="claude" 记账（calculator
-    // 不再扣减），若不减则缓存会被计入 input 与各 cache 桶两次。三桶互斥，恒等：
-    // input + cache_read + cache_creation == prompt_tokens（inclusive 上游）。
-    // 与流式 build_anthropic_usage_json (#2774) 及 transform_gemini 的 saturating_sub 对称。
-    // 最终 cache_read/cache_creation：直传字段优先于 OpenAI nested details。
-    let cached = usage
-        .get("cache_read_input_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .and_then(|v| v.as_u64())
-        })
-        .unwrap_or(0);
-    let cache_creation = usage
-        .get("cache_creation_input_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .pointer("/prompt_tokens_details/cache_write_tokens")
-                .or_else(|| usage.pointer("/input_tokens_details/cache_write_tokens"))
-                .and_then(|v| v.as_u64())
-        })
-        .unwrap_or(0);
-    let input_tokens = usage
-        .get("prompt_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0)
-        .saturating_sub(cached)
-        .saturating_sub(cache_creation) as u32;
-    let output_tokens = usage
-        .get("completion_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
-
-    let mut usage_json = json!({
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens
-    });
-
-    if cached > 0 {
-        usage_json["cache_read_input_tokens"] = json!(cached);
-    }
-    if cache_creation > 0 {
-        usage_json["cache_creation_input_tokens"] = json!(cache_creation);
-    }
+    let usage_json = openai_usage_to_anthropic(body.get("usage").unwrap_or(&Value::Null));
 
     let result = json!({
         "id": body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
@@ -1422,6 +1418,137 @@ mod tests {
         assert_eq!(result["usage"]["input_tokens"], 20);
         assert_eq!(result["usage"]["output_tokens"], 50);
         assert_eq!(result["usage"]["cache_read_input_tokens"], 80);
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_reads_openrouter_reasoning_field() {
+        let input = json!({
+            "id": "gen-1",
+            "model": "openai/gpt-5",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Answer.",
+                    "reasoning": "Thinking it through."
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let result = openai_to_anthropic(input).unwrap();
+        assert_eq!(result["content"][0]["type"], "thinking");
+        assert_eq!(result["content"][0]["thinking"], "Thinking it through.");
+        assert_eq!(result["content"][1]["type"], "text");
+        assert_eq!(result["content"][1]["text"], "Answer.");
+
+        // Object-shaped reasoning is read too.
+        let input = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Answer.",
+                    "reasoning": {"text": "Object reasoning."}
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let result = openai_to_anthropic(input).unwrap();
+        assert_eq!(result["content"][0]["type"], "thinking");
+        assert_eq!(result["content"][0]["thinking"], "Object reasoning.");
+
+        // reasoning_content still wins when both are present, and only one block is emitted.
+        let input = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Answer.",
+                    "reasoning_content": "Preferred.",
+                    "reasoning": "Duplicate."
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let result = openai_to_anthropic(input).unwrap();
+        let thinking_blocks: Vec<&Value> = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "thinking")
+            .collect();
+        assert_eq!(thinking_blocks.len(), 1);
+        assert_eq!(thinking_blocks[0]["thinking"], "Preferred.");
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_reads_reasoning_details() {
+        let input = json!({
+            "id": "gen-2",
+            "model": "anthropic/claude-sonnet-4",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Done.",
+                    "reasoning_details": [
+                        {"type": "reasoning.text", "text": "Step one."},
+                        {"type": "reasoning.encrypted", "data": "opaque"},
+                        {"type": "reasoning.summary", "summary": "Step two."}
+                    ]
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let result = openai_to_anthropic(input).unwrap();
+        assert_eq!(result["content"][0]["type"], "thinking");
+        assert_eq!(result["content"][0]["thinking"], "Step one.\n\nStep two.");
+        assert_eq!(result["content"][1]["text"], "Done.");
+    }
+
+    #[test]
+    fn openai_usage_to_anthropic_handles_nulls() {
+        let usage = openai_usage_to_anthropic(&json!({
+            "prompt_tokens": null,
+            "completion_tokens": 7,
+            "cache_read_input_tokens": null,
+            "prompt_tokens_details": {"cached_tokens": null, "cache_write_tokens": null},
+            "input_tokens_details": {"cache_write_tokens": 3}
+        }));
+        assert_eq!(
+            usage,
+            json!({
+                "input_tokens": 0,
+                "output_tokens": 7,
+                "cache_creation_input_tokens": 3
+            })
+        );
+
+        // Null direct fields fall back to the nested OpenAI details.
+        let usage = openai_usage_to_anthropic(&json!({
+            "prompt_tokens": 100,
+            "completion_tokens": null,
+            "cache_read_input_tokens": null,
+            "cache_creation_input_tokens": null,
+            "prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 20}
+        }));
+        assert_eq!(
+            usage,
+            json!({
+                "input_tokens": 50,
+                "output_tokens": 0,
+                "cache_read_input_tokens": 30,
+                "cache_creation_input_tokens": 20
+            })
+        );
+
+        // Entirely null / missing usage maps to zeros without cache keys.
+        assert_eq!(
+            openai_usage_to_anthropic(&Value::Null),
+            json!({"input_tokens": 0, "output_tokens": 0})
+        );
+        assert_eq!(
+            openai_usage_to_anthropic(&json!({"prompt_tokens_details": null})),
+            json!({"input_tokens": 0, "output_tokens": 0})
+        );
     }
 
     #[test]
