@@ -264,11 +264,21 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** `.` or `?.` member access, optionally spread over lines. */
+const MEMBER_ACCESS = String.raw`\s*\??\.\s*`;
+
 /**
- * Methods called on `getCurrentWindow()` directly or on identifiers assigned
- * from it, in files importing from `@tauri-apps/api/window`.
+ * Methods called on `getCurrentWindow()` directly or on identifiers declared
+ * from it (`const w = getCurrentWindow()`, `const w: Window = ...`), in files
+ * importing from `@tauri-apps/api/window`. Every other `getCurrentWindow()`
+ * call (destructuring, passing the window to a helper, later reassignment,
+ * ...) is counted in `untraced`, since the methods called on it cannot be
+ * mapped.
  */
-export function collectWindowMethodCalls(text: string): string[] {
+export function collectWindowMethodCalls(text: string): {
+  methods: string[];
+  untraced: number;
+} {
   const methods = new Set<string>();
   const factories = new Set<string>();
   for (const match of text.matchAll(
@@ -280,34 +290,38 @@ export function collectWindowMethodCalls(text: string): string[] {
     }
   }
 
+  let untraced = 0;
   const handles = new Set<string>();
   for (const factory of factories) {
-    const name = escapeRegExp(factory);
+    const call = String.raw`(?<![\w$.])${escapeRegExp(factory)}\s*\(\s*\)`;
+    untraced += [...text.matchAll(new RegExp(call, "g"))].length;
     for (const match of text.matchAll(
-      new RegExp(String.raw`(?<![\w$.])${name}\(\)\s*\.\s*(\w+)\s*\(`, "g"),
+      new RegExp(String.raw`${call}${MEMBER_ACCESS}(\w+)\s*\(`, "g"),
     )) {
+      untraced--;
       methods.add(match[1]);
     }
     for (const match of text.matchAll(
       new RegExp(
-        String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?${name}\(\)\s*[;\n]`,
+        String.raw`\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]+)?=\s*(?:await\s+)?${call}(?!${MEMBER_ACCESS})`,
         "g",
       ),
     )) {
+      untraced--;
       handles.add(match[1]);
     }
   }
   for (const handle of handles) {
     for (const match of text.matchAll(
       new RegExp(
-        String.raw`(?<![\w$.])${escapeRegExp(handle)}\s*\.\s*(\w+)\s*\(`,
+        String.raw`(?<![\w$.])${escapeRegExp(handle)}${MEMBER_ACCESS}(\w+)\s*\(`,
         "g",
       ),
     )) {
       methods.add(match[1]);
     }
   }
-  return [...methods];
+  return { methods: [...methods], untraced };
 }
 
 /** Permission -> files that need it. */
@@ -380,7 +394,13 @@ describe("Tauri capabilities cover frontend API usage", () => {
 
     for (const { file, text } of sources) {
       if (!/["']@tauri-apps\/api\/window["']/.test(text)) continue;
-      for (const method of collectWindowMethodCalls(text)) {
+      const { methods, untraced } = collectWindowMethodCalls(text);
+      if (untraced > 0) {
+        problems.push(
+          `${file}: call methods on getCurrentWindow() directly or on a variable declared from it (const win = getCurrentWindow()) so its permissions can be checked`,
+        );
+      }
+      for (const method of methods) {
         const permission = WINDOW_METHOD_PERMISSIONS[method];
         if (permission) {
           requirePermission(requirements, permission, file);
@@ -405,5 +425,61 @@ describe("Tauri capabilities cover frontend API usage", () => {
     }
 
     expect(missingPermissions(requirements, granted)).toEqual([]);
+  });
+});
+
+describe("capability scanner", () => {
+  const WINDOW_IMPORT = `import { getCurrentWindow } from "@tauri-apps/api/window";\n`;
+
+  it("maps static, aliased and dynamic plugin imports and flags the rest", () => {
+    expect(
+      collectPluginImports(
+        `import { exit as quit, type Foo } from "@tauri-apps/plugin-process";\n` +
+          `import type { Update } from "@tauri-apps/plugin-updater";\n` +
+          `const { check: doCheck } = await import(\n  "@tauri-apps/plugin-updater"\n);`,
+      ),
+    ).toEqual({
+      imports: [
+        { plugin: "plugin-process", fn: "exit" },
+        { plugin: "plugin-updater", fn: "check" },
+      ],
+      unsupported: [],
+    });
+    expect(
+      collectPluginImports(
+        `import * as dialog from "@tauri-apps/plugin-dialog";\n` +
+          `const mod = await import("@tauri-apps/plugin-opener");`,
+      ).unsupported,
+    ).toEqual(["plugin-dialog", "plugin-opener"]);
+  });
+
+  it("traces window methods through handles, ?. and type annotations", () => {
+    expect(
+      collectWindowMethodCalls(
+        WINDOW_IMPORT +
+          `await getCurrentWindow()?.minimize();\n` +
+          `const win: Window = getCurrentWindow();\n` +
+          `await win?.close();\n` +
+          `const handle = getCurrentWindow()\nawait handle\n  .hide();`,
+      ),
+    ).toEqual({ methods: ["minimize", "close", "hide"], untraced: 0 });
+  });
+
+  it("counts getCurrentWindow() calls whose methods cannot be traced", () => {
+    expect(
+      collectWindowMethodCalls(
+        WINDOW_IMPORT +
+          `const { minimize } = getCurrentWindow();\n` +
+          `setup(getCurrentWindow());`,
+      ),
+    ).toEqual({ methods: [], untraced: 2 });
+  });
+
+  it("treats global alert/confirm as dialog plugin calls", () => {
+    expect(
+      collectGlobalDialogCalls(
+        `alert("a");\nwindow.confirm("b");\ntoast.alert("c");\nonConfirm();`,
+      ),
+    ).toEqual(["alert", "confirm"]);
   });
 });
