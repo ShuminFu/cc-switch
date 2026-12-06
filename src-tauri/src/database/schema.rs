@@ -2,6 +2,7 @@
 //!
 //! 负责数据库表结构的创建和版本迁移。
 
+use super::dao::model_pricing::load_deleted_pricing_ids;
 use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::error::AppError;
 use rusqlite::{params, Connection};
@@ -1510,7 +1511,7 @@ impl Database {
         Ok(())
     }
 
-    /// 插入默认模型定价数据
+    /// 插入默认模型定价数据（跳过用户删除过的 ID，见 `dao::model_pricing`）
     /// 格式: (model_id, display_name, input, output, cache_read, cache_creation)
     /// 注意: model_id 使用短横线格式（如 claude-haiku-4-5），与 API 返回的模型名称标准化后一致
     fn seed_model_pricing(conn: &Connection) -> Result<(), AppError> {
@@ -2371,6 +2372,7 @@ impl Database {
             ("gpt-5-nano", "GPT-5 Nano", "0.05", "0.40", "0.005", "0"),
         ];
 
+        let deleted_ids = load_deleted_pricing_ids(conn);
         let mut stmt = conn
             .prepare(
                 "INSERT OR IGNORE INTO model_pricing (
@@ -2379,7 +2381,12 @@ impl Database {
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )
             .map_err(|e| AppError::Database(format!("准备模型定价语句失败: {e}")))?;
+        let mut skipped = 0usize;
         for (model_id, display_name, input, output, cache_read, cache_creation) in pricing_data {
+            if deleted_ids.contains(model_id) {
+                skipped += 1;
+                continue;
+            }
             stmt.execute(rusqlite::params![
                 model_id,
                 display_name,
@@ -2391,7 +2398,10 @@ impl Database {
             .map_err(|e| AppError::Database(format!("插入模型定价失败: {e}")))?;
         }
 
-        log::info!("已插入 {} 条默认模型定价数据", pricing_data.len());
+        log::info!(
+            "已插入 {} 条默认模型定价数据（跳过 {skipped} 条用户已删除的）",
+            pricing_data.len() - skipped
+        );
         Ok(())
     }
 
@@ -2749,9 +2759,26 @@ impl Database {
     }
 
     fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
-        // 每次启动都执行 INSERT OR IGNORE，增量追加新模型；仅修复仍等于旧内置值的定价。
-        Self::seed_model_pricing(conn)?;
-        Self::repair_current_model_pricing(conn)
+        // 每次启动都执行 INSERT OR IGNORE，增量追加新模型；仅修复仍等于旧内置值的定价
+        // （repair 只 UPDATE 已存在的行，不会复活用户删除的定价）。
+        // 用 SAVEPOINT 让约 200 条语句共用一个写事务；它在外层事务内也可以嵌套。
+        conn.execute_batch("SAVEPOINT seed_model_pricing")
+            .map_err(|e| AppError::Database(format!("启动模型定价补种事务失败: {e}")))?;
+        let result =
+            Self::seed_model_pricing(conn).and_then(|()| Self::repair_current_model_pricing(conn));
+        match result {
+            Ok(()) => conn
+                .execute_batch("RELEASE seed_model_pricing")
+                .map_err(|e| AppError::Database(format!("提交模型定价补种事务失败: {e}"))),
+            Err(e) => {
+                if let Err(rollback_err) =
+                    conn.execute_batch("ROLLBACK TO seed_model_pricing; RELEASE seed_model_pricing")
+                {
+                    log::warn!("回滚模型定价补种事务失败: {rollback_err}");
+                }
+                Err(e)
+            }
+        }
     }
 
     // --- 辅助方法 ---
