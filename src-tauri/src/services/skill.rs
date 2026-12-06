@@ -3429,6 +3429,52 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn install_adopts_existing_ssot_dir_with_skill_md_without_downloading() {
+        let home = tempdir().expect("tempdir");
+        let _guard = override_test_home(home.path());
+        let db = Arc::new(Database::memory().expect("memory db"));
+
+        let dest = SkillService::get_ssot_dir().expect("ssot dir").join("foo");
+        write_versioned_skill(&dest, "v1");
+        let before = snapshot_dir(&dest);
+
+        let discoverable = DiscoverableSkill {
+            key: "owner/repo:skills/foo".to_string(),
+            name: "Versioned".to_string(),
+            description: String::new(),
+            directory: "skills/foo".to_string(),
+            readme_url: None,
+            repo_owner: "owner".to_string(),
+            repo_name: "repo".to_string(),
+            repo_branch: "main".to_string(),
+        };
+
+        // 含 SKILL.md 的 SSOT 目录（如 `skills` CLI 安装的）直接采用；若误走下载分支，
+        // 会因无法从 github.com 获取 owner/repo 而失败。
+        let installed = SkillService::new()
+            .install(&db, &discoverable, &AppType::Claude)
+            .await
+            .expect("an SSOT folder with SKILL.md should be adopted without downloading");
+
+        assert_eq!(installed.directory, "foo");
+        assert_eq!(
+            snapshot_dir(&dest),
+            before,
+            "adopted folder must be untouched"
+        );
+        assert!(db
+            .get_installed_skill(&installed.id)
+            .expect("query skill")
+            .is_some());
+        assert!(SkillService::get_app_skills_dir(&AppType::Claude)
+            .expect("claude skills dir")
+            .join("foo")
+            .join("SKILL.md")
+            .is_file());
+    }
+
     fn assert_skill_row_unchanged(db: &Arc<Database>, expected: &InstalledSkill) {
         let row = db
             .get_installed_skill(&expected.id)
