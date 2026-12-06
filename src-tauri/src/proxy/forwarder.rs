@@ -5096,6 +5096,72 @@ mod tests {
             assert_eq!(status.failed_requests, 0);
         }
 
+        /// adaptive thinking 不会被 budget 整流器改写：命中 budget 文本但无可整流内容（RECT-014）。
+        fn adaptive_thinking_body() -> Value {
+            let mut body = plain_body();
+            body["thinking"] = json!({ "type": "adaptive" });
+            body
+        }
+
+        #[tokio::test]
+        async fn budget_text_without_rectifiable_body_on_503_fails_over() {
+            let (addr, hits) = spawn_mock_upstream(vec![
+                route(
+                    "/a",
+                    vec![json_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        BUDGET_ERROR_BODY,
+                    )],
+                ),
+                route("/b", vec![ok_response()]),
+            ])
+            .await;
+            let forwarder = failover_forwarder(2, "a");
+
+            let result = expect_ok(
+                send(
+                    &forwarder,
+                    providers_for(addr, &["/a", "/b"]),
+                    adaptive_thinking_body(),
+                )
+                .await,
+            );
+
+            assert_eq!(result.provider.id, "b");
+            assert_eq!(hits.order(), vec!["/a", "/b"]);
+            let a_stats = breaker_stats(&forwarder, "a", 1).await.expect("breaker a");
+            assert_eq!(a_stats.failed_requests, 1);
+        }
+
+        #[tokio::test]
+        async fn budget_text_without_rectifiable_body_on_400_is_returned_neutrally() {
+            let (addr, hits) = spawn_mock_upstream(vec![
+                route(
+                    "/a",
+                    vec![json_response(StatusCode::BAD_REQUEST, BUDGET_ERROR_BODY)],
+                ),
+                route("/b", vec![ok_response()]),
+            ])
+            .await;
+            let forwarder = failover_forwarder(2, "a");
+
+            let err = expect_err(
+                send(
+                    &forwarder,
+                    providers_for(addr, &["/a", "/b"]),
+                    adaptive_thinking_body(),
+                )
+                .await,
+            );
+
+            assert_eq!(upstream_error(&err).0, 400);
+            assert_eq!(hits.order(), vec!["/a"]);
+            let a_stats = breaker_stats(&forwarder, "a", 0).await.expect("breaker a");
+            assert_eq!(a_stats.failed_requests, 0);
+            let status = forwarder.status.read().await.clone();
+            assert_eq!(status.failed_requests, 1);
+        }
+
         // ===== PXC-10：attempt 成功/失败记账的特征测试 =====
         // 固定每条出口路径对 ProxyStatus、current_providers 与各 provider 熔断器的影响，
         // 保证重构 forward_with_retry_inner 前后完全一致。
