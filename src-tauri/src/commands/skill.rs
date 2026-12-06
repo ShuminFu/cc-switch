@@ -34,10 +34,24 @@ static SKILL_FS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 /// 把 Skill 服务错误转换为返回前端的字符串，保留完整错误链。
 ///
 /// `to_string()` 只输出最外层 context，会丢掉“移走旧 Skill 目录失败”等错误背后的
-/// IO 原因；`{:#}` 会附上整条原因链。`format_skill_error` 生成的结构化错误没有原因链，
+/// IO 原因，因此这里像 `{:#}` 一样用 ": " 拼接整条原因链。`AppError::Io`、
+/// `ZipError::Io` 等错误的 Display 已包含其 source，紧随其后的相同文本会被跳过，
+/// 避免同一原因出现两次。`format_skill_error` 生成的结构化错误没有原因链，
 /// 输出的仍是同一个 JSON 字符串，前端照常解析。
 fn skill_error_message(err: anyhow::Error) -> String {
-    format!("{err:#}")
+    let mut message = String::new();
+    let mut previous = String::new();
+    for cause in err.chain() {
+        let text = cause.to_string();
+        if !previous.ends_with(&text) {
+            if !message.is_empty() {
+                message.push_str(": ");
+            }
+            message.push_str(&text);
+        }
+        previous = text;
+    }
+    message
 }
 
 /// 持有 [`SKILL_FS_LOCK`] 并在阻塞线程池中执行 Skill 文件系统操作，避免卡住 UI 线程。
@@ -449,5 +463,28 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&message).expect("structured error stays JSON");
         assert_eq!(parsed["code"], "SKILL_NOT_FOUND");
+    }
+
+    /// Errors whose Display already embeds their source (AppError::Io, ZipError::Io)
+    /// must not repeat the OS cause in the message.
+    #[test]
+    fn skill_error_message_does_not_repeat_embedded_causes() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied");
+        let err = anyhow::Error::from(crate::error::AppError::io("/skills/foo", io_err))
+            .context("迁移 Skill 失败");
+        assert_eq!(
+            skill_error_message(err),
+            "迁移 Skill 失败: IO 错误: /skills/foo: access denied"
+        );
+
+        let zip_err = zip::result::ZipError::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "truncated",
+        ));
+        let err = anyhow::Error::from(zip_err).context("Failed to read ZIP file: a.zip");
+        assert_eq!(
+            skill_error_message(err),
+            "Failed to read ZIP file: a.zip: i/o error: truncated"
+        );
     }
 }

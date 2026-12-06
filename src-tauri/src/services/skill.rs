@@ -3512,7 +3512,7 @@ mod tests {
         let err =
             SkillService::apply_skill_update(&db, &skill, &source, "owner", "repo", "dev".into())
                 .expect_err("update must abort when the pre-update backup fails");
-        // The command layer renders errors with `{:#}`; the OS cause must be in that chain.
+        // The command layer renders the whole cause chain, as `{:#}` does; the OS cause must be in it.
         let message = format!("{err:#}");
         assert!(
             message.starts_with("更新前备份 Skill foo 失败") && message.contains("os error"),
