@@ -13,6 +13,12 @@ interface UseBaseUrlStateProps {
   codexConfig?: string;
   onSettingsConfigChange: (config: string) => void;
   onCodexConfigChange?: (config: string) => void;
+  /**
+   * Returns the live settingsConfig at call time. When provided, the JSON
+   * base URL handlers merge into this value instead of the (possibly stale)
+   * `settingsConfig` render snapshot.
+   */
+  getSettingsConfig?: () => string;
 }
 
 /**
@@ -26,6 +32,7 @@ export function useBaseUrlState({
   codexConfig,
   onSettingsConfigChange,
   onCodexConfigChange,
+  getSettingsConfig,
 }: UseBaseUrlStateProps) {
   const [baseUrl, setBaseUrl] = useState("");
   const [codexBaseUrl, setCodexBaseUrl] = useState("");
@@ -91,7 +98,8 @@ export function useBaseUrlState({
       isUpdatingRef.current = true;
 
       try {
-        const config = JSON.parse(settingsConfig || "{}");
+        const currentConfig = getSettingsConfig?.() ?? settingsConfig;
+        const config = JSON.parse(currentConfig || "{}");
         if (!config.env) {
           config.env = {};
         }
@@ -105,7 +113,7 @@ export function useBaseUrlState({
         }, 0);
       }
     },
-    [settingsConfig, onSettingsConfigChange],
+    [settingsConfig, getSettingsConfig, onSettingsConfigChange],
   );
 
   // 处理 Codex Base URL 变化
@@ -141,7 +149,8 @@ export function useBaseUrlState({
       isUpdatingRef.current = true;
 
       try {
-        const config = JSON.parse(settingsConfig || "{}");
+        const currentConfig = getSettingsConfig?.() ?? settingsConfig;
+        const config = JSON.parse(currentConfig || "{}");
         if (!config.env) {
           config.env = {};
         }
@@ -155,7 +164,7 @@ export function useBaseUrlState({
         }, 0);
       }
     },
-    [settingsConfig, onSettingsConfigChange],
+    [settingsConfig, getSettingsConfig, onSettingsConfigChange],
   );
 
   return {

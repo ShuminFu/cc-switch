@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -414,6 +414,18 @@ function ProviderFormFull({
     [form],
   );
 
+  // `form.setValue` (used by the JSON editor) does not re-render this component
+  // unless the field is watched, so subscribe explicitly: display-derived
+  // values (API key / base URL / model inputs, editor value) follow JSON edits.
+  const watchedSettingsConfig =
+    useWatch({ control: form.control, name: "settingsConfig" }) ?? "";
+  // Handlers that rebuild the config must read the live value at call time,
+  // never a render snapshot, or they would revert edits made in the editor.
+  const getSettingsConfig = useCallback(
+    () => form.getValues("settingsConfig"),
+    [form],
+  );
+
   const [localApiKeyField, setLocalApiKeyField] = useState<ClaudeApiKeyField>(
     () => {
       if (appId !== "claude") return "ANTHROPIC_AUTH_TOKEN";
@@ -446,7 +458,8 @@ function ProviderFormFull({
     handleApiKeyChange,
     showApiKey: shouldShowApiKey,
   } = useApiKeyState({
-    initialConfig: form.getValues("settingsConfig"),
+    initialConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     selectedPresetId,
     category,
@@ -457,7 +470,8 @@ function ProviderFormFull({
   const { baseUrl, handleClaudeBaseUrlChange } = useBaseUrlState({
     appType: appId,
     category,
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     codexConfig: "",
     onSettingsConfigChange: handleSettingsConfigChange,
     onCodexConfigChange: () => {},
@@ -476,7 +490,8 @@ function ProviderFormFull({
     subagentModel,
     handleModelChange,
   } = useModelState({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -713,7 +728,8 @@ function ProviderFormFull({
   } = useTemplateValues({
     selectedPresetId: appId === "claude" ? selectedPresetId : null,
     presetEntries: appId === "claude" ? presetEntries : [],
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -726,7 +742,8 @@ function ProviderFormFull({
     isExtracting: isClaudeExtracting,
     handleExtract: handleClaudeExtract,
   } = useCommonConfigSnippet({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     initialData: appId === "claude" ? initialData : undefined,
     initialEnabled:
@@ -2090,8 +2107,8 @@ function ProviderFormFull({
               providerId={providerId}
               shouldShowApiKey={
                 (category !== "cloud_provider" ||
-                  hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
-                shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
+                  hasApiKeyField(watchedSettingsConfig, "claude")) &&
+                shouldShowApiKey(watchedSettingsConfig, isEditMode)
               }
               apiKey={apiKey}
               onApiKeyChange={handleApiKeyChange}
@@ -2220,7 +2237,7 @@ function ProviderFormFull({
             <GeminiFormFields
               providerId={providerId}
               shouldShowApiKey={shouldShowApiKey(
-                form.getValues("settingsConfig"),
+                watchedSettingsConfig,
                 isEditMode,
               )}
               apiKey={geminiApiKey}
@@ -2463,8 +2480,8 @@ function ProviderFormFull({
           ) : (
             <>
               <CommonConfigEditor
-                value={form.getValues("settingsConfig")}
-                onChange={(value) => form.setValue("settingsConfig", value)}
+                value={watchedSettingsConfig}
+                onChange={handleSettingsConfigChange}
                 useCommonConfig={useCommonConfig}
                 onCommonConfigToggle={handleCommonConfigToggle}
                 commonConfigSnippet={commonConfigSnippet}

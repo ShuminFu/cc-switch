@@ -132,6 +132,115 @@ describe("useModelState", () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
   });
 
+  it("handleModelChange preserves keys added after last render", () => {
+    const renderedConfig = JSON.stringify(
+      { env: { ANTHROPIC_MODEL: "model-a" } },
+      null,
+      2,
+    );
+    // Simulates a JSON-editor edit that wrote the form value without
+    // re-rendering the host, so the settingsConfig prop is still stale.
+    let liveConfig = renderedConfig;
+    const onConfigChange = vi.fn();
+
+    const { result } = renderHook(() =>
+      useModelState({
+        settingsConfig: renderedConfig,
+        getSettingsConfig: () => liveConfig,
+        onConfigChange,
+      }),
+    );
+
+    liveConfig = JSON.stringify(
+      { env: { ANTHROPIC_MODEL: "model-a", MANUAL_ENV: "keep-me" } },
+      null,
+      2,
+    );
+
+    act(() => {
+      result.current.handleModelChange(
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "sonnet-x",
+      );
+    });
+
+    const env = JSON.parse(onConfigChange.mock.calls.at(-1)?.[0]).env;
+    expect(env.MANUAL_ENV).toBe("keep-me");
+    expect(env.ANTHROPIC_MODEL).toBe("model-a");
+    expect(env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("sonnet-x");
+  });
+
+  it("does not clear model fields when settingsConfig is transiently invalid", () => {
+    const valid = JSON.stringify({
+      env: {
+        ANTHROPIC_MODEL: "main-model",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "opus-model",
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ settingsConfig }: { settingsConfig: string }) =>
+        useModelState({ settingsConfig, onConfigChange: vi.fn() }),
+      { initialProps: { settingsConfig: valid } },
+    );
+
+    expect(result.current.claudeModel).toBe("main-model");
+
+    // Half-typed JSON in the editor
+    rerender({ settingsConfig: '{ "env": { "ANTHROPIC_MODEL": "main-' });
+
+    expect(result.current.claudeModel).toBe("main-model");
+    expect(result.current.defaultOpusModel).toBe("opus-model");
+
+    // Once the JSON is valid again the new values are picked up
+    rerender({
+      settingsConfig: JSON.stringify({
+        env: { ANTHROPIC_MODEL: "main-model-2" },
+      }),
+    });
+
+    expect(result.current.claudeModel).toBe("main-model-2");
+    expect(result.current.defaultOpusModel).toBe("main-model-2");
+  });
+
+  it("syncs model fields from an external config change after a no-op edit", () => {
+    const initial = JSON.stringify(
+      { env: { ANTHROPIC_MODEL: "same" } },
+      null,
+      2,
+    );
+    let liveConfig = initial;
+    const onConfigChange = vi.fn((config: string) => {
+      liveConfig = config;
+    });
+
+    const { result, rerender } = renderHook(
+      ({ settingsConfig }: { settingsConfig: string }) =>
+        useModelState({
+          settingsConfig,
+          getSettingsConfig: () => liveConfig,
+          onConfigChange,
+        }),
+      { initialProps: { settingsConfig: initial } },
+    );
+
+    // Typing a trailing space keeps the stored (trimmed) value identical
+    act(() => {
+      result.current.handleModelChange("ANTHROPIC_MODEL", "same ");
+    });
+    expect(liveConfig).toBe(initial);
+
+    // A later JSON-editor edit must still be reflected in the inputs
+    liveConfig = JSON.stringify(
+      { env: { ANTHROPIC_MODEL: "edited-in-json" } },
+      null,
+      2,
+    );
+    rerender({ settingsConfig: liveConfig });
+
+    expect(result.current.claudeModel).toBe("edited-in-json");
+  });
+
   it("normalizes Claude Code 1M markers for UI toggles", () => {
     expect(hasClaudeOneMMarker("deepseek-v4-pro[1m]")).toBe(true);
     expect(hasClaudeOneMMarker("deepseek-v4-pro [1M]  ")).toBe(true);

@@ -13,6 +13,13 @@ interface UseApiKeyStateProps {
   category?: ProviderCategory;
   appType?: string;
   apiKeyField?: string;
+  /**
+   * Returns the live settingsConfig at call time. When provided, the change
+   * handler merges into this value instead of the (possibly stale)
+   * `initialConfig` render snapshot, so edits made elsewhere (e.g. the JSON
+   * editor) are not reverted.
+   */
+  getSettingsConfig?: () => string;
 }
 
 /**
@@ -26,6 +33,7 @@ export function useApiKeyState({
   category,
   appType,
   apiKeyField,
+  getSettingsConfig,
 }: UseApiKeyStateProps) {
   const [apiKey, setApiKey] = useState(() => {
     if (initialConfig) {
@@ -56,8 +64,9 @@ export function useApiKeyState({
     (key: string) => {
       setApiKey(key);
 
+      const currentConfig = getSettingsConfig?.() ?? initialConfig;
       const configString = setApiKeyInConfig(
-        initialConfig || "{}",
+        currentConfig || "{}",
         key.trim(),
         {
           // 最佳实践：仅在"非官方/非云厂商类别"时补齐缺失字段
@@ -75,6 +84,7 @@ export function useApiKeyState({
     },
     [
       initialConfig,
+      getSettingsConfig,
       selectedPresetId,
       category,
       appType,

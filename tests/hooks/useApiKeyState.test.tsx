@@ -64,4 +64,43 @@ describe("useApiKeyState", () => {
     });
     expect(cloudProviderConfigChange).toHaveBeenLastCalledWith(initialConfig);
   });
+
+  it("handleApiKeyChange merges into the latest config returned by getSettingsConfig", () => {
+    const onConfigChange = vi.fn();
+    const configA = JSON.stringify(
+      { env: { ANTHROPIC_AUTH_TOKEN: "" } },
+      null,
+      2,
+    );
+    // The live form value moved on (e.g. a JSON-editor edit) without the
+    // host component re-rendering, so `initialConfig` is still config A.
+    let liveConfig = configA;
+    const getSettingsConfig = vi.fn(() => liveConfig);
+
+    const { result } = renderHook(() =>
+      useApiKeyState({
+        initialConfig: configA,
+        getSettingsConfig,
+        onConfigChange,
+        selectedPresetId: null,
+        category: "third_party",
+        appType: "claude",
+      }),
+    );
+
+    liveConfig = JSON.stringify(
+      { env: { ANTHROPIC_AUTH_TOKEN: "", EXTRA_FLAG: "1" } },
+      null,
+      2,
+    );
+
+    act(() => {
+      result.current.handleApiKeyChange("k");
+    });
+
+    expect(getSettingsConfig).toHaveBeenCalled();
+    const updated = JSON.parse(onConfigChange.mock.calls.at(-1)?.[0]);
+    expect(updated.env.EXTRA_FLAG).toBe("1");
+    expect(updated.env.ANTHROPIC_AUTH_TOKEN).toBe("k");
+  });
 });

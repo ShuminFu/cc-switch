@@ -3,6 +3,12 @@ import { useState, useCallback, useEffect, useRef } from "react";
 interface UseModelStateProps {
   settingsConfig: string;
   onConfigChange: (config: string) => void;
+  /**
+   * Returns the live settingsConfig at call time. When provided,
+   * `handleModelChange` merges into this value instead of the last rendered
+   * `settingsConfig`, so keys added elsewhere (e.g. the JSON editor) survive.
+   */
+  getSettingsConfig?: () => string;
 }
 
 export type ClaudeModelEnvField =
@@ -122,6 +128,7 @@ function parseModelsFromConfig(settingsConfig: string) {
 export function useModelState({
   settingsConfig,
   onConfigChange,
+  getSettingsConfig,
 }: UseModelStateProps) {
   const initial = useState(() => parseModelsFromConfig(settingsConfig))[0];
   const [claudeModel, setClaudeModel] = useState(initial.model);
@@ -155,6 +162,15 @@ export function useModelState({
     if (lastConfigRef.current === settingsConfig) {
       return;
     }
+    // 用户在 JSON 编辑器中输入时配置可能暂时无效：跳过同步（且不更新
+    // lastConfigRef），避免模型输入框被清空闪烁；待 JSON 恢复有效后再同步。
+    if (settingsConfig) {
+      try {
+        JSON.parse(settingsConfig);
+      } catch {
+        return;
+      }
+    }
     if (isUserEditingRef.current) {
       isUserEditingRef.current = false;
       lastConfigRef.current = settingsConfig;
@@ -177,8 +193,6 @@ export function useModelState({
 
   const handleModelChange = useCallback(
     (field: ClaudeModelEnvField, value: string) => {
-      isUserEditingRef.current = true;
-
       if (field === "ANTHROPIC_MODEL") setClaudeModel(value);
       if (field === "ANTHROPIC_DEFAULT_HAIKU_MODEL")
         setDefaultHaikuModel(value);
@@ -198,9 +212,8 @@ export function useModelState({
       if (field === "CLAUDE_CODE_SUBAGENT_MODEL") setSubagentModel(value);
 
       try {
-        const currentConfig = latestConfigRef.current
-          ? JSON.parse(latestConfigRef.current)
-          : { env: {} };
+        const baseConfig = getSettingsConfig?.() ?? latestConfigRef.current;
+        const currentConfig = baseConfig ? JSON.parse(baseConfig) : { env: {} };
         if (!currentConfig.env) currentConfig.env = {};
         const env = currentConfig.env as Record<string, unknown>;
 
@@ -216,12 +229,17 @@ export function useModelState({
 
         const updatedConfig = JSON.stringify(currentConfig, null, 2);
         latestConfigRef.current = updatedConfig;
+        // 标记下一次 settingsConfig 变化来自本次编辑（跳过回填，保留输入框原样）。
+        // 仅在配置确实变化时标记，否则不会有回声，标记会残留并吞掉下一次外部变化。
+        if (updatedConfig !== baseConfig) {
+          isUserEditingRef.current = true;
+        }
         onConfigChange(updatedConfig);
       } catch (err) {
         console.error("Failed to update model config:", err);
       }
     },
-    [onConfigChange],
+    [onConfigChange, getSettingsConfig],
   );
 
   return {
