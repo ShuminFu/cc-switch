@@ -176,13 +176,19 @@ impl SkillRepo {
 /// SSOT / 应用 skills 目录后执行复制、移动、递归删除，因此必须在使用前校验：
 /// - trim 后非空；
 /// - 不含 `/`、`\`、`\0`（跨平台显式检查，因为数据会在不同系统间同步）；
-/// - 在当前平台上恰好是一个 `Component::Normal`（拒绝 `.`、`..`、前缀与根）。
+/// - 在当前平台上恰好是一个 `Component::Normal`（拒绝 `.`、`..`、前缀与根）；
+/// - 不能只由 `.` 和空白组成：Windows 会去掉路径末段结尾的 `.` 与空格，
+///   `...` 或 `. ` 拼接后实际指向 skills 根目录本身。
 ///
 /// 与 `sanitize_install_name` 不同，这里允许前导 `.`，以兼容已有的隐藏目录名记录。
 pub(crate) fn ensure_safe_skill_dir(directory: &str) -> Result<()> {
     let invalid = || anyhow!("Invalid skill directory name: {directory:?}");
 
-    if directory.trim().is_empty() || directory.contains(['/', '\\', '\0']) {
+    if directory
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .is_empty()
+        || directory.contains(['/', '\\', '\0'])
+    {
         return Err(invalid());
     }
 
@@ -3564,6 +3570,10 @@ mod tests {
             "a\0b",
             "x/..",
             "../../victim",
+            // Windows 会去掉末尾的 `.`/空格，这些名称会解析为 skills 根目录本身
+            "...",
+            ". ",
+            ".. ",
         ] {
             let err = ensure_safe_skill_dir(bad).expect_err(&format!("{bad:?} must be rejected"));
             assert!(
@@ -3575,7 +3585,14 @@ mod tests {
 
     #[test]
     fn ensure_safe_skill_dir_accepts_normal_and_dot_names() {
-        for good in ["my-skill", ".hidden-skill", "技能", "skill.v2", "My Skill"] {
+        for good in [
+            "my-skill",
+            ".hidden-skill",
+            "技能",
+            "skill.v2",
+            "My Skill",
+            "..double-dot",
+        ] {
             ensure_safe_skill_dir(good).unwrap_or_else(|e| panic!("{good:?} rejected: {e}"));
         }
     }
