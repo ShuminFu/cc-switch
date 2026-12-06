@@ -289,6 +289,16 @@ struct RequestConfig {
 async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<String, AppError> {
     // 使用全局 HTTP 客户端（已包含代理配置）
     let client = crate::proxy::http_client::get();
+    send_http_request_with(&client, config, timeout_secs).await
+}
+
+/// [`send_http_request`] with an explicit client (tests pass a direct one, so
+/// they neither depend on the global client nor on proxy environment variables).
+async fn send_http_request_with(
+    client: &reqwest::Client,
+    config: &RequestConfig,
+    timeout_secs: u64,
+) -> Result<String, AppError> {
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
     let request_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
 
@@ -876,13 +886,13 @@ mod tests {
         assert_eq!(body, b"0123");
     }
 
-    /// Ensure loopback requests are never routed through a system proxy.
-    fn ensure_no_proxy_for_loopback() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-            std::env::set_var("no_proxy", "127.0.0.1,localhost");
-        });
+    /// A client that always connects directly, so loopback test servers are
+    /// reached regardless of the developer's proxy environment variables.
+    fn direct_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build direct client")
     }
 
     /// Serve one HTTP response with a body of `body_len` bytes on 127.0.0.1.
@@ -921,10 +931,9 @@ mod tests {
 
     #[tokio::test]
     async fn send_http_request_rejects_response_over_limit() {
-        ensure_no_proxy_for_loopback();
         let (url, handle) = spawn_body_server("200 OK", MAX_RESPONSE_BYTES + 1);
 
-        let err = send_http_request(&get_request(url), 10)
+        let err = send_http_request_with(&direct_client(), &get_request(url), 10)
             .await
             .expect_err("oversized body must be rejected");
         assert_eq!(error_key(&err), Some("usage_script.response_too_large"));
@@ -933,10 +942,9 @@ mod tests {
 
     #[tokio::test]
     async fn send_http_request_accepts_response_at_limit() {
-        ensure_no_proxy_for_loopback();
         let (url, handle) = spawn_body_server("200 OK", MAX_RESPONSE_BYTES);
 
-        let text = send_http_request(&get_request(url), 10)
+        let text = send_http_request_with(&direct_client(), &get_request(url), 10)
             .await
             .expect("a body of exactly the limit is accepted");
         assert_eq!(text.len(), MAX_RESPONSE_BYTES);
@@ -945,10 +953,9 @@ mod tests {
 
     #[tokio::test]
     async fn send_http_request_reports_http_error_even_when_body_is_huge() {
-        ensure_no_proxy_for_loopback();
         let (url, handle) = spawn_body_server("500 Internal Server Error", MAX_RESPONSE_BYTES + 1);
 
-        let err = send_http_request(&get_request(url), 10)
+        let err = send_http_request_with(&direct_client(), &get_request(url), 10)
             .await
             .expect_err("HTTP 500");
         assert_eq!(error_key(&err), Some("usage_script.http_error"));
