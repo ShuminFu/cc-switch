@@ -257,7 +257,8 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for line in complete_lines(reader) {
+    let mut lines = complete_lines(reader);
+    for line in lines.by_ref() {
         line_offset += 1;
 
         // 跳过已处理的行
@@ -403,7 +404,8 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     }
 
     // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    let synced_modified = synced_modified_nanos(file_modified, lines.stopped_early());
+    update_sync_state(db, &file_path_str, synced_modified, line_offset)?;
 
     Ok((imported, skipped))
 }
@@ -416,23 +418,84 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
 /// 等下次同步它写完整后再读取。
 ///
 /// 每个完整行产出一项：去掉结尾 `\n` / `\r\n` 后的文本；字节不是合法
-/// UTF-8 时产出 `None`（仍占一个行号）。遇到 I/O 错误时停止。
-pub(crate) fn complete_lines<R: BufRead>(mut reader: R) -> impl Iterator<Item = Option<String>> {
-    let mut buf = Vec::new();
-    std::iter::from_fn(move || {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => None,
-            Ok(_) if buf.last() != Some(&b'\n') => None,
+/// UTF-8 时产出 `None`（仍占一个行号）。遇到 I/O 错误时停止。迭代结束后
+/// 可用 [`CompleteLines::stopped_early`] 判断文件是否还有没读完的尾部，
+/// 并配合 [`synced_modified_nanos`] 让下一轮同步重读。
+pub(crate) fn complete_lines<R: BufRead>(reader: R) -> CompleteLines<R> {
+    CompleteLines {
+        reader,
+        buf: Vec::new(),
+        stopped_early: false,
+    }
+}
+
+/// [`complete_lines`] 返回的迭代器。
+pub(crate) struct CompleteLines<R> {
+    reader: R,
+    buf: Vec<u8>,
+    stopped_early: bool,
+}
+
+impl<R> CompleteLines<R> {
+    /// 迭代是否在读完文件前停下：EOF 处留有没有换行符的残片，或遇到 I/O 错误。
+    pub(crate) fn stopped_early(&self) -> bool {
+        self.stopped_early
+    }
+}
+
+impl<R: BufRead> Iterator for CompleteLines<R> {
+    type Item = Option<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.stopped_early {
+            return None;
+        }
+        self.buf.clear();
+        match self.reader.read_until(b'\n', &mut self.buf) {
+            Ok(0) => None,
+            Ok(_) if self.buf.last() != Some(&b'\n') => {
+                self.stopped_early = true;
+                None
+            }
+            Err(_) => {
+                self.stopped_early = true;
+                None
+            }
             Ok(_) => {
-                buf.pop();
-                if buf.last() == Some(&b'\r') {
-                    buf.pop();
+                self.buf.pop();
+                if self.buf.last() == Some(&b'\r') {
+                    self.buf.pop();
                 }
-                Some(std::str::from_utf8(&buf).ok().map(str::to_owned))
+                Some(std::str::from_utf8(&self.buf).ok().map(str::to_owned))
             }
         }
-    })
+    }
+}
+
+/// 尾部残片仍可能被补全的时间窗口（以文件 mtime 距今计算）。
+const PARTIAL_TAIL_RETRY_WINDOW_NANOS: i64 = 10 * 60 * 1_000_000_000;
+
+/// 本轮同步应记入 `session_log_sync.last_modified` 的值。
+///
+/// 写入方的一次 write() 在拷贝数据之前就已更新 mtime，因此读到写了一半的
+/// 尾行时，这一行补全后 mtime 通常不会再变。若照常记录本次 mtime，补全的
+/// 行要等文件下次被修改才会被读到，会话的最后一行可能永远等不到。所以文件
+/// 没读完且 mtime 仍在窗口内时，记录比本次 mtime 小 1 的值，让下一轮同步
+/// 重读；长期不以换行结尾的文件（例如写入方崩溃留下的残片）超出窗口后照常
+/// 记录，不再每轮重读。
+pub(crate) fn synced_modified_nanos(file_modified: i64, stopped_early: bool) -> i64 {
+    if !stopped_early {
+        return file_modified;
+    }
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    if now.saturating_sub(file_modified) < PARTIAL_TAIL_RETRY_WINDOW_NANOS {
+        file_modified.saturating_sub(1)
+    } else {
+        file_modified
+    }
 }
 
 /// 获取 session_log_sync 表中某条目的同步进度。
@@ -733,6 +796,31 @@ mod tests {
     }
 
     #[test]
+    fn complete_lines_reports_whether_it_stopped_early() {
+        let mut lines = complete_lines(&b"done\n{\"type\":\"assis"[..]);
+        assert_eq!(lines.by_ref().count(), 1);
+        assert!(lines.stopped_early());
+
+        let mut lines = complete_lines(&b"done\nnext\n"[..]);
+        assert_eq!(lines.by_ref().count(), 2);
+        assert!(!lines.stopped_early());
+    }
+
+    #[test]
+    fn synced_modified_nanos_rereads_recent_partial_tail_only() {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as i64;
+        let hour_ago = now - 3_600 * 1_000_000_000;
+
+        assert_eq!(synced_modified_nanos(now, false), now);
+        assert_eq!(synced_modified_nanos(now, true), now - 1);
+        // 长期未补全的残片不再每轮重读
+        assert_eq!(synced_modified_nanos(hour_ago, true), hour_ago);
+    }
+
+    #[test]
     fn complete_lines_yields_none_for_invalid_utf8() {
         assert_eq!(
             collect_lines(b"a\n\xff\xfe\nb\n"),
@@ -763,6 +851,43 @@ mod tests {
         assert_eq!(get_sync_state(&db, &file_key)?.1, 2);
         assert_eq!(stored_output_tokens(&db, "session:msg_second")?, vec![77]);
         assert_eq!(stored_output_tokens(&db, "session:msg_first")?, vec![40]);
+
+        Ok(())
+    }
+
+    /// 写入方一次 write() 在拷贝数据前就更新了 mtime：读到半行之后，该行补全时
+    /// mtime 可能不再变化，下一轮同步仍须读到它。
+    #[test]
+    fn test_sync_reads_completed_tail_without_mtime_change() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+        let set_mtime = |at: SystemTime| {
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let mtime = SystemTime::now();
+
+        let first = assistant_line("msg_first", 40, Some("end_turn"));
+        let second = assistant_line("msg_second", 77, Some("end_turn"));
+        let (head, tail) = second.split_at(second.len() / 2);
+        fs::write(&file, format!("{first}\n{head}")).unwrap();
+        set_mtime(mtime);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        append(&file, &format!("{tail}\n"));
+        set_mtime(mtime);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 2);
+        assert_eq!(stored_output_tokens(&db, "session:msg_second")?, vec![77]);
+
+        // 文件已完整读完：mtime 不变时不再重读
+        assert_eq!(sync_single_file(&db, &file)?, (0, 0));
 
         Ok(())
     }

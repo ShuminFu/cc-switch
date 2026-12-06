@@ -19,7 +19,8 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    complete_lines, get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    complete_lines, get_sync_state, metadata_modified_nanos, synced_modified_nanos,
+    update_sync_state, SessionSyncResult,
 };
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
@@ -419,7 +420,8 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
 
-    for line in complete_lines(reader) {
+    let mut lines = complete_lines(reader);
+    for line in lines.by_ref() {
         line_offset += 1;
 
         let Some(line) = line else {
@@ -585,7 +587,8 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     }
 
     // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    let synced_modified = synced_modified_nanos(file_modified, lines.stopped_early());
+    update_sync_state(db, &file_path_str, synced_modified, line_offset)?;
 
     Ok((imported, skipped))
 }
@@ -1080,6 +1083,64 @@ mod tests {
         )?;
         assert_eq!(second, (200, 70, 15));
         let totals: (i64, i64, i64) = conn.query_row(
+            "SELECT SUM(input_tokens), SUM(cache_read_tokens), SUM(output_tokens)
+             FROM proxy_request_logs WHERE data_source = 'codex_session'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(totals, (300, 120, 25));
+
+        Ok(())
+    }
+
+    /// 尾行补全时 mtime 可能不再变化（写入方在拷贝数据前就更新了 mtime），
+    /// 下一轮同步仍须读到它。
+    #[test]
+    fn test_codex_completed_tail_imported_without_mtime_change() -> Result<(), AppError> {
+        use std::io::Write;
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-same-mtime.jsonl");
+        let set_mtime = |at: SystemTime| {
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let append = |bytes: &str| {
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&file)
+                .unwrap()
+                .write_all(bytes.as_bytes())
+                .unwrap();
+        };
+        let mtime = SystemTime::now();
+
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(100, 50, 10),
+            ],
+        );
+        let last = token_count(300, 120, 25).to_string();
+        let (head, tail) = last.split_at(last.len() / 2);
+        append(head);
+        set_mtime(mtime);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        append(&format!("{tail}\n"));
+        set_mtime(mtime);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file.to_string_lossy())?.1, 4);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (0, 0));
+
+        let totals: (i64, i64, i64) = lock_conn!(db.conn).query_row(
             "SELECT SUM(input_tokens), SUM(cache_read_tokens), SUM(output_tokens)
              FROM proxy_request_logs WHERE data_source = 'codex_session'",
             [],
