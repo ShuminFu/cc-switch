@@ -906,3 +906,29 @@ fn test_infer_homepage_from_endpoint_without_homepage() {
         Some("https://cubence.com".to_string())
     );
 }
+
+// =============================================================================
+// Pending Deep Link Tests
+// =============================================================================
+
+#[test]
+#[serial_test::serial]
+fn pending_deeplink_take_semantics() {
+    use super::{set_pending_deeplink, take_pending_deeplink};
+
+    let _ = take_pending_deeplink();
+
+    let request_named = |name: &str| DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "provider".to_string(),
+        name: Some(name.to_string()),
+        ..Default::default()
+    };
+
+    set_pending_deeplink(request_named("A"));
+    set_pending_deeplink(request_named("B"));
+
+    let taken = take_pending_deeplink().expect("pending request after set");
+    assert_eq!(taken.name.as_deref(), Some("B"));
+    assert!(take_pending_deeplink().is_none());
+}

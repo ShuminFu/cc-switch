@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
@@ -48,32 +48,39 @@ export function DeepLinkImportDialog() {
     );
   };
 
+  const openRequest = useCallback(
+    async (payload: DeepLinkImportRequest) => {
+      // If config is present, merge it to get the complete configuration
+      if (payload.config || payload.configUrl) {
+        try {
+          const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(payload);
+          setRequest(mergedRequest);
+        } catch (error) {
+          console.error("Failed to merge config:", error);
+          toast.error(t("deeplink.configMergeError"), {
+            description: error instanceof Error ? error.message : String(error),
+          });
+          // Fall back to original request
+          setRequest(payload);
+        }
+      } else {
+        setRequest(payload);
+      }
+
+      setIsOpen(true);
+    },
+    [t],
+  );
+
   useEffect(() => {
     // Listen for deep link import events
     const unlistenImport = listen<DeepLinkImportRequest>(
       "deeplink-import",
       async (event) => {
-        // If config is present, merge it to get the complete configuration
-        if (event.payload.config || event.payload.configUrl) {
-          try {
-            const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
-              event.payload,
-            );
-            setRequest(mergedRequest);
-          } catch (error) {
-            console.error("Failed to merge config:", error);
-            toast.error(t("deeplink.configMergeError"), {
-              description:
-                error instanceof Error ? error.message : String(error),
-            });
-            // Fall back to original request
-            setRequest(event.payload);
-          }
-        } else {
-          setRequest(event.payload);
-        }
-
-        setIsOpen(true);
+        // The backend also keeps this request for the pull below; drop that copy
+        // so it is not shown again when the dialog remounts.
+        void deeplinkApi.takePendingDeeplink().catch(() => {});
+        await openRequest(event.payload);
       },
     );
 
@@ -85,11 +92,22 @@ export function DeepLinkImportDialog() {
       });
     });
 
+    // Events are not buffered: pull a request the backend handled before these
+    // listeners existed (e.g. a deep link that launched the app).
+    Promise.all([unlistenImport, unlistenError])
+      .then(() => deeplinkApi.takePendingDeeplink())
+      .then((pending) => {
+        if (pending) {
+          void openRequest(pending);
+        }
+      })
+      .catch(() => {});
+
     return () => {
       unlistenImport.then((fn) => fn());
       unlistenError.then((fn) => fn());
     };
-  }, [t]);
+  }, [t, openRequest]);
 
   const handleImport = async () => {
     if (!request) return;

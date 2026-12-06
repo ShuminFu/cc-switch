@@ -150,6 +150,8 @@ fn handle_deeplink_url(
                 request.name
             );
 
+            crate::deeplink::set_pending_deeplink(request.clone());
+
             if let Err(e) = app.emit("deeplink-import", &request) {
                 log::error!("✗ Failed to emit deeplink-import event: {e}");
             } else {
@@ -920,6 +922,18 @@ pub fn run() {
             });
             log::info!("✓ Deep-link URL handler registered");
 
+            // Windows/Linux 冷启动：插件在初始化时就解析了 argv 中的链接并发出
+            // deep-link://new-url，早于上面的 on_open_url 注册，需在此补处理
+            let mut launched_by_deeplink = false;
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    if handle_deeplink_url(app.handle(), url.as_str(), true, "cold_start") {
+                        launched_by_deeplink = true;
+                        break;
+                    }
+                }
+            }
+
             // 创建动态托盘菜单
             let menu = tray::create_tray_menu(app.handle(), &app_state)?;
 
@@ -1172,7 +1186,8 @@ pub fn run() {
                 // 仅 Linux 生效：解决 Wayland 下系统窗口按钮不可用的问题
                 #[cfg(target_os = "linux")]
                 let _ = window.set_decorations(!settings.use_app_window_controls);
-                if settings.silent_startup {
+                // 由深链接启动时即使开启了静默启动也要显示窗口，让用户看到导入确认框
+                if settings.silent_startup && !launched_by_deeplink {
                     // 静默启动模式：保持窗口隐藏
                     let _ = window.hide();
                     #[cfg(target_os = "windows")]
@@ -1332,6 +1347,7 @@ pub fn run() {
             commands::sync_current_providers_live,
             // Deep link import
             commands::parse_deeplink,
+            commands::take_pending_deeplink,
             commands::merge_deeplink_config,
             commands::import_from_deeplink,
             commands::import_from_deeplink_unified,
