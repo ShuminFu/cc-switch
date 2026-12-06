@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use cc_switch_lib::{update_settings, AppSettings, AppState, Database, MultiAppConfig};
 
@@ -65,6 +65,14 @@ pub fn enable_codex_official_auth_preservation() {
 pub fn test_mutex() -> &'static Mutex<()> {
     static MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
     MUTEX.get_or_init(|| Mutex::new(()))
+}
+
+/// 获取全局测试锁；若之前的测试 panic 导致锁中毒，则恢复锁而不是让后续测试连锁失败。
+#[allow(dead_code)]
+pub fn lock_test_mutex() -> MutexGuard<'static, ()> {
+    test_mutex()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// 创建测试用的 AppState，包含一个空的数据库
