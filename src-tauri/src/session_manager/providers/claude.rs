@@ -497,4 +497,35 @@ mod tests {
         let meta = parse_session(&path).unwrap();
         assert_eq!(meta.title.as_deref(), Some("帮我看看工作区的改动"));
     }
+
+    #[test]
+    fn parse_session_reads_last_active_from_long_final_line() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("session-long.jsonl");
+        let mut content = String::from(concat!(
+            "{\"sessionId\":\"session-long\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-03-06T10:00:00Z\"}\n",
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"读取这个大文件\"},\"sessionId\":\"session-long\",\"timestamp\":\"2026-03-06T10:01:00Z\"}\n",
+        ));
+        for _ in 0..20 {
+            content.push_str("{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":\"working\"},\"timestamp\":\"2026-03-06T10:02:00Z\"}\n");
+        }
+        // A tool result far longer than the 16 KiB tail window, full of CJK text.
+        let big_result = "工具输出".repeat(10_000);
+        content.push_str(&format!(
+            "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"content\":\"{big_result}\"}}]}},\"timestamp\":\"2026-03-06T11:30:00Z\"}}\n"
+        ));
+        assert!(content.len() > 64 * 1024);
+        std::fs::write(&path, content).expect("write");
+
+        let meta = parse_session(&path).unwrap();
+        assert_eq!(
+            meta.last_active_at,
+            parse_timestamp_to_ms(&serde_json::json!("2026-03-06T11:30:00Z"))
+        );
+        assert!(meta
+            .summary
+            .as_deref()
+            .is_some_and(|s| s.starts_with("工具输出")));
+        assert_eq!(meta.title.as_deref(), Some("读取这个大文件"));
+    }
 }
