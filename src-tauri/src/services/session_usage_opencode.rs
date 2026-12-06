@@ -581,6 +581,105 @@ mod tests {
         )?)
     }
 
+    fn add_opencode_message_data(path: &Path, session_id: &str, id: &str, data: serde_json::Value) {
+        let created_ms = data["time"]["created"].as_i64().unwrap_or(0);
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                id,
+                session_id,
+                created_ms,
+                created_ms + 1000,
+                data.to_string()
+            ],
+        )
+        .unwrap();
+    }
+
+    /// 固定 fixture：一条自带费用（cost 覆盖）、一条免费（按内置定价计算）。
+    fn add_characterization_messages(path: &Path) {
+        add_opencode_message_data(
+            path,
+            "s1",
+            "m_priced_by_opencode",
+            serde_json::json!({
+                "role": "assistant",
+                "cost": 0.0023113,
+                "tokens": { "input": 3272, "output": 383, "reasoning": 419,
+                            "cache": { "read": 52480, "write": 0 } },
+                "modelID": "deepseek-v4-pro",
+                "time": { "created": 1775390400000i64, "completed": 1775390410000i64 }
+            }),
+        );
+        add_opencode_message_data(
+            path,
+            "s1",
+            "m_priced_locally",
+            serde_json::json!({
+                "role": "assistant",
+                "cost": 0,
+                "tokens": { "input": 1000, "output": 200, "reasoning": 50,
+                            "cache": { "read": 300, "write": 40 } },
+                "modelID": "gpt-5.4",
+                "time": { "created": 1775390460000i64, "completed": 1775390470000i64 }
+            }),
+        );
+    }
+
+    /// 逐列快照：OpenCode 解析器首次导入固定 fixture 写入的行。
+    const OPENCODE_GOLDEN_ROWS: &str = concat!(
+        "request_id='opencode_session:s1:m_priced_by_opencode'; provider_id='_opencode_session'; app_type='opencode'; model='deepseek-v4-pro'; request_model='deepseek-v4-pro'; pricing_model=NULL; input_tokens=3272; output_tokens=802; cache_read_tokens=52480; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0'; output_cost_usd='0'; cache_read_cost_usd='0'; cache_creation_cost_usd='0'; total_cost_usd='0.0023113'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='s1'; provider_type='opencode_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390400; data_source='opencode_session'\n",
+        "request_id='opencode_session:s1:m_priced_locally'; provider_id='_opencode_session'; app_type='opencode'; model='gpt-5.4'; request_model='gpt-5.4'; pricing_model=NULL; input_tokens=1000; output_tokens=250; cache_read_tokens=300; cache_creation_tokens=40; input_token_semantics=0; input_cost_usd='0.0025'; output_cost_usd='0.00375'; cache_read_cost_usd='0.000075'; cache_creation_cost_usd='0'; total_cost_usd='0.006325'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='s1'; provider_type='opencode_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390460; data_source='opencode_session'\n",
+    );
+
+    #[test]
+    fn characterize_opencode_session_writes() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::dump_request_log_rows;
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        create_opencode_db(&oc_path, "s1");
+        add_characterization_messages(&oc_path);
+        set_mtime_secs(&oc_path, 1_900_000_000);
+        take_notify_count();
+
+        let result = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((result.imported, result.skipped), (2, 0));
+        // 现状：OpenCode 写入后从不通知前端
+        assert_eq!(take_notify_count(), 0);
+
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, OPENCODE_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_opencode_insert_that_writes_nothing() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        make_request_log_inserts_noop(&db)?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        create_opencode_db(&oc_path, "s1");
+        add_characterization_messages(&oc_path);
+        set_mtime_secs(&oc_path, 1_900_000_000);
+        take_notify_count();
+
+        // INSERT 未写入任何行时：已按 inserted_rows 计为 skipped
+        let result = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((result.imported, result.skipped), (0, 2));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&db)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn test_resumed_old_opencode_session_does_not_reimport_pruned_messages() -> Result<(), AppError>
     {

@@ -1023,6 +1023,82 @@ mod tests {
         Ok(())
     }
 
+    /// 逐列快照：Codex 解析器对固定 fixture 写入的行。
+    const CODEX_GOLDEN_ROWS: &str = concat!(
+        "request_id='codex_session:thread-v1:parent:1'; provider_id='_codex_session'; app_type='codex'; model='gpt-5.6-sol'; request_model='gpt-5.6-sol'; pricing_model=NULL; input_tokens=1000; output_tokens=100; cache_read_tokens=400; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.003'; output_cost_usd='0.003'; cache_read_cost_usd='0.0002'; cache_creation_cost_usd='0'; total_cost_usd='0.0062'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='parent'; provider_type='codex_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1783652402; data_source='codex_session'\n",
+        "request_id='codex_session:thread-v1:parent:2'; provider_id='_codex_session'; app_type='codex'; model='gpt-5.6-sol'; request_model='gpt-5.6-sol'; pricing_model=NULL; input_tokens=1500; output_tokens=200; cache_read_tokens=800; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.0035'; output_cost_usd='0.006'; cache_read_cost_usd='0.0004'; cache_creation_cost_usd='0'; total_cost_usd='0.0099'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='parent'; provider_type='codex_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1783652402; data_source='codex_session'\n",
+        "request_id='codex_session:thread-v1:parent:3'; provider_id='_codex_session'; app_type='codex'; model='gpt-5.6-sol'; request_model='gpt-5.6-sol'; pricing_model=NULL; input_tokens=500; output_tokens=50; cache_read_tokens=300; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.001'; output_cost_usd='0.0015'; cache_read_cost_usd='0.00015'; cache_creation_cost_usd='0'; total_cost_usd='0.00265'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='parent'; provider_type='codex_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1783652402; data_source='codex_session'\n",
+    );
+
+    #[test]
+    fn characterize_codex_session_writes() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            append, dump_request_log_rows, set_mtime_secs,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-characterize.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(1_000, 400, 100),
+                token_count(1_000, 400, 100), // task 边界的零 delta
+                token_count(2_500, 1_200, 300),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        assert_eq!(sync_single_codex_file(&db, &file)?, (2, 0));
+        assert_eq!(take_notify_count(), 2);
+
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (0, 0));
+        assert_eq!(take_notify_count(), 0);
+
+        append(&file, &format!("{}\n", token_count(3_000, 1_500, 350)));
+        set_mtime_secs(&file, 1_900_000_200);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(take_notify_count(), 1);
+
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, CODEX_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_codex_insert_that_writes_nothing() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count, set_mtime_secs,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        make_request_log_inserts_noop(&db)?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-noop.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(100, 50, 10),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        // 现状：INSERT OR IGNORE 未写入任何行时仍返回 true，imported 被虚增
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&db)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn test_codex_partial_trailing_event_is_retried() -> Result<(), AppError> {
         use crate::services::session_usage::test_support::{append, set_mtime_secs};

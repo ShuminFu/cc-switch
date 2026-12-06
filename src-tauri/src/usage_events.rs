@@ -44,6 +44,9 @@ pub fn init(handle: AppHandle) {
 /// 调用方**不**需要持有 AppHandle，可以从任意线程/任意写入路径调用。
 /// 内部 200ms 防抖合并，绝不阻塞调用线程。
 pub fn notify_log_recorded() {
+    #[cfg(test)]
+    test_support::record_notify();
+
     // AppHandle 未注入（典型出现在单元测试或 setup 之前）：直接放弃。
     let Some(handle) = APP_HANDLE.get() else {
         return;
@@ -65,4 +68,26 @@ pub fn notify_log_recorded() {
             log::warn!("emit {EVENT_USAGE_LOG_RECORDED} 失败: {e}");
         }
     });
+}
+
+/// 测试辅助：统计当前线程上 [`notify_log_recorded`] 的调用次数。
+///
+/// 单元测试各自跑在独立线程上，且写入路径同步调用通知，因此线程局部计数
+/// 不会被并行测试互相干扰。
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::cell::Cell;
+
+    thread_local! {
+        static NOTIFY_COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_notify() {
+        NOTIFY_COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// 返回当前线程自上次调用以来的通知次数，并清零。
+    pub(crate) fn take_notify_count() -> u64 {
+        NOTIFY_COUNT.with(|count| count.replace(0))
+    }
 }

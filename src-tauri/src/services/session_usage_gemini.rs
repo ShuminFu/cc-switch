@@ -452,6 +452,88 @@ mod tests {
         )?)
     }
 
+    /// 逐列快照：Gemini 解析器首次导入固定 fixture 写入的行。
+    const GEMINI_GOLDEN_ROWS: &str = concat!(
+        "request_id='gemini_session:gemini-s1:m_cache'; provider_id='_gemini_session'; app_type='gemini'; model='gemini-2.5-pro'; request_model='gemini-2.5-pro'; pricing_model=NULL; input_tokens=0; output_tokens=0; cache_read_tokens=5000; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0'; output_cost_usd='0'; cache_read_cost_usd='0.000625'; cache_creation_cost_usd='0'; total_cost_usd='0.000625'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='gemini-s1'; provider_type='gemini_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390700; data_source='gemini_session'\n",
+        "request_id='gemini_session:gemini-s1:m_full'; provider_id='_gemini_session'; app_type='gemini'; model='gemini-2.5-pro'; request_model='gemini-2.5-pro'; pricing_model=NULL; input_tokens=8522; output_tokens=434; cache_read_tokens=3138; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.00673'; output_cost_usd='0.00434'; cache_read_cost_usd='0.00039225'; cache_creation_cost_usd='0'; total_cost_usd='0.01146225'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='gemini-s1'; provider_type='gemini_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390400; data_source='gemini_session'\n",
+    );
+
+    #[test]
+    fn characterize_gemini_first_import_rows() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::dump_request_log_rows;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-golden.json");
+        let cache_only = serde_json::json!({
+            "type": "gemini",
+            "id": "m_cache",
+            "model": "gemini-2.5-pro",
+            "timestamp": "2026-04-05T12:05:00Z",
+            "tokens": { "input": 0, "output": 0, "cached": 5000, "thoughts": 0 }
+        });
+        let full = serde_json::json!({
+            "type": "gemini",
+            "id": "m_full",
+            "model": "gemini-2.5-pro",
+            "timestamp": "2026-04-05T12:00:00Z",
+            "tokens": { "input": 8522, "output": 29, "cached": 3138, "thoughts": 405 }
+        });
+        write_gemini_session(&file, &[full, cache_only]);
+        set_mtime_secs(&file, 1_900_000_000);
+
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, GEMINI_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_gemini_sync_counts_and_notifications() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-counts.json");
+        let ts = rfc3339_days_ago(1);
+        write_gemini_session(
+            &file,
+            &[
+                gemini_message("m1", &ts, 100, 10, 0),
+                gemini_message("m2", &ts, 200, 20, 0),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+        assert_eq!(take_notify_count(), 2);
+
+        // m1 token 变大 → 更新并计入 imported；m2 未变 → 跳过
+        write_gemini_session(
+            &file,
+            &[
+                gemini_message("m1", &ts, 100, 30, 0),
+                gemini_message("m2", &ts, 200, 20, 0),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 1));
+        assert_eq!(take_notify_count(), 1);
+
+        // INSERT 未写入任何行时：已按 changes() 计为 skipped
+        let noop_db = Database::memory()?;
+        make_request_log_inserts_noop(&noop_db)?;
+        set_mtime_secs(&file, 1_900_000_200);
+        assert_eq!(sync_single_gemini_file(&noop_db, &file)?, (0, 2));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&noop_db)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn test_resumed_old_session_does_not_reimport_pruned_messages() -> Result<(), AppError> {
         let db = Database::memory()?;

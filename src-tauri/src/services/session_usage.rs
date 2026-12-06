@@ -698,6 +698,8 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
 /// 会话解析器测试共用的小工具。
 #[cfg(test)]
 pub(crate) mod test_support {
+    use crate::database::{lock_conn, Database};
+    use crate::error::AppError;
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
@@ -719,6 +721,56 @@ pub(crate) mod test_support {
             .open(path)
             .expect("open file for append");
         file.write_all(text.as_bytes()).expect("append");
+    }
+
+    /// 把 `SELECT * FROM proxy_request_logs ORDER BY request_id` 逐列转成稳定文本，
+    /// 用于逐列比对写入结果（每行一条记录，`列=值` 以 `; ` 分隔）。
+    pub(crate) fn dump_request_log_rows(db: &Database) -> Result<String, AppError> {
+        use rusqlite::types::ValueRef;
+
+        let conn = lock_conn!(db.conn);
+        let mut stmt = conn.prepare("SELECT * FROM proxy_request_logs ORDER BY request_id")?;
+        let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+        let mut rows = stmt.query([])?;
+        let mut out = String::new();
+        while let Some(row) = rows.next()? {
+            let mut fields = Vec::with_capacity(columns.len());
+            for (index, column) in columns.iter().enumerate() {
+                let value = match row.get_ref(index)? {
+                    ValueRef::Null => "NULL".to_string(),
+                    ValueRef::Integer(v) => v.to_string(),
+                    ValueRef::Real(v) => format!("{v:?}"),
+                    ValueRef::Text(v) => format!("'{}'", String::from_utf8_lossy(v)),
+                    ValueRef::Blob(v) => format!("blob({})", v.len()),
+                };
+                fields.push(format!("{column}={value}"));
+            }
+            out.push_str(&fields.join("; "));
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
+    /// 让之后对 proxy_request_logs 的每条 INSERT 都静默写入 0 行
+    /// （`RAISE(IGNORE)`），用于观察「INSERT 未写入任何行」时各解析器的计数口径。
+    pub(crate) fn make_request_log_inserts_noop(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        conn.execute_batch(
+            "CREATE TRIGGER test_noop_request_log_insert
+             BEFORE INSERT ON proxy_request_logs
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )?;
+        Ok(())
+    }
+
+    /// 当前 proxy_request_logs 行数。
+    pub(crate) fn request_log_count(db: &Database) -> Result<i64, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(
+            conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })?,
+        )
     }
 }
 
@@ -901,6 +953,76 @@ mod tests {
                 "created_at={created_at}, has_prior={has_prior}"
             );
         }
+    }
+
+    /// 逐列快照：Claude 解析器对固定 fixture 写入的行（含快照行升级）。
+    const CLAUDE_GOLDEN_ROWS: &str = concat!(
+        "request_id='session:msg_a'; provider_id='_session'; app_type='claude'; model='claude-sonnet-4-5'; request_model='claude-sonnet-4-5'; pricing_model=NULL; input_tokens=3; output_tokens=150; cache_read_tokens=5000; cache_creation_tokens=10000; input_token_semantics=0; input_cost_usd='0.000009'; output_cost_usd='0.00225'; cache_read_cost_usd='0.0015'; cache_creation_cost_usd='0.0375'; total_cost_usd='0.041259'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='session-resync'; provider_type='session_log'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390400; data_source='session_log'\n",
+        "request_id='session:msg_b'; provider_id='_session'; app_type='claude'; model='claude-sonnet-4-5'; request_model='claude-sonnet-4-5'; pricing_model=NULL; input_tokens=3; output_tokens=1349; cache_read_tokens=5000; cache_creation_tokens=10000; input_token_semantics=0; input_cost_usd='0.000009'; output_cost_usd='0.020235'; cache_read_cost_usd='0.0015'; cache_creation_cost_usd='0.0375'; total_cost_usd='0.059244'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='session-resync'; provider_type='session_log'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390460; data_source='session_log'\n",
+    );
+
+    #[test]
+    fn characterize_claude_session_writes() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::dump_request_log_rows;
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("characterize.jsonl");
+        let final_a = claude_line("msg_a", 150, Some("end_turn"), "2026-04-05T12:00:00Z");
+        let snapshot_b = claude_line("msg_b", 1, None, "2026-04-05T12:01:00Z");
+        let zero = r#"{"type":"assistant","sessionId":"session-resync","timestamp":"2026-04-05T12:02:00Z","message":{"id":"msg_zero","model":"claude-sonnet-4-5","usage":{"input_tokens":0,"output_tokens":0}}}"#;
+        fs::write(&file, format!("{final_a}\n{snapshot_b}\n{zero}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        assert_eq!(sync_single_file(&db, &file)?, (2, 0));
+        assert_eq!(take_notify_count(), 2);
+
+        // mtime 变了但没有新行：什么都不做
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 0));
+        assert_eq!(take_notify_count(), 0);
+
+        // 最终块升级快照行：计入 imported 并通知
+        let final_b = claude_line("msg_b", 1349, Some("end_turn"), "2026-04-05T12:01:30Z");
+        append(&file, &format!("{final_b}\n"));
+        set_mtime_secs(&file, 1_900_000_200);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(take_notify_count(), 1);
+
+        // 未变化的重复最终块：跳过、不通知
+        append(&file, &format!("{final_b}\n"));
+        set_mtime_secs(&file, 1_900_000_300);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+        assert_eq!(take_notify_count(), 0);
+
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, CLAUDE_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_claude_insert_that_writes_nothing() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        make_request_log_inserts_noop(&db)?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("noop.jsonl");
+        let line = claude_line("msg_a", 150, Some("end_turn"), "2026-04-05T12:00:00Z");
+        fs::write(&file, format!("{line}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        // 现状：INSERT OR IGNORE 未写入任何行时仍返回 true，imported 被虚增
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&db)?, 0);
+        Ok(())
     }
 
     #[test]
