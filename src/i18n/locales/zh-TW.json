@@ -463,6 +463,8 @@
       "safetyBackupId": "安全備份 ID",
       "intervalLabel": "自動備份間隔",
       "retainLabel": "備份保留數量",
+      "usageLogRetainLabel": "請求明細保留時長",
+      "usageLogRetainHint": "超過該時長的請求會被彙總為按日統計，單筆請求明細、延遲和按小時趨勢將不再保留。保留越久資料庫越大；調低後會在下次維護時彙總更早的請求，且無法復原。",
       "intervalDisabled": "停用",
       "intervalHours": "{{hours}} 小時",
       "intervalDays": "{{days}} 天",

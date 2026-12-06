@@ -463,6 +463,8 @@
       "safetyBackupId": "安全バックアップID",
       "intervalLabel": "自動バックアップ間隔",
       "retainLabel": "バックアップ保持数",
+      "usageLogRetainLabel": "リクエスト詳細ログの保持期間",
+      "usageLogRetainHint": "この期間より古いリクエストは日別の集計にまとめられ、リクエストごとの詳細・レイテンシ・時間別の推移は失われます。保持期間を長くするとデータベースが大きくなります。短くすると次回のメンテナンス時に古いリクエストが集計され、元に戻せません。",
       "intervalDisabled": "無効",
       "intervalHours": "{{hours}} 時間",
       "intervalDays": "{{days}} 日",

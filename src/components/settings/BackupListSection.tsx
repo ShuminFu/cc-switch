@@ -26,11 +26,17 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 interface BackupListSectionProps {
   backupIntervalHours?: number;
   backupRetainCount?: number;
+  usageLogRetainDays?: number;
   onSettingsChange: (updates: {
     backupIntervalHours?: number;
     backupRetainCount?: number;
+    usageLogRetainDays?: number;
   }) => void;
 }
+
+const USAGE_LOG_RETAIN_DAY_OPTIONS = [30, 60, 90, 180, 365];
+const MIN_USAGE_LOG_RETAIN_DAYS = 30;
+const MAX_USAGE_LOG_RETAIN_DAYS = 365;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -64,6 +70,7 @@ function getDisplayName(filename: string): string {
 export function BackupListSection({
   backupIntervalHours,
   backupRetainCount,
+  usageLogRetainDays,
   onSettingsChange,
 }: BackupListSectionProps) {
   const { t } = useTranslation();
@@ -164,6 +171,23 @@ export function BackupListSection({
 
   const intervalValue = String(backupIntervalHours ?? 24);
   const retainValue = String(backupRetainCount ?? 10);
+  // Mirror the backend clamp so the select shows the retention actually in
+  // effect, including a hand-edited value that is not one of the presets.
+  const usageLogRetainEffective = Math.min(
+    MAX_USAGE_LOG_RETAIN_DAYS,
+    Math.max(
+      MIN_USAGE_LOG_RETAIN_DAYS,
+      usageLogRetainDays ?? MIN_USAGE_LOG_RETAIN_DAYS,
+    ),
+  );
+  const usageLogRetainOptions = USAGE_LOG_RETAIN_DAY_OPTIONS.includes(
+    usageLogRetainEffective,
+  )
+    ? USAGE_LOG_RETAIN_DAY_OPTIONS
+    : [...USAGE_LOG_RETAIN_DAY_OPTIONS, usageLogRetainEffective].sort(
+        (a, b) => a - b,
+      );
+  const usageLogRetainValue = String(usageLogRetainEffective);
 
   return (
     <div className="space-y-4">
@@ -248,6 +272,41 @@ export function BackupListSection({
             </SelectContent>
           </Select>
         </div>
+      </div>
+
+      {/* Detailed request log retention */}
+      <div className="space-y-2">
+        <Label className="text-sm">
+          {t("settings.backupManager.usageLogRetainLabel", {
+            defaultValue: "Detailed Request Log Retention",
+          })}
+        </Label>
+        <Select
+          value={usageLogRetainValue}
+          onValueChange={(v) =>
+            onSettingsChange({ usageLogRetainDays: Number(v) })
+          }
+        >
+          <SelectTrigger className="h-9">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {usageLogRetainOptions.map((days) => (
+              <SelectItem key={days} value={String(days)}>
+                {t("settings.backupManager.intervalDays", {
+                  days,
+                  defaultValue: `${days} days`,
+                })}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.backupManager.usageLogRetainHint", {
+            defaultValue:
+              "Requests older than this are summarized into daily totals, losing per-request details, latency and hourly trends. Longer retention makes the database larger; lowering it summarizes older requests at the next maintenance run and cannot be undone.",
+          })}
+        </p>
       </div>
 
       {/* Backup list */}

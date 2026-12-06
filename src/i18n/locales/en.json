@@ -463,6 +463,8 @@
       "safetyBackupId": "Safety Backup ID",
       "intervalLabel": "Auto-backup Interval",
       "retainLabel": "Backup Retention",
+      "usageLogRetainLabel": "Detailed Request Log Retention",
+      "usageLogRetainHint": "Requests older than this are summarized into daily totals, losing per-request details, latency and hourly trends. Longer retention makes the database larger; lowering it summarizes older requests at the next maintenance run and cannot be undone.",
       "intervalDisabled": "Disabled",
       "intervalHours": "{{hours}} hours",
       "intervalDays": "{{days}} days",

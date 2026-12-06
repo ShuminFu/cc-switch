@@ -430,6 +430,7 @@ export function SettingsPage({
                           <BackupListSection
                             backupIntervalHours={settings.backupIntervalHours}
                             backupRetainCount={settings.backupRetainCount}
+                            usageLogRetainDays={settings.usageLogRetainDays}
                             onSettingsChange={(updates) =>
                               handleAutoSave(updates)
                             }
