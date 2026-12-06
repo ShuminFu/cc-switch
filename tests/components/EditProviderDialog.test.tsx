@@ -2,6 +2,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Provider } from "@/types";
 
+// Lets a test choose the providerKey the mocked ProviderForm submits.
+const formSubmitOverrides = vi.hoisted(() => ({
+  providerKey: undefined as string | undefined,
+}));
+
 const apiMocks = vi.hoisted(() => ({
   getCurrent: vi.fn(),
   getLiveProviderSettings: vi.fn(),
@@ -61,6 +66,7 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
       meta?: Record<string, unknown>;
       icon?: string;
       iconColor?: string;
+      providerKey?: string;
     }) => void;
     isProxyTakeover?: boolean;
   }) => (
@@ -76,6 +82,7 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
           meta: initialData.meta,
           icon: initialData.icon,
           iconColor: initialData.iconColor,
+          providerKey: formSubmitOverrides.providerKey,
         });
       }}
     >
@@ -93,6 +100,7 @@ import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 
 describe("EditProviderDialog", () => {
   beforeEach(() => {
+    formSubmitOverrides.providerKey = undefined;
     apiMocks.getCurrent.mockReset();
     apiMocks.getLiveProviderSettings.mockReset();
     apiMocks.getOpenClawLiveProvider.mockReset();
@@ -201,5 +209,57 @@ describe("EditProviderDialog", () => {
     expect(
       JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
     ).toEqual(provider.settingsConfig);
+  });
+  const submitWithProviderKey = async (
+    appId: "hermes" | "claude",
+    providerKey: string,
+  ) => {
+    const provider: Provider = {
+      id: "old-key",
+      name: "Relay",
+      category: "custom",
+      settingsConfig:
+        appId === "hermes"
+          ? { name: "old-key", base_url: "https://relay.example.com/v1" }
+          : { env: { ANTHROPIC_BASE_URL: "https://relay.example.com" } },
+    };
+    const handleSubmit = vi.fn().mockResolvedValue(undefined);
+    apiMocks.getCurrent.mockResolvedValue("some-other-provider");
+    formSubmitOverrides.providerKey = providerKey;
+
+    render(
+      <EditProviderDialog
+        open
+        provider={provider}
+        onOpenChange={vi.fn()}
+        onSubmit={handleSubmit}
+        appId={appId}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
+    return handleSubmit.mock.calls[0][0] as {
+      provider: Provider;
+      originalId?: string;
+    };
+  };
+
+  it("hermes: uses providerKey as next id", async () => {
+    const payload = await submitWithProviderKey("hermes", "  new-key  ");
+    expect(payload.provider.id).toBe("new-key");
+    expect(payload.originalId).toBe("old-key");
+  });
+
+  it("hermes: blank providerKey keeps id", async () => {
+    const payload = await submitWithProviderKey("hermes", "   ");
+    expect(payload.provider.id).toBe("old-key");
+    expect(payload.originalId).toBe("old-key");
+  });
+
+  it("claude: ignores providerKey", async () => {
+    const payload = await submitWithProviderKey("claude", "new-key");
+    expect(payload.provider.id).toBe("old-key");
+    expect(payload.originalId).toBe("old-key");
   });
 });

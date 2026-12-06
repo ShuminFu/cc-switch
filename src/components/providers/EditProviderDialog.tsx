@@ -9,6 +9,7 @@ import {
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
+import { isAdditiveProviderApp } from "@/utils/providerCapabilities";
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -188,9 +189,10 @@ export function EditProviderDialog({
         string,
         unknown
       >;
+      // Additive apps (OpenCode/OpenClaw/Hermes) allow renaming the provider
+      // key; the backend applies it as an id change keyed by originalId.
       const nextProviderId =
-        (appId === "opencode" || appId === "openclaw") &&
-        values.providerKey?.trim()
+        isAdditiveProviderApp(appId) && values.providerKey?.trim()
           ? values.providerKey.trim()
           : provider.id;
 
