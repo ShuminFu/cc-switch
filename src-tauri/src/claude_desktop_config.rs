@@ -1205,7 +1205,7 @@ fn meta_has_profile_entry(path: &Path) -> bool {
         })
 }
 
-fn is_supported_platform() -> bool {
+pub(crate) fn is_supported_platform() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 

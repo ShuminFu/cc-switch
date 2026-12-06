@@ -16,9 +16,7 @@ use crate::provider::Provider;
 use crate::services::mcp::McpService;
 use crate::store::AppState;
 
-use super::gemini_auth::{
-    detect_gemini_auth_type, ensure_google_oauth_security_flag, GeminiAuthType,
-};
+use super::gemini_auth::{detect_gemini_auth_type, gemini_selected_type, GeminiAuthType};
 use super::normalize_claude_models_in_value;
 
 /// ChatGPT Codex catalogs gpt-5.6 at a 372K context window with a ~353K
@@ -190,6 +188,17 @@ pub(crate) fn provider_exists_in_live_config(
     }
 }
 
+/// Keys whose array values are positional (argv-like): order matters, so they are
+/// never unioned item-by-item with a common-config snippet. Applying the snippet
+/// replaces them (like scalars), and stripping removes them only when they equal
+/// the snippet array exactly. Codex `notify` is kept in the snippet by
+/// `extract_codex_common_config`; `args`/`command` cover MCP-style launchers.
+const ATOMIC_ARRAY_KEYS: &[&str] = &["notify", "args", "command"];
+
+fn is_atomic_array_key(key: &str) -> bool {
+    ATOMIC_ARRAY_KEYS.contains(&key)
+}
+
 fn json_is_subset(target: &Value, source: &Value) -> bool {
     match source {
         Value::Object(source_map) => {
@@ -227,28 +236,63 @@ fn json_array_contains_subset(target_arr: &[Value], source_arr: &[Value]) -> boo
     })
 }
 
+/// Strip snippet items from a provider array (multiset semantics).
+///
+/// Each snippet item first removes an **exactly equal** target item and only falls
+/// back to a subset match when there is none, so a richer provider item (e.g. a
+/// Claude `hooks` entry that is a superset of a snippet entry) is not removed in
+/// place of the snippet's own copy.
 fn json_remove_array_items(target_arr: &mut Vec<Value>, source_arr: &[Value]) {
     for source_item in source_arr {
-        if let Some(index) = target_arr
+        let index = target_arr
             .iter()
-            .position(|target_item| json_is_subset(target_item, source_item))
-        {
+            .position(|target_item| target_item == source_item)
+            .or_else(|| {
+                target_arr
+                    .iter()
+                    .position(|target_item| json_is_subset(target_item, source_item))
+            });
+        if let Some(index) = index {
             target_arr.remove(index);
         }
     }
 }
 
+/// Union a snippet array into a provider array with exact-match (multiset) dedupe:
+/// target order is preserved and snippet items without an exactly equal, not yet
+/// matched target item are appended in snippet order. Applying twice is a no-op.
+fn json_array_union(target_arr: &mut Vec<Value>, source_arr: &[Value]) {
+    let original_len = target_arr.len();
+    let mut matched = vec![false; original_len];
+    for source_item in source_arr {
+        match (0..original_len).find(|&index| !matched[index] && target_arr[index] == *source_item)
+        {
+            Some(index) => matched[index] = true,
+            None => target_arr.push(source_item.clone()),
+        }
+    }
+}
+
+/// Apply a common-config snippet onto provider settings: objects merge recursively,
+/// arrays are unioned (`json_array_union`), argv-like arrays (`ATOMIC_ARRAY_KEYS`)
+/// and scalars are replaced by the snippet value ("snippet wins").
 fn json_deep_merge(target: &mut Value, source: &Value) {
     match (target, source) {
         (Value::Object(target_map), Value::Object(source_map)) => {
             for (key, source_value) in source_map {
                 match target_map.get_mut(key) {
+                    Some(target_value) if is_atomic_array_key(key) && source_value.is_array() => {
+                        *target_value = source_value.clone();
+                    }
                     Some(target_value) => json_deep_merge(target_value, source_value),
                     None => {
                         target_map.insert(key.clone(), source_value.clone());
                     }
                 }
             }
+        }
+        (Value::Array(target_arr), Value::Array(source_arr)) => {
+            json_array_union(target_arr, source_arr);
         }
         (target_value, source_value) => {
             *target_value = source_value.clone();
@@ -271,8 +315,13 @@ fn json_deep_remove(target: &mut Value, source: &Value) {
             } else if let (Some(target_arr), Some(source_arr)) =
                 (target_value.as_array_mut(), source_value.as_array())
             {
-                json_remove_array_items(target_arr, source_arr);
-                remove_key = target_arr.is_empty();
+                if is_atomic_array_key(key) {
+                    // Positional arrays are kept whole unless they are exactly the snippet's.
+                    remove_key = target_arr.as_slice() == source_arr.as_slice();
+                } else {
+                    json_remove_array_items(target_arr, source_arr);
+                    remove_key = target_arr.is_empty();
+                }
             } else if json_is_subset(target_value, source_value) {
                 remove_key = true;
             }
@@ -335,20 +384,89 @@ fn toml_array_contains_subset(target: &toml_edit::Array, source: &toml_edit::Arr
     })
 }
 
+/// Exact (decor-insensitive) equality of two TOML values: arrays compare in order,
+/// inline tables compare key sets and values.
+fn toml_value_eq(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    use toml_edit::Value as V;
+    match (a, b) {
+        (V::String(a), V::String(b)) => a.value() == b.value(),
+        (V::Integer(a), V::Integer(b)) => a.value() == b.value(),
+        (V::Float(a), V::Float(b)) => a.value() == b.value(),
+        (V::Boolean(a), V::Boolean(b)) => a.value() == b.value(),
+        (V::Datetime(a), V::Datetime(b)) => a.value() == b.value(),
+        (V::Array(a), V::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| toml_value_eq(a, b))
+        }
+        (V::InlineTable(a), V::InlineTable(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| toml_value_eq(a, b)))
+        }
+        _ => false,
+    }
+}
+
+/// TOML counterpart of `json_remove_array_items` (exact match first, then subset).
 fn toml_remove_array_items(target: &mut toml_edit::Array, source: &toml_edit::Array) {
     for source_item in source.iter() {
-        let index = {
-            let target_items: Vec<&toml_edit::Value> = target.iter().collect();
-            target_items
-                .iter()
-                .enumerate()
-                .find(|(_, target_item)| toml_value_is_subset(target_item, source_item))
-                .map(|(index, _)| index)
-        };
+        let index = target
+            .iter()
+            .position(|target_item| toml_value_eq(target_item, source_item))
+            .or_else(|| {
+                target
+                    .iter()
+                    .position(|target_item| toml_value_is_subset(target_item, source_item))
+            });
 
         if let Some(index) = index {
             target.remove(index);
         }
+    }
+}
+
+/// TOML counterpart of `json_array_union`: snippet items without an exactly equal,
+/// not yet matched target item are appended (formatted like the existing items).
+fn toml_array_union(target: &mut toml_edit::Array, source: &toml_edit::Array) {
+    let original_len = target.len();
+    let mut matched = vec![false; original_len];
+    let mut to_append = Vec::new();
+    for source_item in source.iter() {
+        let found = (0..original_len).find(|&index| {
+            !matched[index]
+                && target
+                    .get(index)
+                    .is_some_and(|target_item| toml_value_eq(target_item, source_item))
+        });
+        match found {
+            Some(index) => matched[index] = true,
+            None => to_append.push(source_item.clone()),
+        }
+    }
+
+    if to_append.is_empty() {
+        return;
+    }
+    // Multi-line arrays keep one item per line (reusing only the last item's
+    // indentation, never a comment that precedes it); inline arrays get `, item`.
+    let prefix = target
+        .iter()
+        .last()
+        .and_then(|last| last.decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .and_then(|prefix| {
+            prefix
+                .rfind('\n')
+                .map(|index| format!("\n{}", &prefix[index + 1..]))
+        });
+    for mut value in to_append {
+        if target.is_empty() {
+            value.decor_mut().clear();
+        } else {
+            let prefix = prefix.as_deref().unwrap_or(" ");
+            value.decor_mut().set_prefix(prefix);
+            value.decor_mut().set_suffix("");
+        }
+        target.push_formatted(value);
     }
 }
 
@@ -372,6 +490,9 @@ fn toml_item_is_subset(target: &Item, source: &Item) -> bool {
     }
 }
 
+/// Apply a snippet item onto a provider item: tables merge recursively, inline
+/// arrays are unioned (`toml_array_union`), anything else — scalars and arrays of
+/// tables (`[[x]]`, which are not values) — is replaced by the snippet item.
 fn merge_toml_item(target: &mut Item, source: &Item) {
     if let Some(source_table) = source.as_table_like() {
         if let Some(target_table) = target.as_table_like_mut() {
@@ -380,12 +501,23 @@ fn merge_toml_item(target: &mut Item, source: &Item) {
         }
     }
 
+    if let (Some(toml_edit::Value::Array(source_arr)), Some(toml_edit::Value::Array(target_arr))) =
+        (source.as_value(), target.as_value_mut())
+    {
+        toml_array_union(target_arr, source_arr);
+        return;
+    }
+
     *target = source.clone();
 }
 
 fn merge_toml_table_like(target: &mut dyn TableLike, source: &dyn TableLike) {
     for (key, source_item) in source.iter() {
         match target.get_mut(key) {
+            // Positional (argv-like) arrays are atomic: the snippet replaces them.
+            Some(target_item) if is_atomic_array_key(key) && source_item.is_array() => {
+                *target_item = source_item.clone();
+            }
             Some(target_item) => merge_toml_item(target_item, source_item),
             None => {
                 target.insert(key, source_item.clone());
@@ -435,11 +567,20 @@ fn remove_toml_table_like(target: &mut dyn TableLike, source: &dyn TableLike) {
     for key in keys {
         let mut remove_key = false;
         if let (Some(target_item), Some(source_item)) = (target.get_mut(&key), source.get(&key)) {
-            remove_toml_item(target_item, source_item);
-            remove_key = target_item.is_none()
-                || target_item
-                    .as_table_like()
-                    .is_some_and(|table_like| table_like.is_empty());
+            if is_atomic_array_key(&key) && source_item.is_array() && target_item.is_array() {
+                // Positional arrays are kept whole unless they are exactly the snippet's.
+                remove_key = matches!(
+                    (target_item.as_value(), source_item.as_value()),
+                    (Some(target_value), Some(source_value))
+                        if toml_value_eq(target_value, source_value)
+                );
+            } else {
+                remove_toml_item(target_item, source_item);
+                remove_key = target_item.is_none()
+                    || target_item
+                        .as_table_like()
+                        .is_some_and(|table_like| table_like.is_empty());
+            }
         }
 
         if remove_key {
@@ -1170,9 +1311,17 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
 ///
 /// Writes all providers from the database to the live configuration file.
 /// Used for OpenCode and other additive mode applications.
-fn sync_all_providers_to_live(state: &AppState, app_type: &AppType) -> Result<(), AppError> {
+///
+/// Best-effort per provider: a provider that fails to write is logged and
+/// skipped. Returns the failures as `"{id}: {err}"`; `Err` is returned only when
+/// the providers cannot be loaded from the database.
+fn sync_all_providers_to_live(
+    state: &AppState,
+    app_type: &AppType,
+) -> Result<Vec<String>, AppError> {
     let providers = state.db.get_all_providers(app_type.as_str())?;
     let mut synced_count = 0usize;
+    let mut failures = Vec::new();
 
     for provider in providers.values() {
         if provider
@@ -1190,13 +1339,14 @@ fn sync_all_providers_to_live(state: &AppState, app_type: &AppType) -> Result<()
                 app_type,
                 provider.id
             );
+            failures.push(format!("{}: {e}", provider.id));
             continue;
         }
         synced_count += 1;
     }
 
     log::info!("Synced {synced_count} {app_type:?} providers to live config");
-    Ok(())
+    Ok(failures)
 }
 
 pub(crate) fn sync_current_provider_for_app_to_live(
@@ -1204,7 +1354,8 @@ pub(crate) fn sync_current_provider_for_app_to_live(
     app_type: &AppType,
 ) -> Result<(), AppError> {
     if app_type.is_additive_mode() {
-        sync_all_providers_to_live(state, app_type)?;
+        // Per-provider failures are already logged; keep this path non-fatal.
+        let _failures = sync_all_providers_to_live(state, app_type)?;
     } else {
         let current_id = match crate::settings::get_effective_current_provider(&state.db, app_type)?
         {
@@ -1230,6 +1381,16 @@ fn sync_current_provider_for_app_respecting_takeover(
     state: &AppState,
     app_type: &AppType,
 ) -> Result<(), AppError> {
+    // Claude Desktop 3P profiles only exist on macOS/Windows. A DB restored from
+    // one of those (or a profile synced from another device) must not make the
+    // sync fail on other platforms; this covers the direct and takeover branches.
+    if matches!(app_type, AppType::ClaudeDesktop)
+        && !crate::claude_desktop_config::is_supported_platform()
+    {
+        log::debug!("Skipping Claude Desktop live sync: unsupported platform");
+        return Ok(());
+    }
+
     let current_id = match crate::settings::get_effective_current_provider(&state.db, app_type)? {
         Some(id) => id,
         None => return Ok(()),
@@ -1275,17 +1436,33 @@ fn sync_current_provider_for_app_respecting_takeover(
 /// 这确保了配置导入后无效 ID 会自动 fallback 到数据库。
 ///
 /// For additive mode apps (OpenCode), all providers are synced instead of just the current one.
+///
+/// Best-effort per app (like `McpService::sync_all_enabled`): one broken app does not
+/// skip the later apps, MCP or skills. All failures (per app, per additive provider and
+/// MCP) are aggregated into a single error after everything has run.
 pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
-    // Sync providers based on mode
+    let mut failures: Vec<String> = Vec::new();
+
+    // Sync providers based on mode. Additive mode syncs ALL providers; switch mode
+    // syncs only the current provider (during proxy takeover the restore backup is
+    // updated instead of rewriting the taken-over live file).
     for app_type in AppType::all() {
         if app_type.is_additive_mode() {
-            // Additive mode: sync ALL providers
-            sync_all_providers_to_live(state, &app_type)?;
-        } else {
-            // Switch mode: sync only current provider. During proxy takeover,
-            // update the restore backup instead of rewriting the taken-over
-            // live file.
-            sync_current_provider_for_app_respecting_takeover(state, &app_type)?;
+            match sync_all_providers_to_live(state, &app_type) {
+                Ok(provider_failures) => failures.extend(
+                    provider_failures
+                        .into_iter()
+                        .map(|failure| format!("{}/{failure}", app_type.as_str())),
+                ),
+                Err(err) => {
+                    log::warn!("同步 {app_type:?} 供应商到 live 失败: {err}");
+                    failures.push(format!("{}: {err}", app_type.as_str()));
+                }
+            }
+        } else if let Err(err) = sync_current_provider_for_app_respecting_takeover(state, &app_type)
+        {
+            log::warn!("同步 {app_type:?} 当前供应商到 live 失败: {err}");
+            failures.push(format!("{}: {err}", app_type.as_str()));
         }
     }
 
@@ -1302,7 +1479,18 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
         }
     }
 
-    mcp_result
+    if let Err(err) = mcp_result {
+        failures.push(format!("mcp: {err}"));
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Message(format!(
+            "部分应用 live 同步失败: {}",
+            failures.join("; ")
+        )))
+    }
 }
 
 /// Read current live settings for an app type
@@ -1580,82 +1768,72 @@ pub fn should_import_default_config_on_startup(
 }
 
 /// Write Gemini live configuration with authentication handling
+///
+/// All validation happens before any file is touched. `~/.gemini/settings.json` is read
+/// with `read_gemini_settings_value`, which refuses (instead of silently replacing with `{}`)
+/// a file that is neither JSON nor JSON5, so a broken file never wipes the user's
+/// `mcpServers`/theme/tool settings. `.env` is written first, then settings.json exactly once
+/// (provider `config` merge and `security.auth.selectedType` are applied to the same value).
 pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
     use crate::gemini_config::{
-        get_gemini_settings_path, json_to_env, validate_gemini_settings_strict,
-        write_gemini_env_atomic,
+        get_gemini_settings_path, json_to_env, read_gemini_settings_value, set_selected_type,
+        validate_gemini_settings_strict, write_gemini_env_atomic,
     };
 
     // One-time auth type detection to avoid repeated detection
     let auth_type = detect_gemini_auth_type(provider);
 
+    // 1. Validate and compute everything up front; no writes yet.
     let env_map = json_to_env(&provider.settings_config)?;
+    match auth_type {
+        // Google Official uses OAuth, no API key validation needed.
+        // User's env vars (e.g. GEMINI_MODEL, custom vars) are written as-is.
+        GeminiAuthType::GoogleOfficial => {}
+        // API Key mode -- require GEMINI_API_KEY
+        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
+            validate_gemini_settings_strict(&provider.settings_config)?;
+        }
+    }
 
-    // Prepare config to write to ~/.gemini/settings.json
-    // Behavior:
-    // - config is object: use it (merge with existing to preserve mcpServers etc.)
-    // - config is null or absent: preserve existing file content
-    let settings_path = get_gemini_settings_path();
-    let mut config_to_write: Option<Value> = None;
-
-    if let Some(config_value) = provider.settings_config.get("config") {
-        if config_value.is_object() {
-            // Merge with existing settings to preserve mcpServers and other fields
-            let mut merged = if settings_path.exists() {
-                read_json_file::<Value>(&settings_path).unwrap_or_else(|_| json!({}))
-            } else {
-                json!({})
-            };
-
-            // Merge provider config into existing settings
-            if let (Some(merged_obj), Some(config_obj)) =
-                (merged.as_object_mut(), config_value.as_object())
-            {
-                for (k, v) in config_obj {
-                    merged_obj.insert(k.clone(), v.clone());
-                }
-            }
-            config_to_write = Some(merged);
-        } else if !config_value.is_null() {
+    // Provider `config` behavior:
+    // - object: merge its top-level keys into the existing settings (keeps mcpServers etc.)
+    // - null or absent: keep the existing file content
+    let config_obj = match provider.settings_config.get("config") {
+        Some(Value::Object(obj)) => Some(obj),
+        Some(Value::Null) | None => None,
+        Some(_) => {
             return Err(AppError::localized(
                 "gemini.validation.invalid_config",
                 "Gemini 配置格式错误: config 必须是对象或 null",
                 "Gemini config invalid: config must be an object or null",
             ));
         }
-        // config is null: don't modify existing settings.json (preserve mcpServers etc.)
-    }
-
-    // If no config specified or config is null, preserve existing file
-    if config_to_write.is_none() && settings_path.exists() {
-        config_to_write = Some(read_json_file(&settings_path)?);
-    }
-
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => {
-            // Google Official uses OAuth, no API key validation needed.
-            // Write user's env vars as-is (e.g. GEMINI_MODEL, custom vars).
-            write_gemini_env_atomic(&env_map)?;
-        }
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            // API Key mode -- require GEMINI_API_KEY
-            validate_gemini_settings_strict(&provider.settings_config)?;
-            write_gemini_env_atomic(&env_map)?;
-        }
-    }
-
-    if let Some(config_value) = config_to_write {
-        write_json_file(&settings_path, &config_value)?;
-    }
+    };
 
     // Set security.auth.selectedType based on auth type
     // - Google Official: OAuth mode
     // - All others: API Key mode
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => ensure_google_oauth_security_flag(provider)?,
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            crate::gemini_config::write_packycode_settings()?;
+    let selected_type = gemini_selected_type(provider, auth_type);
+
+    // 2. Read the existing settings.json (errors on unparseable content, never `{}`).
+    let settings_path = get_gemini_settings_path();
+    let existing = read_gemini_settings_value(&settings_path)?;
+    let should_write_settings =
+        existing.is_some() || config_obj.is_some() || selected_type.is_some();
+    let mut settings_value = existing.unwrap_or_else(|| json!({}));
+    if let (Some(target), Some(config_obj)) = (settings_value.as_object_mut(), config_obj) {
+        for (k, v) in config_obj {
+            target.insert(k.clone(), v.clone());
         }
+    }
+    if let Some(selected_type) = selected_type {
+        set_selected_type(&mut settings_value, selected_type);
+    }
+
+    // 3. Write .env, then settings.json exactly once.
+    write_gemini_env_atomic(&env_map)?;
+    if should_write_settings {
+        write_json_file(&settings_path, &settings_value)?;
     }
 
     Ok(())
@@ -1687,8 +1865,9 @@ pub(crate) fn remove_opencode_provider_from_live(provider_id: &str) -> Result<()
 /// database with is_current set to false.
 pub fn import_opencode_providers_from_live(state: &AppState) -> Result<usize, AppError> {
     use crate::opencode_config;
+    use crate::provider::OpenCodeProviderConfig;
 
-    let providers = opencode_config::get_typed_providers()?;
+    let providers = opencode_config::get_providers()?;
     if providers.is_empty() {
         return Ok(0);
     }
@@ -1697,15 +1876,18 @@ pub fn import_opencode_providers_from_live(state: &AppState) -> Result<usize, Ap
     let mut updated = 0;
     let existing_ids = state.db.get_provider_ids("opencode")?;
 
-    for (id, config) in providers {
-        // Convert to Value for settings_config
-        let settings_config = match serde_json::to_value(&config) {
-            Ok(v) => v,
+    for (id, raw) in providers {
+        // Only entries that parse as a cc-switch provider are imported (built-in
+        // overrides such as `"anthropic": {"options": …}` are skipped). The raw
+        // live value is stored, so keys the typed struct does not model survive.
+        let config = match serde_json::from_value::<OpenCodeProviderConfig>(raw.clone()) {
+            Ok(config) => config,
             Err(e) => {
-                log::warn!("Failed to serialize OpenCode provider '{id}': {e}");
+                log::warn!("Failed to parse provider '{id}': {e}");
                 continue;
             }
         };
+        let settings_config = raw;
 
         if existing_ids.contains(&id) {
             match state.db.get_provider_by_id(&id, "opencode") {
@@ -2452,6 +2634,275 @@ base_url = "https://a.example/v1"
             .map(|value| value.as_str().expect("tool id should be string"))
             .collect();
         assert_eq!(values, vec!["tool2"]);
+    }
+
+    fn codex_config_doc(settings: &Value) -> DocumentMut {
+        settings["config"]
+            .as_str()
+            .expect("codex config string")
+            .parse::<DocumentMut>()
+            .expect("codex config should be valid TOML")
+    }
+
+    fn toml_str_array(doc: &DocumentMut, path: &[&str]) -> Vec<String> {
+        let mut item = doc.as_item();
+        for key in path {
+            item = &item[*key];
+        }
+        item.as_array()
+            .unwrap_or_else(|| panic!("{path:?} should be an array"))
+            .iter()
+            .map(|value| value.as_str().expect("string item").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn claude_common_config_apply_unions_arrays_and_roundtrips() {
+        // Provider-only array items (as stored after storage normalization).
+        let provider = json!({
+            "env": { "ANTHROPIC_API_KEY": "sk-test" },
+            "permissions": { "allow": ["Bash(ls)"], "deny": ["Write(/etc)"] }
+        });
+        let snippet = r#"{
+  "includeCoAuthoredBy": false,
+  "permissions": { "allow": ["Read", "Grep"] }
+}"#;
+
+        let applied =
+            apply_common_config_to_settings(&AppType::Claude, &provider, snippet).unwrap();
+        assert_eq!(
+            applied["permissions"]["allow"],
+            json!(["Bash(ls)", "Read", "Grep"]),
+            "provider items must survive and snippet items are appended in order"
+        );
+        assert_eq!(applied["permissions"]["deny"], json!(["Write(/etc)"]));
+        assert_eq!(applied["includeCoAuthoredBy"], json!(false));
+
+        let stripped =
+            remove_common_config_from_settings(&AppType::Claude, &applied, snippet).unwrap();
+        assert_eq!(stripped, provider);
+
+        // Full storage flow: a provider saved with snippet + own items keeps its own
+        // items in the DB (normalization) and gets them back in live (apply).
+        let edited = json!({ "permissions": { "allow": ["Read", "Bash(ls)", "Grep"] } });
+        let normalized =
+            remove_common_config_from_settings(&AppType::Claude, &edited, snippet).unwrap();
+        assert_eq!(
+            normalized,
+            json!({ "permissions": { "allow": ["Bash(ls)"] } })
+        );
+        let live = apply_common_config_to_settings(&AppType::Claude, &normalized, snippet).unwrap();
+        assert_eq!(
+            live["permissions"]["allow"],
+            json!(["Bash(ls)", "Read", "Grep"])
+        );
+    }
+
+    #[test]
+    fn claude_common_config_strip_prefers_exact_hook_item() {
+        // The provider hook entry is a strict superset of the snippet hook entry.
+        let provider = json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [
+                        { "type": "command", "command": "audit.sh" },
+                        { "type": "command", "command": "extra.sh" }
+                    ]
+                }]
+            }
+        });
+        let snippet = r#"{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Bash",
+      "hooks": [{ "type": "command", "command": "audit.sh" }]
+    }]
+  }
+}"#;
+
+        let applied =
+            apply_common_config_to_settings(&AppType::Claude, &provider, snippet).unwrap();
+        let entries = applied["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "superset item is not an exact duplicate");
+        assert_eq!(entries[0], provider["hooks"]["PreToolUse"][0]);
+
+        let stripped =
+            remove_common_config_from_settings(&AppType::Claude, &applied, snippet).unwrap();
+        assert_eq!(
+            stripped, provider,
+            "strip must remove the snippet's own copy, not the richer provider item"
+        );
+
+        // Without the snippet copy present, the subset fallback still strips the
+        // legacy (superset) item as before.
+        let legacy_only =
+            remove_common_config_from_settings(&AppType::Claude, &provider, snippet).unwrap();
+        assert_eq!(legacy_only, json!({}));
+    }
+
+    #[test]
+    fn codex_common_config_apply_unions_inline_arrays_and_roundtrips() {
+        let provider = json!({
+            "auth": { "OPENAI_API_KEY": "sk-test" },
+            "config": "model_provider = \"aprov\"\nallowed_tools = [\"tool2\"]\n\n[sandbox_workspace_write]\nwritable_roots = [\n    \"/home/a\",\n]\n"
+        });
+        let snippet = "allowed_tools = [\"tool1\", \"tool3\"]\n\n[sandbox_workspace_write]\nwritable_roots = [\"/shared\"]\n";
+
+        let applied = apply_common_config_to_settings(&AppType::Codex, &provider, snippet).unwrap();
+        let doc = codex_config_doc(&applied);
+        assert_eq!(
+            toml_str_array(&doc, &["allowed_tools"]),
+            vec!["tool2", "tool1", "tool3"]
+        );
+        assert_eq!(
+            toml_str_array(&doc, &["sandbox_workspace_write", "writable_roots"]),
+            vec!["/home/a", "/shared"]
+        );
+
+        let stripped =
+            remove_common_config_from_settings(&AppType::Codex, &applied, snippet).unwrap();
+        assert_eq!(stripped, provider, "round-trip must restore the exact text");
+    }
+
+    #[test]
+    fn codex_common_config_union_does_not_duplicate_item_comments() {
+        // The last provider item is preceded by a comment; appended snippet items
+        // reuse its indentation only, never the comment.
+        let provider = json!({
+            "auth": {},
+            "config": "[sandbox_workspace_write]\nwritable_roots = [\n    \"/home/a\",\n    # build output\n    \"/home/a/out\",\n]\n"
+        });
+        let snippet = "[sandbox_workspace_write]\nwritable_roots = [\"/shared\"]\n";
+
+        let applied = apply_common_config_to_settings(&AppType::Codex, &provider, snippet).unwrap();
+        let text = applied["config"].as_str().unwrap();
+        assert_eq!(text.matches("# build output").count(), 1, "{text}");
+        assert!(text.contains("\n    \"/shared\""), "{text}");
+        assert_eq!(
+            toml_str_array(
+                &codex_config_doc(&applied),
+                &["sandbox_workspace_write", "writable_roots"]
+            ),
+            vec!["/home/a", "/home/a/out", "/shared"]
+        );
+
+        let stripped =
+            remove_common_config_from_settings(&AppType::Codex, &applied, snippet).unwrap();
+        assert_eq!(stripped, provider, "round-trip must restore the exact text");
+    }
+
+    #[test]
+    fn common_config_apply_is_idempotent_for_arrays() {
+        // Claude: duplicate snippet items use multiset matching.
+        let claude = json!({ "permissions": { "allow": ["Read", "Bash(ls)"] } });
+        let claude_snippet = r#"{ "permissions": { "allow": ["Read", "Read", "Grep"] } }"#;
+        let once =
+            apply_common_config_to_settings(&AppType::Claude, &claude, claude_snippet).unwrap();
+        assert_eq!(
+            once["permissions"]["allow"],
+            json!(["Read", "Bash(ls)", "Read", "Grep"])
+        );
+        let twice =
+            apply_common_config_to_settings(&AppType::Claude, &once, claude_snippet).unwrap();
+        assert_eq!(twice, once);
+
+        // Codex
+        let codex = json!({
+            "auth": {},
+            "config": "allowed_tools = [\"tool1\", \"tool2\"]\nnotify = [\"python3\", \"b.py\"]\n"
+        });
+        let codex_snippet =
+            "allowed_tools = [\"tool2\", \"tool3\"]\nnotify = [\"python3\", \"a.py\"]\n";
+        let once = apply_common_config_to_settings(&AppType::Codex, &codex, codex_snippet).unwrap();
+        let twice = apply_common_config_to_settings(&AppType::Codex, &once, codex_snippet).unwrap();
+        assert_eq!(twice, once);
+        assert_eq!(
+            toml_str_array(&codex_config_doc(&once), &["allowed_tools"]),
+            vec!["tool1", "tool2", "tool3"]
+        );
+    }
+
+    #[test]
+    fn codex_common_config_notify_is_atomic() {
+        let snippet = "notify = [\"python3\", \"a.py\"]\n";
+
+        // Apply: the snippet replaces a differing provider notify (never interleaved).
+        let provider = json!({
+            "auth": {},
+            "config": "model = \"gpt-5\"\nnotify = [\"python3\", \"b.py\"]\n"
+        });
+        let applied = apply_common_config_to_settings(&AppType::Codex, &provider, snippet).unwrap();
+        assert_eq!(
+            toml_str_array(&codex_config_doc(&applied), &["notify"]),
+            vec!["python3", "a.py"]
+        );
+
+        // Strip / storage normalization: a differing provider notify survives whole.
+        let stripped =
+            remove_common_config_from_settings(&AppType::Codex, &provider, snippet).unwrap();
+        assert_eq!(stripped, provider);
+        let superset = json!({
+            "auth": {},
+            "config": "notify = [\"python3\", \"a.py\", \"--verbose\"]\n"
+        });
+        let stripped =
+            remove_common_config_from_settings(&AppType::Codex, &superset, snippet).unwrap();
+        assert_eq!(stripped, superset);
+
+        // Exactly the snippet's notify is stripped.
+        let stripped =
+            remove_common_config_from_settings(&AppType::Codex, &applied, snippet).unwrap();
+        assert!(codex_config_doc(&stripped).get("notify").is_none());
+
+        // The same holds for JSON argv-like arrays (`args` / `command`).
+        let claude = json!({ "tool": { "args": ["--port", "1"], "command": ["node", "b.js"] } });
+        let claude_snippet =
+            r#"{ "tool": { "args": ["--port", "2"], "command": ["node", "a.js"] } }"#;
+        let applied =
+            apply_common_config_to_settings(&AppType::Claude, &claude, claude_snippet).unwrap();
+        assert_eq!(applied["tool"]["args"], json!(["--port", "2"]));
+        assert_eq!(applied["tool"]["command"], json!(["node", "a.js"]));
+        let stripped =
+            remove_common_config_from_settings(&AppType::Claude, &claude, claude_snippet).unwrap();
+        assert_eq!(stripped, claude);
+        let stripped =
+            remove_common_config_from_settings(&AppType::Claude, &applied, claude_snippet).unwrap();
+        assert_eq!(stripped, json!({}));
+    }
+
+    #[test]
+    fn update_toml_common_config_snippet_unions_arrays() {
+        let config = "# keep me\nallowed_tools = [\"mine\"]\nnotify = [\"python3\", \"mine.py\"]\n\n[[profiles_list]]\nname = \"provider\"\n";
+        let snippet = "allowed_tools = [\"shared\"]\nnotify = [\"python3\", \"shared.py\"]\n\n[[profiles_list]]\nname = \"snippet\"\n";
+
+        let merged = update_toml_common_config_snippet(config, snippet, true).unwrap();
+        assert!(merged.contains("# keep me"));
+        let doc = merged.parse::<DocumentMut>().unwrap();
+        assert_eq!(
+            toml_str_array(&doc, &["allowed_tools"]),
+            vec!["mine", "shared"]
+        );
+        assert_eq!(
+            toml_str_array(&doc, &["notify"]),
+            vec!["python3", "shared.py"],
+            "notify is atomic"
+        );
+        // Arrays of tables keep replace semantics.
+        let profiles = doc["profiles_list"].as_array_of_tables().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles.get(0).unwrap()["name"].as_str(), Some("snippet"));
+
+        // Checking the box twice adds nothing.
+        let merged_again = update_toml_common_config_snippet(&merged, snippet, true).unwrap();
+        assert_eq!(merged_again, merged);
+
+        // Unchecking removes only the snippet's items.
+        let removed = update_toml_common_config_snippet(&merged, snippet, false).unwrap();
+        let doc = removed.parse::<DocumentMut>().unwrap();
+        assert_eq!(toml_str_array(&doc, &["allowed_tools"]), vec!["mine"]);
+        assert!(doc.get("notify").is_none());
+        assert!(removed.contains("# keep me"));
     }
 
     #[test]

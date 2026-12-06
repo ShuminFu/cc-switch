@@ -1945,6 +1945,380 @@ fn switch_google_official_gemini_preserves_env_vars() {
     );
 }
 
+fn gemini_state_with_current_provider(
+    settings_config: serde_json::Value,
+) -> cc_switch_lib::AppState {
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Gemini)
+            .expect("gemini manager");
+        manager.current = "gemini-generic".to_string();
+        manager.providers.insert(
+            "gemini-generic".to_string(),
+            Provider::with_id(
+                "gemini-generic".to_string(),
+                "Generic Gemini".to_string(),
+                settings_config,
+                None,
+            ),
+        );
+    }
+    create_test_state_with_config(&config).expect("create test state")
+}
+
+fn gemini_settings_backups(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .expect("read gemini dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("settings.json.cc-switch-bak-"))
+        })
+        .collect()
+}
+
+#[test]
+fn switch_gemini_rejects_unparseable_settings_json_without_writing() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    let env_path = gemini_dir.join(".env");
+    let broken = r#"{"mcpServers":{"a":{}},"#;
+    let env_before = "GEMINI_API_KEY=old-key\nGEMINI_MODEL=old-model";
+    std::fs::write(&settings_path, broken).expect("seed settings.json");
+    std::fs::write(&env_path, env_before).expect("seed .env");
+
+    // The provider carries a `config` object, which is the path that used to wipe the file.
+    let state =
+        gemini_state_with_current_provider(json!({"env": {"GEMINI_API_KEY": "k"}, "config": {}}));
+
+    let err = ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect_err("switching must fail when settings.json cannot be parsed");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("settings.json"),
+        "error should name the settings file, got: {msg}"
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read settings.json"),
+        broken,
+        "settings.json must stay byte-for-byte unchanged"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&env_path).expect("read .env"),
+        env_before,
+        ".env must stay byte-for-byte unchanged"
+    );
+    assert!(gemini_settings_backups(&gemini_dir).is_empty());
+}
+
+#[test]
+fn switch_gemini_preserves_settings_json_with_comments() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    let jsonc = r#"{
+  // user MCP servers
+  "mcpServers": { "a": { "command": "npx" }, },
+  "theme": "GitHub",
+}
+"#;
+    std::fs::write(&settings_path, jsonc).expect("seed settings.json");
+
+    let state = gemini_state_with_current_provider(json!({
+        "env": {"GEMINI_API_KEY": "k"},
+        "config": {"model": {"name": "gemini-2.5-pro"}}
+    }));
+
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect("JSON5 settings.json should be accepted");
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings.json"))
+            .expect("settings.json is plain JSON after the switch");
+    assert_eq!(value["mcpServers"]["a"]["command"], "npx");
+    assert_eq!(value["theme"], "GitHub");
+    assert_eq!(value["model"]["name"], "gemini-2.5-pro");
+    assert_eq!(
+        value
+            .pointer("/security/auth/selectedType")
+            .and_then(|v| v.as_str()),
+        Some("gemini-api-key")
+    );
+
+    let backups = gemini_settings_backups(&gemini_dir);
+    assert_eq!(backups.len(), 1, "exactly one backup expected: {backups:?}");
+    assert_eq!(
+        std::fs::read_to_string(&backups[0]).expect("read backup"),
+        jsonc,
+        "backup keeps the original bytes (with comments)"
+    );
+
+    // The file is plain JSON now, so a second switch creates no further backup.
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect("second switch succeeds");
+    assert_eq!(gemini_settings_backups(&gemini_dir).len(), 1);
+    let env_content =
+        std::fs::read_to_string(gemini_dir.join(".env")).expect("read .env after switch");
+    assert!(
+        env_content.contains("GEMINI_API_KEY=k"),
+        "got: {env_content}"
+    );
+}
+
+#[test]
+fn switch_gemini_treats_empty_settings_json_as_missing() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    std::fs::write(&settings_path, "").expect("seed empty settings.json");
+
+    let state =
+        gemini_state_with_current_provider(json!({"env": {"GEMINI_API_KEY": "k"}, "config": {}}));
+
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect("an empty settings.json is treated as missing");
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings.json"))
+            .expect("parse settings.json");
+    assert_eq!(
+        value,
+        json!({"security": {"auth": {"selectedType": "gemini-api-key"}}})
+    );
+    assert!(gemini_settings_backups(&gemini_dir).is_empty());
+}
+
+#[test]
+fn switch_gemini_validates_before_any_write() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    let env_path = gemini_dir.join(".env");
+    let settings_before = r#"{"theme":"dark"}"#;
+    let env_before = "GEMINI_API_KEY=old-key";
+    std::fs::write(&settings_path, settings_before).expect("seed settings.json");
+    std::fs::write(&env_path, env_before).expect("seed .env");
+
+    // Non-empty env without GEMINI_API_KEY fails strict validation.
+    let state = gemini_state_with_current_provider(
+        json!({"env": {"GOOGLE_GEMINI_BASE_URL": "https://x"}, "config": {"theme": "light"}}),
+    );
+    ProviderService::switch(&state, AppType::Gemini, "gemini-generic")
+        .expect_err("missing API key must fail");
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read settings.json"),
+        settings_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(&env_path).expect("read .env"),
+        env_before
+    );
+}
+
+fn sync_test_codex_provider() -> Provider {
+    Provider::with_id(
+        "codex-sync".to_string(),
+        "Codex Sync".to_string(),
+        json!({
+            "auth": {"OPENAI_API_KEY": "sync-key"},
+            "config": "model_provider = \"syncprov\"\nmodel = \"gpt-5\"\n\n[model_providers.syncprov]\nname = \"syncprov\"\nbase_url = \"https://sync.example/v1\"\nwire_api = \"responses\"\n"
+        }),
+        None,
+    )
+}
+
+fn sync_test_opencode_provider(id: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("OpenCode {id}"),
+        json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": {"baseURL": "https://oc.example/v1", "apiKey": "oc-key"},
+            "models": {"m1": {"name": "M1"}}
+        }),
+        None,
+    )
+}
+
+fn opencode_live_providers(home: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+    let path = home.join(".config").join("opencode").join("opencode.json");
+    let raw =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let value: serde_json::Value = serde_json::from_str(&raw).expect("parse opencode.json");
+    value["provider"].as_object().cloned().unwrap_or_default()
+}
+
+#[test]
+fn sync_current_to_live_continues_after_failing_app() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    // Gemini (synced before Codex/OpenCode): non-empty env without GEMINI_API_KEY fails
+    // strict validation. The name keeps it from being detected as Google Official.
+    state
+        .db
+        .save_provider(
+            AppType::Gemini.as_str(),
+            &Provider::with_id(
+                "gemini-broken".to_string(),
+                "Broken Gemini".to_string(),
+                json!({"env": {"GOOGLE_GEMINI_BASE_URL": "https://x"}, "config": {}}),
+                None,
+            ),
+        )
+        .expect("save gemini provider");
+    state
+        .db
+        .set_current_provider(AppType::Gemini.as_str(), "gemini-broken")
+        .expect("set current gemini provider");
+    state
+        .db
+        .save_provider(AppType::Codex.as_str(), &sync_test_codex_provider())
+        .expect("save codex provider");
+    state
+        .db
+        .set_current_provider(AppType::Codex.as_str(), "codex-sync")
+        .expect("set current codex provider");
+    state
+        .db
+        .save_provider(
+            AppType::OpenCode.as_str(),
+            &sync_test_opencode_provider("oc-ok"),
+        )
+        .expect("save opencode provider");
+
+    let err = ProviderService::sync_current_to_live(&state)
+        .expect_err("the failing Gemini provider must be reported");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("gemini"),
+        "error should name gemini, got: {msg}"
+    );
+    assert!(!msg.contains("codex"), "codex should not fail, got: {msg}");
+
+    let codex_config = std::fs::read_to_string(home.join(".codex").join("config.toml"))
+        .expect("Codex config.toml should still be written");
+    assert!(
+        codex_config.contains("https://sync.example/v1"),
+        "got: {codex_config}"
+    );
+    assert!(
+        opencode_live_providers(home).contains_key("oc-ok"),
+        "OpenCode provider should still be written"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sync_current_to_live_ignores_claude_desktop_on_unsupported_platform() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    // A DB restored from macOS/Windows with a current Claude Desktop provider.
+    state
+        .db
+        .save_provider(
+            AppType::ClaudeDesktop.as_str(),
+            &Provider::with_id(
+                "desktop-1".to_string(),
+                "Desktop".to_string(),
+                json!({"env": {"ANTHROPIC_AUTH_TOKEN": "dk", "ANTHROPIC_BASE_URL": "https://desktop.test"}}),
+                None,
+            ),
+        )
+        .expect("save desktop provider");
+    state
+        .db
+        .set_current_provider(AppType::ClaudeDesktop.as_str(), "desktop-1")
+        .expect("set current desktop provider");
+    state
+        .db
+        .save_provider(AppType::Codex.as_str(), &sync_test_codex_provider())
+        .expect("save codex provider");
+    state
+        .db
+        .set_current_provider(AppType::Codex.as_str(), "codex-sync")
+        .expect("set current codex provider");
+
+    ProviderService::sync_current_to_live(&state)
+        .expect("an unsupported Claude Desktop provider must not fail the sync");
+
+    assert!(
+        home.join(".codex").join("config.toml").exists(),
+        "later apps are still synced"
+    );
+}
+
+#[test]
+fn sync_current_to_live_reports_additive_provider_failures() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    // Neither `npm` nor `options`: cannot be written to opencode.json.
+    state
+        .db
+        .save_provider(
+            AppType::OpenCode.as_str(),
+            &Provider::with_id(
+                "oc-broken".to_string(),
+                "Broken".to_string(),
+                json!({"models": {}}),
+                None,
+            ),
+        )
+        .expect("save broken opencode provider");
+    state
+        .db
+        .save_provider(
+            AppType::OpenCode.as_str(),
+            &sync_test_opencode_provider("oc-ok"),
+        )
+        .expect("save valid opencode provider");
+
+    let err = ProviderService::sync_current_to_live(&state)
+        .expect_err("additive provider failures must be reported");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("opencode/oc-broken"),
+        "error should name the failing provider, got: {msg}"
+    );
+    let live = opencode_live_providers(home);
+    assert!(live.contains_key("oc-ok"), "valid provider is still synced");
+    assert!(!live.contains_key("oc-broken"));
+
+    // The per-app sync keeps its previous behavior: a failing additive provider is
+    // logged, not returned.
+    ProviderService::sync_current_provider_for_app(&state, AppType::OpenCode)
+        .expect("per-app additive sync stays best-effort");
+}
+
 #[test]
 fn provider_service_switch_claude_updates_live_and_state() {
     let _guard = lock_test_mutex();

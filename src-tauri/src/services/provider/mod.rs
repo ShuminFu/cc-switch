@@ -890,6 +890,35 @@ mod tests {
     }
 
     #[test]
+    fn extract_credentials_unquotes_legacy_gemini_key() {
+        let provider = Provider::with_id(
+            "gemini".into(),
+            "Gemini".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "\"sk-1\"",
+                    "GOOGLE_GEMINI_BASE_URL": "'https://gemini.example'"
+                }
+            }),
+            None,
+        );
+        let (api_key, base_url) =
+            ProviderService::extract_credentials(&provider, &AppType::Gemini).unwrap();
+        assert_eq!(api_key, "sk-1");
+        assert_eq!(base_url, "https://gemini.example");
+
+        // The usage-credential resolver applies the same normalization.
+        let (base_url, api_key) = provider.resolve_usage_credentials(&AppType::Gemini);
+        assert_eq!(api_key, "sk-1");
+        assert_eq!(base_url, "https://gemini.example");
+
+        // And the `.env` writer emits the bare value.
+        let env = crate::gemini_config::json_to_env(&provider.settings_config).unwrap();
+        let serialized = crate::gemini_config::serialize_env_file(&env);
+        assert!(serialized.contains("GEMINI_API_KEY=sk-1"), "{serialized}");
+    }
+
+    #[test]
     fn extract_codex_common_config_strips_provider_fields_and_injected_artifacts() {
         // 顶层 experimental_bearer_token 模拟无活跃路由时的 fallback 注入；
         // web_search = "disabled" 是 cc-switch 对黑名单网关注入的哨兵；
@@ -1617,6 +1646,122 @@ requires_openai_auth = true
             );
         });
     }
+    #[test]
+    #[serial]
+    fn import_opencode_providers_keeps_unknown_keys() {
+        with_test_home(|state, _| {
+            let mut live = opencode_provider("extra-keys-opencode").settings_config;
+            live["whitelist"] = json!(["a"]);
+            live["api"] = json!("https://api.example.com");
+            crate::opencode_config::set_provider("extra-keys-opencode", live.clone())
+                .expect("seed opencode live provider");
+
+            let imported = import_opencode_providers_from_live(state)
+                .expect("import opencode providers from live");
+            assert_eq!(imported, 1);
+
+            let saved = state
+                .db
+                .get_provider_by_id("extra-keys-opencode", AppType::OpenCode.as_str())
+                .expect("query imported opencode provider")
+                .expect("imported opencode provider should exist");
+            assert_eq!(saved.settings_config, live, "raw live entry is stored");
+            assert_eq!(saved.settings_config["whitelist"], json!(["a"]));
+            assert_eq!(saved.name, "Provider extra-keys-opencode");
+
+            // An existing row is updated from live without dropping the key either.
+            let mut edited = live.clone();
+            edited["whitelist"] = json!(["a", "b"]);
+            crate::opencode_config::set_provider("extra-keys-opencode", edited.clone())
+                .expect("edit opencode live provider");
+            let updated = import_opencode_providers_from_live(state)
+                .expect("re-import opencode providers from live");
+            assert_eq!(updated, 1);
+            let saved = state
+                .db
+                .get_provider_by_id("extra-keys-opencode", AppType::OpenCode.as_str())
+                .expect("query updated opencode provider")
+                .expect("opencode provider should exist");
+            assert_eq!(saved.settings_config, edited);
+
+            // Nothing changed → nothing reported as updated.
+            let unchanged = import_opencode_providers_from_live(state)
+                .expect("re-import unchanged opencode providers");
+            assert_eq!(unchanged, 0);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn import_opencode_providers_still_skips_untyped_entries() {
+        with_test_home(|state, _| {
+            // Built-in override without `npm`: fails the typed parse and must be skipped.
+            crate::opencode_config::set_provider(
+                "anthropic",
+                json!({ "options": { "apiKey": "sk-builtin" } }),
+            )
+            .expect("seed built-in override");
+
+            let imported = import_opencode_providers_from_live(state)
+                .expect("import opencode providers from live");
+            assert_eq!(imported, 0);
+            assert!(state
+                .db
+                .get_provider_by_id("anthropic", AppType::OpenCode.as_str())
+                .expect("query opencode provider")
+                .is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn opencode_sync_preserves_unknown_provider_keys() {
+        with_test_home(|state, _| {
+            let id = "sync-extra-opencode";
+            let mut live = opencode_provider(id).settings_config;
+            live["whitelist"] = json!(["a"]);
+            live["env"] = json!(["MY_API_KEY"]);
+            crate::opencode_config::set_provider(id, live.clone())
+                .expect("seed opencode live provider");
+
+            // live → DB
+            import_opencode_providers_from_live(state).expect("import opencode providers");
+            let mut saved = state
+                .db
+                .get_provider_by_id(id, AppType::OpenCode.as_str())
+                .expect("query imported provider")
+                .expect("imported provider should exist");
+            assert_eq!(saved.settings_config["whitelist"], json!(["a"]));
+
+            // DB edit → live via sync_current_to_live
+            saved.settings_config["options"]["apiKey"] = json!("updated-key");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &saved)
+                .expect("update provider in db");
+            sync_current_to_live(state).expect("sync current providers to live");
+
+            let live_after = crate::opencode_config::get_providers()
+                .expect("read opencode providers")
+                .get(id)
+                .cloned()
+                .expect("provider should stay in live");
+            assert_eq!(live_after["whitelist"], json!(["a"]));
+            assert_eq!(live_after["env"], json!(["MY_API_KEY"]));
+            assert_eq!(live_after["options"]["apiKey"], json!("updated-key"));
+
+            // And the key is still in the DB after the next startup import.
+            import_opencode_providers_from_live(state).expect("re-import opencode providers");
+            let reloaded = state
+                .db
+                .get_provider_by_id(id, AppType::OpenCode.as_str())
+                .expect("query provider")
+                .expect("provider should exist");
+            assert_eq!(reloaded.settings_config["whitelist"], json!(["a"]));
+            assert_eq!(reloaded.settings_config["env"], json!(["MY_API_KEY"]));
+        });
+    }
+
     #[test]
     #[serial]
     fn import_openclaw_providers_from_live_marks_provider_as_live_managed() {
@@ -3686,21 +3831,25 @@ impl ProviderService {
                 Ok((api_key, base_url))
             }
             AppType::Gemini => {
-                use crate::gemini_config::json_to_env;
+                use crate::gemini_config::{json_to_env, unquote_legacy_env_value};
 
                 let env_map = json_to_env(&provider.settings_config)?;
 
-                let api_key = env_map.get("GEMINI_API_KEY").cloned().ok_or_else(|| {
-                    AppError::localized(
-                        "gemini.missing_api_key",
-                        "缺少 GEMINI_API_KEY",
-                        "Missing GEMINI_API_KEY",
-                    )
-                })?;
+                // Older imports stored `.env` values with their quotes; normalize them.
+                let api_key = env_map
+                    .get("GEMINI_API_KEY")
+                    .map(|v| unquote_legacy_env_value(v).to_string())
+                    .ok_or_else(|| {
+                        AppError::localized(
+                            "gemini.missing_api_key",
+                            "缺少 GEMINI_API_KEY",
+                            "Missing GEMINI_API_KEY",
+                        )
+                    })?;
 
                 let base_url = env_map
                     .get("GOOGLE_GEMINI_BASE_URL")
-                    .cloned()
+                    .map(|v| unquote_legacy_env_value(v).to_string())
                     .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
 
                 Ok((api_key, base_url))

@@ -45,7 +45,7 @@ impl Database {
 
                 let settings_config =
                     serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let meta = ProviderMeta::from_json_lenient(&meta_str);
 
                 Ok((
                     id,
@@ -151,7 +151,7 @@ impl Database {
                 let in_failover_queue: bool = row.get(10)?;
 
                 let settings_config = serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let meta = ProviderMeta::from_json_lenient(&meta_str);
 
                 Ok(Provider {
                     id: id.to_string(),
@@ -184,6 +184,9 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let mut meta_clone = provider.meta.clone().unwrap_or_default();
+        // Typed fields win over preserved unknown keys; also guarantees the stored JSON
+        // never contains a key twice (applies to both the insert and update branches).
+        meta_clone.prune_shadowed_extra();
         let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
 
         let existing: Option<(bool, bool)> = tx
@@ -476,15 +479,9 @@ impl Database {
                 "Failed to parse {category} provider settings_config (provider_id={id}): {e}"
             ))
         })?;
-        let meta: crate::provider::ProviderMeta = if meta_str.trim().is_empty() {
-            crate::provider::ProviderMeta::default()
-        } else {
-            serde_json::from_str(&meta_str).map_err(|e| {
-                AppError::Database(format!(
-                    "Failed to parse {category} provider meta (provider_id={id}): {e}"
-                ))
-            })?
-        };
+        // Lenient like the list paths: an unknown key or enum variant written by a
+        // newer build must not break OMO switching.
+        let meta = ProviderMeta::from_json_lenient(&meta_str);
 
         Ok(Some(Provider {
             id,
