@@ -2,11 +2,13 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
-use super::codex_chat_common::{chat_error_type, chat_sse_error, CHAT_SSE_ERROR_FALLBACK_MESSAGE};
+use super::codex_chat_common::{
+    chat_error_type, chat_sse_error, extract_reasoning_from_fields, CHAT_SSE_ERROR_FALLBACK_MESSAGE,
+};
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -25,25 +27,52 @@ struct OpenAIStreamChunk {
 
 #[derive(Debug, Deserialize)]
 struct StreamChoice {
-    delta: Delta,
+    /// 缺失或为 null 时为 None（部分上游的收尾 chunk 只带 finish_reason）
+    #[serde(default)]
+    delta: Option<Delta>,
+    /// 假流式中转把完整 chat.completion 包成单个事件，choice 带 message 而非 delta
+    #[serde(default)]
+    message: Option<Delta>,
     #[serde(default)]
     finish_reason: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct Delta {
     #[serde(default)]
     content: Option<String>,
-    // OpenRouter/Kimi/其它 使用 reasoning，DeepSeek 使用 reasoning_content
-    #[serde(default, alias = "reasoning_content")]
-    reasoning: Option<String>,
+    // DeepSeek 使用 reasoning_content，OpenRouter/Kimi 使用 reasoning（字符串或对象），
+    // MiMo/OpenRouter 还可能只发 reasoning_details；分字段接收，避免同时出现时
+    // serde alias 报 duplicate field 而丢掉整个 chunk。
+    #[serde(default)]
+    reasoning_content: Option<Value>,
+    #[serde(default)]
+    reasoning: Option<Value>,
+    #[serde(default)]
+    reasoning_details: Option<Value>,
     #[serde(default)]
     tool_calls: Option<Vec<DeltaToolCall>>,
 }
 
+fn delta_reasoning_text(delta: &Delta) -> Option<String> {
+    extract_reasoning_from_fields(
+        delta.reasoning_content.as_ref(),
+        delta.reasoning.as_ref(),
+        delta.reasoning_details.as_ref(),
+    )
+}
+
+fn delta_is_empty(delta: &Delta) -> bool {
+    delta.content.as_deref().is_none_or(str::is_empty)
+        && delta.tool_calls.as_ref().is_none_or(Vec::is_empty)
+        && delta_reasoning_text(delta).is_none()
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct DeltaToolCall {
-    index: usize,
+    /// 部分中转省略 index，由 resolve_tool_slot 按 id / 位置推断
+    #[serde(default)]
+    index: Option<usize>,
     #[serde(default)]
     id: Option<String>,
     #[serde(rename = "type", default)]
@@ -61,28 +90,57 @@ struct DeltaFunction {
 }
 
 /// OpenAI 流式响应的 usage 信息（完整版）
+///
+/// 计数字段宽松解析：兼容网关会发 `null`、浮点（`12.0`）或负数，严格的 u32
+/// 会让整个 chunk（通常还带 finish_reason）解码失败。
 #[derive(Debug, Deserialize)]
 struct Usage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_u32")]
     prompt_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_u32")]
     completion_tokens: u32,
     #[serde(default)]
     prompt_tokens_details: Option<PromptTokensDetails>,
     /// Some compatible servers return Anthropic-style cache fields directly
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_opt_u32")]
     cache_read_input_tokens: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_opt_u32")]
     cache_creation_input_tokens: Option<u32>,
 }
 
 /// Nested token details from OpenAI format
 #[derive(Debug, Deserialize)]
 struct PromptTokensDetails {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_u32")]
     cached_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_u32")]
     cache_write_tokens: u32,
+}
+
+/// Token counter as u32: integers are clamped to `0..=u32::MAX`, finite
+/// floats truncated and clamped; any other JSON value yields `None`.
+fn lenient_u32(value: &Value) -> Option<u32> {
+    let Value::Number(number) = value else {
+        return None;
+    };
+    if let Some(unsigned) = number.as_u64() {
+        return Some(u32::try_from(unsigned).unwrap_or(u32::MAX));
+    }
+    if let Some(signed) = number.as_i64() {
+        return Some(u32::try_from(signed.max(0)).unwrap_or(u32::MAX));
+    }
+    number
+        .as_f64()
+        .filter(|float| float.is_finite())
+        .map(|float| float.trunc().clamp(0.0, f64::from(u32::MAX)) as u32)
+}
+
+fn de_lenient_u32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    Ok(lenient_u32(&Value::deserialize(deserializer)?).unwrap_or(0))
+}
+
+fn de_lenient_opt_u32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    Ok(lenient_u32(&Value::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +159,44 @@ struct ToolBlockState {
 
 /// 无限空白 bug 的连续空白字符阈值
 const INFINITE_WHITESPACE_THRESHOLD: usize = 500;
+
+/// Picks the tool slot (key of `tool_blocks_by_index`) for a Chat tool-call
+/// delta. An explicit `index` always wins. Without one: an id already seen
+/// reuses its slot, a new id first claims the last touched slot if that slot
+/// only holds id-less arguments, otherwise opens the next free slot, and an
+/// id-less continuation extends the last touched slot (else its array
+/// `position`).
+fn resolve_tool_slot(
+    tool_blocks_by_index: &HashMap<usize, ToolBlockState>,
+    index: Option<usize>,
+    id: Option<&str>,
+    position: usize,
+    last_touched: Option<usize>,
+) -> usize {
+    if let Some(index) = index {
+        return index;
+    }
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return last_touched.unwrap_or(position);
+    };
+    if let Some((&slot, _)) = tool_blocks_by_index
+        .iter()
+        .find(|(_, state)| state.id == id)
+    {
+        return slot;
+    }
+    if let Some(slot) = last_touched.filter(|slot| {
+        tool_blocks_by_index
+            .get(slot)
+            .is_some_and(|state| state.id.is_empty())
+    }) {
+        return slot;
+    }
+    tool_blocks_by_index
+        .keys()
+        .max()
+        .map_or(0, |max| max.saturating_add(1))
+}
 
 fn build_anthropic_usage_json(usage: &Usage) -> Value {
     // OpenAI prompt_tokens 含缓存，Anthropic input_tokens 不含，需减去 cache_read 与 cache_creation
@@ -376,6 +472,8 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
         let mut current_non_tool_block_index: Option<u32> = None;
         let mut tool_blocks_by_index: HashMap<usize, ToolBlockState> = HashMap::new();
         let mut open_tool_block_indices: HashSet<u32> = HashSet::new();
+        let mut last_touched_tool_slot: Option<usize> = None;
+        let mut decode_failure_logged = false;
 
         tokio::pin!(stream);
 
@@ -448,7 +546,19 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                     break 'read;
                                 }
 
-                                if let Ok(chunk) = serde_json::from_str::<OpenAIStreamChunk>(data) {
+                                let parsed = serde_json::from_str::<OpenAIStreamChunk>(data);
+                                if let Err(err) = &parsed {
+                                    if !data.trim().is_empty() {
+                                        let excerpt = truncate_chars(data, ERROR_EXCERPT_MAX_CHARS);
+                                        if decode_failure_logged {
+                                            log::debug!("[Claude/OpenRouter] Skipping undecodable Chat SSE chunk ({err}): {excerpt}");
+                                        } else {
+                                            log::warn!("[Claude/OpenRouter] Skipping undecodable Chat SSE chunk ({err}): {excerpt}");
+                                            decode_failure_logged = true;
+                                        }
+                                    }
+                                }
+                                if let Ok(chunk) = parsed {
                                     log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
 
                                     if message_id.is_none() && !chunk.id.is_empty() {
@@ -500,8 +610,22 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                             has_sent_message_start = true;
                                         }
 
+                                        // 有效增量：优先 delta；delta 缺失/为空且本轮尚未输出任何块时，
+                                        // 把假流式中转的 message 快照当作唯一增量。已输出增量后到达的
+                                        // 快照会被忽略（流式无法撤回已发出的内容）。
+                                        let use_message_snapshot = next_content_index == 0
+                                            && choice.message.is_some()
+                                            && choice.delta.as_ref().is_none_or(delta_is_empty);
+                                        let empty_delta = Delta::default();
+                                        let delta = if use_message_snapshot {
+                                            choice.message.as_ref()
+                                        } else {
+                                            choice.delta.as_ref()
+                                        }
+                                        .unwrap_or(&empty_delta);
+
                                         // 处理 reasoning（thinking）
-                                        if let Some(reasoning) = &choice.delta.reasoning {
+                                        if let Some(reasoning) = delta_reasoning_text(delta) {
                                             if current_non_tool_block_type != Some("thinking") {
                                                 if let Some(index) = current_non_tool_block_index.take() {
                                                     let event = json!({
@@ -545,7 +669,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                         }
 
                                         // 处理文本内容
-                                        if let Some(content) = &choice.delta.content {
+                                        if let Some(content) = &delta.content {
                                             if !content.is_empty() {
                                                 if current_non_tool_block_type != Some("text") {
                                                     if let Some(index) = current_non_tool_block_index.take() {
@@ -592,7 +716,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                         }
 
                                         // 处理工具调用
-                                        if let Some(tool_calls) = &choice.delta.tool_calls {
+                                        if let Some(tool_calls) = &delta.tool_calls {
                                             if !tool_calls.is_empty() {
                                                 if let Some(index) = current_non_tool_block_index.take() {
                                                     let event = json!({
@@ -605,7 +729,15 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                 }
                                                 current_non_tool_block_type = None;
 
-                                                for tool_call in tool_calls {
+                                                for (position, tool_call) in tool_calls.iter().enumerate() {
+                                                    let slot = resolve_tool_slot(
+                                                        &tool_blocks_by_index,
+                                                        tool_call.index,
+                                                        tool_call.id.as_deref(),
+                                                        position,
+                                                        if use_message_snapshot { None } else { last_touched_tool_slot },
+                                                    );
+                                                    last_touched_tool_slot = Some(slot);
                                                     let (
                                                         anthropic_index,
                                                         id,
@@ -615,7 +747,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                         immediate_delta,
                                                     ) = {
                                                         let state = tool_blocks_by_index
-                                                            .entry(tool_call.index)
+                                                            .entry(slot)
                                                             .or_insert_with(|| {
                                                                 let index = next_content_index;
                                                                 next_content_index += 1;
@@ -635,12 +767,12 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                                             continue;
                                                         }
 
-                                                        if let Some(id) = &tool_call.id {
-                                                            state.id = id.clone();
+                                                        if let Some(id) = tool_call.id.as_deref().filter(|id| !id.is_empty()) {
+                                                            state.id = id.to_string();
                                                         }
                                                         if let Some(function) = &tool_call.function {
-                                                            if let Some(name) = &function.name {
-                                                                state.name = name.clone();
+                                                            if let Some(name) = function.name.as_deref().filter(|name| !name.is_empty()) {
+                                                                state.name = name.to_string();
                                                             }
                                                         }
 
@@ -1662,5 +1794,393 @@ mod tests {
             assert!(message.contains("without any choices"), "{message}");
             assert_eq!(count_events(&events, "message_start"), 0);
         }
+    }
+
+    /// `(id, name, concatenated partial_json)` per tool_use block, in start order.
+    fn tool_uses(events: &[Value]) -> Vec<(String, String, String)> {
+        events
+            .iter()
+            .filter(|event| {
+                event_type(event) == Some("content_block_start")
+                    && event
+                        .pointer("/content_block/type")
+                        .and_then(|v| v.as_str())
+                        == Some("tool_use")
+            })
+            .map(|start| {
+                let index = start["index"].as_u64();
+                let args: String = events
+                    .iter()
+                    .filter(|event| {
+                        event_type(event) == Some("content_block_delta")
+                            && event["index"].as_u64() == index
+                    })
+                    .filter_map(|event| {
+                        event
+                            .pointer("/delta/partial_json")
+                            .and_then(|v| v.as_str())
+                    })
+                    .collect();
+                (
+                    start["content_block"]["id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    start["content_block"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    args,
+                )
+            })
+            .collect()
+    }
+
+    fn thinking_text(events: &[Value]) -> String {
+        events
+            .iter()
+            .filter(|event| {
+                event.pointer("/delta/type").and_then(|v| v.as_str()) == Some("thinking_delta")
+            })
+            .filter_map(|event| event.pointer("/delta/thinking").and_then(|v| v.as_str()))
+            .collect()
+    }
+
+    fn block_start_types(events: &[Value]) -> Vec<&str> {
+        events
+            .iter()
+            .filter(|event| event_type(event) == Some("content_block_start"))
+            .filter_map(|event| {
+                event
+                    .pointer("/content_block/type")
+                    .and_then(|v| v.as_str())
+            })
+            .collect()
+    }
+
+    fn only_stop_reason(events: &[Value]) -> Option<&str> {
+        let deltas: Vec<&Value> = events
+            .iter()
+            .filter(|event| event_type(event) == Some("message_delta"))
+            .collect();
+        assert_eq!(deltas.len(), 1, "{events:?}");
+        assert_eq!(
+            events.last().and_then(|event| event_type(event)),
+            Some("message_stop"),
+            "{events:?}"
+        );
+        deltas[0]
+            .pointer("/delta/stop_reason")
+            .and_then(|v| v.as_str())
+    }
+
+    #[tokio::test]
+    async fn test_tool_call_without_index() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a.txt\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(
+            tool_uses(&events),
+            vec![(
+                "call_a".to_string(),
+                "read".to_string(),
+                "{\"path\":\"a.txt\"}".to_string()
+            )]
+        );
+        assert_eq!(only_stop_reason(&events), Some("tool_use"));
+    }
+
+    #[tokio::test]
+    async fn test_two_index_less_tool_calls_by_id() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"function\":{\"name\":\"first\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"function\":{\"name\":\"second\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"function\":{\"arguments\":\"{\\\"b\\\":2}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(
+            tool_uses(&events),
+            vec![
+                (
+                    "call_a".to_string(),
+                    "first".to_string(),
+                    "{\"a\":1}".to_string()
+                ),
+                (
+                    "call_b".to_string(),
+                    "second".to_string(),
+                    "{\"b\":2}".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_resolve_tool_slot() {
+        fn state(id: &str) -> ToolBlockState {
+            ToolBlockState {
+                anthropic_index: 0,
+                id: id.to_string(),
+                name: String::new(),
+                started: false,
+                pending_args: String::new(),
+                consecutive_whitespace: 0,
+                aborted: false,
+            }
+        }
+
+        let empty = HashMap::new();
+        assert_eq!(resolve_tool_slot(&empty, Some(3), Some("x"), 0, Some(1)), 3);
+        assert_eq!(resolve_tool_slot(&empty, None, Some("x"), 2, None), 0);
+        assert_eq!(resolve_tool_slot(&empty, None, None, 2, None), 2);
+        assert_eq!(resolve_tool_slot(&empty, None, Some(""), 1, None), 1);
+
+        let slots = HashMap::from([(0, state("call_a")), (4, state("call_b"))]);
+        assert_eq!(
+            resolve_tool_slot(&slots, None, Some("call_b"), 0, Some(0)),
+            4
+        );
+        assert_eq!(
+            resolve_tool_slot(&slots, None, Some("call_c"), 0, Some(4)),
+            5
+        );
+        assert_eq!(resolve_tool_slot(&slots, None, None, 0, Some(4)), 4);
+        assert_eq!(resolve_tool_slot(&slots, None, None, 1, None), 1);
+
+        let id_less = HashMap::from([(0, state(""))]);
+        assert_eq!(
+            resolve_tool_slot(&id_less, None, Some("call_a"), 0, Some(0)),
+            0
+        );
+        assert_eq!(
+            resolve_tool_slot(&id_less, None, Some("call_a"), 0, None),
+            1
+        );
+
+        let huge = HashMap::from([(usize::MAX, state("call_a"))]);
+        assert_eq!(
+            resolve_tool_slot(&huge, None, Some("call_b"), 0, None),
+            usize::MAX
+        );
+    }
+
+    #[tokio::test]
+    async fn test_choice_without_delta_finishes() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(streamed_text(&events), "hi");
+        assert_eq!(only_stop_reason(&events), Some("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn test_null_delta_finishes() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":null,\"finish_reason\":\"length\"}]}\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(streamed_text(&events), "hi");
+        assert_eq!(only_stop_reason(&events), Some("max_tokens"));
+    }
+
+    #[tokio::test]
+    async fn test_message_shaped_chunk_streams_full_answer() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"full answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(block_start_types(&events), vec!["text"]);
+        assert_eq!(streamed_text(&events), "full answer");
+        assert_eq!(only_stop_reason(&events), Some("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn test_message_shaped_chunk_with_empty_delta_and_tool_calls() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"message\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"plan\",\"tool_calls\":[",
+            "{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"first\",\"arguments\":\"{}\"}},",
+            "{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"second\",\"arguments\":\"{\\\"x\\\":1}\"}}",
+            "]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(thinking_text(&events), "plan");
+        assert_eq!(
+            tool_uses(&events),
+            vec![
+                ("call_a".to_string(), "first".to_string(), "{}".to_string()),
+                (
+                    "call_b".to_string(),
+                    "second".to_string(),
+                    "{\"x\":1}".to_string()
+                ),
+            ]
+        );
+        assert_eq!(only_stop_reason(&events), Some("tool_use"));
+    }
+
+    #[tokio::test]
+    async fn test_message_snapshot_after_deltas_ignored() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"full \"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"message\":{\"role\":\"assistant\",\"content\":\"full answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(block_start_types(&events), vec!["text"]);
+        assert_eq!(streamed_text(&events), "full answer");
+        assert_eq!(only_stop_reason(&events), Some("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn test_reasoning_and_reasoning_content_both_present() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning\":null,\"reasoning_content\":\"x\",\"content\":\"answer\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(block_start_types(&events), vec!["thinking", "text"]);
+        assert_eq!(thinking_text(&events), "x");
+        assert_eq!(streamed_text(&events), "answer");
+    }
+
+    #[tokio::test]
+    async fn test_reasoning_object_and_details() {
+        for delta in [
+            "{\"reasoning\":{\"content\":\"x\"}}",
+            "{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"x\"}]}",
+        ] {
+            let input = format!(
+                concat!(
+                    "data: {{\"id\":\"c\",\"model\":\"m\",\"choices\":[{{\"delta\":{delta}}}]}}\n\n",
+                    "data: {{\"id\":\"c\",\"model\":\"m\",\"choices\":[{{\"delta\":{{\"content\":\"done\"}},\"finish_reason\":\"stop\"}}]}}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+                delta = delta
+            );
+
+            let events = collect_anthropic_events(&input).await;
+
+            assert_eq!(
+                block_start_types(&events),
+                vec!["thinking", "text"],
+                "{delta}"
+            );
+            assert_eq!(thinking_text(&events), "x", "{delta}");
+            assert_eq!(streamed_text(&events), "done", "{delta}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_empty_reasoning_content_does_not_open_thinking_block() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"content\":\"a\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"content\":\"b\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"content\":\"c\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(block_start_types(&events), vec!["text"]);
+        assert_eq!(streamed_text(&events), "abc");
+    }
+
+    #[tokio::test]
+    async fn test_usage_with_null_and_float_counters() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12.0,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":null},\"cache_read_input_tokens\":null}}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(only_stop_reason(&events), Some("end_turn"));
+        let message_delta = events
+            .iter()
+            .find(|event| event_type(event) == Some("message_delta"))
+            .unwrap();
+        assert_eq!(message_delta["usage"]["input_tokens"], 12);
+        assert_eq!(message_delta["usage"]["output_tokens"], 5);
+        assert!(message_delta["usage"]
+            .get("cache_read_input_tokens")
+            .is_none());
+    }
+
+    #[test]
+    fn test_de_lenient_u32() {
+        #[derive(Deserialize)]
+        struct Counters {
+            #[serde(default, deserialize_with = "de_lenient_u32")]
+            value: u32,
+            #[serde(default, deserialize_with = "de_lenient_opt_u32")]
+            optional: Option<u32>,
+        }
+
+        let parse = |json: &str| {
+            let counters: Counters = serde_json::from_str(json).unwrap();
+            (counters.value, counters.optional)
+        };
+
+        assert_eq!(parse("{}"), (0, None));
+        assert_eq!(parse("{\"value\":null,\"optional\":null}"), (0, None));
+        assert_eq!(parse("{\"value\":7,\"optional\":7}"), (7, Some(7)));
+        assert_eq!(parse("{\"value\":12.9,\"optional\":3.0}"), (12, Some(3)));
+        assert_eq!(parse("{\"value\":-4,\"optional\":-1.5}"), (0, Some(0)));
+        assert_eq!(
+            parse("{\"value\":99999999999,\"optional\":1e300}"),
+            (u32::MAX, Some(u32::MAX))
+        );
+        assert_eq!(parse("{\"value\":\"12\",\"optional\":true}"), (0, None));
+        assert_eq!(parse("{\"value\":[1],\"optional\":{}}"), (0, None));
+    }
+
+    #[tokio::test]
+    async fn test_undecodable_chunk_is_skipped() {
+        let input = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+            "data: {not json\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":\"oops\"}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"b\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+
+        assert_eq!(streamed_text(&events), "ab");
+        assert_eq!(only_stop_reason(&events), Some("end_turn"));
     }
 }

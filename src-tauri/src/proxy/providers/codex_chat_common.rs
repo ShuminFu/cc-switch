@@ -6,15 +6,29 @@ const THINK_CLOSE_TAG: &str = "</think>";
 // 穷举上游可能的 reasoning 回传字段，优先级：reasoning_content > reasoning(字符串/对象) > reasoning_details。
 // 不依赖 provider meta 的 outputFormat 声明，因此对各家 Chat 兼容接口都能兜底提取。
 pub(crate) fn extract_reasoning_field_text(value: &Value) -> Option<String> {
-    for key in ["reasoning_content", "reasoning"] {
-        if let Some(text) = value.get(key).and_then(|v| v.as_str()) {
+    extract_reasoning_from_fields(
+        value.get("reasoning_content"),
+        value.get("reasoning"),
+        value.get("reasoning_details"),
+    )
+}
+
+/// [`extract_reasoning_field_text`] for callers that already hold the three
+/// reasoning fields separately (e.g. typed stream deltas).
+pub(crate) fn extract_reasoning_from_fields(
+    reasoning_content: Option<&Value>,
+    reasoning: Option<&Value>,
+    reasoning_details: Option<&Value>,
+) -> Option<String> {
+    for field in [reasoning_content, reasoning] {
+        if let Some(text) = field.and_then(|v| v.as_str()) {
             if !text.is_empty() {
                 return Some(text.to_string());
             }
         }
     }
 
-    if let Some(reasoning) = value.get("reasoning") {
+    if let Some(reasoning) = reasoning {
         for key in ["content", "text", "summary"] {
             if let Some(text) = reasoning.get(key).and_then(|v| v.as_str()) {
                 if !text.is_empty() {
@@ -24,7 +38,7 @@ pub(crate) fn extract_reasoning_field_text(value: &Value) -> Option<String> {
         }
     }
 
-    if let Some(details) = value.get("reasoning_details") {
+    if let Some(details) = reasoning_details {
         if let Some(text) = extract_reasoning_details_text(details) {
             return Some(text);
         }
@@ -565,6 +579,53 @@ mod tests {
             chat_sse_error(Some("error"), &json!({"error": {}, "detail": "denied"})),
             Some(("denied".to_string(), None))
         );
+    }
+
+    #[test]
+    fn extract_reasoning_from_fields_matches_field_text() {
+        let cases = [
+            (json!({}), None),
+            (json!({"reasoning_content": "rc"}), Some("rc")),
+            (json!({"reasoning": "r"}), Some("r")),
+            (
+                json!({"reasoning": null, "reasoning_content": "rc"}),
+                Some("rc"),
+            ),
+            (
+                json!({"reasoning": "r", "reasoning_content": "rc"}),
+                Some("rc"),
+            ),
+            (
+                json!({"reasoning": "r", "reasoning_content": ""}),
+                Some("r"),
+            ),
+            (json!({"reasoning_content": ""}), None),
+            (json!({"reasoning": {"content": "c"}}), Some("c")),
+            (json!({"reasoning": {"text": "t"}}), Some("t")),
+            (json!({"reasoning": {"summary": "s"}}), Some("s")),
+            (json!({"reasoning": {"content": ""}}), None),
+            (
+                json!({"reasoning_details": [{"text": "d1"}, {"text": "d2"}]}),
+                Some("d1\n\nd2"),
+            ),
+            (json!({"reasoning_details": {"summary": "ds"}}), Some("ds")),
+            (json!({"reasoning_details": "dstr"}), Some("dstr")),
+            (
+                json!({"reasoning": {"content": "c"}, "reasoning_details": [{"text": "d"}]}),
+                Some("c"),
+            ),
+            (json!({"reasoning": 5, "reasoning_details": []}), None),
+        ];
+
+        for (value, expected) in cases {
+            let from_fields = extract_reasoning_from_fields(
+                value.get("reasoning_content"),
+                value.get("reasoning"),
+                value.get("reasoning_details"),
+            );
+            assert_eq!(from_fields.as_deref(), expected, "{value}");
+            assert_eq!(extract_reasoning_field_text(&value), from_fields, "{value}");
+        }
     }
 
     fn reasoning(text: &str) -> ThinkPiece {
