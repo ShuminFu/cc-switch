@@ -335,12 +335,26 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut latest_usage: Option<Value> = None;
         let mut latest_finish_reason: Option<String> = None;
         let mut blocked_text: Option<String> = None;
+        let mut saw_done = false;
+
+        // Append an EOF sentinel so a final SSE event without its trailing blank
+        // line is still parsed before the EOF finishReason / truncation decision
+        // below. The boolean distinguishes the sentinel from a legitimate empty
+        // upstream chunk.
+        let stream = stream
+            .map(|result| (result, false))
+            .chain(futures::stream::once(async {
+                (Ok::<Bytes, E>(Bytes::new()), true)
+            }));
         tokio::pin!(stream);
 
-        while let Some(chunk) = stream.next().await {
+        while let Some((chunk, is_eof)) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
                     append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    if is_eof && !buffer.trim().is_empty() {
+                        buffer.push_str("\n\n");
+                    }
 
                     while let Some(block) = take_sse_block(&mut buffer) {
                         if block.trim().is_empty() {
@@ -360,6 +374,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
 
                         let data = data_lines.join("\n");
                         if data.trim() == "[DONE]" {
+                            saw_done = true;
                             break;
                         }
 
@@ -492,6 +507,12 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                                 }
                             }
                         }
+                    }
+
+                    // `[DONE]` ends processing: later input (including an
+                    // unterminated tail flushed at EOF) is ignored.
+                    if saw_done {
+                        break;
                     }
                 }
                 Err(error) => {
@@ -1521,5 +1542,103 @@ mod tests {
         assert!(store
             .latest_assistant_content("provider-io", "session-io")
             .is_none());
+    }
+
+    // ------------------------------------------------------------------
+    // A final SSE event without its trailing blank line is still parsed
+    // before the EOF finishReason / truncation decision.
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn unterminated_final_tool_call_chunk_is_parsed() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_ut\",\"modelVersion\":\"m\",\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"Bash\",\"args\":{\"command\":\"ls\"}}}]},\"finishReason\":\"STOP\"}]}",
+            ]),
+            Some((store.clone(), "provider-ut", "session-ut")),
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert!(
+            !names.contains(&"error"),
+            "complete stream reported as error: {names:?}"
+        );
+        assert!(output.contains("\"name\":\"Bash\""));
+        assert!(output.contains("\"stop_reason\":\"tool_use\""));
+        assert_eq!(names.last(), Some(&"message_stop"));
+        assert!(store
+            .latest_assistant_content("provider-ut", "session-ut")
+            .is_some());
+    }
+
+    #[test]
+    fn unterminated_final_text_chunk_is_parsed() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                TEXT_CHUNK_NO_FINISH,
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" and the rest.\"}]},\"finishReason\":\"STOP\"}]}",
+            ]),
+            None,
+        );
+
+        assert!(output.contains("and the rest."), "tail text lost: {output}");
+        assert!(output.contains("\"stop_reason\":\"end_turn\""));
+        assert!(!output.contains("\"stop_reason\":\"max_tokens\""));
+
+        // CRLF framing and an unterminated tail split across two chunks.
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_crlf\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}\r\n\r\n",
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" there\"}]},",
+                "\"finishReason\":\"STOP\"}]}\r\n",
+            ]),
+            None,
+        );
+        assert!(output.contains("\"text\":\" there\""), "{output}");
+        assert!(output.contains("\"stop_reason\":\"end_turn\""));
+    }
+
+    #[test]
+    fn unterminated_final_error_chunk_emits_single_error() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                TEXT_CHUNK_NO_FINISH,
+                "data: {\"error\":{\"code\":503,\"message\":\"overloaded\",\"status\":\"UNAVAILABLE\"}}",
+            ]),
+            Some((store.clone(), "provider-ue", "session-ue")),
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert_eq!(names.iter().filter(|name| **name == "error").count(), 1);
+        assert_eq!(names.last(), Some(&"error"));
+        assert_eq!(
+            events.last().unwrap().1["error"]["type"],
+            "overloaded_error"
+        );
+        assert!(store
+            .latest_assistant_content("provider-ue", "session-ue")
+            .is_none());
+    }
+
+    #[test]
+    fn done_marker_ends_processing_before_unterminated_tail() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Done here\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+                "data: [DONE]\n\n",
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Done here, late\"}]}}]}",
+            ]),
+            None,
+        );
+
+        assert!(
+            !output.contains("late"),
+            "input after [DONE] must be ignored"
+        );
+        assert!(output.contains("\"stop_reason\":\"end_turn\""));
     }
 }
