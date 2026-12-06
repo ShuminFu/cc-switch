@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { workspaceApi } from "@/lib/api/workspace";
+import { useDarkMode } from "@/hooks/useDarkMode";
 
 interface WorkspaceFileEditorProps {
   filename: string;
@@ -19,42 +20,47 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
 }) => {
   const { t } = useTranslation();
   const [content, setContent] = useState("");
+  // 最近一次从磁盘读取或成功保存的内容，用于判断是否有未保存修改
+  const [savedContent, setSavedContent] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [isDarkMode, setIsDarkMode] = useState(false);
-
-  useEffect(() => {
-    setIsDarkMode(document.documentElement.classList.contains("dark"));
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-    return () => observer.disconnect();
-  }, []);
+  const isDarkMode = useDarkMode();
 
   useEffect(() => {
     if (!isOpen || !filename) return;
 
+    // 组件在切换文件时保持挂载：每个文件都从空快照开始，读取失败时也不会误报未保存
+    let cancelled = false;
+    setContent("");
+    setSavedContent("");
     setLoading(true);
     workspaceApi
       .readFile(filename)
       .then((data) => {
+        if (cancelled) return;
         setContent(data ?? "");
+        setSavedContent(data ?? "");
       })
       .catch((err) => {
+        if (cancelled) return;
         console.error("Failed to read workspace file:", err);
         toast.error(t("workspace.loadFailed"));
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, filename, t]);
+
+  const isDirty = !loading && content !== savedContent;
 
   const handleSave = useCallback(async () => {
     setSaving(true);
     try {
       await workspaceApi.writeFile(filename, content);
+      setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save workspace file:", err);
@@ -69,6 +75,9 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       isOpen={isOpen}
       title={t("workspace.editing", { filename })}
       onClose={onClose}
+      isDirty={isDirty}
+      onSave={handleSave}
+      saveDisabled={saving || loading}
       footer={
         <Button onClick={handleSave} disabled={saving || loading}>
           {saving ? t("common.saving") : t("common.save")}

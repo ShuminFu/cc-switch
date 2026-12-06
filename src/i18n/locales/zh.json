@@ -40,7 +40,11 @@
     "deleting": "删除中...",
     "auto": "自动",
     "enabled": "已开启",
-    "notSet": "未设置"
+    "notSet": "未设置",
+    "unsavedChangesTitle": "放弃未保存的修改？",
+    "unsavedChangesMessage": "你有尚未保存的修改，现在离开将会丢失这些修改。",
+    "discardChanges": "放弃修改",
+    "keepEditing": "继续编辑"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -2148,6 +2152,7 @@
       "toggleFailed": "切换记忆状态失败",
       "saveSuccess": "记忆已保存",
       "saveFailed": "保存记忆失败",
+      "unsaved": "有未保存的修改",
       "loadFailed": "读取记忆文件失败",
       "openConfig": "在 Hermes Web UI 调整上限",
       "runtimeNote": "更改将在 Hermes 下次启动或新建会话时生效。"
@@ -2570,6 +2575,10 @@
       },
       "invalidPort": "端口无效，请输入 1024-65535 之间的数字",
       "invalidAddress": "地址无效，请输入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
+      "exposeWarningTitle": "将路由服务暴露到网络？",
+      "exposeWarningMessage": "监听 {{address}} 后，网络中的其他设备也能访问本地路由服务。其 Claude Code、Codex 和 Gemini 路由无需身份验证即可接受请求，任何能访问该地址的人都可以使用你配置的供应商凭据和 API Key。\n\n请仅在可信网络中继续。",
+      "exposeWarningConfirm": "仍然监听",
+      "exposeWarningBanner": "路由服务当前配置为监听 {{address}}，其他设备可以访问。其 Claude Code、Codex 和 Gemini 路由无需身份验证即可接受请求，任何能访问该地址的人都可以使用你配置的供应商凭据。除非需要局域网访问，否则请使用 127.0.0.1。",
       "configSaved": "路由配置已保存",
       "configSaveFailed": "保存配置失败",
       "restartRequired": "修改地址或端口后需要重启路由服务才能生效"

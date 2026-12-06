@@ -40,7 +40,11 @@
     "deleting": "Deleting...",
     "auto": "Auto",
     "enabled": "Enabled",
-    "notSet": "Not Set"
+    "notSet": "Not Set",
+    "unsavedChangesTitle": "Discard unsaved changes?",
+    "unsavedChangesMessage": "You have unsaved changes. If you leave now, they will be lost.",
+    "discardChanges": "Discard",
+    "keepEditing": "Keep editing"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -2148,6 +2152,7 @@
       "toggleFailed": "Failed to toggle memory",
       "saveSuccess": "Memory saved",
       "saveFailed": "Failed to save memory",
+      "unsaved": "Unsaved changes",
       "loadFailed": "Failed to read memory file",
       "openConfig": "Adjust limits in Hermes Web UI",
       "runtimeNote": "Changes apply on Hermes restart or new session."
@@ -2570,6 +2575,10 @@
       },
       "invalidPort": "Invalid port, please enter a number between 1024-65535",
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
+      "exposeWarningTitle": "Expose the routing service to your network?",
+      "exposeWarningMessage": "Listening on {{address}} makes the local routing service reachable from other devices on your network. Its Claude Code, Codex and Gemini routes accept requests without authentication, so anyone who can reach this address can use your configured provider credentials and API keys.\n\nOnly continue on a network you trust.",
+      "exposeWarningConfirm": "Listen on network",
+      "exposeWarningBanner": "The routing service is set to listen on {{address}}, which other devices can reach. Its Claude Code, Codex and Gemini routes accept requests without authentication, so anyone who can reach this address can use your configured provider credentials. Use 127.0.0.1 unless you need LAN access.",
       "configSaved": "Routing configuration saved",
       "configSaveFailed": "Failed to save configuration",
       "restartRequired": "Restart routing service for address or port changes to take effect"

@@ -9,12 +9,14 @@ import {
   Loader2,
   Zap,
   Power,
+  ShieldAlert,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { ToggleRow } from "@/components/ui/toggle-row";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { toast } from "sonner";
 import { useFailoverQueue } from "@/lib/query/failover";
@@ -30,6 +32,7 @@ import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { isExposedAddress, parseListenAddress } from "./listenAddress";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -122,37 +125,38 @@ export function ProxyPanel({
     }
   };
 
+  // 待确认的“暴露到网络”保存请求（非回环地址需用户明确确认）
+  const [pendingExposedSave, setPendingExposedSave] = useState<{
+    address: string;
+    port: number;
+  } | null>(null);
+
+  const persistBasicConfig = async (address: string, port: number) => {
+    if (!globalConfig) return;
+    try {
+      await updateGlobalConfig.mutateAsync({
+        ...globalConfig,
+        listenAddress: address,
+        listenPort: port,
+      });
+      toast.success(
+        t("proxy.settings.configSaved", { defaultValue: "代理配置已保存" }),
+        { closeButton: true },
+      );
+    } catch (error) {
+      toast.error(
+        t("proxy.settings.configSaveFailed", { defaultValue: "保存配置失败" }),
+      );
+    }
+  };
+
   const handleSaveBasicConfig = async () => {
     if (!globalConfig) return;
 
-    // 校验地址格式（IPv4 / IPv6 字面量 / localhost）
+    // 校验地址格式（IPv4 / IPv6 字面量 / localhost）并判断是否会暴露到网络
     const addressTrimmed = listenAddress.trim();
-    const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
-    const isValidIpv4 = (addr: string): boolean =>
-      ipv4Regex.test(addr) &&
-      addr.split(".").every((n) => {
-        const num = parseInt(n, 10);
-        return num >= 0 && num <= 255;
-      });
-    // IPv6 字面量校验：必须含 `:` 且能在 [..] 包装后被 URL 解析器接受。
-    // 后端 (services/proxy.rs) 会把 `::` 改写成 `::1`，所以这里也接受 `::`。
-    const isValidIpv6 = (addr: string): boolean => {
-      if (!addr.includes(":")) return false;
-      try {
-        new URL(`http://[${addr}]/`);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const normalizedAddress =
-      addressTrimmed === "localhost" ? "127.0.0.1" : addressTrimmed;
-    const isValidAddress =
-      addressTrimmed === "localhost" ||
-      addressTrimmed === "0.0.0.0" ||
-      isValidIpv4(addressTrimmed) ||
-      isValidIpv6(addressTrimmed);
-    if (!isValidAddress) {
+    const parsedAddress = parseListenAddress(addressTrimmed);
+    if (!parsedAddress.ok) {
       toast.error(
         t("proxy.settings.invalidAddress", {
           defaultValue:
@@ -161,6 +165,9 @@ export function ProxyPanel({
       );
       return;
     }
+    // 保存用户输入的地址（仅 localhost 改写为 127.0.0.1，IPv6 不做改写）
+    const addressToSave =
+      addressTrimmed === "localhost" ? "127.0.0.1" : addressTrimmed;
 
     // 严格校验端口：必须是纯数字
     const portTrimmed = listenPort.trim();
@@ -181,22 +188,32 @@ export function ProxyPanel({
       );
       return;
     }
-    try {
-      await updateGlobalConfig.mutateAsync({
-        ...globalConfig,
-        listenAddress: normalizedAddress,
-        listenPort: port,
-      });
-      toast.success(
-        t("proxy.settings.configSaved", { defaultValue: "代理配置已保存" }),
-        { closeButton: true },
-      );
-    } catch (error) {
-      toast.error(
-        t("proxy.settings.configSaveFailed", { defaultValue: "保存配置失败" }),
-      );
+
+    // 新的非回环地址（与已保存的不同）需要用户确认：主要路由不做客户端鉴权
+    if (parsedAddress.scope !== "loopback") {
+      const savedParsed = parseListenAddress(globalConfig.listenAddress);
+      const unchanged = savedParsed.ok
+        ? savedParsed.normalized === parsedAddress.normalized
+        : globalConfig.listenAddress === addressToSave;
+      if (!unchanged) {
+        setPendingExposedSave({ address: addressToSave, port });
+        return;
+      }
+    }
+
+    await persistBasicConfig(addressToSave, port);
+  };
+
+  const handleConfirmExposedSave = () => {
+    const pending = pendingExposedSave;
+    setPendingExposedSave(null);
+    if (pending) {
+      void persistBasicConfig(pending.address, pending.port);
     }
   };
+
+  const savedAddressExposed =
+    !!globalConfig && isExposedAddress(globalConfig.listenAddress);
 
   const formatUptime = (seconds: number): string => {
     const hours = Math.floor(seconds / 3600);
@@ -310,6 +327,24 @@ export function ProxyPanel({
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Exposure warning — shown in both states while the saved address is non-loopback */}
+        {savedAddressExposed && globalConfig && (
+          <div
+            role="alert"
+            className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-300"
+          >
+            <ShieldAlert
+              className="mt-0.5 h-4 w-4 flex-shrink-0"
+              aria-hidden="true"
+            />
+            <p>
+              {t("proxy.settings.exposeWarningBanner", {
+                address: globalConfig.listenAddress,
+              })}
+            </p>
+          </div>
+        )}
 
         {/* Running state: service info + stats */}
         {isRunning && status ? (
@@ -621,6 +656,18 @@ export function ProxyPanel({
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        isOpen={pendingExposedSave !== null}
+        variant="destructive"
+        title={t("proxy.settings.exposeWarningTitle")}
+        message={t("proxy.settings.exposeWarningMessage", {
+          address: pendingExposedSave?.address ?? "",
+        })}
+        confirmText={t("proxy.settings.exposeWarningConfirm")}
+        onConfirm={handleConfirmExposedSave}
+        onCancel={() => setPendingExposedSave(null)}
+      />
     </>
   );
 }

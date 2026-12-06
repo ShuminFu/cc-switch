@@ -1,9 +1,15 @@
-import React, { useRef, useEffect } from "react";
+import React, { useRef, useEffect, useLayoutEffect } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { EditorState } from "@codemirror/state";
+import { Annotation, EditorState } from "@codemirror/state";
 import { placeholder as placeholderExt } from "@codemirror/view";
+
+/**
+ * Marks transactions that sync the editor with an external `value` prop change,
+ * so the update listener does not echo them back through `onChange`.
+ */
+const externalSync = Annotation.define<boolean>();
 
 interface MarkdownEditorProps {
   value: string;
@@ -28,6 +34,11 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // 始终持有最新的 onChange，避免编辑器监听器捕获创建时的旧闭包
+  const onChangeRef = useRef(onChange);
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+  });
 
   useEffect(() => {
     if (!editorRef.current) return;
@@ -68,8 +79,11 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       extensions.push(
         placeholderExt(placeholderText),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged && onChange) {
-            onChange(update.state.doc.toString());
+          if (
+            update.docChanged &&
+            !update.transactions.some((tr) => tr.annotation(externalSync))
+          ) {
+            onChangeRef.current?.(update.state.doc.toString());
           }
         }),
       );
@@ -132,17 +146,18 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     };
   }, [darkMode, readOnly, minHeight, maxHeight, placeholderText]); // 添加 placeholderText 依赖以支持国际化切换
 
-  // 当 value 从外部改变时更新编辑器内容
+  // 当 value 从外部改变时更新编辑器内容（标记为外部同步，不回传给 onChange）
   useEffect(() => {
-    if (viewRef.current && viewRef.current.state.doc.toString() !== value) {
-      const transaction = viewRef.current.state.update({
+    const view = viewRef.current;
+    if (view && view.state.doc.toString() !== value) {
+      view.dispatch({
         changes: {
           from: 0,
-          to: viewRef.current.state.doc.length,
+          to: view.state.doc.length,
           insert: value,
         },
+        annotations: externalSync.of(true),
       });
-      viewRef.current.dispatch(transaction);
     }
   }, [value]);
 

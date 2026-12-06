@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { useDarkMode } from "@/hooks/useDarkMode";
 import type { Prompt, AppId } from "@/lib/api";
 
 interface PromptFormPanelProps {
@@ -39,22 +40,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
-  const [isDarkMode, setIsDarkMode] = useState(false);
-
-  useEffect(() => {
-    setIsDarkMode(document.documentElement.classList.contains("dark"));
-
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    });
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    return () => observer.disconnect();
-  }, []);
+  const isDarkMode = useDarkMode();
 
   useEffect(() => {
     if (initialData) {
@@ -95,11 +81,20 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
     ? t("prompts.editTitle", { appName })
     : t("prompts.addTitle", { appName });
 
+  // 与初始值（新增时为空）逐项比较去除首尾空白后的内容
+  const isDirty =
+    name.trim() !== (initialData?.name ?? "").trim() ||
+    description.trim() !== (initialData?.description ?? "").trim() ||
+    content.trim() !== (initialData?.content ?? "").trim();
+
   return (
     <FullScreenPanel
       isOpen={true}
       title={title}
       onClose={onClose}
+      isDirty={isDirty}
+      onSave={handleSave}
+      saveDisabled={saving || !name.trim()}
       footer={
         <Button
           type="button"

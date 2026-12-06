@@ -1,15 +1,21 @@
-import React, { useRef, useEffect, useMemo } from "react";
+import React, { useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { json } from "@codemirror/lang-json";
 import { javascript } from "@codemirror/lang-javascript";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { EditorState } from "@codemirror/state";
+import { Annotation, EditorState } from "@codemirror/state";
 import { placeholder } from "@codemirror/view";
 import { linter, Diagnostic } from "@codemirror/lint";
 import { useTranslation } from "react-i18next";
 import { Wand2 } from "lucide-react";
 import { toast } from "sonner";
 import { formatJSON } from "@/utils/formatters";
+
+/**
+ * Marks transactions that sync the editor with an external `value` prop change,
+ * so the update listener does not echo them back through `onChange`.
+ */
+const externalSync = Annotation.define<boolean>();
 
 interface JsonEditorProps {
   id?: string;
@@ -37,6 +43,11 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
   const { t } = useTranslation();
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // 始终持有最新的 onChange，避免编辑器监听器捕获创建时的旧闭包
+  const onChangeRef = useRef(onChange);
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+  });
 
   // JSON linter 函数
   const jsonLinter = useMemo(
@@ -143,9 +154,12 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
       sizingTheme,
       jsonLinter,
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        if (
+          update.docChanged &&
+          !update.transactions.some((tr) => tr.annotation(externalSync))
+        ) {
           const newValue = update.state.doc.toString();
-          onChange(newValue);
+          onChangeRef.current(newValue);
         }
       }),
     ];
@@ -208,19 +222,20 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [darkMode, rows, height, language, jsonLinter]); // 依赖项中不包含 onChange 和 placeholder，避免不必要的重建
+  }, [darkMode, rows, height, language, jsonLinter]); // 依赖项中不包含 onChange（通过 ref 读取最新值）和 placeholder，避免不必要的重建
 
-  // 当 value 从外部改变时更新编辑器内容
+  // 当 value 从外部改变时更新编辑器内容（标记为外部同步，不回传给 onChange）
   useEffect(() => {
-    if (viewRef.current && viewRef.current.state.doc.toString() !== value) {
-      const transaction = viewRef.current.state.update({
+    const view = viewRef.current;
+    if (view && view.state.doc.toString() !== value) {
+      view.dispatch({
         changes: {
           from: 0,
-          to: viewRef.current.state.doc.length,
+          to: view.state.doc.length,
           insert: value,
         },
+        annotations: externalSync.of(true),
       });
-      viewRef.current.dispatch(transaction);
     }
   }, [value]);
 
@@ -233,7 +248,7 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
 
     try {
       const formatted = formatJSON(currentValue);
-      onChange(formatted);
+      onChangeRef.current(formatted);
       toast.success(t("common.formatSuccess", { defaultValue: "格式化成功" }), {
         closeButton: true,
       });

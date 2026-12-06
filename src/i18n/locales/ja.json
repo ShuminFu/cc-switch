@@ -40,7 +40,11 @@
     "deleting": "削除中...",
     "auto": "自動",
     "enabled": "有効",
-    "notSet": "未設定"
+    "notSet": "未設定",
+    "unsavedChangesTitle": "未保存の変更を破棄しますか？",
+    "unsavedChangesMessage": "保存されていない変更があります。このまま閉じると変更は失われます。",
+    "discardChanges": "破棄",
+    "keepEditing": "編集を続ける"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -2148,6 +2152,7 @@
       "toggleFailed": "メモリの切り替えに失敗しました",
       "saveSuccess": "記憶を保存しました",
       "saveFailed": "記憶の保存に失敗しました",
+      "unsaved": "未保存の変更があります",
       "loadFailed": "記憶ファイルの読み込みに失敗しました",
       "openConfig": "Hermes Web UI で上限を調整",
       "runtimeNote": "変更は Hermes の再起動または新規セッション時に反映されます。"
@@ -2570,6 +2575,10 @@
       },
       "invalidPort": "無効なポートです。1024〜65535 の数値を入力してください",
       "invalidAddress": "無効なアドレスです。IPv4（例: 127.0.0.1）、IPv6（例: ::1）、または localhost を入力してください",
+      "exposeWarningTitle": "ルーティングサービスをネットワークに公開しますか？",
+      "exposeWarningMessage": "{{address}} でリッスンすると、ネットワーク上の他のデバイスからローカルのルーティングサービスにアクセスできるようになります。Claude Code・Codex・Gemini のルートは認証なしでリクエストを受け付けるため、このアドレスに到達できる人は誰でも、設定済みのプロバイダー認証情報や API キーを使用できます。\n\n信頼できるネットワークでのみ続行してください。",
+      "exposeWarningConfirm": "公開する",
+      "exposeWarningBanner": "ルーティングサービスは {{address}} でリッスンするよう設定されており、他のデバイスからアクセスできます。Claude Code・Codex・Gemini のルートは認証なしでリクエストを受け付けるため、このアドレスに到達できる人は誰でも設定済みのプロバイダー認証情報を使用できます。LAN からのアクセスが不要な場合は 127.0.0.1 を使用してください。",
       "configSaved": "ルーティング設定を保存しました",
       "configSaveFailed": "設定の保存に失敗しました",
       "restartRequired": "アドレスまたはポートの変更を反映するにはルーティングサービスの再起動が必要です"
