@@ -126,6 +126,14 @@ pub async fn save_settings(
                     Ok(outcome) => {
                         if let Some(reason) = outcome.skipped_reason {
                             log::debug!("○ Codex official history unify migration skipped: {reason}");
+                        } else if outcome.is_incomplete() {
+                            log::warn!(
+                                "⚠ Codex official history unify migration incomplete, will retry on next startup: jsonl_files={}, state_rows={}, skipped_files={}, failed_files={}",
+                                outcome.migrated_jsonl_files,
+                                outcome.migrated_state_rows,
+                                outcome.skipped_files,
+                                outcome.failed_files
+                            );
                         } else {
                             log::info!(
                                 "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",
@@ -161,6 +169,10 @@ pub struct CodexUnifyHistoryRestoreResult {
     /// 还原被跳过的原因（如当前目录没有账本），前端据此提示而非报"成功 0 项"。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_reason: Option<String>,
+    /// 正在使用（近期修改、需整文件替换）而未改写的会话文件数。
+    pub skipped_files: usize,
+    /// 读取/备份/写入失败的会话文件数。
+    pub failed_files: usize,
 }
 
 /// 是否存在统一会话开关的迁移备份（决定关闭弹窗里是否显示"恢复备份"勾选）。
@@ -184,9 +196,11 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
         log::debug!("○ Codex official history restore skipped: {reason}");
     } else {
         log::info!(
-            "✓ Codex official history restored from backups: jsonl_files={}, state_rows={}",
+            "✓ Codex official history restored from backups: jsonl_files={}, state_rows={}, skipped_files={}, failed_files={}",
             outcome.restored_jsonl_files,
-            outcome.restored_state_rows
+            outcome.restored_state_rows,
+            outcome.skipped_files,
+            outcome.failed_files
         );
     }
 
@@ -194,6 +208,8 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
         restored_jsonl_files: outcome.restored_jsonl_files,
         restored_state_rows: outcome.restored_state_rows,
         skipped_reason: outcome.skipped_reason,
+        skipped_files: outcome.skipped_files,
+        failed_files: outcome.failed_files,
     })
 }
 

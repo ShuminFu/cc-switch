@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use toml_edit::DocumentMut;
@@ -34,6 +35,12 @@ const OFFICIAL_UNIFY_MIGRATION_NAME: &str = "codex-official-history-unify-v1";
 const OFFICIAL_UNIFY_RESTORE_BACKUP_NAME: &str = "codex-official-history-unify-restore-v1";
 /// SQLite 变量上限保守值，IN 列表按此分块。
 const STATE_DB_ID_CHUNK: usize = 500;
+/// Session files that need the rename fallback are left alone while they were
+/// modified within this window: Codex may still be appending, and appends that
+/// follow a rename would go to the unlinked inode. This is a heuristic for the
+/// fallback only; it cannot protect a session that has been idle for longer
+/// but is still open. The in-place path keeps the inode and needs no grace.
+const ACTIVE_SESSION_GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// 串行化官方历史的迁移与还原：开启迁移（启动重试 + 设置保存后台任务）和
 /// 关闭还原可能在毫秒级先后被触发，对同一批 jsonl / state DB 双向改写。
@@ -106,7 +113,19 @@ pub struct CodexHistoryProviderBucketMigrationOutcome {
     pub source_provider_ids: Vec<String>,
     pub migrated_jsonl_files: usize,
     pub migrated_state_rows: usize,
+    /// Session files left for a later run (recently modified, rename needed).
+    pub skipped_files: usize,
+    /// Session files that could not be read, backed up or rewritten.
+    pub failed_files: usize,
     pub skipped_reason: Option<String>,
+}
+
+impl CodexHistoryProviderBucketMigrationOutcome {
+    /// True when some session files were skipped or failed; the completion
+    /// marker is then not written and the next startup retries.
+    pub fn is_incomplete(&self) -> bool {
+        self.skipped_files > 0 || self.failed_files > 0
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,29 +164,64 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
 
     let backup_root = migration_backup_root(MIGRATION_NAME);
     let codex_dir = get_codex_config_dir();
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let config_text = read_codex_config_text().unwrap_or_default();
+    let outcome =
+        migrate_codex_history_files(&codex_dir, &config_text, &source_provider_ids, &backup_root)?;
+
+    mark_if_complete(&outcome, || {
+        crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
+            CodexThirdPartyHistoryProviderBucketMigration {
+                completed_at: Utc::now().to_rfc3339(),
+                target_provider_id: CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string(),
+                source_provider_ids: outcome.source_provider_ids.clone(),
+                migrated_jsonl_files: outcome.migrated_jsonl_files,
+                migrated_state_rows: outcome.migrated_state_rows,
+                scanned_history_files: true,
+            },
+        )
+    })?;
+
+    Ok(outcome)
+}
+
+/// Migrate the session files and the state DBs of `codex_dir` to the shared
+/// bucket. A failing or skipped session file never stops the other files or
+/// the state-DB step; it is counted in the outcome instead.
+fn migrate_codex_history_files(
+    codex_dir: &Path,
+    config_text: &str,
+    source_provider_ids: &BTreeSet<String>,
+    backup_root: &Path,
+) -> Result<CodexHistoryProviderBucketMigrationOutcome, AppError> {
+    let jsonl = migrate_codex_jsonl_files(codex_dir, source_provider_ids, backup_root);
     let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
-
-    let source_provider_ids_vec: Vec<String> = source_provider_ids.iter().cloned().collect();
-    crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
-        CodexThirdPartyHistoryProviderBucketMigration {
-            completed_at: Utc::now().to_rfc3339(),
-            target_provider_id: CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string(),
-            source_provider_ids: source_provider_ids_vec.clone(),
-            migrated_jsonl_files,
-            migrated_state_rows,
-            scanned_history_files: true,
-        },
-    )?;
-
+        migrate_codex_state_dbs(codex_dir, config_text, source_provider_ids, backup_root)?;
     Ok(CodexHistoryProviderBucketMigrationOutcome {
-        source_provider_ids: source_provider_ids_vec,
-        migrated_jsonl_files,
+        source_provider_ids: source_provider_ids.iter().cloned().collect(),
+        migrated_jsonl_files: jsonl.rewritten,
         migrated_state_rows,
+        skipped_files: jsonl.skipped,
+        failed_files: jsonl.failed,
         skipped_reason: None,
     })
+}
+
+/// Run `mark` (write the completion marker) only when every session file was
+/// handled. Otherwise the marker stays unset and the next startup retries;
+/// the migration is idempotent. Returns `None` when the marker was withheld.
+fn mark_if_complete<T>(
+    outcome: &CodexHistoryProviderBucketMigrationOutcome,
+    mark: impl FnOnce() -> Result<T, AppError>,
+) -> Result<Option<T>, AppError> {
+    if outcome.is_incomplete() {
+        log::info!(
+            "Codex history migration incomplete (skipped_files={}, failed_files={}); completion marker not written, will retry",
+            outcome.skipped_files,
+            outcome.failed_files
+        );
+        return Ok(None);
+    }
+    mark().map(Some)
 }
 
 pub fn maybe_migrate_codex_provider_template_bucket(
@@ -229,7 +283,8 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     // 路由（注入只进备份）。这些状态下新会话仍落 "openai" 桶，迁移只会把
     // 历史搬进当前 live 看不见的桶里。开关与迁移意愿保持不动，待 live 真正
     // 统一后（下次切换 / 接管释放后的启动重试）再迁。
-    if !codex_config_text_routes_custom(&read_codex_config_text().unwrap_or_default()) {
+    let config_text = read_codex_config_text().unwrap_or_default();
+    if !codex_config_text_routes_custom(&config_text) {
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("live_not_unified".to_string()),
             ..Default::default()
@@ -239,33 +294,27 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     let source_provider_ids: BTreeSet<String> =
         std::iter::once(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()).collect();
     let backup_root = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
+    let outcome =
+        migrate_codex_history_files(&codex_dir, &config_text, &source_provider_ids, &backup_root)?;
     // 备份代际记录来源目录，restore 据此只取当前目录的账本。
     write_backup_generation_meta(&backup_root, &codex_dir_key)?;
-
-    let outcome = CodexHistoryProviderBucketMigrationOutcome {
-        source_provider_ids: source_provider_ids.into_iter().collect(),
-        migrated_jsonl_files,
-        migrated_state_rows,
-        skipped_reason: None,
-    };
 
     // 条件写入在 settings 写锁内原子完成："迁移期间开关被关掉"时不写完成标记，
     // 避免下一次开启被标记挡住而漏迁"关闭期间"新产生的 openai 桶会话。
     // 与关闭路径（update_settings + 清标记）共用同一把锁，无检查-写入窗口。
-    let marker_written = crate::settings::mark_codex_official_history_unify_migrated_if_enabled(
-        CodexOfficialHistoryUnifyMigration {
-            completed_at: Utc::now().to_rfc3339(),
-            target_provider_id: CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string(),
-            migrated_jsonl_files,
-            migrated_state_rows,
-            codex_config_dir: Some(codex_dir_key),
-        },
-    )?;
-    if !marker_written {
+    // Skipped / failed session files also withhold the marker (retry next startup).
+    let marker_written = mark_if_complete(&outcome, || {
+        crate::settings::mark_codex_official_history_unify_migrated_if_enabled(
+            CodexOfficialHistoryUnifyMigration {
+                completed_at: Utc::now().to_rfc3339(),
+                target_provider_id: CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string(),
+                migrated_jsonl_files: outcome.migrated_jsonl_files,
+                migrated_state_rows: outcome.migrated_state_rows,
+                codex_config_dir: Some(codex_dir_key),
+            },
+        )
+    })?;
+    if marker_written == Some(false) {
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("toggle_disabled_during_migration".to_string()),
             ..outcome
@@ -314,6 +363,10 @@ fn write_backup_generation_meta(backup_root: &Path, codex_dir_key: &str) -> Resu
 pub struct CodexOfficialHistoryRestoreOutcome {
     pub restored_jsonl_files: usize,
     pub restored_state_rows: usize,
+    /// Session files left untouched (recently modified, rename needed).
+    pub skipped_files: usize,
+    /// Session files that could not be read, backed up or rewritten.
+    pub failed_files: usize,
     pub skipped_reason: Option<String>,
 }
 
@@ -394,14 +447,15 @@ fn restore_codex_official_history_inner(
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
-    let mut restored_jsonl_files = 0;
+    let mut jsonl = JsonlRewriteStats::default();
     for file_path in files {
-        if rewrite_codex_session_file_lines(&file_path, codex_dir, restore_backup_root, |line| {
-            rewrite_codex_session_meta_line_for_restore(line, &official_session_ids)
-        })? {
-            restored_jsonl_files += 1;
-        }
+        let outcome =
+            rewrite_codex_session_file_lines(&file_path, codex_dir, restore_backup_root, |line| {
+                rewrite_codex_session_meta_line_for_restore(line, &official_session_ids)
+            });
+        jsonl.record(&file_path, outcome);
     }
+    let restored_jsonl_files = jsonl.rewritten;
 
     let mut restored_state_rows = 0;
     for db_path in codex_state_db_paths(codex_dir, config_text) {
@@ -413,7 +467,7 @@ fn restore_codex_official_history_inner(
         )?;
     }
 
-    if restored_jsonl_files == 0 && restored_state_rows == 0 {
+    if restored_jsonl_files == 0 && restored_state_rows == 0 && jsonl.is_complete() {
         // 账本非空但没有任何"当前仍为 custom"的目标（如重复还原）：
         // 以 reason 告知前端，避免误报"已还原 0 项"为成功。
         return Ok(CodexOfficialHistoryRestoreOutcome {
@@ -425,6 +479,8 @@ fn restore_codex_official_history_inner(
     Ok(CodexOfficialHistoryRestoreOutcome {
         restored_jsonl_files,
         restored_state_rows,
+        skipped_files: jsonl.skipped,
+        failed_files: jsonl.failed,
         skipped_reason: None,
     })
 }
@@ -570,7 +626,7 @@ fn collect_files_with_extension(
 fn rewrite_codex_session_meta_line_for_restore(
     line: &str,
     official_session_ids: &HashSet<String>,
-) -> Option<String> {
+) -> Option<SessionMetaRewrite> {
     if !line.contains("\"session_meta\"") || !line.contains("\"model_provider\"") {
         return None;
     }
@@ -590,7 +646,11 @@ fn rewrite_codex_session_meta_line_for_restore(
         "model_provider".to_string(),
         Value::String(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()),
     );
-    serde_json::to_string(&value).ok()
+    Some(SessionMetaRewrite {
+        old_provider: CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string(),
+        new_provider: OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string(),
+        expected: value,
+    })
 }
 
 fn restore_codex_state_db_official_threads(
@@ -961,28 +1021,228 @@ fn rewrite_legacy_provider_profile_refs(doc: &mut DocumentMut, source_provider_i
     changed
 }
 
+/// Rewrite every matching session file; one failing file never stops the
+/// others. Returns the per-outcome counts.
 fn migrate_codex_jsonl_files(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
-) -> Result<usize, AppError> {
+) -> JsonlRewriteStats {
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
 
     let source_provider_ids: HashSet<String> = source_provider_ids.iter().cloned().collect();
-    let mut migrated = 0;
+    let mut stats = JsonlRewriteStats::default();
     for file_path in files {
-        if rewrite_codex_session_file_for_provider_bucket(
+        let outcome = rewrite_codex_session_file_for_provider_bucket(
             &file_path,
             codex_dir,
             &source_provider_ids,
             backup_root,
-        )? {
-            migrated += 1;
+        );
+        stats.record(&file_path, outcome);
+    }
+    stats
+}
+
+/// Result of rewriting one Codex session file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RewriteOutcome {
+    /// At least one `session_meta` line was changed.
+    Rewritten,
+    /// Nothing to change.
+    Unchanged,
+    /// The file needs the rename fallback but was modified within
+    /// [`ACTIVE_SESSION_GRACE`]; left untouched for a later run.
+    SkippedActive,
+    /// The file could not be read, backed up or written.
+    Failed(String),
+}
+
+/// Aggregated [`RewriteOutcome`]s of one migration / restore run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct JsonlRewriteStats {
+    rewritten: usize,
+    skipped: usize,
+    failed: usize,
+}
+
+impl JsonlRewriteStats {
+    fn record(&mut self, path: &Path, outcome: RewriteOutcome) {
+        match outcome {
+            RewriteOutcome::Rewritten => self.rewritten += 1,
+            RewriteOutcome::Unchanged => {}
+            RewriteOutcome::SkippedActive => {
+                log::info!(
+                    "Codex session file modified recently, left for a later run: {}",
+                    path.display()
+                );
+                self.skipped += 1;
+            }
+            RewriteOutcome::Failed(reason) => {
+                log::warn!(
+                    "Failed to rewrite Codex session file {}: {reason}",
+                    path.display()
+                );
+                self.failed += 1;
+            }
         }
     }
-    Ok(migrated)
+
+    fn is_complete(&self) -> bool {
+        self.skipped == 0 && self.failed == 0
+    }
+}
+
+/// A `session_meta` line whose `payload.model_provider` changes from
+/// `old_provider` to `new_provider`.
+struct SessionMetaRewrite {
+    old_provider: String,
+    new_provider: String,
+    /// The whole line's value after the change.
+    expected: Value,
+}
+
+/// Same-length positional patch of a session file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InPlacePatch {
+    offset: u64,
+    old: Vec<u8>,
+    new: Vec<u8>,
+}
+
+const MODEL_PROVIDER_KEY_TOKEN: &str = "\"model_provider\"";
+
+/// JSON string token for `id` when it needs no escaping.
+fn unescaped_json_string_token(id: &str) -> Option<String> {
+    let token = serde_json::to_string(id).ok()?;
+    (token.len() == id.len() + 2).then_some(token)
+}
+
+fn skip_json_whitespace(text: &str, mut pos: usize) -> usize {
+    let bytes = text.as_bytes();
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\n' | b'\r') {
+        pos += 1;
+    }
+    pos
+}
+
+/// Byte position of the value token in the single raw occurrence of
+/// `"model_provider"<ws>:<ws><value_token>` in `line`; `None` when there is
+/// no such occurrence or more than one.
+fn find_single_model_provider_value(line: &str, value_token: &str) -> Option<usize> {
+    let mut found = None;
+    for (key_pos, _) in line.match_indices(MODEL_PROVIDER_KEY_TOKEN) {
+        let mut pos = skip_json_whitespace(line, key_pos + MODEL_PROVIDER_KEY_TOKEN.len());
+        if !line[pos..].starts_with(':') {
+            continue;
+        }
+        pos = skip_json_whitespace(line, pos + 1);
+        if line[pos..].starts_with(value_token) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pos);
+        }
+    }
+    found
+}
+
+/// Plan an in-place patch of `line` (starting at byte `line_offset` of the
+/// file): replace the raw `"<old>"` value token with `"<new>"` padded with
+/// spaces after the closing quote, so the byte length is unchanged and the
+/// line is never re-serialized. Returns `None` (use the rename fallback) when
+/// the new id is longer, an id needs escaping, the occurrence is missing or
+/// ambiguous, or the patched line does not parse to `rewrite.expected`.
+fn plan_inplace_patch(
+    line: &str,
+    line_offset: usize,
+    rewrite: &SessionMetaRewrite,
+) -> Option<InPlacePatch> {
+    if rewrite.new_provider.len() > rewrite.old_provider.len() {
+        return None;
+    }
+    let old_token = unescaped_json_string_token(&rewrite.old_provider)?;
+    let new_token = unescaped_json_string_token(&rewrite.new_provider)?;
+    let value_start = find_single_model_provider_value(line, &old_token)?;
+    let value_end = value_start + old_token.len();
+
+    let mut replacement = new_token;
+    let padding = old_token.len() - replacement.len();
+    replacement.extend(std::iter::repeat_n(' ', padding));
+
+    let patched = format!(
+        "{}{}{}",
+        &line[..value_start],
+        replacement,
+        &line[value_end..]
+    );
+    let reparsed: Value = serde_json::from_str(&patched).ok()?;
+    if reparsed != rewrite.expected {
+        return None;
+    }
+
+    Some(InPlacePatch {
+        offset: (line_offset + value_start) as u64,
+        old: old_token.into_bytes(),
+        new: replacement.into_bytes(),
+    })
+}
+
+/// Back up the file, then re-read the target bytes and write the patches at
+/// their offsets through a separate read/write handle (no truncate, no
+/// append). The inode is kept, so a process appending to the session is
+/// unaffected.
+fn apply_inplace_patches(
+    path: &Path,
+    codex_dir: &Path,
+    backup_root: &Path,
+    patches: &[InPlacePatch],
+) -> RewriteOutcome {
+    if let Err(err) = backup_codex_jsonl_file(path, codex_dir, backup_root) {
+        return RewriteOutcome::Failed(format!("backup failed: {err}"));
+    }
+
+    let mut file = match fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(err) => return RewriteOutcome::Failed(format!("open for patch failed: {err}")),
+    };
+
+    for patch in patches {
+        let mut current = vec![0u8; patch.old.len()];
+        let read = file
+            .seek(SeekFrom::Start(patch.offset))
+            .and_then(|_| file.read_exact(&mut current));
+        if let Err(err) = read {
+            return RewriteOutcome::Failed(format!("re-read before patch failed: {err}"));
+        }
+        if current != patch.old {
+            return RewriteOutcome::Failed("Codex session file changed during migration".into());
+        }
+    }
+
+    for patch in patches {
+        let written = file
+            .seek(SeekFrom::Start(patch.offset))
+            .and_then(|_| file.write_all(&patch.new));
+        if let Err(err) = written {
+            return RewriteOutcome::Failed(format!("in-place patch failed: {err}"));
+        }
+    }
+    if let Err(err) = file.flush() {
+        return RewriteOutcome::Failed(format!("in-place patch failed: {err}"));
+    }
+    RewriteOutcome::Rewritten
+}
+
+/// Whether a file last modified at `modified` is within the active-session
+/// grace window (a modification time in the future counts as recent).
+fn modified_recently(modified: SystemTime, now: SystemTime) -> bool {
+    match now.duration_since(modified) {
+        Ok(age) => age < ACTIVE_SESSION_GRACE,
+        Err(_) => true,
+    }
 }
 
 fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>, depth: u8, max_depth: u8) {
@@ -1016,56 +1276,111 @@ fn rewrite_codex_session_file_for_provider_bucket(
     codex_dir: &Path,
     source_provider_ids: &HashSet<String>,
     backup_root: &Path,
-) -> Result<bool, AppError> {
+) -> RewriteOutcome {
     rewrite_codex_session_file_lines(path, codex_dir, backup_root, |line| {
         rewrite_codex_session_meta_line(line, source_provider_ids)
     })
 }
 
+/// Rewrite the matching `session_meta` lines of one session file.
+///
+/// All lines are scanned. When every change can be patched in place (the new
+/// id is not longer than the old one), the file is patched at the original
+/// offsets, keeping its inode. Otherwise the file is rebuilt and renamed over
+/// the original, unless it was modified within [`ACTIVE_SESSION_GRACE`].
 fn rewrite_codex_session_file_lines(
     path: &Path,
     codex_dir: &Path,
     backup_root: &Path,
-    rewrite_line: impl Fn(&str) -> Option<String>,
-) -> Result<bool, AppError> {
-    let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
+    rewrite_line: impl Fn(&str) -> Option<SessionMetaRewrite>,
+) -> RewriteOutcome {
+    let metadata_before = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) => return RewriteOutcome::Failed(format!("stat failed: {err}")),
+    };
     let modified_before = metadata_before.modified().ok();
     let len_before = metadata_before.len();
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) => return RewriteOutcome::Failed(format!("read failed: {err}")),
+    };
 
     let mut rewritten = String::with_capacity(content.len());
+    let mut patches = Vec::new();
     let mut changed = false;
+    let mut in_place = true;
+    let mut line_offset = 0usize;
     for segment in content.split_inclusive('\n') {
         let (line, newline) = segment
             .strip_suffix('\n')
             .map(|line| (line, "\n"))
             .unwrap_or((segment, ""));
-        if let Some(next_line) = rewrite_line(line) {
-            rewritten.push_str(&next_line);
+        if let Some(rewrite) = rewrite_line(line) {
             changed = true;
+            if in_place {
+                match plan_inplace_patch(line, line_offset, &rewrite) {
+                    Some(patch) => patches.push(patch),
+                    None => in_place = false,
+                }
+            }
+            match serde_json::to_string(&rewrite.expected) {
+                Ok(next_line) => rewritten.push_str(&next_line),
+                Err(err) => return RewriteOutcome::Failed(format!("serialize failed: {err}")),
+            }
         } else {
             rewritten.push_str(line);
         }
         rewritten.push_str(newline);
+        line_offset += segment.len();
     }
 
     if !changed {
-        return Ok(false);
+        return RewriteOutcome::Unchanged;
     }
 
+    if in_place {
+        return apply_inplace_patches(path, codex_dir, backup_root, &patches);
+    }
+
+    // Rename fallback: a rename would orphan appends from a process that keeps
+    // the file open, so recently modified files are left for a later run.
+    if modified_before.is_some_and(|modified| modified_recently(modified, SystemTime::now())) {
+        return RewriteOutcome::SkippedActive;
+    }
+
+    match replace_session_file_by_rename(
+        path,
+        codex_dir,
+        backup_root,
+        rewritten.as_bytes(),
+        modified_before,
+        len_before,
+    ) {
+        Ok(()) => RewriteOutcome::Rewritten,
+        Err(err) => RewriteOutcome::Failed(err.to_string()),
+    }
+}
+
+fn replace_session_file_by_rename(
+    path: &Path,
+    codex_dir: &Path,
+    backup_root: &Path,
+    rewritten: &[u8],
+    modified_before: Option<SystemTime>,
+    len_before: u64,
+) -> Result<(), AppError> {
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
     backup_codex_jsonl_file(path, codex_dir, backup_root)?;
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
     // Bulk rewrite of many session files: skip the per-file fsync (slow on macOS).
     atomic_write_with_options(
         path,
-        rewritten.as_bytes(),
+        rewritten,
         AtomicWriteOptions {
             mode: FileMode::Default,
             durable: false,
         },
-    )?;
-    Ok(true)
+    )
 }
 
 fn ensure_codex_session_file_unchanged(
@@ -1086,7 +1401,7 @@ fn ensure_codex_session_file_unchanged(
 fn rewrite_codex_session_meta_line(
     line: &str,
     source_provider_ids: &HashSet<String>,
-) -> Option<String> {
+) -> Option<SessionMetaRewrite> {
     if !line.contains("\"session_meta\"") || !line.contains("\"model_provider\"") {
         return None;
     }
@@ -1101,22 +1416,27 @@ fn rewrite_codex_session_meta_line(
     if !source_provider_ids.contains(current_provider) {
         return None;
     }
+    let old_provider = current_provider.to_string();
 
     payload.insert(
         "model_provider".to_string(),
         Value::String(CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string()),
     );
-    serde_json::to_string(&value).ok()
+    Some(SessionMetaRewrite {
+        old_provider,
+        new_provider: CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string(),
+        expected: value,
+    })
 }
 
 fn migrate_codex_state_dbs(
     codex_dir: &Path,
+    config_text: &str,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
 ) -> Result<usize, AppError> {
-    let config_text = read_codex_config_text().unwrap_or_default();
     let mut migrated = 0;
-    for db_path in codex_state_db_paths(codex_dir, &config_text) {
+    for db_path in codex_state_db_paths(codex_dir, config_text) {
         migrated += migrate_codex_state_db_provider_bucket(
             &db_path,
             codex_dir,
@@ -1485,9 +1805,9 @@ base_url = "https://proxy.example/v1"
         .expect("write session");
 
         let migrated_jsonl =
-            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
-                .expect("migrate jsonl");
-        assert_eq!(migrated_jsonl, 1);
+            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
+        assert_eq!(migrated_jsonl.rewritten, 1);
+        assert!(migrated_jsonl.is_complete());
         let session_text = fs::read_to_string(&session_path).expect("read session");
         assert_eq!(
             session_text
@@ -1653,9 +1973,9 @@ base_url = "https://proxy.example/v1"
         .expect("write session");
 
         let migrated_jsonl =
-            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
-                .expect("migrate jsonl");
-        assert_eq!(migrated_jsonl, 1);
+            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
+        assert_eq!(migrated_jsonl.rewritten, 1);
+        assert!(migrated_jsonl.is_complete());
         let session_text = fs::read_to_string(&session_path).expect("read session");
         assert_eq!(
             session_text
@@ -1673,9 +1993,8 @@ base_url = "https://proxy.example/v1"
             .exists());
 
         // 第二次执行应当无事可做（幂等）
-        let rerun = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
-            .expect("rerun migrate jsonl");
-        assert_eq!(rerun, 0);
+        let rerun = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
+        assert_eq!(rerun, JsonlRewriteStats::default());
 
         let state_db_path = codex_dir.join(CODEX_STATE_DB_FILENAME);
         let conn = Connection::open(&state_db_path).expect("open state db");
@@ -1973,15 +2292,14 @@ base_url = "https://proxy.example/v1"
         )
         .expect("write session");
 
-        let changed = rewrite_codex_session_file_for_provider_bucket(
+        let outcome = rewrite_codex_session_file_for_provider_bucket(
             &path,
             &codex_dir,
             &HashSet::from(["rightcode".to_string()]),
             &backup_root,
-        )
-        .expect("rewrite");
+        );
 
-        assert!(changed);
+        assert_eq!(outcome, RewriteOutcome::Rewritten);
         let next = fs::read_to_string(&path).expect("read rewritten");
         assert!(next.contains("\"model_provider\":\"custom\""));
         assert!(backup_root
@@ -2010,10 +2328,9 @@ base_url = "https://proxy.example/v1"
             &codex_dir,
             &source_ids(&["some-trusted-provider"]),
             &backup_root,
-        )
-        .expect("migrate jsonl");
+        );
 
-        assert_eq!(changed, 0);
+        assert_eq!(changed, JsonlRewriteStats::default());
         let next = fs::read_to_string(&path).expect("read session");
         assert!(next.contains("\"model_provider\":\"rightcode\""));
         assert!(!backup_root.exists());
@@ -2637,5 +2954,387 @@ model_provider = "aihubmix"
 
         let ids = collect_source_model_provider_ids(&db).expect("collect ids");
         assert!(!ids.contains("my-local-relay"));
+    }
+
+    // ===== Per-file fault isolation and in-place patching =====
+
+    const OPENAI_META: &str =
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"openai\",\"cwd\":\"/work\"}}";
+    const RESPONSE_LINE: &str =
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"content\":\"hi\"}}";
+
+    fn openai_ids() -> BTreeSet<String> {
+        source_ids(&[OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID])
+    }
+
+    fn session_dir_in(codex_dir: &Path) -> PathBuf {
+        let session_dir = codex_dir.join("sessions/2026/06/20");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        session_dir
+    }
+
+    /// Make `path` look idle for longer than the active-session grace window.
+    fn age_file(path: &Path) {
+        let old = SystemTime::now() - ACTIVE_SESSION_GRACE - Duration::from_secs(60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open for set_modified")
+            .set_modified(old)
+            .expect("set mtime");
+    }
+
+    fn model_provider_of_first_line(path: &Path) -> String {
+        let text = fs::read_to_string(path).expect("read session");
+        let first = text.lines().next().expect("first line");
+        let value: Value = serde_json::from_str(first).expect("first line is json");
+        value["payload"]["model_provider"]
+            .as_str()
+            .expect("model_provider")
+            .to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unify_migration_patches_session_file_in_place() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let path = session_dir_in(&codex_dir).join("rollout-live.jsonl");
+        fs::write(&path, format!("{OPENAI_META}\n{RESPONSE_LINE}\n")).expect("write session");
+        let inode_before = fs::metadata(&path).expect("meta").ino();
+
+        // A Codex process keeps the rollout file open for appending.
+        let mut appender = fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open append handle");
+
+        let stats = migrate_codex_jsonl_files(&codex_dir, &openai_ids(), &backup_root);
+        assert_eq!(stats.rewritten, 1);
+        assert!(stats.is_complete());
+
+        appender
+            .write_all(b"{\"type\":\"event_msg\",\"payload\":{\"after\":true}}\n")
+            .expect("append after migration");
+        drop(appender);
+
+        assert_eq!(fs::metadata(&path).expect("meta").ino(), inode_before);
+        let text = fs::read_to_string(&path).expect("read session");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(lines[0].contains("\"model_provider\":\"custom\""));
+        assert_eq!(lines[1], RESPONSE_LINE);
+        assert!(lines[2].contains("\"after\":true"));
+        // The backup holds the original bytes (restore ledger depends on it).
+        let backup = backup_root.join("jsonl/sessions/2026/06/20/rollout-live.jsonl");
+        assert!(fs::read_to_string(backup)
+            .expect("read backup")
+            .starts_with(OPENAI_META));
+    }
+
+    #[test]
+    fn inplace_patch_pads_shorter_id() {
+        let line =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"rightcode\",\"cwd\":\"/w\"}}";
+        let rewrite =
+            rewrite_codex_session_meta_line(line, &HashSet::from(["rightcode".to_string()]))
+                .expect("line needs a rewrite");
+        let patch = plan_inplace_patch(line, 100, &rewrite).expect("in-place patch");
+
+        assert_eq!(patch.old, b"\"rightcode\"".to_vec());
+        assert_eq!(patch.new, b"\"custom\"   ".to_vec());
+        assert_eq!(patch.old.len(), patch.new.len());
+        let value_pos = line.find("\"rightcode\"").expect("value position");
+        assert_eq!(patch.offset, (100 + value_pos) as u64);
+
+        // Whole file: same length, still one JSON value per line, other lines intact.
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let path = session_dir_in(&codex_dir).join("rollout-pad.jsonl");
+        let original = format!("{line}\n{RESPONSE_LINE}\n");
+        fs::write(&path, &original).expect("write session");
+
+        let outcome = rewrite_codex_session_file_for_provider_bucket(
+            &path,
+            &codex_dir,
+            &HashSet::from(["rightcode".to_string()]),
+            &dir.path().join("backup"),
+        );
+
+        assert_eq!(outcome, RewriteOutcome::Rewritten);
+        let text = fs::read_to_string(&path).expect("read session");
+        assert_eq!(text.len(), original.len());
+        assert!(text.contains("\"model_provider\":\"custom\"   ,\"cwd\""));
+        assert_eq!(model_provider_of_first_line(&path), "custom");
+        assert_eq!(text.lines().nth(1), Some(RESPONSE_LINE));
+    }
+
+    #[test]
+    fn inplace_patch_falls_back_when_ambiguous() {
+        let ids = HashSet::from(["openai".to_string()]);
+        // Two raw occurrences of the pattern.
+        let ambiguous = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"openai\",\"git\":{\"model_provider\":\"openai\"}}}";
+        let rewrite = rewrite_codex_session_meta_line(ambiguous, &ids).expect("rewrite");
+        assert!(plan_inplace_patch(ambiguous, 0, &rewrite).is_none());
+
+        // The id is escaped in the raw line: no raw occurrence.
+        let escaped = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"open\\u0061i\"}}";
+        let rewrite = rewrite_codex_session_meta_line(escaped, &ids).expect("rewrite");
+        assert!(plan_inplace_patch(escaped, 0, &rewrite).is_none());
+
+        // The only raw occurrence is not payload.model_provider: verification fails.
+        let decoy = "{\"type\":\"session_meta\",\"x \\\"model_provider\":\"openai\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"open\\u0061i\"}}";
+        let rewrite = rewrite_codex_session_meta_line(decoy, &ids).expect("rewrite");
+        assert!(plan_inplace_patch(decoy, 0, &rewrite).is_none());
+
+        // A longer new id cannot be patched in place.
+        let short =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"glm\"}}";
+        let rewrite = rewrite_codex_session_meta_line(short, &HashSet::from(["glm".to_string()]))
+            .expect("rewrite");
+        assert!(plan_inplace_patch(short, 0, &rewrite).is_none());
+
+        // The file-level rewrite then uses the rename fallback (aged file).
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let path = session_dir_in(&codex_dir).join("rollout-ambiguous.jsonl");
+        fs::write(&path, format!("{ambiguous}\n")).expect("write session");
+        age_file(&path);
+
+        let outcome = rewrite_codex_session_file_for_provider_bucket(
+            &path,
+            &codex_dir,
+            &ids,
+            &dir.path().join("backup"),
+        );
+
+        assert_eq!(outcome, RewriteOutcome::Rewritten);
+        let text = fs::read_to_string(&path).expect("read session");
+        assert_eq!(text.matches("\"model_provider\":\"custom\"").count(), 1);
+        assert_eq!(model_provider_of_first_line(&path), "custom");
+        assert!(text.contains("\"git\":{\"model_provider\":\"openai\"}"));
+    }
+
+    #[test]
+    fn rename_fallback_skips_recently_modified_file() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let session_dir = session_dir_in(&codex_dir);
+        // Needs the rename fallback ("glm" -> "custom" is longer) and was just written.
+        let active = session_dir.join("rollout-active.jsonl");
+        let active_content =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"glm\"}}\n";
+        fs::write(&active, active_content).expect("write active session");
+        // An aged file in the same run is migrated.
+        let idle = session_dir.join("rollout-idle.jsonl");
+        fs::write(
+            &idle,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s2\",\"model_provider\":\"glm\"}}\n",
+        )
+        .expect("write idle session");
+        age_file(&idle);
+
+        let ids = source_ids(&["glm"]);
+        let stats = migrate_codex_jsonl_files(&codex_dir, &ids, &backup_root);
+
+        assert_eq!(stats.rewritten, 1);
+        assert_eq!(stats.skipped, 1);
+        assert_eq!(stats.failed, 0);
+        assert_eq!(fs::read_to_string(&active).unwrap(), active_content);
+        assert!(!backup_root
+            .join("jsonl/sessions/2026/06/20/rollout-active.jsonl")
+            .exists());
+        assert_eq!(model_provider_of_first_line(&idle), "custom");
+
+        // Once the file has aged, a later run migrates it.
+        age_file(&active);
+        let rerun = migrate_codex_jsonl_files(&codex_dir, &ids, &backup_root);
+        assert_eq!(rerun.rewritten, 1);
+        assert!(rerun.is_complete());
+        assert_eq!(model_provider_of_first_line(&active), "custom");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_continues_after_single_file_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let session_dir = session_dir_in(&codex_dir);
+        let unreadable = session_dir.join("a-unreadable.jsonl");
+        let readable = session_dir.join("b-readable.jsonl");
+        fs::write(&unreadable, format!("{OPENAI_META}\n")).expect("write unreadable");
+        fs::write(&readable, format!("{OPENAI_META}\n")).expect("write readable");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        if fs::read(&unreadable).is_ok() {
+            // Running as root: permissions are not enforced.
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).ok();
+            return;
+        }
+
+        let stats = migrate_codex_jsonl_files(&codex_dir, &openai_ids(), &backup_root);
+
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).ok();
+        assert_eq!(stats.failed, 1);
+        assert_eq!(stats.rewritten, 1);
+        assert_eq!(model_provider_of_first_line(&readable), "custom");
+        assert_eq!(model_provider_of_first_line(&unreadable), "openai");
+    }
+
+    #[test]
+    #[serial]
+    fn migration_continues_after_undecodable_file_and_still_migrates_state_db() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let session_dir = session_dir_in(&codex_dir);
+        // Not valid UTF-8: reading it fails on every platform, even as root.
+        let broken = session_dir.join("a-broken.jsonl");
+        fs::write(&broken, b"{\"type\":\"session_meta\"\xff\xfe}\n").expect("write broken");
+        let good = session_dir.join("b-good.jsonl");
+        fs::write(&good, format!("{OPENAI_META}\n")).expect("write good");
+
+        let state_db_path = codex_dir.join(CODEX_STATE_DB_FILENAME);
+        let conn = Connection::open(&state_db_path).expect("open state db");
+        conn.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL);
+            INSERT INTO threads (id, model_provider) VALUES ('t1', 'openai');",
+        )
+        .expect("seed state db");
+        drop(conn);
+
+        let outcome = migrate_codex_history_files(&codex_dir, "", &openai_ids(), &backup_root)
+            .expect("migration runs");
+
+        assert_eq!(outcome.failed_files, 1);
+        assert_eq!(outcome.migrated_jsonl_files, 1);
+        assert_eq!(outcome.migrated_state_rows, 1);
+        assert!(outcome.is_incomplete());
+        assert_eq!(model_provider_of_first_line(&good), "custom");
+    }
+
+    #[test]
+    #[serial]
+    fn migration_does_not_mark_complete_when_files_skipped() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let active = session_dir_in(&codex_dir).join("rollout-active.jsonl");
+        fs::write(
+            &active,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"glm\"}}\n",
+        )
+        .expect("write active session");
+        let ids = source_ids(&["glm"]);
+
+        let outcome =
+            migrate_codex_history_files(&codex_dir, "", &ids, &backup_root).expect("migrate");
+        assert_eq!(outcome.skipped_files, 1);
+        assert!(outcome.is_incomplete());
+
+        let mut marked = false;
+        let result = mark_if_complete(&outcome, || {
+            marked = true;
+            Ok(())
+        })
+        .expect("gate");
+        assert!(result.is_none());
+        assert!(
+            !marked,
+            "marker must not be written while files are skipped"
+        );
+
+        // After the file aged, the retry completes and the marker is written.
+        age_file(&active);
+        let retry = migrate_codex_history_files(&codex_dir, "", &ids, &backup_root).expect("retry");
+        assert!(!retry.is_incomplete());
+        assert_eq!(retry.migrated_jsonl_files, 1);
+        let result = mark_if_complete(&retry, || {
+            marked = true;
+            Ok(())
+        })
+        .expect("gate");
+        assert_eq!(result, Some(()));
+        assert!(marked);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn restore_patches_session_file_in_place() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let ledger_parent = dir.path().join("ledger");
+        let generation = ledger_parent.join("20260620_010101");
+        let backup_session_dir = generation.join("jsonl/sessions/2026/06/20");
+        fs::create_dir_all(&backup_session_dir).expect("create backup dir");
+        fs::write(
+            backup_session_dir.join("rollout.jsonl"),
+            format!("{OPENAI_META}\n"),
+        )
+        .expect("write ledger");
+
+        let path = session_dir_in(&codex_dir).join("rollout.jsonl");
+        let custom_meta = OPENAI_META.replace("\"openai\"", "\"custom\"");
+        fs::write(&path, format!("{custom_meta}\n{RESPONSE_LINE}\n")).expect("write session");
+        let inode_before = fs::metadata(&path).expect("meta").ino();
+
+        let outcome = restore_codex_official_history_inner(
+            &codex_dir,
+            &ledger_parent,
+            &dir.path().join("restore-backup"),
+            "",
+        )
+        .expect("restore");
+
+        assert_eq!(outcome.restored_jsonl_files, 1);
+        assert_eq!(outcome.skipped_files, 0);
+        assert_eq!(outcome.failed_files, 0);
+        assert_eq!(fs::metadata(&path).expect("meta").ino(), inode_before);
+        assert_eq!(
+            fs::read_to_string(&path).expect("read session"),
+            format!("{OPENAI_META}\n{RESPONSE_LINE}\n")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn restore_reports_skipped_files_instead_of_nothing_to_restore() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let ledger_parent = dir.path().join("ledger");
+        let backup_session_dir = ledger_parent.join("20260620_010101/jsonl/sessions");
+        fs::create_dir_all(&backup_session_dir).expect("create backup dir");
+        fs::write(
+            backup_session_dir.join("rollout.jsonl"),
+            format!("{OPENAI_META}\n"),
+        )
+        .expect("write ledger");
+
+        // Ambiguous line: needs the rename fallback, and the file is fresh.
+        let path = session_dir_in(&codex_dir).join("rollout.jsonl");
+        let content = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"custom\",\"git\":{\"model_provider\":\"custom\"}}}\n";
+        fs::write(&path, content).expect("write session");
+
+        let outcome = restore_codex_official_history_inner(
+            &codex_dir,
+            &ledger_parent,
+            &dir.path().join("restore-backup"),
+            "",
+        )
+        .expect("restore");
+
+        assert_eq!(outcome.restored_jsonl_files, 0);
+        assert_eq!(outcome.skipped_files, 1);
+        assert!(outcome.skipped_reason.is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
     }
 }

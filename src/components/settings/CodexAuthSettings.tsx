@@ -76,6 +76,18 @@ export function CodexAuthSettings({
         );
         return;
       }
+      const pendingFiles =
+        (result.skippedFiles ?? 0) + (result.failedFiles ?? 0);
+      if (pendingFiles > 0) {
+        toast.warning(
+          t("settings.unifyCodexHistoryRestorePartial", {
+            files: result.restoredJsonlFiles,
+            rows: result.restoredStateRows,
+            pending: pendingFiles,
+          }),
+        );
+        return;
+      }
       toast.success(
         t("settings.unifyCodexHistoryRestoreCompleted", {
           files: result.restoredJsonlFiles,
