@@ -192,7 +192,9 @@ fn responses_input_item_has_image_blocks(item: &Value) -> bool {
         return true;
     }
 
+    // function_call_output 的 `output` 可以是内容项数组（view_image、MCP 截图等）。
     item.get("content").is_some_and(content_has_image_blocks)
+        || item.get("output").is_some_and(content_has_image_blocks)
 }
 
 fn replace_images_in_responses_input(input: &mut Value) -> usize {
@@ -216,6 +218,10 @@ fn replace_images_in_responses_input_item(item: &mut Value) -> usize {
 
     if let Some(content) = item.get_mut("content") {
         replaced += replace_images_in_content_with_text_type(content, "input_text");
+    }
+
+    if let Some(output) = item.get_mut("output") {
+        replaced += replace_images_in_content_with_text_type(output, "input_text");
     }
 
     replaced
@@ -601,6 +607,61 @@ mod tests {
             body["messages"][0]["content"][0]["content"][0]["text"],
             UNSUPPORTED_IMAGE_MARKER
         );
+    }
+
+    #[test]
+    fn detects_image_inside_function_call_output_array() {
+        let body = json!({
+            "model": "deepseek-v4-pro",
+            "input": [
+                { "type": "function_call", "call_id": "call_1", "name": "view_image", "arguments": "{}" },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": [
+                        { "type": "input_text", "text": "shot" },
+                        { "type": "input_image", "image_url": "data:image/png;base64,abc" }
+                    ]
+                }
+            ]
+        });
+
+        assert!(contains_image_blocks(&body));
+
+        let text_only = json!({
+            "input": [{
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": [{ "type": "input_text", "text": "shot" }]
+            }]
+        });
+        assert!(!contains_image_blocks(&text_only));
+    }
+
+    #[test]
+    fn replaces_image_inside_function_call_output_array() {
+        let mut body = json!({
+            "model": "deepseek-v4-pro",
+            "input": [{
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": [
+                    { "type": "input_text", "text": "shot" },
+                    { "type": "input_image", "image_url": "data:image/png;base64,abc" }
+                ]
+            }]
+        });
+
+        let count = replace_image_blocks_with_marker(&mut body);
+
+        assert_eq!(count, 1);
+        assert_eq!(body["input"][0]["output"][0]["text"], "shot");
+        assert_eq!(body["input"][0]["output"][1]["type"], "input_text");
+        assert_eq!(
+            body["input"][0]["output"][1]["text"],
+            UNSUPPORTED_IMAGE_MARKER
+        );
+        assert!(!contains_image_blocks(&body));
     }
 
     #[test]
