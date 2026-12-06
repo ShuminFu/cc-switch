@@ -309,6 +309,17 @@ impl Database {
         Ok(())
     }
 
+    /// 清除指定 app 的 `is_current` 标记（没有任何供应商为当前）。
+    pub fn clear_current_provider(&self, app_type: &str) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.execute(
+            "UPDATE providers SET is_current = 0 WHERE app_type = ?1",
+            params![app_type],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn update_provider_settings_config(
         &self,
         app_type: &str,
@@ -533,6 +544,22 @@ impl Database {
             ids.insert(row.map_err(|e| AppError::Database(e.to_string()))?);
         }
         Ok(ids)
+    }
+
+    /// 判断指定 app 下是否存在给定 id 的 provider。
+    ///
+    /// 走 (id, app_type) 主键的单行探测，不反序列化配置、不查 endpoints；
+    /// 用于每次代理请求都会调用的当前供应商有效性校验。
+    pub fn provider_exists(&self, app_type: &str, id: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM providers WHERE id = ?1 AND app_type = ?2)",
+                params![id, app_type],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(exists)
     }
 
     /// 判断指定 app 下是否已存在任意 provider。

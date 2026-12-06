@@ -119,6 +119,7 @@ export function UniversalProviderPanel() {
           t("universalProvider.saveAndSyncError", {
             defaultValue: "保存并同步失败",
           }),
+          { description: extractErrorMessage(error) || undefined },
         );
         return;
       }
@@ -157,6 +158,7 @@ export function UniversalProviderPanel() {
         t("universalProvider.deleteError", {
           defaultValue: "删除统一供应商失败",
         }),
+        { description: extractErrorMessage(error) || undefined },
       );
     } finally {
       setDeleteConfirm({ open: false, id: "", name: "" });
@@ -178,6 +180,7 @@ export function UniversalProviderPanel() {
         t("universalProvider.syncError", {
           defaultValue: "同步统一供应商失败",
         }),
+        { description: extractErrorMessage(error) || undefined },
       );
     } finally {
       setSyncConfirm({ open: false, id: "", name: "" });

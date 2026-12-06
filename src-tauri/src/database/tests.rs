@@ -170,6 +170,48 @@ fn deleted_default_skill_repo_is_not_restored() {
 }
 
 #[test]
+fn provider_exists_matches_id_within_app_type() {
+    let db = Database::memory().expect("create memory db");
+    let provider = Provider::with_id("p1".to_string(), "P1".to_string(), json!({}), None);
+    db.save_provider("claude", &provider)
+        .expect("save provider");
+
+    assert!(db.provider_exists("claude", "p1").expect("probe existing"));
+    assert!(!db
+        .provider_exists("claude", "missing")
+        .expect("probe unknown id"));
+    assert!(
+        !db.provider_exists("codex", "p1").expect("probe other app"),
+        "the same id under another app type must not count"
+    );
+}
+
+#[test]
+fn clear_current_provider_unsets_only_that_app() {
+    let db = Database::memory().expect("create memory db");
+    for app in ["claude", "codex"] {
+        let provider = Provider::with_id("p1".to_string(), "P1".to_string(), json!({}), None);
+        db.save_provider(app, &provider).expect("save provider");
+        db.set_current_provider(app, "p1")
+            .expect("set current provider");
+    }
+
+    db.clear_current_provider("claude")
+        .expect("clear current provider");
+
+    assert_eq!(
+        db.get_current_provider("claude").expect("claude current"),
+        None
+    );
+    assert_eq!(
+        db.get_current_provider("codex")
+            .expect("codex current")
+            .as_deref(),
+        Some("p1")
+    );
+}
+
+#[test]
 fn existing_skill_repo_selection_is_not_supplemented() {
     let db = Database::memory().expect("create memory db");
     let default_store = crate::services::skill::SkillStore::default();

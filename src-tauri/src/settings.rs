@@ -1006,9 +1006,8 @@ pub fn get_effective_current_provider(
 ) -> Result<Option<String>, AppError> {
     // 1. 从本地 settings 读取
     if let Some(local_id) = get_current_provider(app_type) {
-        // 2. 验证该 ID 在数据库中存在
-        let providers = db.get_all_providers(app_type.as_str())?;
-        if providers.contains_key(&local_id) {
+        // 2. 验证该 ID 在数据库中存在（主键探测，避免每次加载全部供应商）
+        if db.provider_exists(app_type.as_str(), &local_id)? {
             // 存在，直接返回
             return Ok(Some(local_id));
         }
@@ -1177,5 +1176,87 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    /// Points the settings file at a temp home and restores the previous settings and
+    /// `CC_SWITCH_TEST_HOME` on drop.
+    struct TempSettingsHome {
+        _dir: tempfile::TempDir,
+        previous_test_home: Option<std::ffi::OsString>,
+        previous_settings: AppSettings,
+    }
+
+    impl TempSettingsHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let previous_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            Self {
+                _dir: dir,
+                previous_test_home,
+                previous_settings: get_settings(),
+            }
+        }
+    }
+
+    impl Drop for TempSettingsHome {
+        fn drop(&mut self) {
+            let _ = update_settings(self.previous_settings.clone());
+            match &self.previous_test_home {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn effective_current_clears_unknown_local_id_and_falls_back_to_db() {
+        let _home = TempSettingsHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+        for (app, id) in [
+            ("claude", "db-current"),
+            ("claude", "local-valid"),
+            ("codex", "codex-only"),
+        ] {
+            let provider = crate::provider::Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                serde_json::json!({}),
+                None,
+            );
+            db.save_provider(app, &provider).expect("save provider");
+        }
+        db.set_current_provider("claude", "db-current")
+            .expect("set db current");
+
+        set_current_provider(&AppType::Claude, Some("local-valid")).expect("set local current");
+        assert_eq!(
+            get_effective_current_provider(&db, &AppType::Claude)
+                .expect("effective current")
+                .as_deref(),
+            Some("local-valid"),
+            "an existing local id takes priority over the DB current"
+        );
+        assert_eq!(
+            get_current_provider(&AppType::Claude).as_deref(),
+            Some("local-valid")
+        );
+
+        for stale in ["deleted", "codex-only"] {
+            set_current_provider(&AppType::Claude, Some(stale)).expect("set stale local current");
+            assert_eq!(
+                get_effective_current_provider(&db, &AppType::Claude)
+                    .expect("effective current")
+                    .as_deref(),
+                Some("db-current"),
+                "unknown local id {stale} should fall back to the DB current"
+            );
+            assert_eq!(
+                get_current_provider(&AppType::Claude),
+                None,
+                "unknown local id {stale} should be cleared"
+            );
+        }
     }
 }
