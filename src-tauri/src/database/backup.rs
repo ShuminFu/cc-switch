@@ -904,6 +904,8 @@ mod tests {
     #[test]
     #[serial]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
+        // The import writes a pre-import backup; keep it out of the real ~/.cc-switch.
+        let _home = TestHome::new(10);
         let remote_db = Database::memory()?;
         {
             let conn = crate::database::lock_conn!(remote_db.conn);
@@ -1228,6 +1230,11 @@ mod tests {
             auto_vacuum(&live)?,
             2,
             "restore must keep incremental auto_vacuum"
+        );
+        assert_eq!(
+            user_version(&live)?,
+            SCHEMA_VERSION,
+            "the staging VACUUM must keep user_version"
         );
 
         let dump = db_with_providers(&["imported-provider"])?.export_sql_string()?;
