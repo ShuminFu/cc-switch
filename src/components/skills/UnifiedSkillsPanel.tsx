@@ -30,6 +30,7 @@ import {
 import type { AppId } from "@/lib/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { settingsApi, skillsApi } from "@/lib/api";
+import { formatSkillError } from "@/lib/errors/skillErrorParser";
 import { toast } from "sonner";
 import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
@@ -133,6 +134,12 @@ const UnifiedSkillsPanel = React.forwardRef<
     return counts;
   }, [skills]);
 
+  // Backend skill errors may be structured JSON strings (e.g. ARCHIVE_TOO_LARGE);
+  // turn them into the localized message + suggestion, raw text otherwise.
+  const describeSkillError = (error: unknown) =>
+    formatSkillError(error instanceof Error ? error.message : String(error), t)
+      .description;
+
   const handleToggleApp = async (id: string, app: AppId, enabled: boolean) => {
     try {
       await toggleAppMutation.mutateAsync({ id, app, enabled });
@@ -225,7 +232,9 @@ const UnifiedSkillsPanel = React.forwardRef<
         );
       }
     } catch (error) {
-      toast.error(t("skills.installFailed"), { description: String(error) });
+      toast.error(t("skills.installFailed"), {
+        description: describeSkillError(error),
+      });
     }
   };
 
@@ -252,7 +261,9 @@ const UnifiedSkillsPanel = React.forwardRef<
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("skills.updateFailed"), { description: String(error) });
+      toast.error(t("skills.updateFailed"), {
+        description: describeSkillError(error),
+      });
     }
   };
 
@@ -266,7 +277,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         successCount++;
       } catch (error) {
         toast.error(t("skills.updateFailed"), {
-          description: `${update.name}: ${String(error)}`,
+          description: `${update.name}: ${describeSkillError(error)}`,
         });
       }
     }
