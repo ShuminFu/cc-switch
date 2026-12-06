@@ -34,9 +34,12 @@ impl FailoverSwitchManager {
     ///
     /// 如果相同的切换已在进行中，则跳过；否则执行切换逻辑。
     ///
+    /// `expected_current` 是请求开始时的当前供应商 ID（未知时为空串）。若切换时
+    /// 当前供应商已不是它（期间发生了更新的切换），或目标已是当前供应商，则不做任何写入。
+    ///
     /// # Returns
     /// - `Ok(true)` - 切换成功执行
-    /// - `Ok(false)` - 切换已在进行中，跳过
+    /// - `Ok(false)` - 切换已在进行中、目标已是当前供应商或已被更新的切换取代，跳过
     /// - `Err(e)` - 切换过程中发生错误
     pub async fn try_switch(
         &self,
@@ -44,6 +47,7 @@ impl FailoverSwitchManager {
         app_type: &str,
         provider_id: &str,
         provider_name: &str,
+        expected_current: &str,
     ) -> Result<bool, AppError> {
         let switch_key = format!("{app_type}:{provider_id}");
 
@@ -59,7 +63,13 @@ impl FailoverSwitchManager {
 
         // 执行切换（确保最后清理 pending 标记）
         let result = self
-            .do_switch(app_handle, app_type, provider_id, provider_name)
+            .do_switch(
+                app_handle,
+                app_type,
+                provider_id,
+                provider_name,
+                expected_current,
+            )
             .await;
 
         // 清理 pending 标记
@@ -77,6 +87,7 @@ impl FailoverSwitchManager {
         app_type: &str,
         provider_id: &str,
         provider_name: &str,
+        expected_current: &str,
     ) -> Result<bool, AppError> {
         // 检查该应用是否已被代理接管（enabled=true）
         // 只有被接管的应用才允许执行故障转移切换
@@ -99,9 +110,11 @@ impl FailoverSwitchManager {
 
         if let Some(app) = app_handle {
             if let Some(app_state) = app.try_state::<crate::store::AppState>() {
+                // 在切换锁内判断：目标已是当前供应商或已被更新的切换取代时不做任何写入
+                let expected_current = (!expected_current.is_empty()).then_some(expected_current);
                 switched = app_state
                     .proxy_service
-                    .hot_switch_provider(app_type, provider_id)
+                    .failover_switch_provider(app_type, provider_id, expected_current)
                     .await
                     .map_err(AppError::Message)?
                     .logical_target_changed;

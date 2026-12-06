@@ -92,14 +92,103 @@ pub struct CircuitBreaker {
     half_open_requests: Arc<AtomicU32>,
 }
 
+/// HalfOpen 探测名额（RAII guard）
+///
+/// 持有熔断器 `half_open_requests` 计数器的一个名额。无论请求以何种方式结束
+/// ——成功、失败、提前 return，或客户端断连导致整个请求 future 被 drop——
+/// 名额都恰好释放一次：
+/// - 显式调用 [`HalfOpenPermit::release`]（`record_success` / `record_failure` /
+///   neutral 释放路径），在状态转换前同步释放；
+/// - 否则在 `Drop` 时自动释放。
+///
+/// 不实现 `Clone`：一个名额只能被释放一次。不要把它存进生命周期长于单次
+/// 尝试（attempt）的结构体里。
+pub struct HalfOpenPermit {
+    counter: Arc<AtomicU32>,
+    armed: bool,
+}
+
+impl HalfOpenPermit {
+    fn new(counter: Arc<AtomicU32>) -> Self {
+        Self {
+            counter,
+            armed: true,
+        }
+    }
+
+    /// 立即释放名额（同步），并解除 guard，之后的 `Drop` 不会重复释放。
+    pub fn release(mut self) {
+        self.release_once();
+    }
+
+    fn release_once(&mut self) {
+        if self.armed {
+            self.armed = false;
+            release_counter(&self.counter);
+        }
+    }
+}
+
+impl Drop for HalfOpenPermit {
+    fn drop(&mut self) {
+        self.release_once();
+    }
+}
+
+impl std::fmt::Debug for HalfOpenPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HalfOpenPermit")
+            .field("armed", &self.armed)
+            .finish()
+    }
+}
+
+/// 计数器减一（不低于 0）
+fn release_counter(counter: &AtomicU32) {
+    let mut current = counter.load(Ordering::SeqCst);
+    loop {
+        if current == 0 {
+            return;
+        }
+
+        match counter.compare_exchange(current, current - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 /// 熔断器放行结果
 ///
-/// `used_half_open_permit` 表示本次放行是否占用了 HalfOpen 探测名额。
-/// 调用方应在请求结束后把该值传回 `record_success` / `record_failure` 用于正确释放名额。
-#[derive(Debug, Clone, Copy)]
+/// `permit` 为 `Some` 表示本次放行占用了 HalfOpen 探测名额。调用方应把它
+/// move 进 `record_success` / `record_failure`（或 neutral 释放路径）；
+/// 若请求 future 在此之前被取消，guard 被 drop 时也会自动释放名额。
+#[derive(Debug)]
 pub struct AllowResult {
     pub allowed: bool,
-    pub used_half_open_permit: bool,
+    pub permit: Option<HalfOpenPermit>,
+}
+
+impl AllowResult {
+    fn denied() -> Self {
+        Self {
+            allowed: false,
+            permit: None,
+        }
+    }
+
+    fn allowed_without_permit() -> Self {
+        Self {
+            allowed: true,
+            permit: None,
+        }
+    }
+
+    /// 本次放行是否占用了 HalfOpen 探测名额
+    #[allow(dead_code)]
+    pub fn used_half_open_permit(&self) -> bool {
+        self.permit.is_some()
+    }
 }
 
 impl CircuitBreaker {
@@ -158,10 +247,7 @@ impl CircuitBreaker {
         let state = *self.state.read().await;
 
         match state {
-            CircuitState::Closed => AllowResult {
-                allowed: true,
-                used_half_open_permit: false,
-            },
+            CircuitState::Closed => AllowResult::allowed_without_permit(),
             CircuitState::Open => {
                 let config = self.config.read().await;
                 // 检查是否应该尝试半开
@@ -177,35 +263,28 @@ impl CircuitBreaker {
                         // 转换后按当前状态决定是否需要获取 HalfOpen 探测名额
                         let current_state = *self.state.read().await;
                         return match current_state {
-                            CircuitState::Closed => AllowResult {
-                                allowed: true,
-                                used_half_open_permit: false,
-                            },
+                            CircuitState::Closed => AllowResult::allowed_without_permit(),
                             CircuitState::HalfOpen => self.allow_half_open_probe(),
-                            CircuitState::Open => AllowResult {
-                                allowed: false,
-                                used_half_open_permit: false,
-                            },
+                            CircuitState::Open => AllowResult::denied(),
                         };
                     }
                 }
 
-                AllowResult {
-                    allowed: false,
-                    used_half_open_permit: false,
-                }
+                AllowResult::denied()
             }
             CircuitState::HalfOpen => self.allow_half_open_probe(),
         }
     }
 
     /// 记录成功
-    pub async fn record_success(&self, used_half_open_permit: bool) {
+    ///
+    /// `permit` 被 move 进来：若本 future 在释放前被取消，guard 的 `Drop` 会兜底释放。
+    pub async fn record_success(&self, permit: Option<HalfOpenPermit>) {
         let state = *self.state.read().await;
         let config = self.config.read().await;
 
-        if used_half_open_permit {
-            self.release_half_open_permit();
+        if let Some(permit) = permit {
+            permit.release();
         }
 
         // 重置失败计数
@@ -227,12 +306,14 @@ impl CircuitBreaker {
     }
 
     /// 记录失败
-    pub async fn record_failure(&self, used_half_open_permit: bool) {
+    ///
+    /// `permit` 被 move 进来：若本 future 在释放前被取消，guard 的 `Drop` 会兜底释放。
+    pub async fn record_failure(&self, permit: Option<HalfOpenPermit>) {
         let state = *self.state.read().await;
         let config = self.config.read().await;
 
-        if used_half_open_permit {
-            self.release_half_open_permit();
+        if let Some(permit) = permit {
+            permit.release();
         }
 
         // 更新计数器
@@ -320,38 +401,12 @@ impl CircuitBreaker {
         if current < max_half_open_requests {
             AllowResult {
                 allowed: true,
-                used_half_open_permit: true,
+                permit: Some(HalfOpenPermit::new(self.half_open_requests.clone())),
             }
         } else {
             // 超过限额，回退计数，拒绝请求
             self.half_open_requests.fetch_sub(1, Ordering::SeqCst);
-            AllowResult {
-                allowed: false,
-                used_half_open_permit: false,
-            }
-        }
-    }
-
-    /// 仅释放 HalfOpen permit，不影响健康统计
-    ///
-    /// 用于整流器等场景：请求结果不应计入 Provider 健康度，
-    /// 但仍需释放占用的探测名额，避免 HalfOpen 状态卡死
-    pub fn release_half_open_permit(&self) {
-        let mut current = self.half_open_requests.load(Ordering::SeqCst);
-        loop {
-            if current == 0 {
-                return;
-            }
-
-            match self.half_open_requests.compare_exchange(
-                current,
-                current - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return,
-                Err(actual) => current = actual,
-            }
+            AllowResult::denied()
         }
     }
 
@@ -416,7 +471,7 @@ mod tests {
 
         // 记录 3 次失败
         for _ in 0..3 {
-            breaker.record_failure(false).await;
+            breaker.record_failure(None).await;
         }
 
         // 应该转换到打开状态
@@ -434,8 +489,8 @@ mod tests {
         let breaker = CircuitBreaker::new(config);
 
         // 打开熔断器
-        breaker.record_failure(false).await;
-        breaker.record_failure(false).await;
+        breaker.record_failure(None).await;
+        breaker.record_failure(None).await;
         assert_eq!(breaker.get_state().await, CircuitState::Open);
 
         // 手动转换到半开状态
@@ -443,8 +498,8 @@ mod tests {
         assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
 
         // 记录 2 次成功
-        breaker.record_success(false).await;
-        breaker.record_success(false).await;
+        breaker.record_success(None).await;
+        breaker.record_success(None).await;
 
         // 应该转换到关闭状态
         assert_eq!(breaker.get_state().await, CircuitState::Closed);
@@ -462,7 +517,7 @@ mod tests {
         breaker.transition_to_open().await;
         let first = breaker.allow_request().await;
         assert!(first.allowed);
-        assert!(first.used_half_open_permit);
+        assert!(first.used_half_open_permit());
         assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
 
         // 模拟并发下的“重复 HalfOpen 转换调用”，不应重置 in-flight 计数
@@ -471,7 +526,121 @@ mod tests {
         // 由于名额仍被占用，第二次请求应被拒绝
         let second = breaker.allow_request().await;
         assert!(!second.allowed);
-        assert!(!second.used_half_open_permit);
+        assert!(!second.used_half_open_permit());
+        drop(first);
+    }
+
+    /// 构造一个已进入 HalfOpen 的熔断器（timeout=0，Open 后立即可探测）
+    async fn half_open_breaker() -> CircuitBreaker {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        });
+        breaker.record_failure(None).await;
+        assert_eq!(breaker.get_state().await, CircuitState::Open);
+        breaker
+    }
+
+    #[tokio::test]
+    async fn half_open_permit_released_on_drop() {
+        let breaker = half_open_breaker().await;
+
+        let first = breaker.allow_request().await;
+        assert!(first.allowed);
+        assert!(first.used_half_open_permit());
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 1);
+
+        // 名额被占用时不允许第二个并发探测
+        assert!(!breaker.allow_request().await.allowed);
+
+        // 模拟请求 future 被取消：permit 未经显式释放直接 drop
+        drop(first);
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 0);
+
+        // provider 重新可探测，且仍是 HalfOpen 单名额
+        let again = breaker.allow_request().await;
+        assert!(again.allowed);
+        assert!(again.used_half_open_permit());
+        assert!(!breaker.allow_request().await.allowed);
+    }
+
+    #[tokio::test]
+    async fn half_open_permit_explicit_release_then_drop_releases_once() {
+        let breaker = half_open_breaker().await;
+
+        let permit = breaker
+            .allow_request()
+            .await
+            .permit
+            .expect("half-open probe should hold a permit");
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 1);
+
+        let counter = breaker.half_open_requests.clone();
+        // release() 消费 guard：显式释放一次，随后的 Drop 不应再减一次
+        permit.release();
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+        // 第二个探测占位；若 release 后 Drop 又减了一次，它的名额会被误释放
+        let second = breaker.allow_request().await;
+        assert!(second.allowed);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert!(!breaker.allow_request().await.allowed);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        drop(second);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn half_open_failure_with_permit_transitions_to_open() {
+        let breaker = half_open_breaker().await;
+
+        let probe = breaker.allow_request().await;
+        assert!(probe.allowed);
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+
+        breaker.record_failure(probe.permit).await;
+
+        assert_eq!(breaker.get_state().await, CircuitState::Open);
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn half_open_success_with_permit_releases_and_counts() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            success_threshold: 2,
+            timeout_seconds: 0,
+            ..Default::default()
+        });
+        breaker.record_failure(None).await;
+
+        let probe = breaker.allow_request().await;
+        assert!(probe.used_half_open_permit());
+        breaker.record_success(probe.permit).await;
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+
+        let probe = breaker.allow_request().await;
+        assert!(probe.used_half_open_permit());
+        breaker.record_success(probe.permit).await;
+        assert_eq!(breaker.get_state().await, CircuitState::Closed);
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn record_future_dropped_before_poll_releases_permit() {
+        let breaker = half_open_breaker().await;
+
+        let probe = breaker.allow_request().await;
+        let fut = breaker.record_success(probe.permit);
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 1);
+        drop(fut);
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+        assert!(breaker.allow_request().await.allowed);
     }
 
     #[tokio::test]
@@ -483,8 +652,8 @@ mod tests {
         let breaker = CircuitBreaker::new(config);
 
         // 打开熔断器
-        breaker.record_failure(false).await;
-        breaker.record_failure(false).await;
+        breaker.record_failure(None).await;
+        breaker.record_failure(None).await;
         assert_eq!(breaker.get_state().await, CircuitState::Open);
 
         // 重置

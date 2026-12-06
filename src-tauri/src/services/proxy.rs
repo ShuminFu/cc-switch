@@ -2401,6 +2401,50 @@ impl ProxyService {
         self.hot_switch_provider_inner(app_type, provider_id).await
     }
 
+    /// 故障转移触发的热切换。
+    ///
+    /// 与 `hot_switch_provider` 持有同一把按应用的切换锁，并在锁内判断：
+    /// - 目标已是当前供应商：直接返回 no-op，不重写 Live 备份 / Live 配置 / settings / DB；
+    /// - `expected_current`（请求开始时的当前供应商，非空时生效）与当前供应商不一致：
+    ///   说明期间已有更新的切换（例如用户手动切换），本次过期的故障转移切换放弃，
+    ///   避免把用户切回旧的 provider。
+    ///
+    /// 手动切换仍走 `hot_switch_provider`，语义不变（重复选择同一供应商会重新同步）。
+    pub(crate) async fn failover_switch_provider(
+        &self,
+        app_type: &str,
+        target_id: &str,
+        expected_current: Option<&str>,
+    ) -> Result<HotSwitchOutcome, String> {
+        let _guard = self.switch_locks.lock_for_app(app_type).await;
+
+        let app_type_enum =
+            AppType::from_str(app_type).map_err(|_| format!("无效的应用类型: {app_type}"))?;
+        let current = crate::settings::get_effective_current_provider(&self.db, &app_type_enum)
+            .map_err(|e| format!("读取当前供应商失败: {e}"))?;
+
+        if current.as_deref() == Some(target_id) {
+            log::debug!("[Failover] {app_type} 当前供应商已是 {target_id}，跳过热切换");
+            return Ok(HotSwitchOutcome {
+                logical_target_changed: false,
+            });
+        }
+
+        if let Some(expected) = expected_current.filter(|id| !id.is_empty()) {
+            if current.as_deref() != Some(expected) {
+                log::debug!(
+                    "[Failover] {app_type} 当前供应商已从 {expected} 变为 {:?}（有更新的切换），放弃过期的故障转移切换 → {target_id}",
+                    current
+                );
+                return Ok(HotSwitchOutcome {
+                    logical_target_changed: false,
+                });
+            }
+        }
+
+        self.hot_switch_provider_inner(app_type, target_id).await
+    }
+
     pub(crate) async fn hot_switch_provider_inner(
         &self,
         app_type: &str,
@@ -5503,6 +5547,133 @@ model = "gpt-5.1-codex"
             .expect("backup exists");
         let expected = serde_json::to_string(&provider_b.settings_config).expect("serialize");
         assert_eq!(backup.original_config, expected);
+    }
+
+    /// providers a/b/c（claude），当前供应商为 `current`，并预置 Live 备份
+    async fn seed_failover_switch_fixture(current: &str) -> (Arc<Database>, ProxyService) {
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+
+        for id in ["a", "b", "c"] {
+            let provider = Provider::with_id(
+                id.to_string(),
+                id.to_uppercase(),
+                json!({ "env": { "ANTHROPIC_API_KEY": format!("{id}-key") } }),
+                None,
+            );
+            db.save_provider("claude", &provider)
+                .expect("save provider");
+        }
+        db.set_current_provider("claude", current)
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some(current))
+            .expect("set local current provider");
+        db.save_live_backup("claude", "{\"env\":{}}")
+            .await
+            .expect("seed live backup");
+
+        (db, service)
+    }
+
+    async fn live_backup_config(db: &Database) -> String {
+        db.get_live_backup("claude")
+            .await
+            .expect("get live backup")
+            .expect("backup exists")
+            .original_config
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn failover_switch_to_current_provider_is_noop() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let (db, service) = seed_failover_switch_fixture("a").await;
+
+        let first = service
+            .failover_switch_provider("claude", "b", Some("a"))
+            .await
+            .expect("failover switch to b");
+        assert!(first.logical_target_changed);
+        assert_eq!(
+            crate::settings::get_effective_current_provider(&db, &AppType::Claude)
+                .expect("effective current"),
+            Some("b".to_string())
+        );
+
+        let sentinel = "{\"sentinel\":1}";
+        db.save_live_backup("claude", sentinel)
+            .await
+            .expect("overwrite live backup");
+
+        // 同一批请求里稍晚完成的那个：目标已是当前供应商，不应再写任何配置
+        let second = service
+            .failover_switch_provider("claude", "b", Some("a"))
+            .await
+            .expect("repeated failover switch to b");
+        assert!(!second.logical_target_changed);
+        assert_eq!(live_backup_config(&db).await, sentinel);
+        assert_eq!(
+            db.get_current_provider("claude").expect("db current"),
+            Some("b".to_string())
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn failover_switch_superseded_by_newer_switch_is_noop() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        // 请求开始时当前供应商是 a；期间用户手动切到了 b
+        let (db, service) = seed_failover_switch_fixture("b").await;
+        let backup_before = live_backup_config(&db).await;
+
+        let outcome = service
+            .failover_switch_provider("claude", "c", Some("a"))
+            .await
+            .expect("stale failover switch");
+
+        assert!(!outcome.logical_target_changed);
+        assert_eq!(
+            crate::settings::get_effective_current_provider(&db, &AppType::Claude)
+                .expect("effective current"),
+            Some("b".to_string())
+        );
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            db.get_current_provider("claude").expect("db current"),
+            Some("b".to_string())
+        );
+        assert_eq!(live_backup_config(&db).await, backup_before);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn failover_switch_without_expected_current_still_switches() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let (db, service) = seed_failover_switch_fixture("b").await;
+
+        // 请求开始时本地当前供应商未知（空串）：跳过 CAS，仍切换到实际使用的 provider
+        for expected in [None, Some("")] {
+            db.set_current_provider("claude", "b")
+                .expect("reset db current");
+            crate::settings::set_current_provider(&AppType::Claude, Some("b"))
+                .expect("reset local current");
+
+            let outcome = service
+                .failover_switch_provider("claude", "c", expected)
+                .await
+                .expect("failover switch to c");
+            assert!(outcome.logical_target_changed);
+            assert_eq!(
+                db.get_current_provider("claude").expect("db current"),
+                Some("c".to_string())
+            );
+        }
     }
 
     #[tokio::test]
