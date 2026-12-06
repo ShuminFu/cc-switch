@@ -141,6 +141,7 @@
     "searchCloseAriaLabel": "關閉供應商搜尋",
     "noSearchResults": "沒有符合搜尋條件的供應商。",
     "duplicate": "複製",
+    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商標識失敗，請先修復設定後再試",
     "sortUpdateFailed": "排序更新失敗",
     "configureUsage": "設定用量查詢",
     "officialPartner": "官方合作夥伴",
@@ -222,7 +223,8 @@
       "tooltip": {
         "active": "Claude Desktop 本地路由已開啟 - {{address}}:{{port}}",
         "inactive": "開啟 Claude Desktop 本地路由，用於需要模型對應或格式轉換的供應商。目前設定位址：{{address}}:{{port}}"
-      }
+      },
+      "stopBlockedByTakeover": "其他應用程式正在使用代理接管。請先在設定中關閉對應應用程式的接管，再停止本地路由。"
     }
   },
   "notifications": {
@@ -258,6 +260,7 @@
     "proxyReasonOpenAIChat": "使用 OpenAI Chat API 格式",
     "proxyReasonOpenAIResponses": "使用 OpenAI Responses API 格式",
     "proxyReasonAnthropicMessages": "使用 Anthropic Messages API 格式",
+    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式",
     "proxyReasonFullUrl": "開啟了完整 URL 連線模式",
     "openAIFormatHint": "此供應商使用 OpenAI 相容格式，需要開啟路由服務才能正常使用",
     "copilotProxyHint": "GitHub Copilot 作為 Claude 供應商時始終需要本地路由；路由會根據目前模型自動選擇 Chat Completions 或 Responses。",
@@ -791,9 +794,38 @@
     "viewCurrentReleaseNotes": "檢視目前版本更新日誌",
     "officialWebsite": "官方網站",
     "github": "GitHub",
-    "oneClickInstall": "一鍵安裝",
-    "oneClickInstallHint": "安裝 Claude Code / Codex / Gemini CLI / OpenCode",
+    "manualInstallCommands": "手動安裝命令",
+    "oneClickInstallHint": "安裝或升級 Claude Code / Codex / Gemini CLI / OpenCode / OpenClaw / Hermes",
     "localEnvCheck": "本地環境檢查",
+    "updateAllTools": "全部升級（{{count}}）",
+    "currentVersion": "目前版本",
+    "latestVersion": "最新版本",
+    "updateAvailableShort": "可升級",
+    "toolInstall": "安裝",
+    "toolUpdate": "升級",
+    "toolReady": "已就緒",
+    "toolActionDone": "{{count}} 個工具{{action}}完成",
+    "toolActionPartial": "{{succeeded}} 個{{action}}成功，{{failed}} 個失敗",
+    "toolActionFailed": "安裝/升級命令執行失敗",
+    "toolNotRunnable": "已安裝但無法執行（未檢測到版本）",
+    "toolActionVersionUnchangedTitle": "版本沒有變化",
+    "toolActionVersionUnchanged": "仍是 {{version}}（最新：{{latest}}）。上游升級程式可能回報成功但實際上沒有更新。",
+    "toolActionInstalledNotRunnable": "已安裝，但目前環境無法執行，請檢查",
+    "installedNotRunnable": "已安裝·無法執行",
+    "toolCheckEnv": "請檢查執行環境",
+    "toolDiagnose": "診斷安裝衝突",
+    "toolDiagnosing": "診斷中…",
+    "toolConflictTitle": "檢測到多處安裝",
+    "toolConflictHint": "命令列實際使用標示「預設」的那一處；升級可能寫入了別處。",
+    "toolConflictDefault": "預設",
+    "toolConflictNotRunnable": "無法執行",
+    "toolDiagnoseNoConflict": "未發現安裝衝突",
+    "toolDiagnoseFailed": "診斷失敗",
+    "toolUpgradeConfirmTitle": "確認升級位置",
+    "toolUpgradeConfirmHint": "檢測到多處安裝。本次升級不會全部更新，實際作用的位置以下方各項為準。",
+    "toolUpgradeWillRun": "將執行：",
+    "toolUpgradeConfirmBtn": "確認升級",
+    "toolUpgradeUnanchoredHint": "無法確定命令列實際使用哪一處，將執行預設升級命令（可能安裝到 PATH 上第一個 npm）。",
     "envBadge": {
       "wsl": "WSL",
       "windows": "Win",
@@ -1050,6 +1082,8 @@
     "fillTemplateValue": "請填寫 {{label}}",
     "endpointRequired": "非官方供應商請填寫 API 端點",
     "apiKeyRequired": "非官方供應商請填寫 API Key",
+    "requiredFields": "請填寫供應商名稱、API 位址、API Key 和模型",
+    "providerKeyStatusLoading": "正在載入供應商標識狀態，請稍後再試",
     "softValidation": {
       "title": "設定存在以下問題",
       "hint": "仍要儲存嗎？儲存後切換此供應商時可能失敗，可以之後再補全。",
@@ -1253,6 +1287,7 @@
     "extractFromCurrent": "從編輯內容擷取",
     "extractNoCommonConfig": "目前編輯內容沒有可擷取的通用設定",
     "extractFailed": "擷取失敗：{{error}}",
+    "noCommonConfigToApply": "通用設定片段為空或沒有可寫入的內容",
     "saveFailed": "儲存失敗：{{error}}",
     "modelNameHint": "指定使用的模型，將自動更新到 config.toml 中",
     "modelName": "模型名稱",
@@ -1406,6 +1441,7 @@
     "totalRequests": "總請求數",
     "totalCost": "總成本",
     "cost": "成本",
+    "unpriced": "未定價",
     "perMillion": "(每百萬)",
     "trends": "使用趨勢",
     "rangeToday": "過去 24 小時 (按小時)",
@@ -2446,7 +2482,8 @@
     },
     "tooltip": {
       "enabled": "{{app}} 故障轉移已啟用\n按佇列優先順序（P1→P2→...）選擇供應商",
-      "disabled": "啟用 {{app}} 故障轉移\n將立即切換至佇列 P1，並在失敗時自動切換至下一個"
+      "disabled": "啟用 {{app}} 故障轉移\n將立即切換至佇列 P1，並在失敗時自動切換至下一個",
+      "takeoverRequired": "請先接管 {{app}}，再啟用故障轉移"
     }
   },
   "proxy": {
@@ -2624,7 +2661,9 @@
     },
     "server": {
       "started": "路由服務已啟動 - {{address}}:{{port}}",
-      "startFailed": "啟動路由服務失敗：{{detail}}"
+      "startFailed": "啟動路由服務失敗：{{detail}}",
+      "stopped": "路由服務已停止",
+      "stopFailed": "停止路由服務失敗：{{detail}}"
     },
     "stoppedWithRestore": "路由服務已關閉，已還原所有路由設定",
     "stopWithRestoreFailed": "停止失敗：{{detail}}"
