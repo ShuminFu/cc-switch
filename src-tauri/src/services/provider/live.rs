@@ -1579,8 +1579,8 @@ pub fn should_import_default_config_on_startup(
 /// Write Gemini live configuration with authentication handling
 pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
     use crate::gemini_config::{
-        get_gemini_settings_path, json_to_env, validate_gemini_settings_strict,
-        write_gemini_env_atomic,
+        get_gemini_settings_path, json_to_env, read_gemini_settings_object,
+        validate_gemini_settings_strict, write_gemini_env_atomic,
     };
 
     // One-time auth type detection to avoid repeated detection
@@ -1588,61 +1588,51 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
 
     let env_map = json_to_env(&provider.settings_config)?;
 
-    // Prepare config to write to ~/.gemini/settings.json
+    // Prepare ~/.gemini/settings.json
     // Behavior:
-    // - config is object: use it (merge with existing to preserve mcpServers etc.)
-    // - config is null or absent: preserve existing file content
-    let settings_path = get_gemini_settings_path();
-    let mut config_to_write: Option<Value> = None;
-
-    if let Some(config_value) = provider.settings_config.get("config") {
-        if config_value.is_object() {
-            // Merge with existing settings to preserve mcpServers and other fields
-            let mut merged = if settings_path.exists() {
-                read_json_file::<Value>(&settings_path).unwrap_or_else(|_| json!({}))
-            } else {
-                json!({})
-            };
-
-            // Merge provider config into existing settings
-            if let (Some(merged_obj), Some(config_obj)) =
-                (merged.as_object_mut(), config_value.as_object())
-            {
-                for (k, v) in config_obj {
-                    merged_obj.insert(k.clone(), v.clone());
-                }
-            }
-            config_to_write = Some(merged);
-        } else if !config_value.is_null() {
+    // - config is object: merge it into the existing settings (preserves mcpServers etc.)
+    // - config is null or absent: keep the existing content
+    let provider_config = match provider.settings_config.get("config") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(config_obj)) => Some(config_obj),
+        Some(_) => {
             return Err(AppError::localized(
                 "gemini.validation.invalid_config",
                 "Gemini 配置格式错误: config 必须是对象或 null",
                 "Gemini config invalid: config must be an object or null",
             ));
         }
-        // config is null: don't modify existing settings.json (preserve mcpServers etc.)
+    };
+
+    // API Key mode -- require GEMINI_API_KEY (Google Official uses OAuth, no key needed)
+    if auth_type != GeminiAuthType::GoogleOfficial {
+        validate_gemini_settings_strict(&provider.settings_config)?;
     }
 
-    // If no config specified or config is null, preserve existing file
-    if config_to_write.is_none() && settings_path.exists() {
-        config_to_write = Some(read_json_file(&settings_path)?);
-    }
-
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => {
-            // Google Official uses OAuth, no API key validation needed.
-            // Write user's env vars as-is (e.g. GEMINI_MODEL, custom vars).
-            write_gemini_env_atomic(&env_map)?;
+    // The existing file is parsed leniently (comments / trailing commas are accepted and the
+    // original is backed up) and before .env is touched, so an unparseable settings.json fails
+    // the switch instead of being replaced by `{}` or leaving .env switched on its own.
+    let settings_path = get_gemini_settings_path();
+    let settings_to_write = if provider_config.is_some() || settings_path.exists() {
+        let mut settings = read_gemini_settings_object(&settings_path)?;
+        if let Some(config_obj) = provider_config {
+            for (k, v) in config_obj {
+                settings.insert(k.clone(), v.clone());
+            }
         }
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            // API Key mode -- require GEMINI_API_KEY
-            validate_gemini_settings_strict(&provider.settings_config)?;
-            write_gemini_env_atomic(&env_map)?;
-        }
-    }
+        Some(settings)
+    } else {
+        None
+    };
 
-    if let Some(config_value) = config_to_write {
-        write_json_file(&settings_path, &config_value)?;
+    // Write user's env vars as-is (e.g. GEMINI_MODEL, custom vars).
+    write_gemini_env_atomic(&env_map)?;
+
+    if let Some(settings) = settings_to_write {
+        // Keep the user's key order (serde_json has preserve_order), unlike write_json_file.
+        let json = serde_json::to_string_pretty(&Value::Object(settings))
+            .map_err(|e| AppError::JsonSerialize { source: e })?;
+        crate::config::write_text_file(&settings_path, &json)?;
     }
 
     // Set security.auth.selectedType based on auth type
