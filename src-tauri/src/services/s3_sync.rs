@@ -330,6 +330,27 @@ mod tests {
     }
 
     #[test]
+    fn s3_key_with_reserved_profile_chars_is_encoded_in_object_url() {
+        let settings = S3SyncSettings {
+            profile: "a+b#c".to_string(),
+            ..test_settings()
+        };
+        let creds = creds_for(&S3SyncSettings {
+            region: "us-east-1".to_string(),
+            bucket: "b".to_string(),
+            ..settings.clone()
+        });
+        let url = s3::build_object_url(&creds, &s3_key(&settings, "manifest.json"));
+        assert!(
+            url.ends_with("/a%2Bb%23c/manifest.json"),
+            "unexpected url: {url}"
+        );
+        // Each artifact gets its own object (a `#` no longer truncates the key).
+        let db_url = s3::build_object_url(&creds, &s3_key(&settings, "db.sql"));
+        assert_ne!(url, db_url);
+    }
+
+    #[test]
     fn sync_mutex_is_singleton() {
         let m1 = sync_mutex();
         let m2 = sync_mutex();

@@ -4,6 +4,7 @@
 //! Implements AWS Signature Version 4 request signing.
 //! The sync protocol logic lives in the upcoming `s3_sync` module.
 
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::StatusCode;
 use std::time::Duration;
 use url::Url;
@@ -57,12 +58,29 @@ fn split_scheme_host(endpoint: &str) -> (&str, &str) {
     }
 }
 
+/// Percent-encode an object key for use as a URL path, per SigV4 rules for S3.
+///
+/// Each `/`-separated segment is encoded on its own (every byte except
+/// `A-Za-z0-9-_.~` is escaped as `%XX`, uppercase hex), and the separators are
+/// kept. Without this, characters such as `+ $ & = : @` would be sent literally
+/// (and signed differently from what S3 expects), and `#`/`?` would truncate the
+/// path. Note `.` stays unescaped, so dot segments must be rejected upstream
+/// (see `S3SyncSettings::validate`).
+fn encode_key(key: &str) -> String {
+    key.split('/')
+        .map(|segment| uri_encode(segment, true))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Build the full URL for an S3 object.
 ///
 /// - AWS endpoints use virtual-hosted style: `https://{bucket}.s3.{region}.amazonaws.com/{key}`
 /// - Custom endpoints use path style:       `https://{endpoint}/{bucket}/{key}`
-fn build_object_url(creds: &S3Credentials, key: &str) -> String {
-    let key = key.trim_start_matches('/');
+///
+/// The key is percent-encoded per segment (see [`encode_key`]).
+pub(crate) fn build_object_url(creds: &S3Credentials, key: &str) -> String {
+    let key = encode_key(key.trim_start_matches('/'));
     if is_aws_endpoint(&creds.endpoint) {
         format!(
             "https://{}.s3.{}.amazonaws.com/{}",
@@ -104,8 +122,12 @@ fn sha256_hex(data: &[u8]) -> String {
 
 /// Percent-encode following AWS Sig V4 rules (RFC 3986 unreserved characters only).
 fn uri_encode(input: &str, encode_slash: bool) -> String {
+    uri_encode_bytes(input.as_bytes(), encode_slash)
+}
+
+fn uri_encode_bytes(input: &[u8], encode_slash: bool) -> String {
     let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
+    for &byte in input {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(byte as char);
@@ -122,39 +144,58 @@ fn uri_encode(input: &str, encode_slash: bool) -> String {
 
 // ─── AWS Signature V4 signing ────────────────────────────────
 
-/// Sign an HTTP request using AWS Signature Version 4.
+/// Decode `%XX` escapes in a URL path segment (invalid escapes are kept as-is).
+fn percent_decode(input: &str) -> Vec<u8> {
+    fn hex_val(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(hi << 4 | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Canonical URI for S3 SigV4: every path segment URI-encoded exactly once.
 ///
-/// Mutates `headers` by adding `host`, `x-amz-date`, `x-amz-content-sha256`,
-/// and the final `authorization` header.
-fn sign_request(
+/// Segments are decoded first, so a path already encoded by [`encode_key`] is
+/// left unchanged, while characters the `url` crate keeps literal (e.g. `$`,
+/// `+`, `=`) are escaped the way S3 computes the canonical request server-side.
+fn canonical_uri(path: &str) -> String {
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    let encoded = trimmed
+        .split('/')
+        .map(|segment| uri_encode_bytes(&percent_decode(segment), true))
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("/{encoded}")
+}
+
+/// Build the SigV4 canonical request for `url` with the given (already set)
+/// headers. Returns `(canonical_request, signed_headers)`.
+fn canonical_request(
     method: &str,
     url: &Url,
-    headers: &mut reqwest::header::HeaderMap,
+    headers: &HeaderMap,
     body_hash: &str,
-    creds: &S3Credentials,
-    now: chrono::DateTime<chrono::Utc>,
-) {
-    let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
-    let datestamp = now.format("%Y%m%d").to_string();
-
-    // ── Step 1: Add required headers ──
-    let host_value = match url.port() {
-        Some(port) => format!("{}:{}", url.host_str().unwrap_or_default(), port),
-        None => url.host_str().unwrap_or_default().to_string(),
-    };
-    headers.insert("host", host_value.parse().unwrap());
-    headers.insert("x-amz-date", timestamp.parse().unwrap());
-    headers.insert("x-amz-content-sha256", body_hash.parse().unwrap());
-
-    // ── Step 2: Build canonical request ──
-
-    // Canonical URI (already percent-encoded by the url crate).
-    let canonical_uri = url.path();
-    let canonical_uri = if canonical_uri.is_empty() {
-        "/"
-    } else {
-        canonical_uri
-    };
+) -> (String, String) {
+    let canonical_uri = canonical_uri(url.path());
 
     // Canonical query string — sorted, re-encoded per Sig V4 rules.
     let mut query_pairs: Vec<(String, String)> = url
@@ -194,6 +235,56 @@ fn sign_request(
         "{}\n{}\n{}\n{}\n{}\n{}",
         method, canonical_uri, canonical_query, canonical_headers, signed_headers, body_hash
     );
+    (canonical_request, signed_headers)
+}
+
+/// Convert a header value, mapping invalid bytes (control characters, non-ASCII)
+/// to a localized error that names the offending field but never its value.
+fn header_value(field: &str, value: &str) -> Result<HeaderValue, AppError> {
+    HeaderValue::from_str(value).map_err(|_| {
+        AppError::localized(
+            "s3.invalid_header_value",
+            format!("S3 请求头 {field} 包含无效字符（如控制字符或非 ASCII 字符），请检查 S3 配置"),
+            format!(
+                "S3 request header {field} contains invalid characters (e.g. control or non-ASCII characters); please check your S3 settings"
+            ),
+        )
+    })
+}
+
+/// Sign an HTTP request using AWS Signature Version 4.
+///
+/// Mutates `headers` by adding `host`, `x-amz-date`, `x-amz-content-sha256`,
+/// and the final `authorization` header. Fails (instead of panicking) when a
+/// credential or settings value cannot be represented in an HTTP header.
+fn sign_request(
+    method: &str,
+    url: &Url,
+    headers: &mut HeaderMap,
+    body_hash: &str,
+    creds: &S3Credentials,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), AppError> {
+    let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let datestamp = now.format("%Y%m%d").to_string();
+
+    // ── Step 1: Add required headers ──
+    let host_value = match url.port() {
+        Some(port) => format!("{}:{}", url.host_str().unwrap_or_default(), port),
+        None => url.host_str().unwrap_or_default().to_string(),
+    };
+    headers.insert(
+        "host",
+        header_value("host (Endpoint / Bucket / Region)", &host_value)?,
+    );
+    headers.insert("x-amz-date", header_value("x-amz-date", &timestamp)?);
+    headers.insert(
+        "x-amz-content-sha256",
+        header_value("x-amz-content-sha256", body_hash)?,
+    );
+
+    // ── Step 2: Build canonical request ──
+    let (canonical_request, signed_headers) = canonical_request(method, url, headers, body_hash);
 
     // ── Step 3: Build string to sign ──
     let scope = format!("{}/{}/s3/aws4_request", datestamp, creds.region);
@@ -223,7 +314,11 @@ fn sign_request(
         "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
         creds.access_key_id, scope, signed_headers, signature
     );
-    headers.insert("authorization", authorization.parse().unwrap());
+    headers.insert(
+        "authorization",
+        header_value("authorization (Access Key ID / Region)", &authorization)?,
+    );
+    Ok(())
 }
 
 // ─── Error helpers ───────────────────────────────────────────
@@ -342,7 +437,7 @@ pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppErro
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
         .head(url.as_str())
@@ -377,7 +472,7 @@ pub(crate) async fn put_object(
     let client = http_client::get();
     let body_hash = sha256_hex(&bytes);
     let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert("content-type", content_type.parse().unwrap());
+    headers.insert("content-type", header_value("content-type", content_type)?);
     sign_request(
         "PUT",
         &url,
@@ -385,7 +480,7 @@ pub(crate) async fn put_object(
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
         .put(url.as_str())
@@ -429,7 +524,7 @@ pub(crate) async fn get_object(
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
         .get(url.as_str())
@@ -495,7 +590,7 @@ pub(crate) async fn head_object(
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
         .head(url.as_str())
@@ -735,7 +830,7 @@ mod tests {
         let body_hash = sha256_hex(b"");
 
         let mut headers = reqwest::header::HeaderMap::new();
-        sign_request("GET", &url, &mut headers, &body_hash, &creds, now);
+        sign_request("GET", &url, &mut headers, &body_hash, &creds, now).expect("sign request");
 
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
 
@@ -776,7 +871,7 @@ mod tests {
 
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("content-type", "application/json".parse().unwrap());
-        sign_request("PUT", &url, &mut headers, &body_hash, &creds, now);
+        sign_request("PUT", &url, &mut headers, &body_hash, &creds, now).expect("sign request");
 
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
         // content-type must appear in the signed headers
@@ -808,6 +903,170 @@ mod tests {
         let k_service2 = hmac_sha256(&k_region2, b"s3");
         let k_signing2 = hmac_sha256(&k_service2, b"aws4_request");
         assert_eq!(k_signing, k_signing2);
+    }
+
+    // ── Object key encoding (SigV4) ──
+
+    #[test]
+    fn object_url_encodes_reserved_chars_in_key() {
+        let creds = test_creds("", "us-east-1", "b");
+        let url = build_object_url(&creds, "cc-switch-sync/v2/db-v6/a+b#c/manifest.json");
+        assert!(
+            url.ends_with("/a%2Bb%23c/manifest.json"),
+            "unexpected url: {url}"
+        );
+
+        // Every SigV4-reserved byte is escaped; `#`/`?` no longer cut the path short.
+        let url = build_object_url(&creds, "root/x$&'()*,;=:@[]|!?y/db.sql");
+        assert_eq!(
+            url,
+            "https://b.s3.us-east-1.amazonaws.com/root/x%24%26%27%28%29%2A%2C%3B%3D%3A%40%5B%5D%7C%21%3Fy/db.sql"
+        );
+        let parsed = Url::parse(&url).expect("url parses");
+        assert_eq!(parsed.query(), None);
+        assert_eq!(parsed.fragment(), None);
+        assert!(parsed.path().ends_with("/db.sql"));
+
+        // Path-style endpoints encode the key the same way.
+        let creds = test_creds("http://minio:9000", "us-east-1", "bucket");
+        assert_eq!(
+            build_object_url(&creds, "root/a+b#c/skills.zip"),
+            "http://minio:9000/bucket/root/a%2Bb%23c/skills.zip"
+        );
+    }
+
+    #[test]
+    fn object_url_unchanged_for_non_ascii_and_space() {
+        let creds = test_creds("", "us-east-1", "b");
+        let key = "cc-switch-sync/v2/db-v6/工作 1/manifest.json";
+        let url = build_object_url(&creds, key);
+        assert_eq!(
+            url,
+            "https://b.s3.us-east-1.amazonaws.com/cc-switch-sync/v2/db-v6/%E5%B7%A5%E4%BD%9C%201/manifest.json"
+        );
+        // Identical to what URL parsing produced from the previously unencoded key.
+        let legacy = Url::parse(&format!("https://b.s3.us-east-1.amazonaws.com/{key}"))
+            .expect("legacy url parses");
+        assert_eq!(legacy.as_str(), url);
+        assert_eq!(Url::parse(&url).expect("url parses").as_str(), url);
+    }
+
+    #[test]
+    fn canonical_request_uses_sigv4_encoded_path() {
+        // AWS-documented S3 "PUT Object" example key: `test$file.text`.
+        let creds = test_creds("", "us-east-1", "examplebucket");
+        let url = Url::parse(&build_object_url(&creds, "test$file.text")).expect("url parses");
+        let headers = HeaderMap::new();
+        let (canonical, _) = canonical_request("PUT", &url, &headers, "UNSIGNED-PAYLOAD");
+        assert_eq!(canonical.lines().nth(1), Some("/test%24file.text"));
+
+        // A literal `$` left in the path by the url crate is canonicalized the same way.
+        let raw = Url::parse("https://examplebucket.s3.amazonaws.com/test$file.text")
+            .expect("raw url parses");
+        let (canonical, _) = canonical_request("PUT", &raw, &headers, "UNSIGNED-PAYLOAD");
+        assert_eq!(canonical.lines().nth(1), Some("/test%24file.text"));
+    }
+
+    #[test]
+    fn canonical_uri_does_not_double_encode() {
+        assert_eq!(canonical_uri(""), "/");
+        assert_eq!(canonical_uri("/"), "/");
+        assert_eq!(canonical_uri("/b/k"), "/b/k");
+        assert_eq!(canonical_uri("/a//b"), "/a//b");
+        assert_eq!(canonical_uri("/100%25/x%2By"), "/100%25/x%2By");
+        assert_eq!(canonical_uri("/a+b=c"), "/a%2Bb%3Dc");
+        assert_eq!(
+            canonical_uri(&format!("/{}", encode_key("工作 1/100%"))),
+            "/%E5%B7%A5%E4%BD%9C%201/100%25"
+        );
+    }
+
+    #[test]
+    fn sig_v4_put_object_matches_aws_documented_example() {
+        // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
+        // Example: PUT Object (`test$file.text`, REDUCED_REDUNDANCY).
+        let creds = S3Credentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "examplebucket".to_string(),
+            endpoint: String::new(),
+        };
+        let now = chrono::Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
+        let url = Url::parse(&format!(
+            "https://examplebucket.s3.amazonaws.com/{}",
+            encode_key("test$file.text")
+        ))
+        .unwrap();
+        let body_hash = sha256_hex(b"Welcome to Amazon S3.");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "date",
+            HeaderValue::from_static("Fri, 24 May 2013 00:00:00 GMT"),
+        );
+        headers.insert(
+            "x-amz-storage-class",
+            HeaderValue::from_static("REDUCED_REDUNDANCY"),
+        );
+        sign_request("PUT", &url, &mut headers, &body_hash, &creds, now).expect("sign request");
+
+        // Re-derive the canonical request from the headers that were signed.
+        let mut signed_input = headers.clone();
+        signed_input.remove("authorization");
+        let (canonical, signed) = canonical_request("PUT", &url, &signed_input, &body_hash);
+        assert_eq!(
+            sha256_hex(canonical.as_bytes()),
+            "9e0e90d9c76de8fa5b200d8c849cd5b8dc7a3be3951ddb7f6a76b4158342019d",
+            "canonical request mismatch:\n{canonical}"
+        );
+        assert_eq!(
+            signed,
+            "date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class"
+        );
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            auth.ends_with(
+                "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+            ),
+            "signature mismatch in: {auth}"
+        );
+    }
+
+    #[test]
+    fn sign_request_returns_err_on_control_chars() {
+        let now = chrono::Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let url = Url::parse("https://b.s3.us-east-1.amazonaws.com/key.json").unwrap();
+        let body_hash = sha256_hex(b"");
+
+        let mut creds = test_creds("", "us-east-1", "b");
+        creds.access_key_id = "AK\u{1}SECRETISH".to_string();
+        let mut headers = HeaderMap::new();
+        let err = sign_request("GET", &url, &mut headers, &body_hash, &creds, now)
+            .expect_err("control character in access key must not panic");
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "s3.invalid_header_value",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains("Access Key ID"),
+            "field should be named: {text}"
+        );
+        assert!(!text.contains("SECRETISH"), "value must not leak: {text}");
+
+        let mut creds = test_creds("", "us-east-1\n", "b");
+        creds.access_key_id = "AKID".to_string();
+        let mut headers = HeaderMap::new();
+        assert!(sign_request("GET", &url, &mut headers, &body_hash, &creds, now).is_err());
+
+        assert!(header_value("content-type", "application/json\r\n").is_err());
     }
 
     // ── Redact URL ──
