@@ -443,9 +443,9 @@ pub(crate) fn apply_snapshot(
 }
 
 /// Lowercase names of the top-level SSOT entries (`on_disk`) that no installed
-/// skill directory claims, compared case-insensitively. Hidden entries and
-/// plain files are included: snapshots never carry them, so they only survive
-/// a download by being kept from the local SSOT.
+/// skill directory claims, compared case-insensitively. Plain files and hidden
+/// entries are included; snapshots never carry hidden entries, so those only
+/// survive a download by being kept from the local SSOT.
 pub(crate) fn unmanaged_top_level_entries(
     on_disk: &[String],
     managed_dirs: &HashSet<String>,
