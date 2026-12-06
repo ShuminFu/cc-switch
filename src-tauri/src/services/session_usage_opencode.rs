@@ -27,6 +27,11 @@ use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 
+/// 会话级同步状态（`session_log_sync` 中 `{db_path}:{session_id}` 条目）的
+/// `last_line_offset` 取此值、`last_modified` 为 0 时，表示该会话已同步过其已完成
+/// 消息，但因仍有未完成消息而尚未推进水位。会话条目的 offset 原本恒为 0。
+const SESSION_SEEN_MARKER: i64 = 1;
+
 /// 从 opencode message.data JSON 中提取的 token 和费用数据
 struct OpenCodeMessageData {
     input_tokens: u32,
@@ -107,13 +112,15 @@ fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, 
     for (session_id, time_updated) in &sessions {
         // 检查会话是否需要重新同步
         let sync_key = format!("{db_path_str}:{session_id}");
-        let (sess_last_modified, _) = get_sync_state(db, &sync_key)?;
+        let (sess_last_modified, sess_seen_marker) = get_sync_state(db, &sync_key)?;
         if *time_updated <= sess_last_modified {
             continue; // 会话未更新，跳过
         }
         // 会话水位前移时（如 `opencode -s` 续写旧会话）会重查该会话全部消息；
         // 已同步过的会话里早于剪枝 cutoff 的消息，其明细已被 rollup 删除，不能再导入。
-        let has_prior_sync_state = sess_last_modified > 0;
+        // 含未完成消息的会话不推进水位，改由「已见过」标记表示已同步过（见下方）。
+        let has_prior_sync_state =
+            sess_last_modified > 0 || sess_seen_marker >= SESSION_SEEN_MARKER;
 
         let mut session_had_error = false;
 
@@ -159,6 +166,18 @@ fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, 
         }
 
         if session_has_incomplete_usage {
+            // 未完成消息补全前不推进水位，下次仍会重查本会话。但本轮已处理了它的
+            // 全部已完成消息：首次遇到时记下「已见过」标记，使之后的重查同样受
+            // 剪枝守卫保护。否则一条永远停在未完成状态的消息（如 CLI 被强杀）会让
+            // 该会话每次都被当作首次导入，已剪枝的旧消息被反复重新导入。
+            if !has_prior_sync_state {
+                if let Err(e) = update_sync_state(db, &sync_key, 0, SESSION_SEEN_MARKER) {
+                    let msg = format!("OpenCode 会话同步状态更新失败 {session_id}: {e}");
+                    log::warn!("[OPENCODE-SYNC] {msg}");
+                    result.errors.push(msg);
+                    has_sync_errors = true;
+                }
+            }
             continue;
         }
 
@@ -642,6 +661,56 @@ mod tests {
             (1, 2),
             "只导入新消息；已剪枝的旧消息与已存在的近期消息均跳过"
         );
+        assert!(
+            !request_exists(&db, "opencode_session:s1:m_old")?,
+            "已剪枝的历史不得被重新导入"
+        );
+        assert!(request_exists(&db, "opencode_session:s1:m_new")?);
+        assert_eq!(rollup_sums(&db)?, rollups_before, "旧日 rollup 不得变化");
+        Ok(())
+    }
+
+    #[test]
+    fn test_session_with_stuck_incomplete_message_does_not_reimport_pruned_messages(
+    ) -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        let oc_key = oc_path.to_string_lossy().to_string();
+        create_opencode_db(&oc_path, "s1");
+        add_opencode_message(&oc_path, "s1", "m_old", ms_days_ago(40));
+        // 永远停在未完成状态的消息（如 CLI 被强杀）：会话水位因此始终不推进
+        let stuck_ms = ms_days_ago(1);
+        add_opencode_message_data(
+            &oc_path,
+            "s1",
+            "m_stuck",
+            serde_json::json!({
+                "role": "assistant",
+                "tokens": { "input": 10, "output": 1, "reasoning": 0,
+                            "cache": { "read": 0, "write": 0 } },
+                "modelID": "deepseek-v4-pro",
+                "time": { "created": stuck_ms }
+            }),
+        );
+        set_mtime_secs(&oc_path, 1_900_000_000);
+
+        let first = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((first.imported, first.skipped), (1, 0));
+        assert_eq!(
+            get_sync_state(&db, &format!("{oc_key}:s1"))?,
+            (0, SESSION_SEEN_MARKER),
+            "未推进水位，但记下已同步过"
+        );
+
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let rollups_before = rollup_sums(&db)?;
+
+        add_opencode_message(&oc_path, "s1", "m_new", ms_days_ago(0));
+        set_mtime_secs(&oc_path, 1_900_000_100);
+
+        let second = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((second.imported, second.skipped), (1, 1));
         assert!(
             !request_exists(&db, "opencode_session:s1:m_old")?,
             "已剪枝的历史不得被重新导入"
