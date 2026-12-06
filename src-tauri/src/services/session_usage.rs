@@ -181,6 +181,87 @@ fn push_jsonl_children(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+/// 只产出「完整」行的 JSONL 读取器，供增量解析器计算可持久化的行 offset。
+///
+/// `BufRead::lines()` 会把末尾缺 `\n` 的半截行当作 `Ok` 返回、把截断在
+/// UTF-8 中间的行当作 `Err` 返回，调用方若照常计数并持久化 offset，与 CLI
+/// 写入竞争的那一行就会被永久跳过。本读取器：
+/// - 按 `\n` 切行，去掉 `\n` 与一个结尾 `\r`，行号与 `lines()` 完全一致
+///   （空行同样计数）；
+/// - 用 `String::from_utf8_lossy` 解码，非法 UTF-8 的中间行不再被整行丢弃；
+/// - 末尾无 `\n` 的残块只有在本身是完整 JSON 值时才产出并计数（截断的 JSON
+///   对象无法解析，因而安全；否则一条永远不补换行的末行会饿死）；不完整时停止，
+///   留待下次同步在写入完成后重读。
+///
+/// 读到 I/O 错误时同样停止且不计数该行。
+pub(crate) struct CompleteJsonlLines<R> {
+    reader: R,
+    buf: Vec<u8>,
+    consumed: i64,
+    finished: bool,
+}
+
+impl<R: BufRead> CompleteJsonlLines<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
+            consumed: 0,
+            finished: false,
+        }
+    }
+
+    /// 已完整消费（并已产出）的行数，即可安全持久化的 `last_line_offset`。
+    pub(crate) fn lines_consumed(&self) -> i64 {
+        self.consumed
+    }
+}
+
+impl<R: BufRead> Iterator for CompleteJsonlLines<R> {
+    /// (从 1 开始的行号, 行内容)
+    type Item = (i64, String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        self.buf.clear();
+        loop {
+            match self.reader.read_until(b'\n', &mut self.buf) {
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.finished = true;
+                    return None;
+                }
+            }
+        }
+        if self.buf.is_empty() {
+            self.finished = true;
+            return None;
+        }
+
+        if self.buf.last() == Some(&b'\n') {
+            self.buf.pop();
+            if self.buf.last() == Some(&b'\r') {
+                self.buf.pop();
+            }
+        } else {
+            // 文件末尾的未终结残块：只有完整 JSON 值才算一行
+            self.finished = true;
+            if serde_json::from_slice::<serde::de::IgnoredAny>(self.buf.trim_ascii()).is_err() {
+                return None;
+            }
+        }
+
+        self.consumed += 1;
+        Some((
+            self.consumed,
+            String::from_utf8_lossy(&self.buf).into_owned(),
+        ))
+    }
+}
+
 /// 同步单个 JSONL 文件，返回 (imported, skipped)
 fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppError> {
     let file_path_str = file_path.to_string_lossy().to_string();
@@ -203,22 +284,15 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
     let reader = BufReader::new(file);
 
-    let mut line_offset: i64 = 0;
+    let mut lines = CompleteJsonlLines::new(reader);
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
+    for (line_offset, line) in lines.by_ref() {
         // 跳过已处理的行
         if line_offset <= last_offset {
             continue;
         }
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
 
         if line.trim().is_empty() {
             continue;
@@ -355,8 +429,8 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         }
     }
 
-    // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    // 更新同步状态：只记录完整消费的行，末尾半截行留待下次重读
+    update_sync_state(db, &file_path_str, file_modified, lines.lines_consumed())?;
 
     Ok((imported, skipped))
 }
@@ -694,6 +768,104 @@ mod tests {
                 .total_cost
                 .to_string(),
         )
+    }
+
+    fn collect_complete_lines(bytes: &[u8]) -> (Vec<(i64, String)>, i64) {
+        let mut lines = CompleteJsonlLines::new(std::io::Cursor::new(bytes));
+        let collected: Vec<_> = lines.by_ref().collect();
+        (collected, lines.lines_consumed())
+    }
+
+    #[test]
+    fn complete_lines_numbering_matches_std_lines() {
+        // 空行、CRLF、非法 UTF-8 的中间行、全部以 \n 结尾
+        let mut fixture: Vec<u8> = Vec::new();
+        fixture.extend_from_slice(b"{\"a\":1}\n");
+        fixture.extend_from_slice(b"\n");
+        fixture.extend_from_slice(b"{\"b\":2}\r\n");
+        fixture.extend_from_slice(b"{\"bad\":\"\xff\xfe\"}\n");
+        fixture.extend_from_slice(b"   \n");
+        fixture.extend_from_slice(b"{\"c\":3}\n");
+
+        let std_lines: Vec<std::io::Result<String>> =
+            BufReader::new(std::io::Cursor::new(&fixture))
+                .lines()
+                .collect();
+        let (ours, consumed) = collect_complete_lines(&fixture);
+
+        assert_eq!(ours.len(), std_lines.len());
+        assert_eq!(consumed, std_lines.len() as i64);
+        for (index, ((line_no, line), std_line)) in ours.iter().zip(&std_lines).enumerate() {
+            assert_eq!(*line_no, index as i64 + 1);
+            match std_line {
+                Ok(expected) => assert_eq!(line, expected),
+                // std 对非法 UTF-8 行返回 Err；这里按 lossy 解码保留该行
+                Err(_) => assert_eq!(line, "{\"bad\":\"\u{FFFD}\u{FFFD}\"}"),
+            }
+        }
+        assert!(std_lines[3].is_err(), "fixture 必须包含非法 UTF-8 行");
+        assert_eq!(ours[2].1, "{\"b\":2}", "CRLF 的 \\r 必须被去掉");
+    }
+
+    #[test]
+    fn complete_lines_skips_unterminated_partial_json() {
+        let (lines, consumed) = collect_complete_lines(b"{\"a\":1}\n{\"b\":");
+        assert_eq!(lines, vec![(1, "{\"a\":1}".to_string())]);
+        assert_eq!(consumed, 1);
+
+        // 末尾仅有空白的残块同样不计数
+        let (lines, consumed) = collect_complete_lines(b"{\"a\":1}\n  ");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(consumed, 1);
+
+        let (lines, consumed) = collect_complete_lines(b"");
+        assert!(lines.is_empty());
+        assert_eq!(consumed, 0);
+    }
+
+    #[test]
+    fn complete_lines_accepts_unterminated_complete_json() {
+        let (lines, consumed) = collect_complete_lines(b"{\"a\":1}\n{\"b\":2}");
+        assert_eq!(
+            lines,
+            vec![(1, "{\"a\":1}".to_string()), (2, "{\"b\":2}".to_string())]
+        );
+        assert_eq!(consumed, 2);
+    }
+
+    #[test]
+    fn test_partial_trailing_line_is_retried_next_sync() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+
+        let line1 = claude_line("msg_one", 10, Some("end_turn"), "2026-04-05T12:00:00Z");
+        let line2 = claude_line("msg_two", 20, Some("end_turn"), "2026-04-05T12:01:00Z");
+        let (head, tail) = line2.split_at(line2.len() / 2);
+
+        // 同步与 CLI 写第 2 行竞争：只写了一半、没有换行
+        fs::write(&file, format!("{line1}\n{head}")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(
+            get_sync_state(&db, &file_key)?.1,
+            1,
+            "半截行不得计入 offset"
+        );
+
+        // 写入完成后，下次同步必须导入第 2 行
+        append(&file, &format!("{tail}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 2);
+
+        let conn = lock_conn!(db.conn);
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 2);
+        Ok(())
     }
 
     #[test]

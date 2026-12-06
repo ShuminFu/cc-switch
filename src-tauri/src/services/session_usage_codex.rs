@@ -19,7 +19,8 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_state, metadata_modified_nanos, update_sync_state, CompleteJsonlLines,
+    SessionSyncResult,
 };
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
@@ -415,18 +416,11 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
         history_replay_boundary,
     };
 
-    let mut line_offset: i64 = 0;
+    let mut lines = CompleteJsonlLines::new(reader);
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
-
+    for (line_offset, line) in lines.by_ref() {
         if line.trim().is_empty() {
             continue;
         }
@@ -585,8 +579,10 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
         }
     }
 
-    // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    // 更新同步状态：只记录完整消费的行。若末尾半截的 token_count 被计入 offset，
+    // 补全后它会在下次同步时被解析（推进 prev_total）却因 offset 被跳过插入，
+    // 该 delta 将永久丢失。
+    update_sync_state(db, &file_path_str, file_modified, lines.lines_consumed())?;
 
     Ok((imported, skipped))
 }
@@ -1024,6 +1020,50 @@ mod tests {
         drop(conn);
         assert_eq!(get_sync_state(&db, &archived_file.to_string_lossy())?.1, 4);
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_partial_trailing_event_is_retried() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{append, set_mtime_secs};
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-partial.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(100, 50, 10),
+            ],
+        );
+        let second = token_count(200, 100, 20).to_string();
+        let (head, tail) = second.split_at(second.len() / 2);
+
+        // 同步与 CLI 写第 2 个 token_count 竞争：只写了一半、没有换行
+        append(&file, head);
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(
+            get_sync_state(&db, &file.to_string_lossy())?.1,
+            3,
+            "半截行不得计入 offset"
+        );
+
+        append(&file, &format!("{tail}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        let conn = lock_conn!(db.conn);
+        let usage: (i64, i64, i64) = conn.query_row(
+            "SELECT input_tokens, cache_read_tokens, output_tokens
+             FROM proxy_request_logs
+             WHERE request_id = 'codex_session:thread-v1:parent:2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(usage, (100, 50, 10), "补全的事件 delta 必须被导入");
         Ok(())
     }
 
