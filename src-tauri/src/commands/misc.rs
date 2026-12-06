@@ -230,8 +230,8 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), St
     use std::process::Command;
 
     let bat_file =
-        std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, std::process::id()));
-    std::fs::write(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        write_private_temp_file(&format!("cc_switch_{label}_"), ".bat", command_line, false)
+            .map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let output = Command::new("cmd")
         .arg("/C")
@@ -2620,9 +2620,15 @@ pub async fn open_provider_terminal(
     let config = &provider.settings_config;
     let env_vars = extract_env_vars_from_config(config, &app_type);
 
-    // 根据平台启动终端，传入提供商ID用于生成唯一的配置文件名
-    launch_terminal_with_env(env_vars, &providerId, launch_cwd.as_deref())
-        .map_err(|e| format!("启动终端失败: {e}"))?;
+    // 根据平台启动终端，传入提供商ID作为配置文件名前缀。
+    // 写临时文件、探测/拉起终端（macOS 的 osascript 会阻塞）都是阻塞操作，放到 blocking 线程。
+    let provider_id = providerId.clone();
+    tokio::task::spawn_blocking(move || {
+        launch_terminal_with_env(env_vars, &provider_id, launch_cwd.as_deref())
+    })
+    .await
+    .map_err(|e| format!("启动终端失败: terminal launch task join error: {e}"))?
+    .map_err(|e| format!("启动终端失败: {e}"))?;
 
     Ok(true)
 }
@@ -2721,43 +2727,36 @@ fn launch_terminal_with_env(
     provider_id: &str,
     cwd: Option<&Path>,
 ) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let config_file = temp_dir.join(format!(
-        "claude_{}_{}.json",
-        provider_id,
-        std::process::id()
-    ));
-
-    // 创建并写入配置文件
-    write_claude_config(&config_file, &env_vars)?;
+    // 创建并写入配置文件（含 API Key：随机文件名、仅属主可读写）
+    let config_file = write_claude_config(provider_id, &env_vars)?;
 
     #[cfg(target_os = "macos")]
-    {
-        launch_macos_terminal(&config_file, cwd)?;
-        Ok(())
-    }
+    let result = launch_macos_terminal(&config_file, cwd);
 
     #[cfg(target_os = "linux")]
-    {
-        launch_linux_terminal(&config_file, cwd)?;
-        Ok(())
-    }
+    let result = launch_linux_terminal(&config_file, cwd);
 
     #[cfg(target_os = "windows")]
-    {
-        launch_windows_terminal(&temp_dir, &config_file, cwd)?;
-        Ok(())
-    }
+    let result = launch_windows_terminal(&config_file, cwd);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    Err("不支持的操作系统".to_string())
+    let result: Result<(), String> = {
+        let _ = cwd;
+        Err("不支持的操作系统".to_string())
+    };
+
+    // 所有终端都没能启动时，不会有启动脚本再去删除配置文件，这里兜底清理。
+    if result.is_err() {
+        let _ = std::fs::remove_file(&config_file);
+    }
+    result
 }
 
-/// 写入 claude 配置文件
+/// 写入 claude 配置文件（`{"env": {...}}`），返回随机生成的私有临时文件路径
 fn write_claude_config(
-    config_file: &std::path::Path,
+    provider_id: &str,
     env_vars: &[(String, String)],
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let mut config_obj = serde_json::Map::new();
     let mut env_obj = serde_json::Map::new();
 
@@ -2770,14 +2769,52 @@ fn write_claude_config(
     let config_json =
         serde_json::to_string_pretty(&config_obj).map_err(|e| format!("序列化配置失败: {e}"))?;
 
-    std::fs::write(config_file, config_json).map_err(|e| format!("写入配置文件失败: {e}"))
+    write_private_temp_file(
+        &format!("claude_{provider_id}_"),
+        ".json",
+        &config_json,
+        false,
+    )
+    .map_err(|e| format!("写入配置文件失败: {e}"))
+}
+
+/// 构建 macOS/Linux 的 provider 启动脚本（POSIX sh）。
+///
+/// 末尾的 `exec` 会用用户 shell 替换脚本进程，此时 POSIX shell 不会执行
+/// `trap … EXIT`；因此在 provider 命令结束后、`exec` 之前显式删除含 API Key 的
+/// 配置文件与脚本自身。`trap` 只兜底 `cd … || exit 1` 之类的提前退出路径。
+#[cfg_attr(windows, allow(dead_code))]
+fn build_provider_launcher_script(
+    config_path: &str,
+    script_path: &str,
+    provider_command: &str,
+    final_cd_command: &str,
+    exec_line: &str,
+) -> String {
+    let cleanup_command = format!(
+        "rm -f -- {} {}",
+        shell_single_quote(config_path),
+        shell_single_quote(script_path)
+    );
+
+    format!(
+        r#"#!/usr/bin/env sh
+trap {trap_command} EXIT
+echo "Using provider-specific claude config:"
+echo {quoted_config_path}
+{provider_command}
+{cleanup_command}
+{final_cd_command}
+{exec_line}
+"#,
+        trap_command = shell_single_quote(&cleanup_command),
+        quoted_config_path = shell_single_quote(config_path),
+    )
 }
 
 /// macOS: 根据用户首选终端启动
 #[cfg(target_os = "macos")]
 fn launch_macos_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
     let preferred = crate::settings::get_preferred_terminal();
     let terminal = preferred.as_deref().unwrap_or("terminal");
 
@@ -2785,34 +2822,21 @@ fn launch_macos_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> R
     let exec_line = build_exec_line(&shell, cwd);
     let final_cd_command = build_final_shell_cd_command(&shell, cwd);
 
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
     let config_path = config_file.to_string_lossy();
     let provider_command = build_provider_command_line(&shell, &config_path, cwd);
 
-    // Write the shell script to a temp file
+    // Write the shell script to a private temp file (random name, 0o700)
     // 脚本使用 POSIX sh 语法确保可移植性，exec 行切换到用户交互式 shell
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
-
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
-
-    // Make script executable
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+    let script_file = write_private_temp_file_with("cc_switch_launcher_", ".sh", true, |script| {
+        build_provider_launcher_script(
+            &config_path,
+            &script.to_string_lossy(),
+            &provider_command,
+            &final_cd_command,
+            &exec_line,
+        )
+    })
+    .map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
     // Try the preferred terminal first, fall back to Terminal.app if it fails
     // Note: Kitty doesn't need the -e flag, others do
@@ -2828,13 +2852,20 @@ echo "{config_path}"
     };
 
     // If preferred terminal fails and it's not the default, try Terminal.app as fallback
-    if result.is_err() && terminal != "terminal" {
+    let result = if result.is_err() && terminal != "terminal" {
         log::warn!(
             "首选终端 {} 启动失败，回退到 Terminal.app: {:?}",
             terminal,
             result.as_ref().err()
         );
-        return launch_macos_terminal_app(&script_file);
+        launch_macos_terminal_app(&script_file)
+    } else {
+        result
+    };
+
+    // 没有终端执行脚本时脚本不会自删，这里清理（配置文件由调用方清理）
+    if result.is_err() {
+        let _ = std::fs::remove_file(&script_file);
     }
 
     result
@@ -3096,7 +3127,6 @@ fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
 /// Linux: 根据用户首选终端启动
 #[cfg(target_os = "linux")]
 fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     let preferred = crate::settings::get_preferred_terminal();
@@ -3117,32 +3147,20 @@ fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> R
         ("ghostty", vec!["-e"]),
     ];
 
-    // Create temp script file
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
+    // Create a private temp script file (random name, 0o700)
     let config_path = config_file.to_string_lossy();
     let provider_command = build_provider_command_line(&shell, &config_path, cwd);
 
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
-
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
-
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+    let script_file = write_private_temp_file_with("cc_switch_launcher_", ".sh", true, |script| {
+        build_provider_launcher_script(
+            &config_path,
+            &script.to_string_lossy(),
+            &provider_command,
+            &final_cd_command,
+            &exec_line,
+        )
+    })
+    .map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
     // Build terminal list: preferred terminal first (if specified), then defaults
     let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
@@ -3193,9 +3211,8 @@ echo "{config_path}"
         }
     }
 
-    // Clean up on failure
+    // Clean up on failure (the config file is removed by the caller)
     let _ = std::fs::remove_file(&script_file);
-    let _ = std::fs::remove_file(config_file);
     Err(last_error)
 }
 
@@ -3213,14 +3230,12 @@ fn which_command(cmd: &str) -> bool {
 /// Windows: 根据用户首选终端启动
 #[cfg(target_os = "windows")]
 fn launch_windows_terminal(
-    temp_dir: &std::path::Path,
     config_file: &std::path::Path,
     cwd: Option<&Path>,
 ) -> Result<(), String> {
     let preferred = crate::settings::get_preferred_terminal();
     let terminal = preferred.as_deref().unwrap_or("cmd");
 
-    let bat_file = temp_dir.join(format!("cc_switch_claude_{}.bat", std::process::id()));
     let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
     let cwd_command = build_windows_cwd_command(cwd);
 
@@ -3239,7 +3254,8 @@ del \"%~f0\" >nul 2>&1
         cwd_command = cwd_command,
     );
 
-    std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    let bat_file = write_private_temp_file("cc_switch_claude_", ".bat", &content, false)
+        .map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let bat_path = bat_file.to_string_lossy();
     let ps_cmd = format!("& '{}'", bat_path);
@@ -3255,13 +3271,20 @@ del \"%~f0\" >nul 2>&1
     };
 
     // If preferred terminal fails and it's not the default, try cmd as fallback
-    if result.is_err() && terminal != "cmd" {
+    let result = if result.is_err() && terminal != "cmd" {
         log::warn!(
             "首选终端 {} 启动失败，回退到 cmd: {:?}",
             terminal,
             result.as_ref().err()
         );
-        return run_windows_start_command(&["cmd", "/K", &bat_path], "cmd");
+        run_windows_start_command(&["cmd", "/K", &bat_path], "cmd")
+    } else {
+        result
+    };
+
+    // The .bat deletes itself only if some terminal ran it (the config file is removed by the caller)
+    if result.is_err() {
+        let _ = std::fs::remove_file(&bat_file);
     }
 
     result
@@ -3270,6 +3293,95 @@ del \"%~f0\" >nul 2>&1
 #[cfg_attr(windows, allow(dead_code))]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// 临时文件名前缀最多保留的字符数（随机部分与后缀另计）。
+const PRIVATE_TEMP_PREFIX_MAX_CHARS: usize = 32;
+
+/// 把临时文件名前缀限制为 `[A-Za-z0-9_-]`（其余字符替换为 `_`）并截断长度，
+/// 保证 provider id 等外部输入无法借 `/`、`..` 把文件写到临时目录之外。
+fn sanitize_temp_file_prefix(prefix: &str) -> String {
+    prefix
+        .chars()
+        .take(PRIVATE_TEMP_PREFIX_MAX_CHARS)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// 在系统临时目录中创建仅属主可访问的临时文件并写入内容，返回其路径。
+///
+/// - 文件名 = 清洗后的前缀 + 8 位随机串 + 后缀，并发启动不会互相覆盖，也无法被预测；
+/// - Unix 下普通文件为 `0o600`，`executable` 时为 `0o700`（Linux 的 `/tmp` 为多用户共享）；
+/// - 以 `O_EXCL` 新建，不会跟随预先放置的符号链接；
+/// - 返回前已关闭句柄并把文件保留在磁盘上，由调用方（或脚本自身）负责删除。
+fn write_private_temp_file(
+    prefix: &str,
+    suffix: &str,
+    contents: &str,
+    executable: bool,
+) -> Result<PathBuf, String> {
+    write_private_temp_file_with(prefix, suffix, executable, |_| contents.to_string())
+}
+
+/// 同 [`write_private_temp_file`]，但内容由回调按最终文件路径生成（脚本需要删除自身时使用）。
+fn write_private_temp_file_with(
+    prefix: &str,
+    suffix: &str,
+    executable: bool,
+    build_contents: impl FnOnce(&Path) -> String,
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+
+    debug_assert!(
+        !suffix.contains(['/', '\\']),
+        "temp file suffix must not contain path separators: {suffix}"
+    );
+
+    let prefix = sanitize_temp_file_prefix(prefix);
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).suffix(suffix).rand_bytes(8);
+
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(if executable { 0o700 } else { 0o600 })
+    };
+    #[cfg(unix)]
+    {
+        builder.permissions(permissions.clone());
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+
+    let mut file = builder
+        .tempfile_in(std::env::temp_dir())
+        .map_err(|e| format!("创建临时文件失败: {e}"))?;
+
+    // 创建时的 mode 会被 umask 削减，这里再显式设置一次，确保权限精确为期望值。
+    #[cfg(unix)]
+    {
+        file.as_file()
+            .set_permissions(permissions)
+            .map_err(|e| format!("设置临时文件权限失败: {e}"))?;
+    }
+
+    let contents = build_contents(file.path());
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.flush())
+        .map_err(|e| format!("写入临时文件失败: {e}"))?;
+
+    // keep() 取消析构时的自动删除；随后立即释放句柄，避免 Windows 上占用文件导致 `del` 失败。
+    let (handle, path) = file
+        .keep()
+        .map_err(|e| format!("保留临时文件失败: {}", e.error))?;
+    drop(handle);
+    Ok(path)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -3341,15 +3453,15 @@ fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), S
 /// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
 /// 保证它是可信字符串（当前只由后端硬编码调用）。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let pid = std::process::id();
-
+    // 私有临时脚本（随机文件名、0o700）。脚本以 `read -r` 结尾而非 `exec`，正常退出时 trap 会删除自身。
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let (script_file, script_content) = {
-        let file = temp_dir.join(format!("cc_switch_{}_{}.sh", label, pid));
-        let content = format!(
-            r#"#!/usr/bin/env sh
-trap 'rm -f "{script_path}"' EXIT
+    let script_file =
+        write_private_temp_file_with(&format!("cc_switch_{label}_"), ".sh", true, |script| {
+            let cleanup_command =
+                format!("rm -f -- {}", shell_single_quote(&script.to_string_lossy()));
+            format!(
+                r#"#!/usr/bin/env sh
+trap {trap_command} EXIT
 echo "[cc-switch] Starting: {label}"
 echo ""
 {cmd}
@@ -3357,22 +3469,15 @@ echo ""
 echo "[cc-switch] Command exited. Press Enter to close."
 read -r _
 "#,
-            script_path = file.display(),
-            label = label,
-            cmd = command_line,
-        );
-        (file, content)
-    };
+                trap_command = shell_single_quote(&cleanup_command),
+                label = label,
+                cmd = command_line,
+            )
+        })
+        .map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
     #[cfg(target_os = "macos")]
     {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
         let preferred = crate::settings::get_preferred_terminal();
         let terminal = preferred.as_deref().unwrap_or("terminal");
 
@@ -3387,26 +3492,26 @@ read -r _
             _ => launch_macos_terminal_app(&script_file),
         };
 
-        if result.is_err() && terminal != "terminal" {
+        let result = if result.is_err() && terminal != "terminal" {
             log::warn!(
                 "首选终端 {} 启动失败，回退到 Terminal.app: {:?}",
                 terminal,
                 result.as_ref().err()
             );
-            return launch_macos_terminal_app(&script_file);
+            launch_macos_terminal_app(&script_file)
+        } else {
+            result
+        };
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&script_file);
         }
         result
     }
 
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
-
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
         let preferred = crate::settings::get_preferred_terminal();
         let default_terminals = [
@@ -3472,13 +3577,14 @@ read -r _
         let preferred = crate::settings::get_preferred_terminal();
         let terminal = preferred.as_deref().unwrap_or("cmd");
 
-        let bat_file = temp_dir.join(format!("cc_switch_{}_{}.bat", label, pid));
         let content = format!(
             "@echo off\r\necho [cc-switch] Starting: {label}\r\necho.\r\n{cmd}\r\necho.\r\necho [cc-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n",
             label = label,
             cmd = command_line,
         );
-        std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        let bat_file =
+            write_private_temp_file(&format!("cc_switch_{label}_"), ".bat", &content, false)
+                .map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
         let bat_path = bat_file.to_string_lossy();
         let ps_cmd = format!("& '{}'", bat_path);
@@ -3514,7 +3620,7 @@ read -r _
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (temp_dir, pid, command_line, label);
+        let _ = (command_line, label);
         Err("不支持的操作系统".to_string())
     }
 }
@@ -5218,6 +5324,242 @@ mod tests {
             .expect_err("missing directory should fail");
 
         assert!(error.contains("目录不存在"));
+    }
+
+    #[cfg(unix)]
+    fn unix_file_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::metadata(path)
+            .expect("temp file metadata should be readable")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_temp_file_is_owner_only() {
+        let path = write_private_temp_file("cc_switch_test_", ".json", "{}", false)
+            .expect("private temp file should be written");
+        let mode = unix_file_mode(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_temp_script_is_owner_executable() {
+        let path = write_private_temp_file("cc_switch_test_", ".sh", "#!/bin/sh\n", true)
+            .expect("private temp script should be written");
+        let mode = unix_file_mode(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn private_temp_files_are_unique() {
+        let first = write_private_temp_file("cc_switch_test_", ".sh", "first", false)
+            .expect("first temp file should be written");
+        let second = write_private_temp_file("cc_switch_test_", ".sh", "second", false)
+            .expect("second temp file should be written");
+        let first_contents = std::fs::read_to_string(&first);
+        let second_contents = std::fs::read_to_string(&second);
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&second);
+
+        assert_ne!(first, second);
+        assert_eq!(first_contents.expect("first file readable"), "first");
+        assert_eq!(second_contents.expect("second file readable"), "second");
+    }
+
+    #[test]
+    fn private_temp_file_sanitizes_prefix() {
+        let path = write_private_temp_file("../evil/x", ".json", "{}", false)
+            .expect("temp file with hostile prefix should be written");
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("temp file name should be UTF-8");
+        assert!(name.starts_with("___evil_x"), "unexpected name: {name}");
+        assert!(name.ends_with(".json"), "unexpected name: {name}");
+        assert!(!name.contains(".."), "unexpected name: {name}");
+
+        let long_prefix = "a".repeat(100);
+        assert_eq!(sanitize_temp_file_prefix(&long_prefix).len(), 32);
+        assert_eq!(
+            sanitize_temp_file_prefix("claude_my provider/1'\"$_"),
+            "claude_my_provider_1____"
+        );
+    }
+
+    #[test]
+    fn private_temp_file_with_passes_final_path_to_builder() {
+        let path = write_private_temp_file_with("cc_switch_test_", ".sh", false, |own_path| {
+            format!("self={}", own_path.display())
+        })
+        .expect("temp file should be written");
+        let contents = std::fs::read_to_string(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(
+            contents.expect("temp file readable"),
+            format!("self={}", path.display())
+        );
+    }
+
+    #[test]
+    fn write_claude_config_roundtrip() {
+        let env_vars = vec![
+            (
+                "ANTHROPIC_AUTH_TOKEN".to_string(),
+                "sk-test-123".to_string(),
+            ),
+            (
+                "ANTHROPIC_BASE_URL".to_string(),
+                "https://api.example.com".to_string(),
+            ),
+        ];
+
+        let path = write_claude_config("provider/../1", &env_vars)
+            .expect("claude config should be written");
+        let raw = std::fs::read_to_string(&path);
+        #[cfg(unix)]
+        let mode = unix_file_mode(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("config file name should be UTF-8");
+        assert!(name.starts_with("claude_provider____1_"), "{name}");
+        assert!(name.ends_with(".json"), "{name}");
+        #[cfg(unix)]
+        assert_eq!(mode, 0o600);
+
+        let json: serde_json::Value =
+            serde_json::from_str(&raw.expect("config readable")).expect("config is valid JSON");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "sk-test-123",
+                    "ANTHROPIC_BASE_URL": "https://api.example.com"
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn launcher_script_removes_config_before_exec() {
+        let provider_command =
+            "'/bin/bash' -ic 'claude --settings '\"'\"'/tmp/claude_p_x.json'\"'\"''";
+        let script = build_provider_launcher_script(
+            "/tmp/claude_p_x.json",
+            "/tmp/cc_switch_launcher_x.sh",
+            provider_command,
+            "cd '/tmp/project' || exit 1\n",
+            "exec '/bin/bash'",
+        );
+        let lines: Vec<&str> = script.lines().collect();
+        let position = |needle: &str| {
+            lines
+                .iter()
+                .position(|line| *line == needle)
+                .unwrap_or_else(|| panic!("missing line {needle:?} in:\n{script}"))
+        };
+
+        assert_eq!(lines[0], "#!/usr/bin/env sh");
+        assert!(lines[1].starts_with("trap ") && lines[1].ends_with(" EXIT"));
+        let provider_idx = position(provider_command);
+        let rm_idx = position("rm -f -- '/tmp/claude_p_x.json' '/tmp/cc_switch_launcher_x.sh'");
+        let cd_idx = position("cd '/tmp/project' || exit 1");
+        let exec_idx = position("exec '/bin/bash'");
+        assert!(
+            provider_idx < rm_idx,
+            "rm must run after the provider:\n{script}"
+        );
+        assert!(
+            rm_idx < cd_idx,
+            "rm must run before the final cd:\n{script}"
+        );
+        assert!(cd_idx < exec_idx, "exec must come last:\n{script}");
+        assert_eq!(exec_idx, lines.len() - 1);
+    }
+
+    #[test]
+    fn launcher_script_quotes_paths() {
+        let config_path = "/tmp/dir with space/it's $HOME `id`.json";
+        let script_path = "/tmp/dir with space/launcher \"x\".sh";
+        let script =
+            build_provider_launcher_script(config_path, script_path, "true", "", "exec true");
+
+        let cleanup = format!(
+            "rm -f -- {} {}",
+            shell_single_quote(config_path),
+            shell_single_quote(script_path)
+        );
+        assert_eq!(
+            cleanup,
+            r#"rm -f -- '/tmp/dir with space/it'"'"'s $HOME `id`.json' '/tmp/dir with space/launcher "x".sh'"#
+        );
+        assert!(
+            script.contains(&format!("\ntrap {} EXIT\n", shell_single_quote(&cleanup))),
+            "trap must single-quote the whole cleanup command:\n{script}"
+        );
+        assert!(script.contains(&format!("\n{cleanup}\n")), "{script}");
+        assert!(
+            script.contains(&format!("\necho {}\n", shell_single_quote(config_path))),
+            "config path must not be expanded by echo:\n{script}"
+        );
+        assert!(!script.contains(&format!("\"{config_path}\"")), "{script}");
+    }
+
+    /// Run the generated launcher with `sh`: both the explicit cleanup line (before `exec`)
+    /// and the EXIT trap (early exit) must delete the config and the script, even for hostile paths.
+    #[cfg(unix)]
+    #[test]
+    fn launcher_script_deletes_config_and_itself_when_run() {
+        let dir = tempfile::tempdir().expect("temp dir should be created");
+
+        for final_cd_command in [
+            // Normal path: provider exits, the cleanup line runs, then `exec` (no trap).
+            String::new(),
+            // Early-exit path: the final `cd` fails, so only the EXIT trap cleans up.
+            "cd '/nonexistent/cc-switch-dir' || exit 1\n".to_string(),
+        ] {
+            let config = dir.path().join("cfg it's $HOME `id`.json");
+            let script = dir.path().join("launcher \"x\" $(id).sh");
+            std::fs::write(&config, "{\"env\":{}}").expect("config fixture should be written");
+            let content = build_provider_launcher_script(
+                &config.to_string_lossy(),
+                &script.to_string_lossy(),
+                "true",
+                &final_cd_command,
+                "exec true",
+            );
+            std::fs::write(&script, content).expect("script fixture should be written");
+
+            let output = std::process::Command::new("sh")
+                .arg(&script)
+                .output()
+                .expect("sh should run the launcher");
+
+            assert!(
+                !config.exists(),
+                "config must be deleted (cd={final_cd_command:?}): {output:?}"
+            );
+            assert!(
+                !script.exists(),
+                "script must delete itself (cd={final_cd_command:?}): {output:?}"
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]
