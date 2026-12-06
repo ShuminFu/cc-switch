@@ -118,6 +118,7 @@ import {
   OPENCLAW_DEFAULT_CONFIG,
   normalizePricingSource,
 } from "./helpers/opencodeFormUtils";
+import { applyPresetPartnerMeta } from "./helpers/providerMeta";
 import { HERMES_DEFAULT_CONFIG } from "./hooks/useHermesFormState";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
@@ -1421,33 +1422,14 @@ function ProviderFormFull({
         {} as Record<string, import("@/types").CustomEndpoint>,
       );
 
-      const hadEndpoints =
-        initialData?.meta?.custom_endpoints &&
-        Object.keys(initialData.meta.custom_endpoints).length > 0;
-      const needsClearEndpoints =
-        hadEndpoints && draftCustomEndpoints.length === 0;
+      payload.meta = mergeProviderMeta(
+        initialData?.meta,
+        customEndpointsToSave,
+      );
+    }
 
-      let mergedMeta = needsClearEndpoints
-        ? mergeProviderMeta(initialData?.meta, {})
-        : mergeProviderMeta(initialData?.meta, customEndpointsToSave);
-
-      if (activePreset?.isPartner) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          isPartner: true,
-        };
-      }
-
-      if (activePreset?.partnerPromotionKey) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          partnerPromotionKey: activePreset.partnerPromotionKey,
-        };
-      }
-
-      if (mergedMeta !== undefined) {
-        payload.meta = mergedMeta;
-      }
+    if (!isEditMode) {
+      payload.meta = applyPresetPartnerMeta(payload.meta, activePreset);
     }
 
     const baseMeta: ProviderMeta | undefined =

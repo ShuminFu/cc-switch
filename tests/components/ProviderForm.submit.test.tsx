@@ -89,15 +89,70 @@ describe("ProviderForm submit payloads", () => {
         ANTHROPIC_BASE_URL: "https://api.pateway.ai",
         ANTHROPIC_API_KEY: "sk-pateway",
       });
-      // TODO(FEP-01): the preset's isPartner / partnerPromotionKey only reach
-      // meta when custom endpoints were added; the top-level isPartner above is
-      // dropped by AddProviderDialog.
+      // The partner flags must live in meta: AddProviderDialog drops the
+      // top-level isPartner.
       expect(payload.meta).toEqual({
+        isPartner: true,
+        partnerPromotionKey: "patewayai",
         commonConfigEnabled: true,
         endpointAutoSelect: true,
         apiFormat: "anthropic",
         apiKeyField: "ANTHROPIC_API_KEY",
       });
+    });
+
+    it("partner preset with custom endpoints: saves both in meta", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "claude",
+      });
+      await waitForReady();
+
+      await user.click(screen.getByRole("button", { name: /PatewayAI/ }));
+      changeValue(byId(container, "apiKey"), "sk-pateway");
+      await user.click(
+        screen.getByRole("button", {
+          name: /providerForm\.manageAndTest|管理和测速/,
+        }),
+      );
+      await user.type(
+        screen.getByPlaceholderText("endpointTest.addEndpointPlaceholder"),
+        "https://mirror.example.com{Enter}",
+      );
+      await user.click(screen.getByRole("button", { name: "common.save" }));
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(settings.env.ANTHROPIC_BASE_URL).toBe("https://api.pateway.ai");
+      expect(payload.meta).toMatchObject({
+        isPartner: true,
+        partnerPromotionKey: "patewayai",
+        custom_endpoints: {
+          "https://mirror.example.com": {
+            url: "https://mirror.example.com",
+            addedAt: expect.any(Number),
+          },
+        },
+      });
+      expect(Object.keys(payload.meta?.custom_endpoints ?? {})).toEqual([
+        "https://mirror.example.com",
+      ]);
+    });
+
+    it("non-partner preset: adds no partner keys", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "claude",
+      });
+      await waitForReady();
+
+      await user.click(screen.getByRole("button", { name: /DeepSeek/ }));
+      changeValue(byId(container, "apiKey"), "sk-deepseek");
+      await clickSubmit(user);
+
+      const { payload } = await getSubmittedPayload(onSubmit);
+      expect(payload.presetId).toBe(claudePresetId("DeepSeek"));
+      expect(payload.isPartner).toBeUndefined();
+      expect(payload.meta).not.toHaveProperty("isPartner");
+      expect(payload.meta).not.toHaveProperty("partnerPromotionKey");
     });
 
     it("edit: keeps existing meta keys the form does not manage", async () => {
@@ -240,7 +295,7 @@ describe("ProviderForm submit payloads", () => {
       });
     });
 
-    it("Google Official preset: records the preset", async () => {
+    it("Google Official preset: persists its partnerPromotionKey", async () => {
       const { user, onSubmit, waitForReady } = renderProviderForm({
         appId: "gemini",
       });
@@ -257,9 +312,10 @@ describe("ProviderForm submit payloads", () => {
       });
       expect(payload.isPartner).toBeUndefined();
       expect(settings).toEqual({ env: {}, config: {} });
-      // TODO(FEP-01): partnerPromotionKey "google-official" is what the backend
-      // uses to detect Google OAuth; it is not persisted for this preset.
+      // The backend detects Google OAuth by meta.partnerPromotionKey, so it
+      // must survive even though the preset is not a partner.
       expect(payload.meta).toEqual({
+        partnerPromotionKey: "google-official",
         commonConfigEnabled: false,
         endpointAutoSelect: true,
       });
