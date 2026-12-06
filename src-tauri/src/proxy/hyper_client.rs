@@ -226,6 +226,14 @@ impl ProxyResponse {
     }
 }
 
+/// Upstream proxy URL as it may appear in logs: credentials masked, `none`
+/// when the request goes direct.
+fn proxy_for_log(proxy_url: Option<&str>) -> String {
+    proxy_url
+        .map(super::http_client::mask_url)
+        .unwrap_or_else(|| "none".to_string())
+}
+
 /// Send an HTTP request with header-case preservation.
 ///
 /// Uses a two-tier strategy:
@@ -261,10 +269,10 @@ pub async fn send_request(
 
     log::debug!(
         "[HyperClient] Sending request: uri={uri}, header_count={}, \
-         has_host={}, has_original_cases={has_cases}, proxy={:?}",
+         has_host={}, has_original_cases={has_cases}, proxy={}",
         headers.len(),
         headers.contains_key(http::header::HOST),
-        proxy_url,
+        proxy_for_log(proxy_url),
     );
 
     if let Some(original_cases) = original_cases
@@ -826,6 +834,15 @@ mod tests {
             );
         }
         ProxyResponse::buffered(http::StatusCode::OK, headers, Bytes::new())
+    }
+
+    #[test]
+    fn proxy_for_log_hides_credentials() {
+        let logged = proxy_for_log(Some("http://user:secretpw@proxy.local:8080"));
+        assert!(!logged.contains("secretpw"), "{logged}");
+        assert!(!logged.contains("user:"), "{logged}");
+        assert!(logged.contains("proxy.local:8080"), "{logged}");
+        assert_eq!(proxy_for_log(None), "none");
     }
 
     #[test]
