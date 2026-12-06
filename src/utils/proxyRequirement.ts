@@ -22,6 +22,45 @@ export type ProxyRequirementReason =
   | "claudeDesktopProxy"
   | "fullUrl";
 
+/**
+ * i18n key + fallback text for each reason a provider needs the proxy.
+ * The keys are translated indirectly, so the static i18n scan cannot see
+ * them; tests/i18n/dynamicKeys.test.ts checks them in every locale.
+ */
+export const PROXY_REASON_MESSAGES: Record<
+  ProxyRequirementReason,
+  { key: string; defaultValue: string }
+> = {
+  copilot: {
+    key: "notifications.proxyReasonCopilot",
+    defaultValue: "使用 GitHub Copilot 作为 Claude 供应商",
+  },
+  openaiChat: {
+    key: "notifications.proxyReasonOpenAIChat",
+    defaultValue: "使用 OpenAI Chat 接口格式",
+  },
+  openaiResponses: {
+    key: "notifications.proxyReasonOpenAIResponses",
+    defaultValue: "使用 OpenAI Responses 接口格式",
+  },
+  geminiNative: {
+    key: "notifications.proxyReasonGeminiNative",
+    defaultValue: "使用 Gemini Native 接口格式",
+  },
+  anthropicMessages: {
+    key: "notifications.proxyReasonAnthropicMessages",
+    defaultValue: "使用 Anthropic Messages 接口格式",
+  },
+  claudeDesktopProxy: {
+    key: "notifications.proxyReasonClaudeDesktop",
+    defaultValue: "使用 Claude Desktop 本地路由模式",
+  },
+  fullUrl: {
+    key: "notifications.proxyReasonFullUrl",
+    defaultValue: "开启了完整 URL 连接模式",
+  },
+};
+
 type ProxyRequirementProvider = Pick<
   Provider,
   "category" | "meta" | "settingsConfig"
