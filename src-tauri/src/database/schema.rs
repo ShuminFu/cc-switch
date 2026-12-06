@@ -2418,7 +2418,13 @@ impl Database {
                 params![MODEL_PRICING_TOMBSTONES_KEY],
                 |row| row.get(0),
             )
-            .unwrap_or_default();
+            .unwrap_or_else(|e| {
+                // 键不存在是常态；其他读取错误（如表不存在）也按空集合处理，但要留下日志
+                if !matches!(e, rusqlite::Error::QueryReturnedNoRows) {
+                    log::warn!("读取模型定价墓碑失败，按空集合处理: {e}");
+                }
+                None
+            });
         let Some(raw) = raw else {
             return HashSet::new();
         };
