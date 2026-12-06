@@ -566,6 +566,73 @@ fn extract_codex_base_url_from_toml(config_text: &str) -> Option<String> {
     crate::codex_config::extract_codex_base_url(config_text)
 }
 
+/// Resolve the upstream base URL the forwarder sends Codex traffic (and the
+/// provider's API key) to, from a Codex `config.toml` string.
+///
+/// Precedence:
+/// 1. [`extract_codex_base_url_from_toml`]: the active
+///    `[model_providers.<model_provider>].base_url`, else a top-level
+///    `base_url`. This is the same resolver the chat-vs-responses and
+///    prompt-cache routing decisions use, so routing and the actual target
+///    host agree.
+/// 2. If the TOML parses, step 1 found nothing and there is **no**
+///    `model_provider` key, the `base_url` of the only `[model_providers.*]`
+///    table that has a string `base_url`. With several candidates nothing is
+///    guessed.
+/// 3. Only if the TOML does not parse: [`scan_codex_base_url_lines`], a line
+///    scanner that skips comments and only matches a key-anchored
+///    `base_url = "…"` / `'…'` assignment (never `chatgpt_base_url` & co).
+///
+/// `None` means the caller reports a `ConfigError`. In particular a
+/// `model_provider` naming a missing or built-in table never falls back to an
+/// unrelated custom table, so the key is never sent to an inactive host.
+fn resolve_codex_toml_base_url(config_text: &str) -> Option<String> {
+    let doc = match config_text.parse::<toml::Value>() {
+        Ok(doc) => doc,
+        Err(_) => return scan_codex_base_url_lines(config_text),
+    };
+
+    if let Some(url) = extract_codex_base_url_from_toml(config_text) {
+        return Some(url);
+    }
+
+    if doc.get("model_provider").is_some() {
+        return None;
+    }
+
+    let mut candidates = doc
+        .get("model_providers")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|providers| providers.values())
+        .filter_map(|provider| provider.get("base_url").and_then(toml::Value::as_str));
+    match (candidates.next(), candidates.next()) {
+        (Some(url), None) => Some(url.to_string()),
+        _ => None,
+    }
+}
+
+/// Last-resort scan of a Codex `config.toml` that does not parse as TOML.
+///
+/// Takes the first line of the form `base_url = "…"` or `base_url = '…'`
+/// (whitespace around `=` optional). Lines whose first non-whitespace
+/// character is `#` are skipped, and the key must start the line, so
+/// `chatgpt_base_url` / `openai_base_url` never match.
+fn scan_codex_base_url_lines(config_text: &str) -> Option<String> {
+    config_text.lines().find_map(|line| {
+        let line = line.trim_start();
+        if line.starts_with('#') {
+            return None;
+        }
+        let rest = line.strip_prefix("base_url")?.trim_start();
+        let rest = rest.strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let value = &rest[quote.len_utf8()..];
+        let end = value.find(quote)?;
+        Some(value[..end].to_string())
+    })
+}
+
 impl CodexAdapter {
     pub fn new() -> Self {
         Self
@@ -685,17 +752,11 @@ impl ProviderAdapter for CodexAdapter {
                 if let Some(url) = crate::grok_config::extract_base_url(config_str) {
                     return Ok(url.trim_end_matches('/').to_string());
                 }
-                if let Some(start) = config_str.find("base_url = \"") {
-                    let rest = &config_str[start + 12..];
-                    if let Some(end) = rest.find('"') {
-                        return Ok(rest[..end].trim_end_matches('/').to_string());
-                    }
-                }
-                if let Some(start) = config_str.find("base_url = '") {
-                    let rest = &config_str[start + 12..];
-                    if let Some(end) = rest.find('\'') {
-                        return Ok(rest[..end].trim_end_matches('/').to_string());
-                    }
+                // Active-provider-aware resolution (see `resolve_codex_toml_base_url`)
+                // instead of a substring search, which matched commented lines,
+                // inactive provider tables and keys like `chatgpt_base_url`.
+                if let Some(url) = resolve_codex_toml_base_url(config_str) {
+                    return Ok(url.trim_end_matches('/').to_string());
                 }
             }
         }
@@ -964,6 +1025,153 @@ wire_api = "responses"
 
         let url = adapter.extract_base_url(&provider).unwrap();
         assert_eq!(url, "https://api.openai.com/v1");
+    }
+
+    fn codex_toml_base_url(config: &str) -> Result<String, ProxyError> {
+        CodexAdapter::new().extract_base_url(&create_provider(json!({ "config": config })))
+    }
+
+    #[test]
+    fn extract_base_url_ignores_commented_line() {
+        let url = codex_toml_base_url(
+            r#"# base_url = "https://old.example.com/v1"
+model_provider = "custom"
+
+[model_providers.custom]
+name = "custom"
+  # base_url = "https://older.example.com/v1"
+base_url = "https://new.example.com/v1/"
+wire_api = "responses"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(url, "https://new.example.com/v1");
+    }
+
+    #[test]
+    fn extract_base_url_uses_active_model_provider() {
+        let url = codex_toml_base_url(
+            r#"model_provider = "second"
+
+[model_providers.first]
+base_url = "https://inactive.example.com/v1"
+
+[model_providers.second]
+base_url = "https://active.example.com/v1"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(url, "https://active.example.com/v1");
+    }
+
+    #[test]
+    fn extract_base_url_accepts_no_space_assignment() {
+        let parsed = codex_toml_base_url(
+            "model_provider=\"custom\"\n[model_providers.custom]\nbase_url=\"https://nospace.example.com/v1/\"\n",
+        )
+        .unwrap();
+        assert_eq!(parsed, "https://nospace.example.com/v1");
+
+        // Same assignment style through the invalid-TOML line scanner.
+        let scanned = codex_toml_base_url(
+            "model_provider = \"custom\"\nthis is not toml\nbase_url='https://scan-nospace.example.com/v1'\n",
+        )
+        .unwrap();
+        assert_eq!(scanned, "https://scan-nospace.example.com/v1");
+    }
+
+    #[test]
+    fn extract_base_url_ignores_chatgpt_base_url_key() {
+        let parsed = codex_toml_base_url(
+            r#"chatgpt_base_url = "https://chatgpt.com/backend-api/"
+openai_base_url = "https://api.openai.com/v1"
+model_provider = "custom"
+
+[model_providers.custom]
+base_url = "https://relay.example.com/v1"
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed, "https://relay.example.com/v1");
+
+        // Only longer keys and no active provider: nothing to pick.
+        assert!(matches!(
+            codex_toml_base_url(
+                "chatgpt_base_url = \"https://chatgpt.com/backend-api/\"\nopenai_base_url = \"https://api.openai.com/v1\"\n"
+            ),
+            Err(ProxyError::ConfigError(_))
+        ));
+
+        // The line scanner is key-anchored as well.
+        let scanned = codex_toml_base_url(
+            "chatgpt_base_url = \"https://chatgpt.com/backend-api/\"\nnot toml at all\nbase_url = \"https://scan.example.com/v1\"\n",
+        )
+        .unwrap();
+        assert_eq!(scanned, "https://scan.example.com/v1");
+    }
+
+    #[test]
+    fn extract_base_url_single_provider_without_model_provider_key() {
+        let url = codex_toml_base_url(
+            r#"model = "gpt-5"
+
+[model_providers.only]
+name = "only"
+base_url = "https://single.example.com/v1/"
+"#,
+        )
+        .unwrap();
+        assert_eq!(url, "https://single.example.com/v1");
+
+        // Two candidate tables and no `model_provider`: ambiguous, no guess.
+        assert!(matches!(
+            codex_toml_base_url(
+                r#"[model_providers.a]
+base_url = "https://a.example.com/v1"
+
+[model_providers.b]
+base_url = "https://b.example.com/v1"
+"#
+            ),
+            Err(ProxyError::ConfigError(_))
+        ));
+    }
+
+    #[test]
+    fn extract_base_url_does_not_fall_back_when_model_provider_names_missing_table() {
+        let result = codex_toml_base_url(
+            r#"model_provider = "openai"
+
+[model_providers.custom]
+base_url = "https://unrelated.example.com/v1"
+"#,
+        );
+
+        assert!(
+            matches!(result, Err(ProxyError::ConfigError(_))),
+            "must not send traffic to an inactive provider: {result:?}"
+        );
+    }
+
+    #[test]
+    fn extract_base_url_scans_lines_when_toml_is_invalid() {
+        let url = codex_toml_base_url(
+            r#"model_provider = "custom"
+# base_url = "https://commented.example.com/v1"
+[model_providers.custom
+   base_url = 'https://scanned.example.com/v1/'
+base_url = "https://second.example.com/v1"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(url, "https://scanned.example.com/v1");
+        assert!(matches!(
+            codex_toml_base_url("[broken\n# base_url = \"https://commented.example.com\"\n"),
+            Err(ProxyError::ConfigError(_))
+        ));
     }
 
     #[test]
