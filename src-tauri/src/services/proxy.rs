@@ -580,10 +580,8 @@ impl ProxyService {
             return Ok(());
         }
 
-        let mut resolved_config = config.clone();
-        resolved_config.listen_port = actual_port;
         self.db
-            .update_proxy_config(resolved_config)
+            .update_listen_port(actual_port)
             .await
             .map_err(|e| format!("保存动态代理端口失败: {e}"))
     }
@@ -1343,22 +1341,16 @@ impl ProxyService {
         }
 
         // 2. 恢复原始 Live 配置
+        //    注意：保留 proxy_config.enabled 状态，下次启动时自动恢复
         self.restore_live_configs().await?;
 
-        // 3. 更新 proxy_config 表中的 live_takeover_active 标志（兼容旧版）
-        //    注意：保留 proxy_config.enabled 状态，下次启动时自动恢复
-        if let Ok(mut config) = self.db.get_proxy_config().await {
-            config.live_takeover_active = false;
-            let _ = self.db.update_proxy_config(config).await;
-        }
-
-        // 4. 删除备份（Live 配置已恢复，备份不再需要）
+        // 3. 删除备份（Live 配置已恢复，备份不再需要）
         self.db
             .delete_all_live_backups()
             .await
             .map_err(|e| format!("删除备份失败: {e}"))?;
 
-        // 5. 重置健康状态
+        // 4. 重置健康状态
         self.db
             .clear_all_provider_health()
             .await
@@ -3729,6 +3721,143 @@ mod tests {
             .stop_with_restore()
             .await
             .expect("stop proxy and restore live config");
+    }
+
+    const TUNED_APPS: [&str; 4] = ["claude", "codex", "gemini", "grokbuild"];
+
+    async fn tune_app_proxy_config(
+        db: &Database,
+        app_type: &str,
+        (retries, first_byte, idle, non_streaming): (u32, u32, u32, u32),
+    ) {
+        let mut config = db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .expect("get app proxy config");
+        config.max_retries = retries;
+        config.streaming_first_byte_timeout = first_byte;
+        config.streaming_idle_timeout = idle;
+        config.non_streaming_timeout = non_streaming;
+        db.update_proxy_config_for_app(config)
+            .await
+            .expect("tune app proxy config");
+    }
+
+    async fn app_tuning(db: &Database, app_type: &str) -> (u32, u32, u32, u32) {
+        let config = db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .expect("get app proxy config");
+        (
+            config.max_retries,
+            config.streaming_first_byte_timeout,
+            config.streaming_idle_timeout,
+            config.non_streaming_timeout,
+        )
+    }
+
+    async fn all_app_tunings(db: &Database) -> Vec<(u32, u32, u32, u32)> {
+        let mut tunings = Vec::new();
+        for app_type in TUNED_APPS {
+            tunings.push(app_tuning(db, app_type).await);
+        }
+        tunings
+    }
+
+    fn stored_listen_port(db: &Database, app_type: &str) -> u16 {
+        let conn = db.conn.lock().expect("lock db conn");
+        conn.query_row(
+            "SELECT listen_port FROM proxy_config WHERE app_type = ?1",
+            [app_type],
+            |row| row.get::<_, i32>(0),
+        )
+        .expect("read listen_port") as u16
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn keep_state_restore_preserves_per_app_tuning() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+
+        tune_app_proxy_config(&db, "codex", (1, 33, 44, 55)).await;
+        tune_app_proxy_config(&db, "gemini", (4, 50, 100, 500)).await;
+        let before = all_app_tunings(&db).await;
+        assert_eq!(before[1], (1, 33, 44, 55));
+        assert_eq!(before[2], (4, 50, 100, 500));
+
+        let original_live = json!({
+            "env": {
+                "ANTHROPIC_API_KEY": "original-key",
+                "ANTHROPIC_BASE_URL": "https://api.anthropic.com"
+            }
+        });
+        db.save_live_backup(
+            "claude",
+            &serde_json::to_string(&original_live).expect("serialize claude backup"),
+        )
+        .await
+        .expect("seed claude backup");
+        service
+            .write_claude_live(&json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
+                }
+            }))
+            .expect("seed taken-over claude live");
+
+        service
+            .stop_with_restore_keep_state()
+            .await
+            .expect("stop with restore keep state");
+
+        assert_eq!(
+            all_app_tunings(&db).await,
+            before,
+            "exit restore must not overwrite any app's retry/timeout tuning"
+        );
+        assert_eq!(
+            service
+                .read_claude_live()
+                .expect("read restored claude live"),
+            original_live
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn ephemeral_port_persist_does_not_touch_per_app_tuning() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        tune_app_proxy_config(&db, "codex", (1, 33, 44, 55)).await;
+        let before = all_app_tunings(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        let info = service.start().await.expect("start proxy");
+        assert_ne!(info.port, 0, "OS should assign a concrete port");
+
+        assert_eq!(
+            all_app_tunings(&db).await,
+            before,
+            "persisting the resolved port must not overwrite any app's tuning"
+        );
+        assert_eq!(app_tuning(&db, "codex").await, (1, 33, 44, 55));
+        for app_type in TUNED_APPS {
+            assert_eq!(
+                stored_listen_port(&db, app_type),
+                info.port,
+                "{app_type} row should store the resolved listen port"
+            );
+        }
+
+        service.stop().await.expect("stop proxy");
     }
 
     #[test]

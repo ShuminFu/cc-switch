@@ -455,11 +455,19 @@ impl Database {
         }
     }
 
-    /// 更新代理配置（兼容旧接口，更新所有三行的公共字段）
+    /// 更新代理配置（旧接口）
+    ///
+    /// 注意：`config` 通常来自 [`Self::get_proxy_config`]（只读 claude 行），而这里的
+    /// UPDATE 没有 WHERE 条件——会把监听地址/端口/日志开关这些全局字段，**连同**
+    /// `max_retries` 与三个超时这些按应用调优的字段，一起覆盖到每一行。
+    /// 因此调用它会把 Codex/Gemini/Grok Build 的重试与超时设置替换成 Claude 的值。
+    ///
+    /// 仅保留给旧的整体配置更新路径与测试使用；新代码请使用
+    /// [`Self::update_proxy_config_for_app`]、[`Self::update_global_proxy_config`]
+    /// 或 [`Self::update_listen_port`]。
     pub async fn update_proxy_config(&self, config: ProxyConfig) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
-        // 更新所有三行的公共字段
         conn.execute(
             "UPDATE proxy_config SET
                 listen_address = ?1,
@@ -479,6 +487,19 @@ impl Database {
                 config.streaming_idle_timeout as i32,
                 config.non_streaming_timeout as i32,
             ],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    /// 更新监听端口（全局字段，镜像写所有行），不触碰各应用的重试/超时调优字段。
+    pub async fn update_listen_port(&self, port: u16) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+
+        conn.execute(
+            "UPDATE proxy_config SET listen_port = ?1, updated_at = datetime('now')",
+            rusqlite::params![port as i32],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -906,6 +927,61 @@ impl Database {
 mod tests {
     use crate::database::Database;
     use crate::error::AppError;
+
+    #[tokio::test]
+    async fn update_listen_port_updates_every_row_without_touching_tuning() -> Result<(), AppError>
+    {
+        let db = Database::memory()?;
+
+        let apps = ["claude", "codex", "gemini", "grokbuild"];
+        let mut before = Vec::new();
+        for app in apps {
+            before.push(db.get_proxy_config_for_app(app).await?);
+        }
+
+        let mut codex = db.get_proxy_config_for_app("codex").await?;
+        codex.max_retries = 1;
+        codex.streaming_first_byte_timeout = 33;
+        codex.streaming_idle_timeout = 44;
+        codex.non_streaming_timeout = 55;
+        db.update_proxy_config_for_app(codex.clone()).await?;
+        before[1] = codex;
+
+        db.update_listen_port(43210).await?;
+
+        for (app, expected) in apps.iter().zip(before.iter()) {
+            let after = db.get_proxy_config_for_app(app).await?;
+            assert_eq!(after.max_retries, expected.max_retries, "{app} max_retries");
+            assert_eq!(
+                after.streaming_first_byte_timeout, expected.streaming_first_byte_timeout,
+                "{app} streaming_first_byte_timeout"
+            );
+            assert_eq!(
+                after.streaming_idle_timeout, expected.streaming_idle_timeout,
+                "{app} streaming_idle_timeout"
+            );
+            assert_eq!(
+                after.non_streaming_timeout, expected.non_streaming_timeout,
+                "{app} non_streaming_timeout"
+            );
+            assert_eq!(after.enabled, expected.enabled, "{app} enabled");
+
+            let port: i64 = {
+                let conn = db.conn.lock().expect("lock conn");
+                conn.query_row(
+                    "SELECT listen_port FROM proxy_config WHERE app_type = ?1",
+                    [app],
+                    |row| row.get(0),
+                )
+                .expect("read listen_port")
+            };
+            assert_eq!(port, 43210, "{app} listen_port");
+        }
+
+        assert_eq!(db.get_global_proxy_config().await?.listen_port, 43210);
+
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_default_cost_multiplier_round_trip() -> Result<(), AppError> {
