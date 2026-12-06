@@ -287,7 +287,7 @@ pub fn responses_to_chat_completions_with_reasoning(
 
     let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("");
     if let Some(max_tokens) = body.get("max_output_tokens") {
-        if super::transform::is_openai_o_series(model) {
+        if super::transform::uses_max_completion_tokens(model) {
             result["max_completion_tokens"] = max_tokens.clone();
         } else {
             result["max_tokens"] = max_tokens.clone();
@@ -2050,8 +2050,50 @@ mod tests {
         assert_eq!(result["tools"][0]["function"]["name"], "get_weather");
         assert_eq!(result["tools"][0]["function"]["strict"], true);
         assert_eq!(result["tool_choice"]["function"]["name"], "get_weather");
-        assert_eq!(result["max_tokens"], 100);
+        // gpt-5.4 is a reasoning model: max_output_tokens maps to max_completion_tokens.
+        assert_eq!(result["max_completion_tokens"], 100);
+        assert!(result.get("max_tokens").is_none());
         assert_eq!(result["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn responses_to_chat_gpt4o_keeps_max_tokens() {
+        for model in [
+            "gpt-4o",
+            "gpt-4.1",
+            "deepseek-chat",
+            "kimi-k2",
+            "openai/gpt-5",
+        ] {
+            let result = responses_to_chat_completions(json!({
+                "model": model,
+                "input": "hi",
+                "max_output_tokens": 64
+            }))
+            .unwrap();
+            assert_eq!(result["max_tokens"], 64, "{model} should keep max_tokens");
+            assert!(
+                result.get("max_completion_tokens").is_none(),
+                "{model} should not have max_completion_tokens"
+            );
+        }
+
+        for model in ["gpt-5", "GPT-5", "gpt-5-codex", "gpt-5-chat-latest", "o3"] {
+            let result = responses_to_chat_completions(json!({
+                "model": model,
+                "input": "hi",
+                "max_output_tokens": 64
+            }))
+            .unwrap();
+            assert_eq!(
+                result["max_completion_tokens"], 64,
+                "{model} should use max_completion_tokens"
+            );
+            assert!(
+                result.get("max_tokens").is_none(),
+                "{model} should not have max_tokens"
+            );
+        }
     }
 
     #[test]

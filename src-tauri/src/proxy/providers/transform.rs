@@ -144,6 +144,21 @@ pub fn supports_reasoning_effort(model: &str) -> bool {
             .is_some_and(|c| c.is_ascii_digit() && c >= '5')
 }
 
+/// Detect models that need `max_completion_tokens` instead of `max_tokens` on
+/// Chat Completions.
+///
+/// OpenAI reasoning models (o-series and GPT-5+) reject `max_tokens` with HTTP
+/// 400, so this is the same family as [`supports_reasoning_effort`]. The check
+/// runs on the already-mapped upstream model name; vendor-prefixed names such
+/// as OpenRouter's `openai/gpt-5` keep `max_tokens`.
+///
+/// Note: when the Copilot vendor lookup fails, Copilot requests fall back to
+/// `openai_chat`, so bare `gpt-5*` models there also receive
+/// `max_completion_tokens`. That Copilot accepts it is an untested assumption.
+pub fn uses_max_completion_tokens(model: &str) -> bool {
+    supports_reasoning_effort(model)
+}
+
 /// Resolve the appropriate OpenAI `reasoning_effort` from an Anthropic request body.
 ///
 /// Priority:
@@ -247,10 +262,10 @@ pub fn anthropic_to_openai_with_reasoning_content(
     normalize_openai_system_messages(&mut messages);
     result["messages"] = json!(messages);
 
-    // 转换参数 — o-series 模型需要 max_completion_tokens
+    // 转换参数 — o-series / GPT-5 等推理模型需要 max_completion_tokens
     let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("");
     if let Some(v) = body.get("max_tokens") {
-        if is_openai_o_series(model) {
+        if uses_max_completion_tokens(model) {
             result["max_completion_tokens"] = v.clone();
         } else {
             result["max_tokens"] = v.clone();
@@ -2715,7 +2730,18 @@ mod tests {
 
     #[test]
     fn test_anthropic_to_openai_o_series_max_completion_tokens() {
-        for model in &["o1", "o3-mini", "o4-mini"] {
+        for model in &[
+            "o1",
+            "o3",
+            "o3-mini",
+            "o4-mini",
+            "gpt-5",
+            "GPT-5",
+            "gpt-5.1",
+            "gpt-5.4",
+            "gpt-5-codex",
+            "gpt-5-chat-latest",
+        ] {
             let input = json!({
                 "model": model,
                 "max_tokens": 4096,
@@ -2736,14 +2762,32 @@ mod tests {
 
     #[test]
     fn test_anthropic_to_openai_non_o_series_keeps_max_tokens() {
+        for model in &["gpt-4o", "gpt-4.1", "deepseek-chat", "kimi-k2"] {
+            let input = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "Hello"}]
+            });
+
+            let result = anthropic_to_openai(input).unwrap();
+            assert_eq!(result["max_tokens"], 1024, "{model} should keep max_tokens");
+            assert!(
+                result.get("max_completion_tokens").is_none(),
+                "{model} should not have max_completion_tokens"
+            );
+        }
+    }
+
+    #[test]
+    fn test_anthropic_to_openai_prefixed_gpt5_keeps_max_tokens() {
         let input = json!({
-            "model": "gpt-4o",
-            "max_tokens": 1024,
+            "model": "openai/gpt-5",
+            "max_tokens": 2048,
             "messages": [{"role": "user", "content": "Hello"}]
         });
 
         let result = anthropic_to_openai(input).unwrap();
-        assert_eq!(result["max_tokens"], 1024);
+        assert_eq!(result["max_tokens"], 2048);
         assert!(result.get("max_completion_tokens").is_none());
     }
 
