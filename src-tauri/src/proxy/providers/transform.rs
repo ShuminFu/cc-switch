@@ -3,6 +3,7 @@
 //! 实现 Anthropic ↔ OpenAI 格式转换，用于 OpenRouter 支持
 //! 参考: anthropic-proxy-rs
 
+use super::codex_chat_common::extract_reasoning_field_text;
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
@@ -542,11 +543,10 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let mut content = Vec::new();
     let mut has_tool_use = false;
 
-    // DeepSeek provider 会把思考内容放在 message.reasoning_content。
-    if let Some(reasoning_content) = message.get("reasoning_content").and_then(|r| r.as_str()) {
-        if !reasoning_content.is_empty() {
-            content.push(json!({"type": "thinking", "thinking": reasoning_content}));
-        }
+    // 思考内容：DeepSeek 用 message.reasoning_content，OpenRouter/Kimi/新版 vLLM 用
+    // message.reasoning（字符串或对象），MiMo 等用 reasoning_details。
+    if let Some(reasoning) = extract_reasoning_field_text(message) {
+        content.push(json!({"type": "thinking", "thinking": reasoning}));
     }
 
     // 文本/拒绝内容
@@ -1151,6 +1151,51 @@ mod tests {
         assert_eq!(result["stop_reason"], "end_turn");
         assert_eq!(result["usage"]["input_tokens"], 10);
         assert_eq!(result["usage"]["output_tokens"], 5);
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_reads_reasoning_alias() {
+        for reasoning in [json!("Let me think."), json!({"content": "Let me think."})] {
+            let input = json!({
+                "id": "chatcmpl-reasoning",
+                "model": "kimi-k2",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Answer", "reasoning": reasoning},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2}
+            });
+
+            let result = openai_to_anthropic(input).unwrap();
+            assert_eq!(result["content"][0]["type"], "thinking");
+            assert_eq!(result["content"][0]["thinking"], "Let me think.");
+            assert_eq!(result["content"][1]["type"], "text");
+            assert_eq!(result["content"][1]["text"], "Answer");
+        }
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_reads_reasoning_details() {
+        let input = json!({
+            "id": "chatcmpl-details",
+            "model": "mimo",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Answer",
+                    "reasoning": null,
+                    "reasoning_details": [{"type": "reasoning.text", "text": "Step one."}]
+                },
+                "finish_reason": "stop"
+            }]
+        });
+
+        let result = openai_to_anthropic(input).unwrap();
+        assert_eq!(result["content"][0]["type"], "thinking");
+        assert_eq!(result["content"][0]["thinking"], "Step one.");
+        assert_eq!(result["content"][1]["text"], "Answer");
     }
 
     #[test]
