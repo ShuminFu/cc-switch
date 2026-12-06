@@ -407,6 +407,27 @@ impl ProxyService {
         self.write_grok_live(&effective_settings)
     }
 
+    /// Rewrite the taken-over Gemini `.env` from `provider` (e.g. its
+    /// `GEMINI_MODEL`, which the proxy does not remap) while keeping the proxy
+    /// endpoint and key placeholder. `settings.json` is left untouched.
+    pub async fn sync_gemini_live_from_provider_while_proxy_active(
+        &self,
+        provider: &Provider,
+    ) -> Result<(), String> {
+        let effective_settings = build_effective_settings_with_common_config(
+            self.db.as_ref(),
+            &AppType::Gemini,
+            provider,
+        )
+        .map_err(|e| format!("构建 Gemini 有效配置失败: {e}"))?;
+        let mut live_config = json!({
+            "env": effective_settings.get("env").cloned().unwrap_or_else(|| json!({}))
+        });
+        let (proxy_url, _) = self.build_proxy_urls().await?;
+        Self::apply_gemini_takeover_env(&mut live_config, &proxy_url);
+        self.write_gemini_live(&live_config)
+    }
+
     fn get_current_provider_for_app(&self, app_type: &AppType) -> Result<Option<Provider>, String> {
         let Some(current_id) = crate::settings::get_effective_current_provider(&self.db, app_type)
             .map_err(|e| format!("获取 {app_type:?} 当前供应商失败: {e}"))?
@@ -484,6 +505,9 @@ impl ProxyService {
         } else if live_taken_over && matches!(app_type, AppType::GrokBuild) {
             self.sync_grok_live_from_provider_while_proxy_active(&previous_provider)
                 .await
+        } else if live_taken_over && matches!(app_type, AppType::Gemini) {
+            self.sync_gemini_live_from_provider_while_proxy_active(&previous_provider)
+                .await
         } else {
             Ok(())
         };
@@ -512,6 +536,43 @@ impl ProxyService {
         app_type: &str,
     ) -> tokio::sync::OwnedMutexGuard<()> {
         self.switch_locks.lock_for_app(app_type).await
+    }
+
+    /// Blocking form of [`Self::lock_switch_for_app`] for synchronous service code
+    /// that writes an app's live config or its restore backup (provider switch,
+    /// provider save, sync-to-live). Holding it makes "which provider is current",
+    /// the takeover ownership check and the backup/live write atomic with respect
+    /// to takeover toggles, hot switches and failover.
+    ///
+    /// Returns `None` for apps without proxy takeover. The lock is not reentrant:
+    /// never call this (or anything that calls it) while the same app's lock is
+    /// already held, and release it before work that may take it again.
+    pub(crate) fn lock_switch_blocking(
+        &self,
+        app_type: &AppType,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        matches!(
+            app_type,
+            AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
+        )
+        .then(|| futures::executor::block_on(self.lock_switch_for_app(app_type.as_str())))
+    }
+
+    /// Whether a restore backup of the app's live config is stored.
+    pub(crate) fn has_live_backup(&self, app_type: &AppType) -> bool {
+        futures::executor::block_on(self.db.get_live_backup(app_type.as_str()))
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Whether the app's live config is owned by proxy takeover.
+    ///
+    /// A stored backup or proxy placeholders in the live file are the ownership
+    /// signal, not `proxy_config.enabled`: this also covers the activation window
+    /// before `enabled` is committed and a temporarily stopped proxy server.
+    pub(crate) fn live_owned_by_takeover(&self, app_type: &AppType) -> bool {
+        self.has_live_backup(app_type) || self.detect_takeover_in_live_config_for_app(app_type)
     }
 
     /// 启动代理服务器
@@ -1465,6 +1526,20 @@ impl ProxyService {
         Ok((proxy_url, proxy_codex_base_url))
     }
 
+    /// Point Gemini's `.env` at the proxy. The real key stays in the backup; the
+    /// placeholder keeps the CLI from warning about a missing key.
+    fn apply_gemini_takeover_env(config: &mut Value, proxy_url: &str) {
+        if let Some(env) = config.get_mut("env").and_then(Value::as_object_mut) {
+            env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(proxy_url));
+            env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
+        } else {
+            config["env"] = json!({
+                "GOOGLE_GEMINI_BASE_URL": proxy_url,
+                "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+            });
+        }
+    }
+
     fn apply_grok_takeover_fields(config: &mut Value, proxy_base_url: &str) -> Result<(), String> {
         let config_toml = config
             .get("config")
@@ -1520,16 +1595,7 @@ impl ProxyService {
 
         // Gemini: 修改 GOOGLE_GEMINI_BASE_URL，使用占位符替代真实 Token（代理会注入真实 Token）
         if let Ok(mut live_config) = self.read_gemini_live() {
-            if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                // 使用占位符，避免显示缺少 key 的警告
-                env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
-            } else {
-                live_config["env"] = json!({
-                    "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                    "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
-                });
-            }
+            Self::apply_gemini_takeover_env(&mut live_config, &proxy_url);
             self.write_gemini_live(&live_config)?;
             log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
         }
@@ -1577,17 +1643,7 @@ impl ProxyService {
             }
             AppType::Gemini => {
                 let mut live_config = self.read_gemini_live()?;
-
-                if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                    env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                    env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
-                } else {
-                    live_config["env"] = json!({
-                        "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                        "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
-                    });
-                }
-
+                Self::apply_gemini_takeover_env(&mut live_config, &proxy_url);
                 self.write_gemini_live(&live_config)?;
                 log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
             }
@@ -1649,16 +1705,7 @@ impl ProxyService {
             }
             AppType::Gemini => {
                 if let Ok(mut live_config) = self.read_gemini_live() {
-                    if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                        env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                        env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
-                    } else {
-                        live_config["env"] = json!({
-                            "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                            "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
-                        });
-                    }
-
+                    Self::apply_gemini_takeover_env(&mut live_config, &proxy_url);
                     let _ = self.write_gemini_live(&live_config);
                 }
             }
@@ -2332,7 +2379,7 @@ impl ProxyService {
     }
 
     /// 仅供已持有 per-app 切换锁的调用方使用。
-    async fn update_live_backup_from_provider_inner(
+    pub(crate) async fn update_live_backup_from_provider_inner(
         &self,
         app_type: &str,
         provider: &Provider,
@@ -2518,6 +2565,9 @@ impl ProxyService {
                         .await?;
                 } else if live_taken_over && matches!(app_type_enum, AppType::GrokBuild) {
                     self.sync_grok_live_from_provider_while_proxy_active(&provider)
+                        .await?;
+                } else if live_taken_over && matches!(app_type_enum, AppType::Gemini) {
+                    self.sync_gemini_live_from_provider_while_proxy_active(&provider)
                         .await?;
                 }
             }
@@ -7691,5 +7741,150 @@ experimental_bearer_token = "PROXY_MANAGED"
             .expect("read backup")
             .expect("backup exists");
         assert_eq!(backup.original_config, original_backup);
+    }
+
+    fn gemini_provider(id: &str, api_key: &str, model: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            format!("Gemini {id}"),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": api_key,
+                    "GOOGLE_GEMINI_BASE_URL": format!("https://{id}.example.com"),
+                    "GEMINI_MODEL": model
+                }
+            }),
+            None,
+        )
+    }
+
+    /// Seeds Gemini providers A (current) and B, A's takeover backup and a
+    /// taken-over `.env`. Returns the proxy URL written to live.
+    async fn seed_gemini_takeover(
+        db: &Arc<Database>,
+        service: &ProxyService,
+        provider_a: &Provider,
+        provider_b: &Provider,
+    ) -> String {
+        db.save_provider("gemini", provider_a)
+            .expect("save provider a");
+        db.save_provider("gemini", provider_b)
+            .expect("save provider b");
+        db.set_current_provider("gemini", &provider_a.id)
+            .expect("set db current");
+        crate::settings::set_current_provider(&AppType::Gemini, Some(&provider_a.id))
+            .expect("set local current");
+        db.save_live_backup(
+            "gemini",
+            &serde_json::to_string(&json!({ "env": provider_a.settings_config["env"] }))
+                .expect("serialize backup"),
+        )
+        .await
+        .expect("seed backup");
+
+        let (proxy_url, _) = service.build_proxy_urls().await.expect("proxy url");
+        let mut taken_over = provider_a.settings_config.clone();
+        ProxyService::apply_gemini_takeover_env(&mut taken_over, &proxy_url);
+        service
+            .write_gemini_live(&taken_over)
+            .expect("seed taken-over .env");
+        assert!(service.detect_takeover_in_live_config_for_app(&AppType::Gemini));
+        proxy_url
+    }
+
+    fn assert_gemini_takeover_env(proxy_url: &str, expected_model: &str) {
+        let env = crate::gemini_config::read_gemini_env().expect("read Gemini .env");
+        assert_eq!(
+            env.get("GEMINI_MODEL").map(String::as_str),
+            Some(expected_model)
+        );
+        assert_eq!(
+            env.get("GEMINI_API_KEY").map(String::as_str),
+            Some(PROXY_TOKEN_PLACEHOLDER)
+        );
+        assert_eq!(
+            env.get("GOOGLE_GEMINI_BASE_URL").map(String::as_str),
+            Some(proxy_url)
+        );
+        assert!(
+            !crate::gemini_config::get_gemini_settings_path().exists(),
+            "Gemini settings.json must not be written by takeover live refreshes"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn hot_switch_gemini_updates_live_model_while_keeping_proxy_fields() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+        let provider_a = gemini_provider("a", "key-a", "google/gemini-3.5-flash");
+        let provider_b = gemini_provider("b", "key-b", "gemini-3.5-pro");
+        let proxy_url = seed_gemini_takeover(&db, &service, &provider_a, &provider_b).await;
+
+        service
+            .hot_switch_provider("gemini", "b")
+            .await
+            .expect("hot switch Gemini");
+
+        assert_gemini_takeover_env(&proxy_url, "gemini-3.5-pro");
+        let backup = db
+            .get_live_backup("gemini")
+            .await
+            .expect("read backup")
+            .expect("backup exists");
+        let backup: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
+        assert_eq!(backup["env"]["GEMINI_API_KEY"], json!("key-b"));
+        assert_eq!(backup["env"]["GEMINI_MODEL"], json!("gemini-3.5-pro"));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn rollback_hot_switch_gemini_restores_previous_live_model() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+        let provider_a = gemini_provider("a", "key-a", "google/gemini-3.5-flash");
+        let provider_b = gemini_provider("b", "key-b", "gemini-3.5-pro");
+        let proxy_url = seed_gemini_takeover(&db, &service, &provider_a, &provider_b).await;
+        let previous_backup = db
+            .get_live_backup("gemini")
+            .await
+            .expect("read backup")
+            .expect("backup exists");
+
+        // A hot switch to B that already rewrote backup and live before failing.
+        service
+            .update_live_backup_from_provider_inner("gemini", &provider_b)
+            .await
+            .expect("write B backup");
+        service
+            .sync_gemini_live_from_provider_while_proxy_active(&provider_b)
+            .await
+            .expect("write B live");
+        assert_gemini_takeover_env(&proxy_url, "gemini-3.5-pro");
+
+        service
+            .rollback_hot_switch_preparation(
+                &AppType::Gemini,
+                Some(&previous_backup),
+                Some("a"),
+                true,
+                true,
+                None,
+            )
+            .await;
+
+        assert_gemini_takeover_env(&proxy_url, "google/gemini-3.5-flash");
+        let backup = db
+            .get_live_backup("gemini")
+            .await
+            .expect("read backup")
+            .expect("backup exists");
+        assert_eq!(backup.original_config, previous_backup.original_config);
     }
 }
