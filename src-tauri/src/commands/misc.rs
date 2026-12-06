@@ -8,6 +8,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 use tauri::AppHandle;
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
@@ -154,7 +155,7 @@ pub async fn get_tool_versions(
     tools: Option<Vec<String>>,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
 ) -> Result<Vec<ToolVersion>, String> {
-    let requested: Vec<&str> = if let Some(tools) = tools.as_ref() {
+    let requested: Vec<&'static str> = if let Some(tools) = tools.as_ref() {
         let set: std::collections::HashSet<&str> = tools.iter().map(|s| s.as_str()).collect();
         VALID_TOOLS
             .iter()
@@ -168,8 +169,8 @@ pub async fn get_tool_versions(
 
     for tool in requested {
         let pref = wsl_shell_by_tool.as_ref().and_then(|m| m.get(tool));
-        let tool_wsl_shell = pref.and_then(|p| p.wsl_shell.as_deref());
-        let tool_wsl_shell_flag = pref.and_then(|p| p.wsl_shell_flag.as_deref());
+        let tool_wsl_shell = pref.and_then(|p| p.wsl_shell.clone());
+        let tool_wsl_shell_flag = pref.and_then(|p| p.wsl_shell_flag.clone());
 
         results.push(get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag).await);
     }
@@ -714,9 +715,9 @@ fn windows_cmd_double_quote_arg(value: &str) -> String {
 
 /// 获取单个工具的版本信息（内部实现）
 async fn get_single_tool_version_impl(
-    tool: &str,
-    wsl_shell: Option<&str>,
-    wsl_shell_flag: Option<&str>,
+    tool: &'static str,
+    wsl_shell: Option<String>,
+    wsl_shell_flag: Option<String>,
 ) -> ToolVersion {
     debug_assert!(
         VALID_TOOLS.contains(&tool),
@@ -730,25 +731,38 @@ async fn get_single_tool_version_impl(
     let client = crate::proxy::http_client::get();
 
     // 1. 获取本地版本
-    let probe = if let Some(distro) = wsl_distro.as_deref() {
-        try_get_version_wsl(tool, distro, wsl_shell, wsl_shell_flag)
-    } else {
-        #[cfg(target_os = "windows")]
-        {
-            // Windows 上只执行已经定位到的真实可执行文件，避免 `cmd /C tool`
-            // 误触发 App Execution Alias 或协议处理器。
-            scan_cli_version(tool)
-        }
+    // 探测会起登录 shell（加载 rc/nvm）、扫描目录、调用 wsl.exe，全部是阻塞操作；
+    // 关于页会按工具并发调用本命令，若直接跑在 async worker 上会占满 runtime，
+    // 拖住同一 runtime 上的本地代理请求，故整体放进 blocking 线程池。
+    let probe_distro = wsl_distro.clone();
+    let probe = tokio::task::spawn_blocking(move || {
+        if let Some(distro) = probe_distro.as_deref() {
+            try_get_version_wsl(
+                tool,
+                distro,
+                wsl_shell.as_deref(),
+                wsl_shell_flag.as_deref(),
+            )
+        } else {
+            #[cfg(target_os = "windows")]
+            {
+                // Windows 上只执行已经定位到的真实可执行文件，避免 `cmd /C tool`
+                // 误触发 App Execution Alias 或协议处理器。
+                scan_cli_version(tool)
+            }
 
-        #[cfg(not(target_os = "windows"))]
-        {
-            // PATH 第一个命令优先；只有它确实没装(NotFound)才去常见目录兜底扫描。
-            match try_get_version(tool) {
-                ShellProbe::NotFound(_) => scan_cli_version(tool),
-                found => found,
+            #[cfg(not(target_os = "windows"))]
+            {
+                // PATH 第一个命令优先；只有它确实没装(NotFound)才去常见目录兜底扫描。
+                match try_get_version(tool) {
+                    ShellProbe::NotFound(_) => scan_cli_version(tool),
+                    found => found,
+                }
             }
         }
-    };
+    })
+    .await
+    .unwrap_or_else(|e| ShellProbe::FoundButFailed(format!("version probe task join error: {e}")));
     let (local_version, local_error, installed_but_broken) = match probe {
         ShellProbe::Found(v) => (Some(v), None, false),
         ShellProbe::FoundButFailed(e) => (None, Some(e), true),
@@ -896,15 +910,69 @@ fn pick_latest_version(
     Some(best)
 }
 
+/// 版本检查类 registry 请求(npm / GitHub / PyPI)的单次超时。
+/// 全局 HTTP 客户端的超时是为代理长请求设计的(600s),不适合这里。
+const REGISTRY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// npm 轻量 dist-tags 端点(与 `npm dist-tag ls` 相同):只返回 `{"latest": ..., "next": ...}`,
+/// 远小于完整 packument。scoped 包名中的 `/` 需编码为 `%2f`。
+fn npm_dist_tags_url(pkg: &str) -> String {
+    format!(
+        "https://registry.npmjs.org/-/package/{}/dist-tags",
+        pkg.replace('/', "%2f")
+    )
+}
+
+/// 校验 dist-tags 端点的响应体:必须是含字符串 `latest` 的 JSON 对象,否则视为不可用、
+/// 由调用方回退到完整 packument。
+fn dist_tags_from_endpoint_body(
+    body: serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match body {
+        serde_json::Value::Object(map) if map.get("latest").is_some_and(|v| v.is_string()) => {
+            Some(map)
+        }
+        _ => None,
+    }
+}
+
 /// 拉取 npm 包的完整 dist-tags(单次请求即含 latest/next/beta/...)。
+/// 先请求轻量的 dist-tags 端点;非 2xx 或响应不是对象时回退到完整 packument 的 `dist-tags`。
 async fn fetch_npm_dist_tags(
     client: &reqwest::Client,
     package: &str,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if let Some(dist_tags) = fetch_npm_dist_tags_endpoint(client, package).await {
+        return Some(dist_tags);
+    }
+
     let url = format!("https://registry.npmjs.org/{package}");
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = client
+        .get(&url)
+        .timeout(REGISTRY_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
     let json = resp.json::<serde_json::Value>().await.ok()?;
     json.get("dist-tags")?.as_object().cloned()
+}
+
+/// 请求 npm dist-tags 端点;任何失败(网络、非 2xx、响应格式不符)都返回 None。
+async fn fetch_npm_dist_tags_endpoint(
+    client: &reqwest::Client,
+    package: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let resp = client
+        .get(npm_dist_tags_url(package))
+        .timeout(REGISTRY_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.json::<serde_json::Value>().await.ok()?;
+    dist_tags_from_endpoint_body(body)
 }
 
 /// 查询某 npm 工具要展示的"最新版本":取 `latest`,并在本地版本领先时按工具的
@@ -926,6 +994,7 @@ async fn fetch_github_latest_version(client: &reqwest::Client, repo: &str) -> Op
         .get(&url)
         .header("User-Agent", "cc-switch")
         .header("Accept", "application/vnd.github+json")
+        .timeout(REGISTRY_TIMEOUT)
         .send()
         .await
     {
@@ -945,7 +1014,7 @@ async fn fetch_github_latest_version(client: &reqwest::Client, repo: &str) -> Op
 /// Helper function to fetch latest version from PyPI
 async fn fetch_pypi_latest_version(client: &reqwest::Client, package: &str) -> Option<String> {
     let url = format!("https://pypi.org/pypi/{package}/json");
-    match client.get(&url).send().await {
+    match client.get(&url).timeout(REGISTRY_TIMEOUT).send().await {
         Ok(resp) => {
             if let Ok(json) = resp.json::<serde_json::Value>().await {
                 json.get("info")
@@ -3880,6 +3949,50 @@ mod tests {
             pick_latest_version(map, &["beta"], Some("0.200.0")),
             Some("0.135.0".to_string())
         );
+    }
+
+    #[test]
+    fn npm_dist_tags_url_encodes_scoped_packages() {
+        assert_eq!(
+            npm_dist_tags_url("@anthropic-ai/claude-code"),
+            "https://registry.npmjs.org/-/package/@anthropic-ai%2fclaude-code/dist-tags"
+        );
+        // The encoded slash must survive URL parsing (reqwest does not decode %2f in paths).
+        let parsed = url::Url::parse(&npm_dist_tags_url("@openai/codex"))
+            .expect("dist-tags URL should parse");
+        assert_eq!(parsed.path(), "/-/package/@openai%2fcodex/dist-tags");
+    }
+
+    #[test]
+    fn npm_dist_tags_url_unscoped() {
+        assert_eq!(
+            npm_dist_tags_url("opencode-ai"),
+            "https://registry.npmjs.org/-/package/opencode-ai/dist-tags"
+        );
+    }
+
+    #[test]
+    fn dist_tags_endpoint_body_requires_object_with_latest() {
+        use serde_json::json;
+
+        let map = dist_tags_from_endpoint_body(json!({"latest": "2.1.0", "next": "2.2.0-beta.1"}))
+            .expect("object with latest should be accepted");
+        // The accepted map feeds pick_latest_version exactly like packument dist-tags.
+        assert_eq!(
+            pick_latest_version(&map, &["next"], Some("2.2.0-beta.0")),
+            Some("2.2.0-beta.1".to_string())
+        );
+
+        assert!(dist_tags_from_endpoint_body(json!({"error": "Not found"})).is_none());
+        assert!(dist_tags_from_endpoint_body(json!({"latest": 1})).is_none());
+        assert!(dist_tags_from_endpoint_body(json!(["latest"])).is_none());
+        assert!(dist_tags_from_endpoint_body(json!("2.1.0")).is_none());
+    }
+
+    #[test]
+    fn registry_timeout_is_short() {
+        // Version checks must not inherit the global client's long proxy timeout.
+        assert_eq!(REGISTRY_TIMEOUT, Duration::from_secs(10));
     }
 
     /// `parent_dir` 是锚定层"由 bin 路径推导同目录绝对路径"的基石,跨平台共用——
