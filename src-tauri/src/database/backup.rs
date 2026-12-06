@@ -126,6 +126,8 @@ impl Database {
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
+    ///
+    /// 导出内容包含所有供应商 API Key，unix 下文件权限固定为 0600。
     pub fn export_sql(&self, target_path: &Path) -> Result<(), AppError> {
         let dump = self.export_sql_string()?;
 
@@ -133,7 +135,7 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        crate::config::atomic_write(target_path, dump.as_bytes())
+        crate::config::atomic_write_private(target_path, dump.as_bytes())
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）

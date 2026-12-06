@@ -413,11 +413,17 @@ impl AnthropicToResponsesState {
                 if source_block.get("type").and_then(Value::as_str) == Some("thinking") {
                     source_block["thinking"] = json!(text);
                 }
-                let Some(item) =
-                    responses_reasoning_item_from_anthropic_block(&item_id, &source_block)
-                else {
-                    return Vec::new();
-                };
+                // Unsigned thinking / data-less redacted_thinking cannot be replayed, so
+                // it gets a plain item without encrypted_content (skipped on replay); the
+                // item announced by output_item.added must still be closed.
+                let item = responses_reasoning_item_from_anthropic_block(&item_id, &source_block)
+                    .unwrap_or_else(|| {
+                        if has_visible_summary && !text.is_empty() {
+                            sse::reasoning_item(&item_id, &text)
+                        } else {
+                            json!({ "id": item_id, "type": "reasoning", "summary": [] })
+                        }
+                    });
                 let events = sse::reasoning_close_with_item(
                     output_index,
                     &item_id,
@@ -1125,8 +1131,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_unsigned_thinking_then_truncation_is_incomplete() {
-        // Unsigned thinking yields no reasoning item at close, so only the block's
-        // accumulated text marks the truncated stream as having produced output.
+        // Unsigned thinking still closes as a plain reasoning item (no encrypted
+        // content); the truncated stream with output must report incomplete.
         let input = concat!(
             "event: message_start\n",
             "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_unsigned\",\"model\":\"claude\"}}\n\n",
@@ -1145,6 +1151,80 @@ mod tests {
             response["incomplete_details"]["reason"],
             "max_output_tokens"
         );
+    }
+
+    fn output_item_done_indexes(merged: &str) -> Vec<u64> {
+        merged
+            .split("event: response.output_item.done\n")
+            .skip(1)
+            .filter_map(|rest| rest.lines().next())
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .filter_map(|event| event["output_index"].as_u64())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_unsigned_thinking_item_is_closed_without_encrypted_content() {
+        let input = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_u\",\"model\":\"claude\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hm\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+
+        let merged = run(input).await;
+        assert!(merged.contains("event: response.reasoning_summary_text.done"));
+        assert!(merged.contains("event: response.reasoning_summary_part.done"));
+        assert_eq!(output_item_done_indexes(&merged), vec![0, 1]);
+
+        let response = completed_response(&merged);
+        assert_eq!(response["status"], "completed");
+        let reasoning = &response["output"][0];
+        assert_eq!(reasoning["type"], "reasoning");
+        assert_eq!(reasoning["summary"][0]["text"], "hm");
+        assert!(reasoning.get("encrypted_content").is_none());
+        assert_eq!(response["output"][1]["type"], "message");
+    }
+
+    #[tokio::test]
+    async fn test_redacted_thinking_without_data_is_closed() {
+        let input = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_rd\",\"model\":\"claude\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+
+        let merged = run(input).await;
+        assert!(!merged.contains("event: response.reasoning_summary_text.done"));
+        assert_eq!(output_item_done_indexes(&merged), vec![0]);
+
+        let response = completed_response(&merged);
+        let reasoning = &response["output"][0];
+        assert_eq!(reasoning["type"], "reasoning");
+        assert_eq!(reasoning["summary"], json!([]));
+        assert!(reasoning.get("encrypted_content").is_none());
     }
 
     #[tokio::test]

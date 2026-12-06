@@ -92,6 +92,15 @@ export const deeplinkApi = {
   },
 
   /**
+   * Take the parse error of a deep link the backend handled before the UI could
+   * receive the `deeplink-error` event (e.g. an invalid link that launched the
+   * app). Each error is returned only once.
+   */
+  takePendingDeeplinkError: async (): Promise<string | null> => {
+    return (await invoke<string | null>("take_pending_deeplink_error")) ?? null;
+  },
+
+  /**
    * Merge configuration from Base64/URL into a deep link request
    * This is used to show the complete configuration in the confirmation dialog
    * @param request The deep link import request

@@ -462,7 +462,7 @@ pub(crate) fn chat_sse_error(
 ) -> Option<(String, Option<String>)> {
     let error = chunk.get("error").filter(|error| !error.is_null());
 
-    if event_name.is_some_and(|name| name.eq_ignore_ascii_case("error")) {
+    if is_error_event(event_name) {
         let message = error
             .and_then(chat_error_message)
             .or_else(|| chat_error_message(chunk))
@@ -476,6 +476,79 @@ pub(crate) fn chat_sse_error(
     let error = error?;
     let message = chat_error_message(error)?;
     Some((message, chat_error_type(error)))
+}
+
+/// Longest prefix of `text` with at most `max_chars` characters.
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> &str {
+    text.char_indices()
+        .nth(max_chars)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
+pub(crate) const ERROR_EXCERPT_MAX_CHARS: usize = 200;
+
+fn is_error_event(event_name: Option<&str>) -> bool {
+    event_name.is_some_and(|name| name.eq_ignore_ascii_case("error"))
+}
+
+/// Failure for a Chat SSE `data:` payload that is not JSON: only an
+/// `event: error` block fails, with a bounded excerpt of the raw text as the
+/// message (or the fallback when the payload is blank).
+pub(crate) fn chat_sse_unparsed_error(
+    event_name: Option<&str>,
+    data: &str,
+) -> Option<(String, Option<String>)> {
+    if !is_error_event(event_name) {
+        return None;
+    }
+    let excerpt = truncate_chars(data.trim(), ERROR_EXCERPT_MAX_CHARS);
+    let message = if excerpt.is_empty() {
+        CHAT_SSE_ERROR_FALLBACK_MESSAGE
+    } else {
+        excerpt
+    };
+    Some((message.to_string(), None))
+}
+
+/// [`chat_sse_error`], plus `finish_reason: "error"` on the first choice
+/// counting as a failure even without a reportable `error` object (its type
+/// or code is still used when present).
+pub(crate) fn chat_sse_chunk_error(
+    event_name: Option<&str>,
+    chunk: &Value,
+) -> Option<(String, Option<String>)> {
+    if let Some(error) = chat_sse_error(event_name, chunk) {
+        return Some(error);
+    }
+
+    let finish_reason = chunk
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str);
+    (finish_reason == Some("error")).then(|| {
+        (
+            "Upstream stream finished with finish_reason=error".to_string(),
+            chunk.get("error").and_then(chat_error_type),
+        )
+    })
+}
+
+/// Detects an upstream failure in one raw Chat SSE `data:` payload: an
+/// `event: error` block (JSON or not), an `error` carrying a reportable
+/// message (the `null`/`{}`/empty-message placeholders some gateways attach
+/// to every chunk are ignored) or `finish_reason: "error"`. Returns the
+/// message and the upstream error type or code.
+pub(crate) fn chat_sse_payload_error(
+    event_name: Option<&str>,
+    data: &str,
+) -> Option<(String, Option<String>)> {
+    // `"error"` also matches `"finish_reason":"error"`, so ordinary chunks skip parsing.
+    if !is_error_event(event_name) && !data.contains("\"error\"") {
+        return None;
+    }
+    match serde_json::from_str::<Value>(data) {
+        Ok(chunk) => chat_sse_chunk_error(event_name, &chunk),
+        Err(_) => chat_sse_unparsed_error(event_name, data),
+    }
 }
 
 fn chat_error_message(error: &Value) -> Option<String> {
@@ -613,6 +686,64 @@ mod tests {
             chat_sse_error(Some("error"), &json!({"error": {}, "detail": "denied"})),
             Some(("denied".to_string(), None))
         );
+    }
+
+    #[test]
+    fn chat_sse_payload_error_covers_non_json_events_and_finish_reason_error() {
+        assert_eq!(
+            chat_sse_payload_error(Some("error"), "quota exceeded"),
+            Some(("quota exceeded".to_string(), None))
+        );
+        assert_eq!(
+            chat_sse_payload_error(Some("error"), "   "),
+            Some((CHAT_SSE_ERROR_FALLBACK_MESSAGE.to_string(), None))
+        );
+        let long = format!("timeout {}", "é".repeat(300));
+        let (message, _) = chat_sse_payload_error(Some("error"), &long).unwrap();
+        assert_eq!(message.chars().count(), ERROR_EXCERPT_MAX_CHARS);
+        assert_eq!(chat_sse_payload_error(None, "not json \"error\""), None);
+
+        assert_eq!(
+            chat_sse_payload_error(
+                None,
+                r#"{"choices":[{"delta":{},"finish_reason":"error"}]}"#
+            ),
+            Some((
+                "Upstream stream finished with finish_reason=error".to_string(),
+                None
+            ))
+        );
+        assert_eq!(
+            chat_sse_payload_error(
+                None,
+                r#"{"error":{"code":500},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}"#
+            ),
+            Some((
+                "Upstream stream finished with finish_reason=error".to_string(),
+                Some("500".to_string())
+            ))
+        );
+        assert_eq!(
+            chat_sse_payload_error(
+                None,
+                r#"{"error":{"code":429,"message":"slow down"},"choices":[{"delta":{},"finish_reason":"error"}]}"#
+            ),
+            Some(("slow down".to_string(), Some("429".to_string())))
+        );
+    }
+
+    #[test]
+    fn chat_sse_payload_error_ignores_ordinary_chunks_and_placeholders() {
+        for data in [
+            r#"{"choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"error":null,"choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"error":{},"choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"error":{"message":""},"choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"error":{"code":500},"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ] {
+            assert_eq!(chat_sse_payload_error(None, data), None, "{data}");
+        }
     }
 
     #[test]

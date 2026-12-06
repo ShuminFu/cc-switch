@@ -3,8 +3,8 @@
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
 use super::codex_chat_common::{
-    chat_error_type, chat_sse_error, chat_tool_arguments_text, extract_reasoning_from_fields,
-    CHAT_SSE_ERROR_FALLBACK_MESSAGE,
+    chat_sse_payload_error, chat_tool_arguments_text, extract_reasoning_from_fields,
+    truncate_chars, ERROR_EXCERPT_MAX_CHARS,
 };
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;
@@ -370,55 +370,6 @@ fn anthropic_error_type(upstream: Option<&str>) -> &'static str {
     }
 }
 
-/// Longest prefix of `text` with at most `max_chars` characters.
-fn truncate_chars(text: &str, max_chars: usize) -> &str {
-    text.char_indices()
-        .nth(max_chars)
-        .map_or(text, |(end, _)| &text[..end])
-}
-
-const ERROR_EXCERPT_MAX_CHARS: usize = 200;
-
-/// Detects an upstream failure in one Chat SSE `data:` payload: an
-/// `event: error` block, an `error` carrying a reportable message (the
-/// `null`/`{}`/empty-message placeholders some gateways attach to every chunk
-/// are ignored) or `finish_reason: "error"`. Returns the message and the
-/// upstream error type or code.
-fn chat_chunk_error(event_name: Option<&str>, data: &str) -> Option<(String, Option<String>)> {
-    let is_error_event = event_name.is_some_and(|name| name.eq_ignore_ascii_case("error"));
-    // `"error"` also matches `"finish_reason":"error"`, so ordinary chunks skip parsing.
-    if !is_error_event && !data.contains("\"error\"") {
-        return None;
-    }
-
-    let Ok(chunk) = serde_json::from_str::<Value>(data) else {
-        if !is_error_event {
-            return None;
-        }
-        let excerpt = truncate_chars(data.trim(), ERROR_EXCERPT_MAX_CHARS);
-        let message = if excerpt.is_empty() {
-            CHAT_SSE_ERROR_FALLBACK_MESSAGE
-        } else {
-            excerpt
-        };
-        return Some((message.to_string(), None));
-    };
-
-    if let Some(error) = chat_sse_error(event_name, &chunk) {
-        return Some(error);
-    }
-
-    let finish_reason = chunk
-        .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str);
-    (finish_reason == Some("error")).then(|| {
-        (
-            "Upstream stream finished with finish_reason=error".to_string(),
-            chunk.get("error").and_then(chat_error_type),
-        )
-    })
-}
-
 /// Closes the open text/thinking block, late-starts tool blocks that buffered
 /// arguments before their id/name arrived (fallback id/name, in Anthropic index
 /// order) and closes every open tool block.
@@ -587,7 +538,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                     continue;
                                 }
 
-                                if let Some((message, upstream_type)) = chat_chunk_error(event_name, data) {
+                                if let Some((message, upstream_type)) = chat_sse_payload_error(event_name, data) {
                                     let error_type = anthropic_error_type(upstream_type.as_deref());
                                     log::warn!("[Claude/OpenRouter] Upstream error in Chat SSE stream ({error_type}): {message}");
                                     yield Ok(anthropic_error_bytes(error_type, &message));
