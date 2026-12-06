@@ -520,11 +520,15 @@ fn convert_message_to_openai(
                 "image" => {
                     if let Some(part) = anthropic_image_to_chat_part(block) {
                         content_parts.push(part);
+                    } else {
+                        log::warn!("[Chat] Unsupported or invalid Anthropic image block");
                     }
                 }
                 "document" => {
                     if let Some(part) = anthropic_document_to_chat_part(block) {
                         content_parts.push(part);
+                    } else {
+                        log::warn!("[Chat] Unsupported or invalid Anthropic document block");
                     }
                 }
                 "tool_use" => {
