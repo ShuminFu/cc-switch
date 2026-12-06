@@ -13,7 +13,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify-version:
+    name: Verify version consistency
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Check tag against app version files
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          package_version="$(node -p "require('./package.json').version")"
+          tauri_version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          cargo_version="$(awk -F'"' '/^version = "/ { print $2; exit }' src-tauri/Cargo.toml)"
+
+          echo "tag ${GITHUB_REF_NAME} expects: ${tag_version}"
+          echo "package.json:              ${package_version}"
+          echo "src-tauri/tauri.conf.json: ${tauri_version}"
+          echo "src-tauri/Cargo.toml:      ${cargo_version}"
+
+          status=0
+          for entry in \
+            "package.json=${package_version}" \
+            "src-tauri/tauri.conf.json=${tauri_version}" \
+            "src-tauri/Cargo.toml=${cargo_version}"; do
+            file="${entry%%=*}"
+            version="${entry#*=}"
+            if [ "$version" != "$tag_version" ]; then
+              echo "::error file=${file}::${file} has version '${version}', but tag ${GITHUB_REF_NAME} expects '${tag_version}'"
+              status=1
+            fi
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "Version mismatch: bump package.json, src-tauri/Cargo.toml (and Cargo.lock) and src-tauri/tauri.conf.json to the tag version before releasing." >&2
+          fi
+          exit "$status"
+
   release:
+    needs: verify-version
     runs-on: ${{ matrix.os }}
     environment: release
     strategy:
@@ -66,8 +105,6 @@ jobs:
             patchelf \
             libssl-dev \
             rpm \
-            flatpak \
-            flatpak-builder \
             elfutils \
             xdg-utils
           # GTK/GLib stack for gdk-3.0, glib-2.0, gio-2.0
@@ -268,7 +305,7 @@ jobs:
           if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
             pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi
           } else {
-            pnpm tauri build
+            pnpm tauri build --bundles msi
           }
 
       - name: Build Tauri App (Linux)
