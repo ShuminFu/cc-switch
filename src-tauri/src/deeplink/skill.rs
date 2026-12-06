@@ -42,6 +42,10 @@ pub fn import_skill_from_deeplink(
         enabled: request.enabled.unwrap_or(true),
     };
 
+    // Reject identifiers that would corrupt the GitHub archive URL (`#`, `?`, `..`, ...)
+    repo.validate()
+        .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+
     // Save using Database
     state.db.save_skill_repo(&repo)?;
 
