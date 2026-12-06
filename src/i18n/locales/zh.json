@@ -473,7 +473,8 @@
       "deleteSuccess": "备份已删除",
       "deleteFailed": "删除失败",
       "deleteConfirmTitle": "确认删除备份",
-      "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。"
+      "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
+      "renamedKeptHint": "重命名过的备份不会被自动清理，会一直保留到你手动删除。"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",

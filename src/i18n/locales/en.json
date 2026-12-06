@@ -473,7 +473,8 @@
       "deleteSuccess": "Backup deleted",
       "deleteFailed": "Delete failed",
       "deleteConfirmTitle": "Confirm Delete",
-      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone."
+      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
+      "renamedKeptHint": "Renamed backups are kept until you delete them."
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",

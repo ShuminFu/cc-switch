@@ -6,14 +6,21 @@ use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use chrono::{Local, Utc};
+use regex::Regex;
 use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use tempfile::NamedTempFile;
 
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
+
+/// File names produced by `backup_database_file`; only these take part in retention.
+static AUTO_BACKUP_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^db_backup_[0-9]{8}_[0-9]{6}(_[0-9]+)?\.db$").expect("valid backup name regex")
+});
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
 const SYNC_SKIP_TABLES: &[&str] = &[
@@ -393,34 +400,39 @@ impl Database {
         Ok(Some(backup_path))
     }
 
-    /// 清理旧的数据库备份，保留最新的 N 个
+    /// 清理旧的自动备份，保留最新的 N 个。
+    ///
+    /// 只有符合自动命名规则的文件参与轮换；用户重命名过的备份会一直保留到手动删除。
     fn cleanup_db_backups(dir: &Path) -> Result<(), AppError> {
         let retain = crate::settings::effective_backup_retain_count();
-        let entries = match fs::read_dir(dir) {
+        let mut auto_backups = match fs::read_dir(dir) {
             Ok(iter) => iter
                 .filter_map(|entry| entry.ok())
                 .filter(|entry| {
                     entry
-                        .path()
-                        .extension()
-                        .map(|ext| ext == "db")
-                        .unwrap_or(false)
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| AUTO_BACKUP_NAME.is_match(name))
+                })
+                .map(|entry| {
+                    let modified = entry.metadata().and_then(|m| m.modified()).ok();
+                    (entry.path(), modified)
                 })
                 .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
         };
 
-        if entries.len() <= retain {
+        if auto_backups.len() <= retain {
             return Ok(());
         }
 
-        let remove_count = entries.len().saturating_sub(retain);
-        let mut sorted = entries;
-        sorted.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+        let remove_count = auto_backups.len() - retain;
+        // 无法读取修改时间的条目视为最新，避免被优先删除
+        auto_backups.sort_by_key(|(_, modified)| (modified.is_none(), *modified));
 
-        for entry in sorted.into_iter().take(remove_count) {
-            if let Err(err) = fs::remove_file(entry.path()) {
-                log::warn!("删除旧数据库备份失败 {}: {}", entry.path().display(), err);
+        for (path, _) in auto_backups.into_iter().take(remove_count) {
+            if let Err(err) = fs::remove_file(&path) {
+                log::warn!("删除旧数据库备份失败 {}: {}", path.display(), err);
             }
         }
         Ok(())
@@ -1246,6 +1258,142 @@ mod tests {
             "failed imports must not back up"
         );
         assert_eq!(provider_ids(&live)?, vec!["live-provider".to_string()]);
+        Ok(())
+    }
+
+    fn touch_backup(home: &TestHome, name: &str, age: Duration) {
+        let path = home.backup_path(name);
+        fs::write(&path, name.as_bytes()).expect("write backup file");
+        set_mtime(&path, age);
+    }
+
+    fn is_invalid_input<T: std::fmt::Debug>(result: Result<T, AppError>) -> bool {
+        matches!(result, Err(AppError::InvalidInput(_)))
+    }
+
+    #[test]
+    #[serial]
+    fn cleanup_keeps_renamed_backups() -> Result<(), AppError> {
+        let home = TestHome::new(2);
+        touch_backup(&home, "keep-me.db", 10 * DAY);
+        touch_backup(&home, "db_backup_20240101_000000.db", 3 * DAY);
+        touch_backup(&home, "db_backup_20240102_000000.db", 2 * DAY);
+        touch_backup(&home, "db_backup_20240102_000000_1.db", DAY);
+
+        Database::cleanup_db_backups(&home.backup_dir())?;
+
+        let expected: BTreeSet<String> = [
+            "keep-me.db",
+            "db_backup_20240102_000000.db",
+            "db_backup_20240102_000000_1.db",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(home.db_files(), expected);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn rename_backup_validates_names() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let original = "db_backup_20240101_000000.db";
+        touch_backup(&home, original, DAY);
+        touch_backup(&home, "taken.db", DAY);
+
+        let too_long = "x".repeat(101);
+        for bad_name in [
+            "../x",
+            "a/b",
+            "a\\b",
+            "",
+            "   ",
+            too_long.as_str(),
+            "taken",
+            "taken.db",
+        ] {
+            assert!(
+                is_invalid_input(Database::rename_backup(original, bad_name)),
+                "rename to {bad_name:?} must be rejected"
+            );
+        }
+        for bad_source in ["../cc-switch.db", "sub/x.db", "sub\\x.db", "notes.txt"] {
+            assert!(
+                is_invalid_input(Database::rename_backup(bad_source, "renamed")),
+                "renaming {bad_source:?} must be rejected"
+            );
+        }
+        assert!(home.backup_path(original).exists());
+
+        let renamed = Database::rename_backup(original, " before-upgrade ")?;
+        assert_eq!(renamed, "before-upgrade.db");
+        assert!(home.backup_path("before-upgrade.db").exists());
+        assert!(!home.backup_path(original).exists());
+
+        let max_len = "y".repeat(100);
+        assert_eq!(
+            Database::rename_backup("taken.db", &max_len)?,
+            format!("{max_len}.db")
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn delete_backup_validates_names() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let name = "db_backup_20240101_000000.db";
+        touch_backup(&home, name, DAY);
+        fs::write(home.backup_path("notes.txt"), b"notes").expect("write notes");
+
+        for bad_name in [
+            "../cc-switch.db",
+            "a/b.db",
+            "a\\b.db",
+            "notes.txt",
+            "",
+            "db_backup_missing.db",
+        ] {
+            assert!(
+                is_invalid_input(Database::delete_backup(bad_name)),
+                "deleting {bad_name:?} must be rejected"
+            );
+        }
+        assert!(home
+            .dir
+            .path()
+            .join(".cc-switch")
+            .join("cc-switch.db")
+            .exists());
+        assert!(home.backup_path("notes.txt").exists());
+
+        Database::delete_backup(name)?;
+        assert!(!home.backup_path(name).exists());
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn list_backups_sorted_newest_first() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        touch_backup(&home, "db_backup_20240101_000000.db", 3 * DAY);
+        touch_backup(&home, "renamed.db", DAY);
+        touch_backup(&home, "db_backup_20240102_000000.db", 2 * DAY);
+        fs::write(home.backup_path("notes.txt"), b"notes").expect("write notes");
+
+        let names: Vec<String> = Database::list_backups()?
+            .into_iter()
+            .map(|entry| entry.filename)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "renamed.db".to_string(),
+                "db_backup_20240102_000000.db".to_string(),
+                "db_backup_20240101_000000.db".to_string(),
+            ]
+        );
         Ok(())
     }
 }
