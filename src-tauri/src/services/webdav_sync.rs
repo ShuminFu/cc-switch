@@ -31,7 +31,11 @@ pub(crate) mod archive;
 // ─── Sync lock ───────────────────────────────────────────────
 
 // One lock shared with every other transport; see `sync_protocol::sync_mutex`.
-pub use super::sync_protocol::{run_with_sync_lock, sync_mutex};
+pub use super::sync_protocol::run_with_sync_lock;
+// Production code reaches the raw mutex via `sync_protocol::sync_mutex`; the
+// old path stays available to tests to prove both transports share it.
+#[cfg(test)]
+pub use super::sync_protocol::sync_mutex;
 
 struct RemoteSnapshot {
     layout: RemoteLayout,
