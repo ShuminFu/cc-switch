@@ -3,7 +3,9 @@
 //! 实现 Anthropic ↔ OpenAI 格式转换，用于 OpenRouter 支持
 //! 参考: anthropic-proxy-rs
 
-use super::codex_chat_common::extract_reasoning_field_text;
+use super::codex_chat_common::{
+    extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
+};
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
@@ -823,6 +825,26 @@ pub(crate) fn openai_usage_to_anthropic(usage: &Value) -> Value {
     usage_json
 }
 
+/// Split a leading inline `<think>…</think>` (R1-style models, vLLM without a
+/// reasoning parser) out of Chat `content` into Anthropic blocks: a thinking
+/// block, then a text block for the answer. An unterminated `<think>` yields a
+/// thinking block only. Returns `None` when the content does not start with
+/// `<think>`. Empty pieces produce no block.
+fn inline_think_blocks(text: &str) -> Option<Vec<Value>> {
+    let (reasoning, answer) = match split_leading_think_block(text) {
+        Some(split) => split,
+        None => (strip_leading_think_open_tag(text)?, String::new()),
+    };
+    let mut blocks = Vec::new();
+    if !reasoning.is_empty() {
+        blocks.push(json!({"type": "thinking", "thinking": reasoning}));
+    }
+    if !answer.is_empty() {
+        blocks.push(json!({"type": "text", "text": answer}));
+    }
+    Some(blocks)
+}
+
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let choices = body
         .get("choices")
@@ -842,14 +864,24 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
 
     // 思考内容：DeepSeek 使用 message.reasoning_content，OpenRouter 等使用
     // message.reasoning（字符串或对象）或 reasoning_details。
-    if let Some(reasoning) = extract_reasoning_field_text(message) {
+    let reasoning_field = extract_reasoning_field_text(message);
+    let has_reasoning_field = reasoning_field.is_some();
+    if let Some(reasoning) = reasoning_field {
         content.push(json!({"type": "thinking", "thinking": reasoning}));
     }
 
     // 文本/拒绝内容
     if let Some(msg_content) = message.get("content") {
         if let Some(text) = msg_content.as_str() {
-            if !text.is_empty() {
+            // 无独立 reasoning 字段时，正文开头的内联 <think>…</think> 拆为 thinking 块。
+            let inline_think = if has_reasoning_field {
+                None
+            } else {
+                inline_think_blocks(text)
+            };
+            if let Some(blocks) = inline_think {
+                content.extend(blocks);
+            } else if !text.is_empty() {
                 content.push(json!({"type": "text", "text": text}));
             }
         } else if let Some(parts) = msg_content.as_array() {
@@ -2512,6 +2544,103 @@ mod tests {
         .unwrap();
         assert_eq!(request["messages"][0]["tool_calls"][0]["id"], "Zm9vYmFy");
         assert_eq!(request["messages"][1]["tool_call_id"], "Zm9vYmFy");
+    }
+
+    fn chat_text_response(message: Value) -> Value {
+        json!({
+            "id": "chatcmpl-think",
+            "model": "deepseek-r1",
+            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_splits_leading_think_block() {
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": "\n<think>\nAdd the numbers.\n</think>\n\nThe answer is 4."
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([
+                {"type": "thinking", "thinking": "Add the numbers."},
+                {"type": "text", "text": "The answer is 4."}
+            ])
+        );
+        assert_eq!(result["stop_reason"], "end_turn");
+
+        // Unterminated think: thinking block only.
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": "<think>ran out of tokens "
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{"type": "thinking", "thinking": "ran out of tokens"}])
+        );
+
+        // Content that does not start with <think> is untouched.
+        let content = "  Use <think> tags like this: <think>x</think>";
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": content
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{"type": "text", "text": content}])
+        );
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_prefers_reasoning_field_over_inline_think() {
+        let result = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "reasoning_content": "From the field.",
+            "content": "<think>inline</think>Answer"
+        })))
+        .unwrap();
+        assert_eq!(
+            result["content"],
+            json!([
+                {"type": "thinking", "thinking": "From the field."},
+                {"type": "text", "text": "<think>inline</think>Answer"}
+            ])
+        );
+    }
+
+    #[test]
+    fn inline_think_is_not_resent_as_visible_assistant_text() {
+        let anthropic = openai_to_anthropic(chat_text_response(json!({
+            "role": "assistant",
+            "content": "<think>secret plan</think>\n\nVisible answer"
+        })))
+        .unwrap();
+
+        let follow_up = json!({
+            "model": "deepseek-r1",
+            "messages": [
+                {"role": "user", "content": "2+2?"},
+                {"role": "assistant", "content": anthropic["content"].clone()},
+                {"role": "user", "content": "Thanks"}
+            ]
+        });
+        for preserve_reasoning_content in [false, true] {
+            let request = anthropic_to_openai_with_reasoning_content(
+                follow_up.clone(),
+                preserve_reasoning_content,
+            )
+            .unwrap();
+            let assistant = &request["messages"][1];
+            assert_eq!(assistant["role"], "assistant");
+            assert_eq!(assistant["content"], "Visible answer");
+            let serialized = request["messages"].to_string();
+            assert!(!serialized.contains("secret plan"), "{serialized}");
+            assert!(!serialized.contains("<think>"), "{serialized}");
+        }
     }
 
     #[test]

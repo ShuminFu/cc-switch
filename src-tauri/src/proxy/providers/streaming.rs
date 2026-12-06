@@ -2,7 +2,7 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
-use super::codex_chat_common::extract_reasoning_field_text;
+use super::codex_chat_common::{extract_reasoning_field_text, InlineThinkSplitter, ThinkSegment};
 use super::transform::{
     anthropic_safe_tool_id, openai_usage_to_anthropic, promote_end_turn_for_tool_use,
 };
@@ -173,6 +173,8 @@ struct ChatToAnthropicState {
     has_text_output: bool,
     /// At least one tool_use content block has been started.
     has_started_tool_block: bool,
+    /// Splits a leading inline `<think>…</think>` out of `delta.content`.
+    inline_think: InlineThinkSplitter,
     /// A terminal event (message_stop or error) has been emitted; all further
     /// input is ignored.
     terminated: bool,
@@ -272,6 +274,7 @@ impl ChatToAnthropicState {
         } else {
             // [DONE] without a finish_reason: close everything and finish the
             // message instead of leaving blocks dangling.
+            out.extend(self.flush_inline_think());
             out.extend(self.close_blocks_for_finish());
             let stop_reason = if self.has_started_tool_block {
                 "tool_use"
@@ -308,7 +311,14 @@ impl ChatToAnthropicState {
                     out.push(self.message_stop_event());
                 }
             }
-        } else if self.is_text_only_truncation() {
+            self.terminated = true;
+            return out;
+        }
+
+        // Content still held back by the inline-think splitter is flushed first,
+        // so the truncation decision sees every block.
+        out.extend(self.flush_inline_think());
+        if self.is_text_only_truncation() {
             // The output was cut off: keep the partial text and report it truthfully
             // as max_tokens instead of a successful end_turn.
             log::warn!("[Claude/OpenRouter] Upstream stream ended without finish_reason; finishing as max_tokens");
@@ -501,6 +511,69 @@ impl ChatToAnthropicState {
         out
     }
 
+    fn emit_thinking_delta(&mut self, thinking: &str) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        if self.current_non_tool_block_type != Some("thinking") {
+            out.extend(self.open_non_tool_block("thinking"));
+        }
+        if let Some(index) = self.current_non_tool_block_index {
+            out.push(anthropic_sse_event(
+                "content_block_delta",
+                &json!({
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {
+                        "type": "thinking_delta",
+                        "thinking": thinking
+                    }
+                }),
+            ));
+        }
+        out
+    }
+
+    fn emit_text_delta(&mut self, text: &str) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        if self.current_non_tool_block_type != Some("text") {
+            out.extend(self.open_non_tool_block("text"));
+        }
+        if let Some(index) = self.current_non_tool_block_index {
+            out.push(anthropic_sse_event(
+                "content_block_delta",
+                &json!({
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {
+                        "type": "text_delta",
+                        "text": text
+                    }
+                }),
+            ));
+            self.has_text_output = true;
+        }
+        out
+    }
+
+    fn emit_think_segments(&mut self, segments: Vec<ThinkSegment>) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        for segment in segments {
+            match segment {
+                ThinkSegment::Reasoning(thinking) => {
+                    out.extend(self.emit_thinking_delta(&thinking))
+                }
+                ThinkSegment::Text(text) => out.extend(self.emit_text_delta(&text)),
+            }
+        }
+        out
+    }
+
+    /// Flush content held back by the inline-think splitter. Called before
+    /// tool calls and before the message is finalized.
+    fn flush_inline_think(&mut self) -> Vec<Bytes> {
+        let segments = self.inline_think.finish();
+        self.emit_think_segments(segments)
+    }
+
     fn handle_chunk(&mut self, chunk: &Value) -> Vec<Bytes> {
         let mut out = Vec::new();
         log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
@@ -579,52 +652,26 @@ impl ChatToAnthropicState {
         // 处理 reasoning（thinking）：reasoning_content > reasoning（字符串/对象）> reasoning_details，
         // 空字符串不会开启 thinking block。
         if let Some(reasoning) = extract_reasoning_field_text(delta) {
-            if self.current_non_tool_block_type != Some("thinking") {
-                out.extend(self.open_non_tool_block("thinking"));
-            }
-
-            if let Some(index) = self.current_non_tool_block_index {
-                out.push(anthropic_sse_event(
-                    "content_block_delta",
-                    &json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {
-                            "type": "thinking_delta",
-                            "thinking": reasoning
-                        }
-                    }),
-                ));
-            }
+            // 上游已用独立字段返回 reasoning：不再把正文开头的 <think> 解释为思考内容
+            // （与非流式 openai_to_anthropic 的优先级一致）。
+            self.inline_think.disable_if_undecided();
+            out.extend(self.emit_thinking_delta(&reasoning));
         }
 
-        // 处理文本内容（非字符串 content 忽略，不丢弃整个 chunk）
+        // 处理文本内容（非字符串 content 忽略，不丢弃整个 chunk）。
+        // 开头的内联 <think>…</think>（R1 类模型 / 无 reasoning parser 的 vLLM）
+        // 拆为 thinking block，其余作为 text。
         if let Some(content) = delta.get("content").and_then(Value::as_str) {
             if !content.is_empty() {
-                if self.current_non_tool_block_type != Some("text") {
-                    out.extend(self.open_non_tool_block("text"));
-                }
-
-                if let Some(index) = self.current_non_tool_block_index {
-                    out.push(anthropic_sse_event(
-                        "content_block_delta",
-                        &json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": {
-                                "type": "text_delta",
-                                "text": content
-                            }
-                        }),
-                    ));
-                    self.has_text_output = true;
-                }
+                let segments = self.inline_think.push(content);
+                out.extend(self.emit_think_segments(segments));
             }
         }
 
         // 处理工具调用
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
             if !tool_calls.is_empty() {
+                out.extend(self.flush_inline_think());
                 out.extend(self.close_non_tool_block());
                 self.current_non_tool_block_type = None;
 
@@ -659,6 +706,7 @@ impl ChatToAnthropicState {
             }
             self.has_emitted_message_delta = true;
 
+            out.extend(self.flush_inline_think());
             out.extend(self.close_blocks_for_finish());
 
             // 已发出 tool_use 块（含延迟启动）时，finish_reason "stop" 等映射出的
@@ -2125,6 +2173,137 @@ mod tests {
             })
             .collect();
         assert_eq!(names, vec![(1, "First"), (2, "Second")]);
+    }
+
+    fn text_deltas(events: &[Value]) -> String {
+        events
+            .iter()
+            .filter(|event| {
+                event.pointer("/delta/type").and_then(|v| v.as_str()) == Some("text_delta")
+            })
+            .filter_map(|event| event.pointer("/delta/text").and_then(|v| v.as_str()))
+            .collect()
+    }
+
+    /// Build a Chat SSE stream with one `delta.content` chunk per entry.
+    fn content_stream(contents: &[&str], tail: &str) -> String {
+        let mut input = String::new();
+        for content in contents {
+            let chunk = json!({
+                "id": "think_1",
+                "model": "deepseek-r1",
+                "choices": [{"index": 0, "delta": {"content": content}}]
+            });
+            input.push_str(&format!("data: {chunk}\n\n"));
+        }
+        input.push_str(tail);
+        input
+    }
+
+    const STOP_AND_DONE: &str = concat!(
+        "data: {\"id\":\"think_1\",\"model\":\"deepseek-r1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    #[tokio::test]
+    async fn inline_think_becomes_thinking_block() {
+        let input = content_stream(
+            &[
+                "<think>",
+                "\nLet me ",
+                "add.\n",
+                "</think>",
+                "\n\n",
+                "The answer is 4.",
+            ],
+            STOP_AND_DONE,
+        );
+        let raw = convert_to_raw_sse(&input).await;
+        assert_anthropic_sse_contract(&raw);
+        assert!(!raw.contains("think>"), "tag leaked: {raw}");
+        let events = parse_events(&raw);
+        assert_eq!(block_start_types(&events), vec!["thinking", "text"]);
+        assert_eq!(thinking_deltas(&events).concat(), "Let me add.");
+        // Reasoning streams before `</think>` arrives.
+        assert_eq!(thinking_deltas(&events)[0], "Let me");
+        assert_eq!(text_deltas(&events), "The answer is 4.");
+        assert_eq!(stop_reason_of(&events), Some("end_turn"));
+
+        // An unterminated think is flushed as thinking when the message finishes.
+        let input = content_stream(&["<think>still ", "thinking  "], STOP_AND_DONE);
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(block_start_types(&events), vec!["thinking"]);
+        assert_eq!(thinking_deltas(&events).concat(), "still thinking");
+
+        // Same when the stream ends with [DONE] only.
+        let input = content_stream(&["<think>plan"], "data: [DONE]\n\n");
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(thinking_deltas(&events).concat(), "plan");
+
+        // Content without a leading tag is byte-identical.
+        let input = content_stream(&["  \n", "Hello <think>x</think>"], STOP_AND_DONE);
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(block_start_types(&events), vec!["text"]);
+        assert_eq!(text_deltas(&events), "  \nHello <think>x</think>");
+
+        // A reasoning field wins: inline tags in content stay text.
+        let input = concat!(
+            "data: {\"id\":\"think_2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"field\"}}]}\n\n",
+            "data: {\"id\":\"think_2\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<think>a</think>b\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(thinking_deltas(&events), vec!["field"]);
+        assert_eq!(text_deltas(&events), "<think>a</think>b");
+
+        // Held-back reasoning is flushed before a tool call starts.
+        let input = format!(
+            "{}{}",
+            content_stream(&["<think>use a </thi"], ""),
+            concat!(
+                "data: {\"id\":\"think_1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{}\"}}]}}]}\n\n",
+                "data: {\"id\":\"think_1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                "data: [DONE]\n\n"
+            )
+        );
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(block_start_types(&events), vec!["thinking", "tool_use"]);
+        assert_eq!(thinking_deltas(&events).concat(), "use a </thi");
+    }
+
+    #[tokio::test]
+    async fn inline_think_split_across_chunks_has_no_tag_leakage() {
+        let content = "<think>a</think>b";
+        for split in 0..=content.len() {
+            let input = content_stream(&[&content[..split], &content[split..]], STOP_AND_DONE);
+            let raw = convert_to_raw_sse(&input).await;
+            assert_anthropic_sse_contract(&raw);
+            let events = parse_events(&raw);
+            assert_eq!(thinking_deltas(&events).concat(), "a", "split at {split}");
+            assert_eq!(text_deltas(&events), "b", "split at {split}");
+            assert_eq!(
+                block_start_types(&events),
+                vec!["thinking", "text"],
+                "split at {split}"
+            );
+            assert!(
+                !raw.contains('<') && !raw.contains("think>"),
+                "split at {split}: {raw}"
+            );
+        }
+
+        // Truncated stream (EOF without finish_reason): reasoning held back by
+        // the splitter is still emitted before the truncation error.
+        let input = content_stream(&["<think>half a thought  "], "");
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(thinking_deltas(&events).concat(), "half a thought");
+        assert_single_terminal_error(&events, "stream_truncated");
+
+        // Text-only truncation still finishes as max_tokens after the flush.
+        let input = content_stream(&["<think>t</think>", "partial answer"], "");
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(text_deltas(&events), "partial answer");
+        assert_eq!(stop_reason_of(&events), Some("max_tokens"));
     }
 
     #[tokio::test]
