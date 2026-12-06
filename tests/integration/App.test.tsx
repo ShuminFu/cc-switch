@@ -9,6 +9,7 @@ import {
   setCurrentProviderId,
   setLiveProviderIds,
   setProviders,
+  setSettings,
 } from "../msw/state";
 import { server } from "../msw/server";
 import { emitTauriEvent } from "../msw/tauriMocks";
@@ -146,6 +147,12 @@ vi.mock("@/components/UpdateBadge", () => ({
   ),
 }));
 
+vi.mock("@/components/settings/SettingsPage", () => ({
+  SettingsPage: ({ defaultTab }: any) => (
+    <div data-testid="settings-page">{defaultTab}</div>
+  ),
+}));
+
 vi.mock("@/components/mcp/McpPanel", () => ({
   default: ({ open, onOpenChange }: any) =>
     open ? (
@@ -156,6 +163,9 @@ vi.mock("@/components/mcp/McpPanel", () => ({
       <button onClick={() => onOpenChange(true)}>open-mcp</button>
     ),
 }));
+
+const VIEW_STORAGE_KEY = "cc-switch-last-view";
+const APP_STORAGE_KEY = "cc-switch-last-app";
 
 const renderApp = (
   AppComponent: ComponentType,
@@ -173,8 +183,96 @@ const renderApp = (
 describe("App integration with MSW", () => {
   beforeEach(() => {
     resetProviderState();
+    localStorage.removeItem(VIEW_STORAGE_KEY);
+    localStorage.removeItem(APP_STORAGE_KEY);
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();
+  });
+
+  it("restores a lazily loaded view from localStorage on first paint", async () => {
+    localStorage.setItem(VIEW_STORAGE_KEY, "settings");
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    expect(await screen.findByTestId("settings-page")).toHaveTextContent(
+      "general",
+    );
+    expect(screen.queryByTestId("provider-list")).toBeNull();
+  });
+
+  it("loads a lazy view when navigating away from providers", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+    expect(screen.queryByTestId("settings-page")).toBeNull();
+
+    fireEvent.click(screen.getByTitle("common.settings"));
+
+    expect(await screen.findByTestId("settings-page")).toBeInTheDocument();
+    expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBe("settings");
+  });
+
+  it("handles keyboard shortcuts for apps, adding providers, settings and back", async () => {
+    setSettings({ firstRunNoticeConfirmed: true });
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "codex-1",
+      ),
+    );
+    expect(screen.getByTestId("app-switcher")).toHaveTextContent("codex");
+    expect(localStorage.getItem(APP_STORAGE_KEY)).toBe("codex");
+
+    fireEvent.keyDown(window, { key: "n", metaKey: true });
+    expect(screen.getByTestId("add-provider-dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("close-add"));
+
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    expect(await screen.findByTestId("settings-page")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+    expect(screen.queryByTestId("add-provider-dialog")).toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list")).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("settings-page")).toBeNull();
+  });
+
+  it("ignores app shortcuts while a modal dialog is open", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    // The first-run notice (a Radix dialog) is open with the default test settings.
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+
+    expect(screen.getByTestId("app-switcher")).toHaveTextContent("claude");
+    expect(localStorage.getItem(APP_STORAGE_KEY)).toBeNull();
+    expect(screen.queryByTestId("add-provider-dialog")).toBeNull();
   });
 
   it("covers basic provider flows via real hooks", async () => {

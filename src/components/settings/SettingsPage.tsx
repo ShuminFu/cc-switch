@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -48,7 +50,6 @@ import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
 import { ConnectivityCheckConfigPanel } from "@/components/usage/ConnectivityCheckConfigPanel";
-import { UsageDashboard } from "@/components/usage/UsageDashboard";
 import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
@@ -57,6 +58,14 @@ import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { ViewFallback } from "@/components/common/ViewFallback";
+
+// Keeps recharts (via UsageTrendChart) out of the settings chunk until the usage tab opens.
+const UsageDashboard = lazy(() =>
+  import("@/components/usage/UsageDashboard").then((m) => ({
+    default: m.UsageDashboard,
+  })),
+);
 
 interface SettingsDialogProps {
   open: boolean;
@@ -510,12 +519,16 @@ export function SettingsPage({
               </TabsContent>
 
               <TabsContent value="usage" className="mt-0">
-                <UsageDashboard
-                  refreshIntervalMs={settings?.usageDashboardRefreshIntervalMs}
-                  onRefreshIntervalChange={(usageDashboardRefreshIntervalMs) =>
-                    handleAutoSave({ usageDashboardRefreshIntervalMs })
-                  }
-                />
+                <Suspense fallback={<ViewFallback />}>
+                  <UsageDashboard
+                    refreshIntervalMs={
+                      settings?.usageDashboardRefreshIntervalMs
+                    }
+                    onRefreshIntervalChange={(
+                      usageDashboardRefreshIntervalMs,
+                    ) => handleAutoSave({ usageDashboardRefreshIntervalMs })}
+                  />
+                </Suspense>
               </TabsContent>
             </div>
 

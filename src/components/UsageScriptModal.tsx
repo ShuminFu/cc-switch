@@ -16,9 +16,6 @@ import {
 } from "@/utils/providerConfigUtils";
 import { parseGrokBuildConfig } from "@/utils/grokBuildConfig";
 import JsonEditor from "./JsonEditor";
-import * as prettier from "prettier/standalone";
-import * as parserBabel from "prettier/parser-babel";
-import * as pluginEstree from "prettier/plugins/estree";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -32,6 +29,7 @@ import {
   detectCodingPlanProvider,
 } from "@/config/codingPlanProviders";
 import { formatUsageDataSummary } from "@/utils/usageDisplay";
+import { formatUsageScript } from "@/utils/formatUsageScript";
 
 /**
  * 火山引擎账号级 AccessKey 的密钥管理页（IAM）。
@@ -695,15 +693,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
   const handleFormat = async () => {
     try {
-      const formatted = await prettier.format(script.code, {
-        parser: "babel",
-        plugins: [parserBabel as any, pluginEstree as any],
-        semi: true,
-        singleQuote: false,
-        tabWidth: 2,
-        printWidth: 80,
-      });
-      setScript({ ...script, code: formatted.trim() });
+      const formatted = await formatUsageScript(script.code);
+      setScript({ ...script, code: formatted });
       toast.success(t("usageScript.formatSuccess"), {
         duration: 1000,
         closeButton: true,
