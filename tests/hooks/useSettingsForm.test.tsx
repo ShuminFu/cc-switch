@@ -58,6 +58,42 @@ describe("useSettingsForm Hook", () => {
     expect(changeLanguageSpy).toHaveBeenCalledWith("en");
   });
 
+  it("sanitizes hermesConfigDir on load", async () => {
+    useSettingsQueryMock.mockReturnValue({
+      data: {
+        showInTray: true,
+        minimizeToTrayOnClose: true,
+        enableClaudePluginIntegration: false,
+        hermesConfigDir: "  /Users/demo/.hermes  ",
+        grokConfigDir: "   ",
+        language: "en",
+      },
+      isLoading: false,
+    });
+
+    const { result } = renderHook(() => useSettingsForm());
+
+    await waitFor(() => {
+      expect(result.current.settings).not.toBeNull();
+    });
+
+    expect(result.current.settings!.hermesConfigDir).toBe(
+      "/Users/demo/.hermes",
+    );
+    expect(result.current.settings!.grokConfigDir).toBeUndefined();
+
+    act(() => {
+      result.current.resetSettings({
+        showInTray: true,
+        minimizeToTrayOnClose: true,
+        hermesConfigDir: "   ",
+        language: "en",
+      });
+    });
+
+    expect(result.current.settings!.hermesConfigDir).toBeUndefined();
+  });
+
   it("should support japanese language preference from server data", async () => {
     useSettingsQueryMock.mockReturnValue({
       data: {
