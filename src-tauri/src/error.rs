@@ -52,6 +52,13 @@ pub enum AppError {
         zh: String,
         en: String,
     },
+    /// Auto upload refused: another device replaced the remote sync snapshot
+    /// since this device last synced.
+    #[error("远端同步数据已被其他设备（{device_name}，{created_at}）更新，已暂停自动上传以免覆盖；请先下载或手动上传 (Remote sync data was updated by another device ({device_name}, {created_at}); auto upload is paused to avoid overwriting it. Download or upload manually first.)")]
+    RemoteDiverged {
+        device_name: String,
+        created_at: String,
+    },
     #[error("数据库错误: {0}")]
     Database(String),
     #[error("OMO 配置文件不存在")]

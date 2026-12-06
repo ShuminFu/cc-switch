@@ -323,6 +323,80 @@ pub(crate) fn verify_artifact(
     Ok(())
 }
 
+// ─── Upload guard ────────────────────────────────────────────
+
+/// Whether an upload may replace a remote snapshot this device has not seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UploadMode {
+    /// Overwrite unconditionally (manual upload, confirmed by the user).
+    Force,
+    /// Refuse when the remote manifest changed since this device last synced.
+    IfRemoteUnchanged,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UploadDecision {
+    Proceed,
+    Diverged,
+}
+
+/// Compares the current remote manifest (`None` when absent) with the manifest
+/// hash recorded at this device's last successful sync.
+pub(crate) fn classify_remote_for_upload(
+    last_known_remote_hash: Option<&str>,
+    remote_manifest: Option<&[u8]>,
+) -> UploadDecision {
+    match remote_manifest {
+        None => UploadDecision::Proceed,
+        Some(bytes) if last_known_remote_hash == Some(sha256_hex(bytes).as_str()) => {
+            UploadDecision::Proceed
+        }
+        Some(_) => UploadDecision::Diverged,
+    }
+}
+
+pub(crate) fn remote_diverged_error(device: &str, created_at: &str) -> AppError {
+    AppError::RemoteDiverged {
+        device_name: device.to_string(),
+        created_at: created_at.to_string(),
+    }
+}
+
+/// Fails with [`AppError::RemoteDiverged`], naming the device and time read
+/// best-effort from the remote manifest, when an upload would overwrite a
+/// snapshot this device has not synced.
+pub(crate) fn ensure_upload_allowed(
+    last_known_remote_hash: Option<&str>,
+    remote_manifest: Option<&[u8]>,
+) -> Result<(), AppError> {
+    if classify_remote_for_upload(last_known_remote_hash, remote_manifest)
+        == UploadDecision::Proceed
+    {
+        return Ok(());
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ManifestOrigin {
+        #[serde(default)]
+        device_name: String,
+        #[serde(default)]
+        created_at: String,
+    }
+
+    let origin: ManifestOrigin = remote_manifest
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or_default();
+    let or_unknown = |value: &str| match value.trim() {
+        "" => "?".to_string(),
+        trimmed => trimmed.to_string(),
+    };
+    Err(remote_diverged_error(
+        &or_unknown(&origin.device_name),
+        &or_unknown(&origin.created_at),
+    ))
+}
+
 // ─── Snapshot application ────────────────────────────────────
 
 pub(crate) fn apply_snapshot(
@@ -434,6 +508,82 @@ where
 
 // ─── Tests ───────────────────────────────────────────────────
 
+/// Loopback HTTP server for transport tests.
+#[cfg(test)]
+pub(crate) mod test_server {
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    /// Answers every request with the same response and records request lines.
+    pub(crate) struct RecordingServer {
+        pub port: u16,
+        stop: Arc<AtomicBool>,
+        handle: JoinHandle<Vec<String>>,
+    }
+
+    impl RecordingServer {
+        pub(crate) fn start(status_line: &'static str, body: Vec<u8>) -> Self {
+            bypass_proxy_for_loopback();
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind local listener");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let port = listener.local_addr().expect("local addr").port();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+
+            let handle = std::thread::spawn(move || {
+                let mut requests = Vec::new();
+                while !stop_bg.load(Ordering::SeqCst) {
+                    let mut stream = match listener.accept() {
+                        Ok((stream, _)) => stream,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]);
+                    requests.push(request.lines().next().unwrap_or_default().to_string());
+
+                    let head = format!(
+                        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                }
+                requests
+            });
+
+            Self { port, stop, handle }
+        }
+
+        /// Stops the server and returns the request lines it received.
+        pub(crate) fn finish(self) -> Vec<String> {
+            self.stop.store(true, Ordering::SeqCst);
+            self.handle.join().expect("server thread should not panic")
+        }
+    }
+
+    fn bypass_proxy_for_loopback() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+            std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,6 +626,77 @@ mod tests {
             "WebDAV and S3 must serialize on the same sync lock"
         );
         assert!(std::ptr::eq(webdav, sync_mutex()));
+    }
+
+    #[test]
+    fn classify_remote_for_upload_proceeds_when_remote_is_absent() {
+        assert_eq!(
+            classify_remote_for_upload(None, None),
+            UploadDecision::Proceed
+        );
+        assert_eq!(
+            classify_remote_for_upload(Some("abc"), None),
+            UploadDecision::Proceed
+        );
+    }
+
+    #[test]
+    fn classify_remote_for_upload_proceeds_when_hash_matches_last_sync() {
+        let remote = br#"{"deviceName":"A"}"#;
+        let hash = sha256_hex(remote);
+        assert_eq!(
+            classify_remote_for_upload(Some(&hash), Some(remote)),
+            UploadDecision::Proceed
+        );
+    }
+
+    #[test]
+    fn classify_remote_for_upload_detects_divergence() {
+        let remote = br#"{"deviceName":"A"}"#;
+        assert_eq!(
+            classify_remote_for_upload(Some("other"), Some(remote)),
+            UploadDecision::Diverged
+        );
+        assert_eq!(
+            classify_remote_for_upload(None, Some(remote)),
+            UploadDecision::Diverged,
+            "a device that never synced must not overwrite an existing remote"
+        );
+    }
+
+    #[test]
+    fn ensure_upload_allowed_names_remote_device_and_time() {
+        let manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        let bytes = serde_json::to_vec(&manifest).expect("serialize manifest");
+
+        let err = ensure_upload_allowed(Some("other"), Some(&bytes))
+            .expect_err("diverged remote must be refused");
+        match &err {
+            AppError::RemoteDiverged {
+                device_name,
+                created_at,
+            } => {
+                assert_eq!(device_name, "My MacBook");
+                assert_eq!(created_at, "2026-02-12T00:00:00Z");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(err.to_string().contains("My MacBook"));
+
+        let hash = sha256_hex(&bytes);
+        assert!(ensure_upload_allowed(Some(&hash), Some(&bytes)).is_ok());
+        assert!(ensure_upload_allowed(None, None).is_ok());
+    }
+
+    #[test]
+    fn ensure_upload_allowed_tolerates_unparsable_remote_manifest() {
+        let err = ensure_upload_allowed(Some("other"), Some(b"not json"))
+            .expect_err("diverged remote must be refused");
+        assert!(matches!(
+            err,
+            AppError::RemoteDiverged { ref device_name, ref created_at }
+                if device_name == "?" && created_at == "?"
+        ));
     }
 
     #[test]

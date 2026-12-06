@@ -13,11 +13,13 @@ import { emitTauriEvent } from "../msw/tauriMocks";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
+const toastWarningMock = vi.fn();
 
 vi.mock("sonner", () => ({
   toast: {
     success: (...args: unknown[]) => toastSuccessMock(...args),
     error: (...args: unknown[]) => toastErrorMock(...args),
+    warning: (...args: unknown[]) => toastWarningMock(...args),
   },
 }));
 
@@ -161,6 +163,7 @@ describe("App integration with MSW", () => {
     resetProviderState();
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();
+    toastWarningMock.mockReset();
   });
 
   it("covers basic provider flows via real hooks", async () => {
@@ -260,6 +263,61 @@ describe("App integration with MSW", () => {
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalled();
     });
+  });
+
+  it("warns once per auto sync conflict episode", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    for (const [event, key] of [
+      [
+        "webdav-sync-status-updated",
+        "settings.webdavSync.autoSyncConflictToast",
+      ],
+      ["s3-sync-status-updated", "settings.s3Sync.autoSyncConflictToast"],
+    ] as const) {
+      toastWarningMock.mockReset();
+      toastErrorMock.mockReset();
+
+      emitTauriEvent(event, {
+        source: "auto",
+        status: "conflict",
+        error: "remote diverged",
+        deviceName: "Laptop",
+        firstOccurrence: true,
+      });
+      await waitFor(() => {
+        expect(toastWarningMock).toHaveBeenCalledWith(key);
+      });
+
+      expect(toastErrorMock).not.toHaveBeenCalled();
+
+      emitTauriEvent(event, {
+        source: "auto",
+        status: "conflict",
+        error: "remote diverged",
+        deviceName: "Laptop",
+        firstOccurrence: false,
+      });
+      // A later plain error acts as a barrier: once its toast shows up, the
+      // repeated conflict event has been handled too.
+      toastErrorMock.mockReset();
+      emitTauriEvent(event, {
+        source: "auto",
+        status: "error",
+        error: "network timeout",
+      });
+      await waitFor(() => {
+        expect(toastErrorMock).toHaveBeenCalled();
+      });
+      expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("duplicates openclaw providers with a generated key that avoids live-only ids", async () => {

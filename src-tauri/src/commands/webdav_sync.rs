@@ -7,6 +7,7 @@ use crate::commands::sync_support::{
     attach_warning, post_sync_warning_from_result, run_post_import_sync,
 };
 use crate::error::AppError;
+use crate::services::sync_protocol::UploadMode;
 use crate::services::webdav_sync as webdav_sync_service;
 use crate::settings::{self, WebDavSyncSettings};
 use crate::store::AppState;
@@ -106,7 +107,12 @@ pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, Str
     let db = state.db.clone();
     let mut settings = require_enabled_webdav_settings()?;
 
-    let result = run_with_webdav_lock(webdav_sync_service::upload(&db, &mut settings)).await;
+    let result = run_with_webdav_lock(webdav_sync_service::upload(
+        &db,
+        &mut settings,
+        UploadMode::Force,
+    ))
+    .await;
     map_sync_result(result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })

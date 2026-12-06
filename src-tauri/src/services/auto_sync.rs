@@ -178,6 +178,24 @@ fn emit_auto_sync_status_updated(app: &AppHandle, target: &AutoSyncTarget, paylo
     }
 }
 
+/// Status event payload for a failed auto upload; must be built before the
+/// error is persisted. A divergence is reported as `conflict`, flagged
+/// `firstOccurrence` unless the same message (same remote device and time) is
+/// already the persisted last error, so repeated flushes do not re-notify.
+fn auto_sync_error_payload(status: &WebDavSyncStatus, error: &AppError) -> Value {
+    let message = error.to_string();
+    match error {
+        AppError::RemoteDiverged { device_name, .. } => json!({
+            "source": "auto",
+            "status": "conflict",
+            "error": message,
+            "deviceName": device_name,
+            "firstOccurrence": status.last_error.as_deref() != Some(message.as_str()),
+        }),
+        _ => json!({ "source": "auto", "status": "error", "error": message }),
+    }
+}
+
 /// Reports the outcome of an auto upload to the frontend and persists
 /// failures with source `auto`.
 pub(crate) fn finish_auto_upload(
@@ -196,12 +214,9 @@ pub(crate) fn finish_auto_upload(
             Ok(())
         }
         Err(err) => {
+            let payload = auto_sync_error_payload(status, &err);
             persist_auto_sync_error(target, status, &err);
-            emit_auto_sync_status_updated(
-                app,
-                target,
-                json!({ "source": "auto", "status": "error", "error": err.to_string() }),
-            );
+            emit_auto_sync_status_updated(app, target, payload);
             Err(err)
         }
     }
@@ -242,10 +257,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        auto_sync_wait_duration, enqueue_change_signal, should_run_auto_sync,
-        should_trigger_for_table, AutoSyncChannel, SuppressionGuard, MAX_AUTO_SYNC_WAIT_MS,
+        auto_sync_error_payload, auto_sync_wait_duration, enqueue_change_signal,
+        persist_auto_sync_error, should_run_auto_sync, should_trigger_for_table, AutoSyncChannel,
+        AutoSyncTarget, SuppressionGuard, MAX_AUTO_SYNC_WAIT_MS,
     };
-    use crate::settings::{S3SyncSettings, WebDavSyncSettings};
+    use crate::error::AppError;
+    use crate::services::sync_protocol::remote_diverged_error;
+    use crate::settings::{S3SyncSettings, WebDavSyncSettings, WebDavSyncStatus};
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::channel;
 
@@ -333,6 +351,50 @@ mod tests {
             assert_eq!(should_run_auto_sync(Some(&webdav)), expected);
             assert_eq!(should_run_auto_sync(Some(&s3)), expected);
         }
+    }
+
+    fn discard_status(_: WebDavSyncStatus) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    const TEST_TARGET: AutoSyncTarget = AutoSyncTarget {
+        tag: "Test",
+        status_event: "test-sync-status-updated",
+        persist_status: discard_status,
+    };
+
+    #[test]
+    fn conflict_is_first_occurrence_only_until_persisted() {
+        let mut status = WebDavSyncStatus::default();
+        let conflict = remote_diverged_error("Laptop", "2026-12-01T10:00:00Z");
+
+        let first = auto_sync_error_payload(&status, &conflict);
+        assert_eq!(first["status"], "conflict");
+        assert_eq!(first["source"], "auto");
+        assert_eq!(first["deviceName"], "Laptop");
+        assert_eq!(first["error"], conflict.to_string());
+        assert_eq!(first["firstOccurrence"], true);
+
+        persist_auto_sync_error(&TEST_TARGET, &mut status, &conflict);
+        assert_eq!(status.last_error_source.as_deref(), Some("auto"));
+        let repeated = auto_sync_error_payload(&status, &conflict);
+        assert_eq!(repeated["firstOccurrence"], false);
+
+        let newer = remote_diverged_error("Laptop", "2026-12-02T08:00:00Z");
+        assert_eq!(
+            auto_sync_error_payload(&status, &newer)["firstOccurrence"],
+            true,
+            "a newer remote upload starts a new divergence episode"
+        );
+    }
+
+    #[test]
+    fn other_errors_are_reported_as_plain_errors() {
+        let status = WebDavSyncStatus::default();
+        let payload = auto_sync_error_payload(&status, &AppError::Config("boom".to_string()));
+        assert_eq!(payload["status"], "error");
+        assert!(payload.get("firstOccurrence").is_none());
+        assert!(payload.get("deviceName").is_none());
     }
 
     #[test]

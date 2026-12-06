@@ -8,6 +8,7 @@ use crate::commands::sync_support::{
 };
 use crate::error::AppError;
 use crate::services::s3_sync as s3_sync_service;
+use crate::services::sync_protocol::UploadMode;
 use crate::settings::{self, S3SyncSettings};
 use crate::store::AppState;
 
@@ -98,7 +99,12 @@ pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, String>
     let db = state.db.clone();
     let mut settings = require_enabled_s3_settings()?;
 
-    let result = run_with_s3_lock(s3_sync_service::upload(&db, &mut settings)).await;
+    let result = run_with_s3_lock(s3_sync_service::upload(
+        &db,
+        &mut settings,
+        UploadMode::Force,
+    ))
+    .await;
     map_sync_result(result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })

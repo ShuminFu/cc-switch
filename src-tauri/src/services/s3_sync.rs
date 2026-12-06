@@ -13,10 +13,11 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, build_local_snapshot, ensure_upload_allowed, localized,
+    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
+    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
+    UploadMode, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
+    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -38,9 +39,13 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
+    mode: UploadMode,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
+    if mode == UploadMode::IfRemoteUnchanged {
+        ensure_remote_unchanged(settings, &creds).await?;
+    }
 
     let snapshot = build_local_snapshot(db)?;
 
@@ -152,6 +157,19 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
     Ok(Some(payload))
 }
 
+/// Refuses when the remote manifest changed since the last sync.
+async fn ensure_remote_unchanged(
+    settings: &S3SyncSettings,
+    creds: &S3Credentials,
+) -> Result<(), AppError> {
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let remote = s3::get_object(creds, &manifest_key, MAX_MANIFEST_BYTES).await?;
+    ensure_upload_allowed(
+        settings.status.last_remote_manifest_hash.as_deref(),
+        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+    )
+}
+
 // ─── Sync status persistence ─────────────────────────────────
 
 fn persist_sync_success(
@@ -238,6 +256,7 @@ fn creds_for(settings: &S3SyncSettings) -> S3Credentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::sync_protocol::test_server::RecordingServer;
 
     fn test_settings() -> S3SyncSettings {
         S3SyncSettings {
@@ -304,5 +323,56 @@ mod tests {
         assert_eq!(creds.region, "us-west-2");
         assert_eq!(creds.bucket, "my-bucket");
         assert_eq!(creds.endpoint, "minio.local:9000");
+    }
+
+    const REMOTE_MANIFEST_JSON: &str = r#"{"format":"cc-switch-webdav-sync","version":2,"dbCompatVersion":6,"deviceName":"Other Laptop","createdAt":"2026-12-01T10:00:00Z","artifacts":{},"snapshotId":"snap"}"#;
+
+    fn loopback_settings(port: u16, last_remote_manifest_hash: Option<String>) -> S3SyncSettings {
+        S3SyncSettings {
+            enabled: true,
+            auto_sync: true,
+            region: "us-east-1".to_string(),
+            bucket: "bucket".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            endpoint: format!("http://127.0.0.1:{port}"),
+            status: WebDavSyncStatus {
+                last_remote_manifest_hash,
+                ..WebDavSyncStatus::default()
+            },
+            ..test_settings()
+        }
+    }
+
+    #[tokio::test]
+    async fn ensure_remote_unchanged_refuses_manifest_from_another_device() {
+        let server = RecordingServer::start("200 OK", REMOTE_MANIFEST_JSON.as_bytes().to_vec());
+        let settings = loopback_settings(server.port, Some("other".to_string()));
+
+        let err = ensure_remote_unchanged(&settings, &creds_for(&settings))
+            .await
+            .expect_err("diverged remote must be refused");
+        let requests = server.finish();
+
+        assert!(
+            matches!(&err, AppError::RemoteDiverged { device_name, .. } if device_name == "Other Laptop"),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(
+            requests,
+            vec!["GET /bucket/cc-switch-sync/v2/db-v6/default/manifest.json HTTP/1.1".to_string()],
+            "only the manifest GET may be sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_remote_unchanged_accepts_manifest_from_last_sync() {
+        let server = RecordingServer::start("200 OK", REMOTE_MANIFEST_JSON.as_bytes().to_vec());
+        let hash = sha256_hex(REMOTE_MANIFEST_JSON.as_bytes());
+        let settings = loopback_settings(server.port, Some(hash));
+
+        let result = ensure_remote_unchanged(&settings, &creds_for(&settings)).await;
+        server.finish();
+        assert!(result.is_ok(), "unexpected error: {result:?}");
     }
 }
