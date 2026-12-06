@@ -11,6 +11,7 @@ use rusqlite::backup::Backup;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -66,6 +67,17 @@ fn sql_import_authorization(ctx: AuthContext<'_>) -> Authorization {
 static AUTO_BACKUP_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^db_backup_[0-9]{8}_[0-9]{6}(_[0-9]+)?\.db$").expect("valid backup name regex")
 });
+
+/// Whether `name` is a plain `*.db` file name that resolves directly inside `backups/`.
+///
+/// Comparing with `Path::file_name` rules out separators, `.`/`..` and drive prefixes,
+/// so files such as `before-upgrade..db` (once creatable by renaming) stay restorable,
+/// renamable and deletable without reopening path traversal.
+fn is_backup_filename(name: &str) -> bool {
+    name.ends_with(".db")
+        && !name.contains(['/', '\\', '\0'])
+        && Path::new(name).file_name() == Some(OsStr::new(name))
+}
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
 ///
@@ -713,11 +725,7 @@ impl Database {
     /// Restore database from a backup file. Returns the safety backup ID.
     pub fn restore_from_backup(&self, filename: &str) -> Result<String, AppError> {
         // Security: validate filename to prevent path traversal
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
+        if !is_backup_filename(filename) {
             return Err(AppError::InvalidInput(
                 "Invalid backup filename".to_string(),
             ));
@@ -772,11 +780,7 @@ impl Database {
     /// Rename a backup file. Returns the new filename.
     pub fn rename_backup(old_filename: &str, new_name: &str) -> Result<String, AppError> {
         // Validate old filename (path traversal + .db suffix)
-        if old_filename.contains("..")
-            || old_filename.contains('/')
-            || old_filename.contains('\\')
-            || !old_filename.ends_with(".db")
-        {
+        if !is_backup_filename(old_filename) {
             return Err(AppError::InvalidInput(
                 "Invalid backup filename".to_string(),
             ));
@@ -792,24 +796,28 @@ impl Database {
 
         // Length limit (without .db suffix)
         let name_part = trimmed.strip_suffix(".db").unwrap_or(trimmed);
+        if name_part.is_empty() {
+            return Err(AppError::InvalidInput(
+                "New name cannot be empty".to_string(),
+            ));
+        }
         if name_part.len() > 100 {
             return Err(AppError::InvalidInput(
                 "Name too long (max 100 characters)".to_string(),
             ));
         }
 
-        // Prevent path traversal in new name
+        // Prevent path traversal in new name. A trailing '.' would yield "<name>..db",
+        // and the result must pass the same check restore/delete apply to existing names.
+        let new_filename = format!("{name_part}.db");
         if name_part.contains("..")
-            || name_part.contains('/')
-            || name_part.contains('\\')
-            || name_part.contains('\0')
+            || name_part.ends_with('.')
+            || !is_backup_filename(&new_filename)
         {
             return Err(AppError::InvalidInput(
                 "Invalid characters in new name".to_string(),
             ));
         }
-
-        let new_filename = format!("{name_part}.db");
 
         let backup_dir = get_app_config_dir().join("backups");
         let old_path = backup_dir.join(old_filename);
@@ -835,11 +843,7 @@ impl Database {
     /// Delete a backup file permanently.
     pub fn delete_backup(filename: &str) -> Result<(), AppError> {
         // Validate filename (path traversal + .db suffix)
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
+        if !is_backup_filename(filename) {
             return Err(AppError::InvalidInput(
                 "Invalid backup filename".to_string(),
             ));
@@ -2024,12 +2028,25 @@ mod tests {
             too_long.as_str(),
             "taken",
             "taken.db",
+            "before-upgrade.",
+            ".",
+            "..",
+            "...",
+            "foo..db",
+            "x.db.",
+            ".db",
+            " .db ",
         ] {
             assert!(
                 is_invalid_input(Database::rename_backup(original, bad_name)),
                 "rename to {bad_name:?} must be rejected"
             );
         }
+        assert_eq!(
+            home.db_files(),
+            BTreeSet::from([original.to_string(), "taken.db".to_string()]),
+            "rejected renames must leave the backups untouched"
+        );
         for bad_source in ["../cc-switch.db", "sub/x.db", "sub\\x.db", "notes.txt"] {
             assert!(
                 is_invalid_input(Database::rename_backup(bad_source, "renamed")),
@@ -2048,6 +2065,54 @@ mod tests {
             Database::rename_backup("taken.db", &max_len)?,
             format!("{max_len}.db")
         );
+        Ok(())
+    }
+
+    /// Every name `rename_backup` accepts must stay usable by the other backup commands.
+    #[test]
+    #[serial]
+    fn renamed_backups_remain_deletable() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        for (index, new_name) in [" before-upgrade ", "a.b", "v1.2.3", "x.db"]
+            .into_iter()
+            .enumerate()
+        {
+            let original = format!("db_backup_20240101_00000{index}.db");
+            touch_backup(&home, &original, DAY);
+
+            let renamed = Database::rename_backup(&original, new_name)?;
+            assert!(home.backup_path(&renamed).exists(), "{renamed} must exist");
+            Database::delete_backup(&renamed)?;
+            assert!(
+                !home.backup_path(&renamed).exists(),
+                "{renamed} must be gone"
+            );
+        }
+        Ok(())
+    }
+
+    /// Files named "<name>..db" by older versions can still be renamed and deleted.
+    #[test]
+    #[serial]
+    fn backups_with_double_dot_names_can_be_cleaned_up() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        touch_backup(&home, "stuck..db", DAY);
+        touch_backup(&home, "also..stuck..db", DAY);
+
+        assert_eq!(
+            Database::rename_backup("stuck..db", "unstuck")?,
+            "unstuck.db"
+        );
+        Database::delete_backup("unstuck.db")?;
+        Database::delete_backup("also..stuck..db")?;
+        assert!(home.db_files().is_empty());
+
+        for bad_name in ["..", ".", "../x.db", "sub/x.db", "sub\\x.db", "x\0.db"] {
+            assert!(
+                is_invalid_input(Database::delete_backup(bad_name)),
+                "deleting {bad_name:?} must be rejected"
+            );
+        }
         Ok(())
     }
 
