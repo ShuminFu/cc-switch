@@ -74,6 +74,58 @@ pub struct DailyStats {
     pub total_cache_read_tokens: u64,
 }
 
+/// 趋势桶的累加值。多行（越界钳位到末桶的明细行、同日的明细与 rollup 行）
+/// 落入同一桶时必须相加而不是覆盖，成本保持 f64 直到输出时才格式化。
+#[derive(Debug, Default, Clone)]
+struct TrendBucket {
+    request_count: u64,
+    total_cost: f64,
+    total_tokens: u64,
+    total_input_tokens: u64,
+    total_output_tokens: u64,
+    total_cache_creation_tokens: u64,
+    total_cache_read_tokens: u64,
+}
+
+impl TrendBucket {
+    /// 读取趋势聚合行的第 1..=7 列（第 0 列是桶键）：
+    /// request_count, total_cost, total_tokens, input, output, cache_creation, cache_read。
+    fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            request_count: row.get::<_, i64>(1)? as u64,
+            total_cost: row.get::<_, f64>(2)?,
+            total_tokens: row.get::<_, i64>(3)? as u64,
+            total_input_tokens: row.get::<_, i64>(4)? as u64,
+            total_output_tokens: row.get::<_, i64>(5)? as u64,
+            total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
+            total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
+        })
+    }
+
+    fn add(&mut self, other: &TrendBucket) {
+        self.request_count += other.request_count;
+        self.total_cost += other.total_cost;
+        self.total_tokens += other.total_tokens;
+        self.total_input_tokens += other.total_input_tokens;
+        self.total_output_tokens += other.total_output_tokens;
+        self.total_cache_creation_tokens += other.total_cache_creation_tokens;
+        self.total_cache_read_tokens += other.total_cache_read_tokens;
+    }
+
+    fn into_daily_stats(self, date: String) -> DailyStats {
+        DailyStats {
+            date,
+            request_count: self.request_count,
+            total_cost: format!("{:.6}", self.total_cost),
+            total_tokens: self.total_tokens,
+            total_input_tokens: self.total_input_tokens,
+            total_output_tokens: self.total_output_tokens,
+            total_cache_creation_tokens: self.total_cache_creation_tokens,
+            total_cache_read_tokens: self.total_cache_read_tokens,
+        }
+    }
+}
+
 /// Provider 统计
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -907,23 +959,10 @@ impl Database {
             );
 
             let mut stmt = conn.prepare(&sql)?;
-            let row_mapper = |row: &rusqlite::Row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    DailyStats {
-                        date: String::new(),
-                        request_count: row.get::<_, i64>(1)? as u64,
-                        total_cost: format!("{:.6}", row.get::<_, f64>(2)?),
-                        total_tokens: row.get::<_, i64>(3)? as u64,
-                        total_input_tokens: row.get::<_, i64>(4)? as u64,
-                        total_output_tokens: row.get::<_, i64>(5)? as u64,
-                        total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
-                        total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
-                    },
-                ))
-            };
+            let row_mapper =
+                |row: &rusqlite::Row| Ok((row.get::<_, i64>(0)?, TrendBucket::from_row(row)?));
 
-            let mut map: HashMap<i64, DailyStats> = HashMap::new();
+            let mut map: HashMap<i64, TrendBucket> = HashMap::new();
 
             let mut all_params: Vec<Box<dyn rusqlite::ToSql>> = vec![
                 Box::new(start_ts),
@@ -935,14 +974,14 @@ impl Database {
                 all_params.iter().map(|p| p.as_ref()).collect();
             let rows = stmt.query_map(param_refs.as_slice(), row_mapper)?;
             for row in rows {
-                let (mut bucket_idx, stat) = row?;
+                let (bucket_idx, bucket) = row?;
                 if bucket_idx < 0 {
                     continue;
                 }
-                if bucket_idx >= bucket_count {
-                    bucket_idx = bucket_count - 1;
-                }
-                map.insert(bucket_idx, stat);
+                // 时长恰为整小时时，created_at == end_ts 的行会算出 bucket_count，
+                // 钳位到末桶后必须与已有聚合相加，不能覆盖。
+                let idx = bucket_idx.min(bucket_count - 1);
+                map.entry(idx).or_default().add(&bucket);
             }
 
             let mut stats = Vec::with_capacity(bucket_count as usize);
@@ -950,22 +989,8 @@ impl Database {
                 let bucket_start_ts = start_ts + i * bucket_seconds;
                 let bucket_start = local_datetime_from_timestamp(bucket_start_ts)?;
                 let date = bucket_start.to_rfc3339();
-
-                if let Some(mut stat) = map.remove(&i) {
-                    stat.date = date;
-                    stats.push(stat);
-                } else {
-                    stats.push(DailyStats {
-                        date,
-                        request_count: 0,
-                        total_cost: "0.000000".to_string(),
-                        total_tokens: 0,
-                        total_input_tokens: 0,
-                        total_output_tokens: 0,
-                        total_cache_creation_tokens: 0,
-                        total_cache_read_tokens: 0,
-                    });
-                }
+                let bucket = map.remove(&i).unwrap_or_default();
+                stats.push(bucket.into_daily_stats(date));
             }
 
             return Ok(stats);
@@ -1020,23 +1045,10 @@ impl Database {
         );
 
         let mut detail_stmt = conn.prepare(&detail_sql)?;
-        let detail_row_mapper = |row: &rusqlite::Row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                DailyStats {
-                    date: String::new(),
-                    request_count: row.get::<_, i64>(1)? as u64,
-                    total_cost: format!("{:.6}", row.get::<_, f64>(2)?),
-                    total_tokens: row.get::<_, i64>(3)? as u64,
-                    total_input_tokens: row.get::<_, i64>(4)? as u64,
-                    total_output_tokens: row.get::<_, i64>(5)? as u64,
-                    total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
-                    total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
-                },
-            ))
-        };
+        let detail_row_mapper =
+            |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, TrendBucket::from_row(row)?));
 
-        let mut map: HashMap<NaiveDate, DailyStats> = HashMap::new();
+        let mut map: HashMap<NaiveDate, TrendBucket> = HashMap::new();
         let mut detail_all_params: Vec<Box<dyn rusqlite::ToSql>> =
             vec![Box::new(start_ts), Box::new(end_ts)];
         detail_all_params.extend(extra_params);
@@ -1045,10 +1057,10 @@ impl Database {
         let detail_rows = detail_stmt.query_map(detail_param_refs.as_slice(), detail_row_mapper)?;
 
         for row in detail_rows {
-            let (bucket_date, stat) = row?;
+            let (bucket_date, bucket) = row?;
             let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
                 .map_err(|err| AppError::Database(format!("解析趋势日期失败: {err}")))?;
-            map.insert(date, stat);
+            map.entry(date).or_default().add(&bucket);
         }
 
         let rollup_bounds = compute_rollup_date_bounds(Some(start_ts), Some(end_ts))?;
@@ -1102,68 +1114,25 @@ impl Database {
         );
 
         let mut rollup_stmt = conn.prepare(&rollup_sql)?;
-        let rollup_row_mapper = |row: &rusqlite::Row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                (
-                    row.get::<_, i64>(1)? as u64,
-                    row.get::<_, f64>(2)?,
-                    row.get::<_, i64>(3)? as u64,
-                    row.get::<_, i64>(4)? as u64,
-                    row.get::<_, i64>(5)? as u64,
-                    row.get::<_, i64>(6)? as u64,
-                    row.get::<_, i64>(7)? as u64,
-                ),
-            ))
-        };
+        let rollup_row_mapper =
+            |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, TrendBucket::from_row(row)?));
         let rollup_param_refs: Vec<&dyn rusqlite::ToSql> =
             rollup_params.iter().map(|param| param.as_ref()).collect();
         let rollup_rows = rollup_stmt.query_map(rollup_param_refs.as_slice(), rollup_row_mapper)?;
 
         for row in rollup_rows {
-            let (bucket_date, (req, cost, tok, inp, out, cc, cr)) = row?;
+            let (bucket_date, bucket) = row?;
             let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
                 .map_err(|err| AppError::Database(format!("解析 rollup 趋势日期失败: {err}")))?;
-            let entry = map.entry(date).or_insert_with(|| DailyStats {
-                date: String::new(),
-                request_count: 0,
-                total_cost: "0.000000".to_string(),
-                total_tokens: 0,
-                total_input_tokens: 0,
-                total_output_tokens: 0,
-                total_cache_creation_tokens: 0,
-                total_cache_read_tokens: 0,
-            });
-            entry.request_count += req;
-            let existing_cost: f64 = entry.total_cost.parse().unwrap_or(0.0);
-            entry.total_cost = format!("{:.6}", existing_cost + cost);
-            entry.total_tokens += tok;
-            entry.total_input_tokens += inp;
-            entry.total_output_tokens += out;
-            entry.total_cache_creation_tokens += cc;
-            entry.total_cache_read_tokens += cr;
+            map.entry(date).or_default().add(&bucket);
         }
 
         let mut stats = Vec::with_capacity(bucket_count);
         let mut current_day = start_day;
         for _ in 0..bucket_count {
             let date = local_day_start_rfc3339(current_day);
-
-            if let Some(mut stat) = map.remove(&current_day) {
-                stat.date = date;
-                stats.push(stat);
-            } else {
-                stats.push(DailyStats {
-                    date,
-                    request_count: 0,
-                    total_cost: "0.000000".to_string(),
-                    total_tokens: 0,
-                    total_input_tokens: 0,
-                    total_output_tokens: 0,
-                    total_cache_creation_tokens: 0,
-                    total_cache_read_tokens: 0,
-                });
-            }
+            let bucket = map.remove(&current_day).unwrap_or_default();
+            stats.push(bucket.into_daily_stats(date));
 
             current_day = current_day.succ_opt().unwrap_or(current_day);
         }
@@ -3865,6 +3834,129 @@ mod tests {
         assert_eq!(stats[1].total_tokens, 600);
         assert_eq!(stats[2].request_count, 1);
         assert_eq!(stats[2].total_tokens, 275);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_hourly_trend_merges_end_boundary_row() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let end = local_ts(2024, 5, 10, 15, 0, 0);
+        let start = end - 24 * 60 * 60;
+
+        {
+            let conn = lock_conn!(db.conn);
+            for i in 0..3 {
+                insert_usage_log(
+                    &conn,
+                    &format!("last-hour-{i}"),
+                    "claude",
+                    "p1",
+                    "claude-3",
+                    "proxy",
+                    end - 1800,
+                    100,
+                    50,
+                    10,
+                    5,
+                    200,
+                    "0.010000",
+                )?;
+            }
+            insert_usage_log(
+                &conn,
+                "end-boundary",
+                "claude",
+                "p1",
+                "claude-3",
+                "proxy",
+                end,
+                200,
+                70,
+                20,
+                0,
+                200,
+                "0.020000",
+            )?;
+        }
+
+        let stats = db.get_daily_trends(Some(start), Some(end), None, None, None)?;
+        assert_eq!(stats.len(), 24);
+        let last = &stats[23];
+        assert_eq!(last.request_count, 4);
+        assert_eq!(last.total_cost, "0.050000");
+        assert_eq!(last.total_input_tokens, 3 * 100 + 200);
+        assert_eq!(last.total_output_tokens, 3 * 50 + 70);
+        assert_eq!(last.total_tokens, 3 * 150 + 270);
+        assert_eq!(last.total_cache_read_tokens, 3 * 10 + 20);
+        assert_eq!(last.total_cache_creation_tokens, 3 * 5);
+        assert!(stats[..23].iter().all(|s| s.request_count == 0));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_hourly_trend_totals_match_summary() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let end = local_ts(2024, 6, 2, 9, 0, 0);
+        let start = end - 24 * 60 * 60;
+
+        {
+            let conn = lock_conn!(db.conn);
+            let mut offsets: Vec<i64> = (0..40).map(|i| (i * 7_919 + 613) % 86_400).collect();
+            offsets.push(0);
+            offsets.push(86_400);
+            for (i, offset) in offsets.into_iter().enumerate() {
+                let i = i as i64;
+                let (app_type, model) = if i % 3 == 0 {
+                    ("codex", "gpt-5.5")
+                } else {
+                    ("claude", "claude-3")
+                };
+                insert_usage_log(
+                    &conn,
+                    &format!("spread-{i}"),
+                    app_type,
+                    "p1",
+                    model,
+                    "proxy",
+                    start + offset,
+                    1_000 + i * 13,
+                    200 + i * 7,
+                    if app_type == "codex" { 300 } else { i * 3 },
+                    i % 4,
+                    200,
+                    &format!("{:.6}", 0.001_234 * (i + 1) as f64),
+                )?;
+            }
+        }
+
+        for app_type in [None, Some("claude"), Some("codex")] {
+            let stats = db.get_daily_trends(Some(start), Some(end), app_type, None, None)?;
+            let summary = db.get_usage_summary(Some(start), Some(end), app_type, None, None)?;
+            assert_eq!(stats.len(), 24);
+
+            let requests: u64 = stats.iter().map(|s| s.request_count).sum();
+            let cost: f64 = stats
+                .iter()
+                .map(|s| s.total_cost.parse::<f64>().unwrap())
+                .sum();
+            let input: u64 = stats.iter().map(|s| s.total_input_tokens).sum();
+            let output: u64 = stats.iter().map(|s| s.total_output_tokens).sum();
+            let cache_read: u64 = stats.iter().map(|s| s.total_cache_read_tokens).sum();
+            let cache_creation: u64 = stats.iter().map(|s| s.total_cache_creation_tokens).sum();
+
+            assert_eq!(requests, summary.total_requests, "app_type={app_type:?}");
+            let summary_cost: f64 = summary.total_cost.parse().unwrap();
+            assert!(
+                (cost - summary_cost).abs() < 1e-9,
+                "app_type={app_type:?}: trend cost {cost} != summary cost {summary_cost}"
+            );
+            assert_eq!(input, summary.total_input_tokens, "app_type={app_type:?}");
+            assert_eq!(output, summary.total_output_tokens, "app_type={app_type:?}");
+            assert_eq!(cache_read, summary.total_cache_read_tokens);
+            assert_eq!(cache_creation, summary.total_cache_creation_tokens);
+        }
 
         Ok(())
     }
