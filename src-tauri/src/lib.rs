@@ -1154,6 +1154,14 @@ pub fn run() {
                 });
             });
 
+            // Linux: 自愈已启用但指向过期路径的开机自启条目（如旧的 AppImage 挂载点）
+            #[cfg(target_os = "linux")]
+            std::thread::spawn(|| match crate::auto_launch::refresh_linux_autostart_if_stale() {
+                Ok(true) => log::info!("已更新过期的开机自启条目"),
+                Ok(false) => {}
+                Err(e) => log::warn!("检查/更新开机自启条目失败: {e}"),
+            });
+
             // Linux: 禁用 WebKitGTK 硬件加速，防止 EGL 初始化失败导致白屏
             #[cfg(target_os = "linux")]
             {
