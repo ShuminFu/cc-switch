@@ -325,11 +325,20 @@ pub fn mask_url(url: &str) -> String {
             None => format!("{}://{}", parsed.scheme(), host),
         }
     } else {
-        // URL 解析失败，返回部分内容
-        if url.len() > 20 {
-            format!("{}...", &url[..20])
+        // URL 解析失败，返回部分内容：
+        // - 去掉最后一个 '@' 及其之前的内容（可能包含用户名/密码）；
+        // - 按字符（而非字节）截断，避免在多字节字符中间切片导致 panic。
+        const MAX_CHARS: usize = 20;
+        let tail = match url.rfind('@') {
+            Some(at) => &url[at + 1..],
+            None => url,
+        };
+        let mut chars = tail.chars();
+        let truncated: String = chars.by_ref().take(MAX_CHARS).collect();
+        if chars.next().is_some() {
+            format!("{truncated}...")
         } else {
-            url.to_string()
+            truncated
         }
     }
 }
@@ -337,6 +346,7 @@ pub fn mask_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
     use std::sync::{Mutex, OnceLock};
 
     fn env_lock() -> &'static Mutex<()> {
@@ -367,6 +377,50 @@ mod tests {
     }
 
     #[test]
+    fn mask_url_non_ascii_invalid_does_not_panic() {
+        // 13 chars: short enough to be returned unchanged.
+        assert_eq!(
+            mask_url("代理服务器地址错误错误错误"),
+            "代理服务器地址错误错误错误"
+        );
+        // 7 CJK chars (21 bytes) + 14 ASCII chars: byte 20 is not a char boundary.
+        assert_eq!(
+            mask_url("代理服务器地址127.0.0.1:7890"),
+            "代理服务器地址127.0.0.1:789..."
+        );
+    }
+
+    #[test]
+    fn mask_url_unparsable_with_userinfo_hides_password() {
+        let masked = mask_url("http//user:secretpw@host:1");
+        assert!(!masked.contains("secretpw"), "{masked}");
+        assert!(!masked.contains("user"), "{masked}");
+        assert_eq!(masked, "host:1");
+
+        // Everything up to the *last* '@' is userinfo (unencoded '@' in a password).
+        let masked = mask_url("http//user:p@ss@word@proxy.example.com:7890/very/long/path");
+        assert!(!masked.contains("ss"), "{masked}");
+        assert!(!masked.contains("word"), "{masked}");
+        assert_eq!(masked, "proxy.example.com:78...");
+    }
+
+    #[test]
+    fn mask_url_never_panics_on_multibyte_input() {
+        for unit in ["é", "代", "😀", "a代", "ab😀"] {
+            let mut input = String::new();
+            while input.len() <= 30 {
+                if input.len() >= 15 {
+                    let masked = mask_url(&input);
+                    assert!(masked.chars().count() <= 23, "{input:?} -> {masked:?}");
+                    let masked = mask_url(&format!("{input}@{input}"));
+                    assert!(masked.chars().count() <= 23, "{input:?} -> {masked:?}");
+                }
+                input.push_str(unit);
+            }
+        }
+    }
+
+    #[test]
     fn test_build_client_direct() {
         let result = build_client(None);
         assert!(result.is_ok());
@@ -392,7 +446,9 @@ mod tests {
         assert!(result.is_err(), "Should reject invalid proxy scheme");
     }
 
+    // `#[serial]`：CC Switch 代理端口是进程级全局状态，`ProxyServer::start` 的测试也会改它。
     #[test]
+    #[serial]
     fn test_proxy_points_to_loopback() {
         // 设置 CC Switch 代理端口为 15721（默认值）
         set_proxy_port(15721);
@@ -412,6 +468,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_system_proxy_points_to_loopback() {
         let _guard = env_lock().lock().unwrap();
 

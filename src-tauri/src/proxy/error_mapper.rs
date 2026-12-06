@@ -14,6 +14,7 @@ use super::ProxyError;
 /// - 重试耗尽：503 Service Unavailable
 /// - 认证错误：401 Unauthorized
 /// - 配置/请求错误：400 Bad Request
+/// - 请求体过大：413 Payload Too Large
 /// - 转换错误：422 Unprocessable Entity
 /// - 其他错误：500 Internal Server Error
 pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
@@ -49,6 +50,9 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 配置错误/无效请求：400 Bad Request
         ProxyError::ConfigError(_) | ProxyError::InvalidRequest(_) => 400,
 
+        // 请求体超过本地代理上限：413 Payload Too Large
+        ProxyError::PayloadTooLarge => 413,
+
         // 认证错误：401 Unauthorized
         ProxyError::AuthError(_) => 401,
 
@@ -82,6 +86,7 @@ pub fn get_error_message(error: &ProxyError) -> String {
         ProxyError::ProviderUnhealthy(msg) => format!("Provider 不健康: {msg}"),
         ProxyError::DatabaseError(msg) => format!("数据库错误: {msg}"),
         ProxyError::TransformError(msg) => format!("请求/响应转换错误: {msg}"),
+        ProxyError::PayloadTooLarge => "请求体过大，超出 CC Switch 本地代理的大小上限".to_string(),
         _ => error.to_string(),
     }
 }
@@ -139,6 +144,12 @@ mod tests {
             map_proxy_error_to_status(&ProxyError::StreamIdleTimeout(30)),
             504
         );
+    }
+
+    #[test]
+    fn payload_too_large_maps_to_413() {
+        assert_eq!(map_proxy_error_to_status(&ProxyError::PayloadTooLarge), 413);
+        assert!(get_error_message(&ProxyError::PayloadTooLarge).contains("请求体过大"));
     }
 
     #[test]
