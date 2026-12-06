@@ -546,6 +546,22 @@ impl Database {
         Ok(ids)
     }
 
+    /// 判断指定 app 下是否存在给定 id 的 provider。
+    ///
+    /// 走 (id, app_type) 主键的单行探测，不反序列化配置、不查 endpoints；
+    /// 用于每次代理请求都会调用的当前供应商有效性校验。
+    pub fn provider_exists(&self, app_type: &str, id: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM providers WHERE id = ?1 AND app_type = ?2)",
+                params![id, app_type],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(exists)
+    }
+
     /// 判断指定 app 下是否已存在任意 provider。
     ///
     /// 启动阶段的 live import 需要使用这个更严格的判断：

@@ -170,6 +170,23 @@ fn deleted_default_skill_repo_is_not_restored() {
 }
 
 #[test]
+fn provider_exists_matches_id_within_app_type() {
+    let db = Database::memory().expect("create memory db");
+    let provider = Provider::with_id("p1".to_string(), "P1".to_string(), json!({}), None);
+    db.save_provider("claude", &provider)
+        .expect("save provider");
+
+    assert!(db.provider_exists("claude", "p1").expect("probe existing"));
+    assert!(!db
+        .provider_exists("claude", "missing")
+        .expect("probe unknown id"));
+    assert!(
+        !db.provider_exists("codex", "p1").expect("probe other app"),
+        "the same id under another app type must not count"
+    );
+}
+
+#[test]
 fn clear_current_provider_unsets_only_that_app() {
     let db = Database::memory().expect("create memory db");
     for app in ["claude", "codex"] {
