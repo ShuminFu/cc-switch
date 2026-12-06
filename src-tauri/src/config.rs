@@ -545,6 +545,51 @@ fn final_file_mode(mode: FileMode, existing: Option<u32>) -> Option<u32> {
     }
 }
 
+/// Whether a failed final chmod must abort the write.
+///
+/// Only a mode cc-switch asks for is mandatory: `Force(_)` always, and
+/// `NewFile(_)` when the write creates the file. Keeping an existing file's
+/// mode (`Default`, or `NewFile` on an existing target) is best effort, as it
+/// always was: file systems without unix permissions (SMB/CIFS, vfat, some
+/// FUSE mounts) reject chmod, and every write to them would fail otherwise.
+#[cfg(unix)]
+fn chmod_failure_is_fatal(mode: FileMode, existing: Option<u32>) -> bool {
+    match (mode, existing) {
+        (FileMode::Force(_), _) | (FileMode::NewFile(_), None) => true,
+        (FileMode::NewFile(_), Some(_)) | (FileMode::Default, _) => false,
+    }
+}
+
+#[cfg(all(unix, test))]
+thread_local! {
+    /// Test hook: make the final chmod fail the way it does on file systems
+    /// without unix permissions.
+    static FAIL_FINAL_CHMOD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every final chmod of an atomic write on this thread failing
+/// with `PermissionDenied` (test-only).
+#[cfg(all(unix, test))]
+pub(crate) fn with_failing_final_chmod<T>(f: impl FnOnce() -> T) -> T {
+    FAIL_FINAL_CHMOD.with(|fail| fail.set(true));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    FAIL_FINAL_CHMOD.with(|fail| fail.set(false));
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(unix)]
+fn set_final_mode(file: &fs::File, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(test)]
+    if FAIL_FINAL_CHMOD.with(std::cell::Cell::get) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "simulated chmod failure",
+        ));
+    }
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
 /// Whether a failed `sync_all` means "this file system cannot flush" rather
 /// than a real I/O error (`ENOTSUP`/`EOPNOTSUPP`/`ENOSYS` map to
 /// `Unsupported`, `EINVAL` to `InvalidInput`; Windows `ERROR_INVALID_FUNCTION`
@@ -614,15 +659,14 @@ fn write_via_temp_file(
 
     #[cfg(unix)]
     if let Some(mode) = final_file_mode(opts.mode, existing_mode) {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(err) = tmp
-            .as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))
-        {
-            // Keeping an existing file's mode is best effort, as it always was
-            // (file systems without unix permissions reject chmod). An explicit
-            // `NewFile`/`Force` mode is a security requirement and must apply.
-            if opts.mode != FileMode::Default {
+        if let Err(err) = set_final_mode(tmp.as_file(), mode) {
+            // Keeping an existing file's mode (`Default`, or `NewFile` on an
+            // existing target) is best effort, as it always was: file systems
+            // without unix permissions reject chmod. The temp file was created
+            // 0600 in that case, so it is never looser than intended. `Force`,
+            // and `NewFile` creating the file, are security requirements and
+            // must apply.
+            if chmod_failure_is_fatal(opts.mode, existing_mode) {
                 return Err(io_err(err));
             }
             log::warn!(
@@ -1113,6 +1157,74 @@ mod tests {
             Some(0o600)
         );
         assert_eq!(final_file_mode(FileMode::Force(0o600), None), Some(0o600));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chmod_failure_is_fatal_only_for_requested_private_modes() {
+        assert!(chmod_failure_is_fatal(FileMode::Force(0o600), None));
+        assert!(chmod_failure_is_fatal(FileMode::Force(0o600), Some(0o644)));
+        assert!(chmod_failure_is_fatal(FileMode::NewFile(0o600), None));
+        // Only keeping an existing file's mode: best effort.
+        assert!(!chmod_failure_is_fatal(
+            FileMode::NewFile(0o600),
+            Some(0o644)
+        ));
+        assert!(!chmod_failure_is_fatal(FileMode::Default, Some(0o644)));
+        assert!(!chmod_failure_is_fatal(FileMode::Default, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_file_write_survives_failed_chmod_for_default_and_newfile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "old").unwrap();
+        set_mode(&path, 0o644);
+
+        with_failing_final_chmod(|| {
+            atomic_write(&path, b"default").expect("Default write keeps the mode best effort");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "default");
+
+            write_text_file_private(&path, "private")
+                .expect("NewFile on an existing target keeps the mode best effort");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "private");
+        });
+        // The temp file was created 0600; a failed chmod never leaves it looser.
+        assert_eq!(mode_of(&path) & 0o077, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_chmod_still_fails_newfile_creation_and_force_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("auth.json");
+        let existing = dir.path().join(".env");
+        fs::write(&existing, "old").unwrap();
+        set_mode(&existing, 0o644);
+
+        with_failing_final_chmod(|| {
+            assert!(write_text_file_private(&fresh, "secret").is_err());
+            assert!(
+                atomic_write_with_options(&existing, b"secret", OWNER_ONLY_FILE).is_err(),
+                "Force(0o600) must apply or fail"
+            );
+        });
+        assert!(
+            !fresh.exists(),
+            "no file may be created without its 0600 mode"
+        );
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "old");
+        assert_eq!(mode_of(&existing), 0o644);
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
     }
 
     #[test]
