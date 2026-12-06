@@ -11,6 +11,86 @@ use http_body_util::BodyExt;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Connect timeout for the raw write path's TCP connections (direct and to an
+/// upstream CONNECT proxy). Matches reqwest's `connect_timeout` in `http_client.rs`.
+const RAW_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How far the raw write path got before it failed.
+///
+/// Decides whether the request may be replayed through the hyper-util fallback:
+/// once any byte of the request may have reached the upstream, a second send
+/// could make the upstream process (and bill) the same request twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawStage {
+    /// Nothing was written to the upstream yet: URI validation, CONNECT tunnel,
+    /// TCP connect (error or timeout), server-name validation, TLS handshake.
+    BeforeWrite,
+    /// The request was (possibly partially) written: write, flush, or the
+    /// response handshake/parse. A partial write is conservatively treated as
+    /// written.
+    AfterWrite,
+}
+
+/// Error from [`send_raw_request`], tagged with the stage it happened in.
+#[derive(Debug)]
+struct RawSendError {
+    stage: RawStage,
+    error: ProxyError,
+}
+
+impl RawSendError {
+    fn before_write(error: ProxyError) -> Self {
+        Self {
+            stage: RawStage::BeforeWrite,
+            error,
+        }
+    }
+
+    fn after_write(error: ProxyError) -> Self {
+        Self {
+            stage: RawStage::AfterWrite,
+            error,
+        }
+    }
+}
+
+/// Whether a raw-path failure may be retried through the hyper-util fallback.
+///
+/// Only errors that happened before any request byte was written may fall back,
+/// and never when an upstream proxy is configured (the fallback client would
+/// bypass it with a direct connection).
+fn raw_error_allows_fallback(stage: RawStage, upstream_proxy_configured: bool) -> bool {
+    stage == RawStage::BeforeWrite && !upstream_proxy_configured
+}
+
+fn request_timeout_error(timeout: Duration) -> ProxyError {
+    ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs()))
+}
+
+/// `TcpStream::connect` bounded by [`RAW_CONNECT_TIMEOUT`].
+async fn connect_tcp_with_timeout(
+    host: &str,
+    port: u16,
+    what: &str,
+) -> Result<tokio::net::TcpStream, ProxyError> {
+    match tokio::time::timeout(
+        RAW_CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect((host, port)),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(e)) => Err(ProxyError::ForwardFailed(format!(
+            "{what} connect failed: {e}"
+        ))),
+        Err(_) => Err(ProxyError::Timeout(format!(
+            "{what} connect timed out after {}s",
+            RAW_CONNECT_TIMEOUT.as_secs()
+        ))),
+    }
+}
 
 /// Our own header case map: maps lowercase header name → original wire-casing bytes.
 ///
@@ -233,7 +313,12 @@ impl ProxyResponse {
 ///    (from `OriginalHeaderCases` captured by peek in server.rs), then hand off to
 ///    hyper for response parsing.
 /// 2. Fallback: hyper-util Client with `title_case_headers(true)` when raw write
-///    isn't feasible (e.g., missing original cases).
+///    isn't feasible (e.g., missing original cases), or when the raw path failed
+///    before writing any request byte and no upstream proxy is configured.
+///    Errors after the request was written are never replayed.
+///
+/// `timeout` bounds the whole call: the fallback only gets what the raw attempt
+/// left of it.
 ///
 /// The caller is expected to include `Host` in the supplied `headers` at the
 /// correct position.
@@ -247,9 +332,11 @@ pub async fn send_request(
     headers: http::HeaderMap,
     original_extensions: http::Extensions,
     body: Vec<u8>,
-    timeout: std::time::Duration,
+    timeout: Duration,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
+    let started = Instant::now();
+
     // Extract our own OriginalHeaderCases if available
     let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
     let has_cases = original_cases
@@ -275,19 +362,31 @@ pub async fn send_request(
             send_raw_request(&uri, &method, &headers, original_cases, &body, proxy_url),
         )
         .await
-        .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
+        .map_err(|_| request_timeout_error(timeout))?;
 
         match result {
             Ok(resp) => return Ok(resp),
-            Err(e) => {
-                if proxy_url.is_some() {
-                    // Don't bypass configured proxy with direct connect fallback
-                    return Err(e);
+            Err(RawSendError { stage, error }) => {
+                // Don't bypass a configured proxy with a direct-connect fallback, and
+                // never replay a request that may already have reached the upstream.
+                if !raw_error_allows_fallback(stage, proxy_url.is_some()) {
+                    log::debug!(
+                        "[HyperClient] Raw request failed ({stage:?}), not falling back: {error}"
+                    );
+                    return Err(error);
                 }
-                log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
+                log::warn!(
+                    "[HyperClient] Raw request failed before writing, falling back to hyper-util: {error}"
+                );
                 // Fall through to hyper-util Client
             }
         }
+    }
+
+    // The fallback shares the caller's timeout budget with the raw attempt.
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(request_timeout_error(timeout));
     }
 
     // Fallback: hyper-util Client (title-case headers, no proxy support)
@@ -301,9 +400,9 @@ pub async fn send_request(
     *req.extensions_mut() = original_extensions;
 
     let client = global_hyper_client();
-    let resp = tokio::time::timeout(timeout, client.request(req))
+    let resp = tokio::time::timeout(remaining, client.request(req))
         .await
-        .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
+        .map_err(|_| request_timeout_error(timeout))?
         .map_err(|e| ProxyError::ForwardFailed(format!("上游请求失败: {e}")))?;
 
     Ok(ProxyResponse::Hyper(resp))
@@ -370,6 +469,9 @@ impl tokio::io::AsyncWrite for ProxyStream {
 /// When `proxy_url` is provided, establishes an HTTP CONNECT tunnel through
 /// the proxy first, then performs TLS + raw write through the tunnel.
 /// This preserves header casing even when an upstream proxy is configured.
+///
+/// Errors are tagged with the [`RawStage`] they happened in so the caller can
+/// tell whether replaying the request is safe.
 async fn send_raw_request(
     uri: &http::Uri,
     method: &http::Method,
@@ -377,13 +479,11 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
-) -> Result<ProxyResponse, ProxyError> {
-    use tokio::io::AsyncWriteExt;
-
+) -> Result<ProxyResponse, RawSendError> {
     let scheme = uri.scheme_str().unwrap_or("https");
-    let host = uri
-        .host()
-        .ok_or_else(|| ProxyError::ForwardFailed("URI has no host".into()))?;
+    let host = uri.host().ok_or_else(|| {
+        RawSendError::before_write(ProxyError::ForwardFailed("URI has no host".into()))
+    })?;
     let port = uri
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
@@ -394,49 +494,65 @@ async fn send_raw_request(
 
     // Establish TCP connection — either direct or through HTTP CONNECT proxy
     let stream = if let Some(proxy) = proxy_url {
-        connect_via_proxy(proxy, host, port).await?
+        connect_via_proxy(proxy, host, port)
+            .await
+            .map_err(RawSendError::before_write)?
     } else {
         ProxyStream::Tcp(
-            tokio::net::TcpStream::connect((host, port))
+            connect_tcp_with_timeout(host, port, "TCP")
                 .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
+                .map_err(RawSendError::before_write)?,
         )
     };
 
     if scheme == "https" {
         let tls_connector = global_tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
-        let mut tls_stream = tls_connector
+        let server_name =
+            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| {
+                RawSendError::before_write(ProxyError::ForwardFailed(format!(
+                    "Invalid server name: {e}"
+                )))
+            })?;
+        let tls_stream = tls_connector
             .connect(server_name, stream)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+            .map_err(|e| {
+                RawSendError::before_write(ProxyError::ForwardFailed(format!(
+                    "TLS handshake failed: {e}"
+                )))
+            })?;
 
-        tls_stream
-            .write_all(&raw)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        tls_stream
-            .flush()
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
-
-        let filtered = WriteFilter::new(tls_stream);
-        do_hyper_response(filtered, method.clone()).await
+        write_raw_and_read_response(tls_stream, &raw, method).await
     } else {
-        let mut stream = stream;
-        stream
-            .write_all(&raw)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        stream
-            .flush()
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
-
-        let filtered = WriteFilter::new(stream);
-        do_hyper_response(filtered, method.clone()).await
+        write_raw_and_read_response(stream, &raw, method).await
     }
+}
+
+/// Write the raw request bytes, then let hyper parse the response.
+///
+/// Every error from here on is [`RawStage::AfterWrite`]: even a failed
+/// `write_all` may already have delivered part (or all) of the request.
+async fn write_raw_and_read_response<S>(
+    mut stream: S,
+    raw: &[u8],
+    method: &http::Method,
+) -> Result<ProxyResponse, RawSendError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    use tokio::io::AsyncWriteExt;
+
+    stream.write_all(raw).await.map_err(|e| {
+        RawSendError::after_write(ProxyError::ForwardFailed(format!("Write failed: {e}")))
+    })?;
+    stream.flush().await.map_err(|e| {
+        RawSendError::after_write(ProxyError::ForwardFailed(format!("Flush failed: {e}")))
+    })?;
+
+    let filtered = WriteFilter::new(stream);
+    do_hyper_response(filtered, method.clone())
+        .await
+        .map_err(RawSendError::after_write)
 }
 
 /// Establish a connection through an HTTP CONNECT proxy tunnel.
@@ -474,9 +590,7 @@ async fn connect_via_proxy(
     };
 
     // Connect to the proxy
-    let tcp = tokio::net::TcpStream::connect((proxy_host, proxy_port))
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}")))?;
+    let tcp = connect_tcp_with_timeout(proxy_host, proxy_port, "Proxy TCP").await?;
 
     // Wrap with TLS if the proxy URL uses https://
     let mut stream: ProxyStream = if parsed.scheme() == "https" {
@@ -774,5 +888,233 @@ mod tests {
         assert!(buffered_with_content_type(Some("application/problem+json")).is_json());
         assert!(!buffered_with_content_type(Some("text/event-stream")).is_json());
         assert!(!buffered_with_content_type(None).is_json());
+    }
+
+    #[test]
+    fn raw_before_write_errors_allow_fallback() {
+        assert!(raw_error_allows_fallback(RawStage::BeforeWrite, false));
+    }
+
+    #[test]
+    fn raw_after_write_errors_do_not_fallback() {
+        assert!(!raw_error_allows_fallback(RawStage::AfterWrite, false));
+    }
+
+    #[test]
+    fn raw_errors_never_fallback_with_upstream_proxy() {
+        assert!(!raw_error_allows_fallback(RawStage::BeforeWrite, true));
+        assert!(!raw_error_allows_fallback(RawStage::AfterWrite, true));
+    }
+
+    // ---- End-to-end tests against a local mock upstream ----
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// Read one HTTP/1.1 request (head plus `Content-Length` body).
+    /// Returns `false` if the peer closed the connection before it was complete.
+    async fn read_full_request(sock: &mut TcpStream) -> bool {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= head_end + 4 + content_length {
+                    return true;
+                }
+            }
+            match sock.read(&mut chunk).await {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    }
+
+    /// The app installs the ring provider at startup (`lib.rs`); tests that reach
+    /// rustls must do the same.
+    fn install_crypto_provider() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    /// Build the inputs `forwarder.rs` passes to `send_request` for a JSON POST,
+    /// including the peeked `OriginalHeaderCases` that enable the raw path.
+    fn post_inputs(port: u16, body: &[u8]) -> (http::HeaderMap, http::Extensions) {
+        let host = format!("127.0.0.1:{port}");
+        let raw_head = format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases::from_raw_bytes(raw_head.as_bytes()));
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::HOST, host.parse().unwrap());
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        (headers, extensions)
+    }
+
+    #[tokio::test]
+    async fn no_replay_after_request_written() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = Arc::new(AtomicUsize::new(0));
+
+        // Upstream that reads the whole request, then resets without responding.
+        let server_received = received.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let received = server_received.clone();
+                tokio::spawn(async move {
+                    if read_full_request(&mut sock).await {
+                        received.fetch_add(1, Ordering::SeqCst);
+                    }
+                    drop(sock);
+                });
+            }
+        });
+
+        let body = br#"{"model":"m","messages":[]}"#.to_vec();
+        let (headers, extensions) = post_inputs(port, &body);
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+
+        let result = send_request(
+            uri,
+            http::Method::POST,
+            headers,
+            extensions,
+            body,
+            Duration::from_secs(5),
+            None,
+        )
+        .await;
+
+        assert!(result.is_err(), "upstream never responded");
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            1,
+            "a request written by the raw path must not be replayed by the fallback"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn before_write_error_still_falls_back() {
+        install_crypto_provider();
+        // A plain-TCP upstream behind an https:// URI: the raw path's TLS handshake
+        // fails before any request byte is written, so the hyper-util fallback still
+        // gets its attempt (a second connection).
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+
+        let server_accepted = accepted.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                server_accepted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    drop(sock);
+                });
+            }
+        });
+
+        let body = b"{}".to_vec();
+        let (headers, extensions) = post_inputs(port, &body);
+        let uri: http::Uri = format!("https://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+
+        let result = send_request(
+            uri,
+            http::Method::POST,
+            headers,
+            extensions,
+            body,
+            Duration::from_secs(5),
+            None,
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fallback_shares_the_overall_timeout_budget() {
+        install_crypto_provider();
+        // The raw attempt burns most of the budget in a TLS handshake that finally
+        // fails (before write); the fallback must only get what is left instead of a
+        // fresh full timeout.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+
+        let server_accepted = accepted.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let n = server_accepted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let hold = if n == 0 {
+                        Duration::from_millis(1500)
+                    } else {
+                        Duration::from_secs(30)
+                    };
+                    tokio::time::sleep(hold).await;
+                    drop(sock);
+                });
+            }
+        });
+
+        let body = b"{}".to_vec();
+        let (headers, extensions) = post_inputs(port, &body);
+        let uri: http::Uri = format!("https://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+
+        let timeout = Duration::from_secs(2);
+        let started = Instant::now();
+        let result = send_request(
+            uri,
+            http::Method::POST,
+            headers,
+            extensions,
+            body,
+            timeout,
+            None,
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            matches!(result, Err(ProxyError::Timeout(_))),
+            "expected a timeout, got {:?}",
+            result.err()
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            2,
+            "fallback should have run"
+        );
+        // Old behaviour: 1.5s (raw) + a fresh 2s (fallback) = 3.5s.
+        assert!(
+            elapsed < timeout + Duration::from_millis(800),
+            "send_request took {elapsed:?}, budget was {timeout:?}"
+        );
+        server.abort();
     }
 }
