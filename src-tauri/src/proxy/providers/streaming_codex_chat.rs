@@ -3,8 +3,8 @@
 use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
-        chat_sse_error, chat_tool_arguments_text, extract_reasoning_field_text, is_empty_value,
-        InlineThinkSplitter, ThinkPiece,
+        chat_sse_chunk_error, chat_sse_unparsed_error, chat_tool_arguments_text,
+        extract_reasoning_field_text, is_empty_value, InlineThinkSplitter, ThinkPiece,
     },
     transform_codex_chat::{
         chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
@@ -709,18 +709,19 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                             continue;
                         }
 
-                        let chunk: Value = match serde_json::from_str(&data) {
-                            Ok(value) => value,
-                            Err(_) => continue,
+                        let parsed = serde_json::from_str::<Value>(&data);
+                        let failure = match &parsed {
+                            Ok(chunk) => chat_sse_chunk_error(event_name.as_deref(), chunk),
+                            Err(_) => chat_sse_unparsed_error(event_name.as_deref(), &data),
                         };
-
-                        if let Some((message, error_type)) =
-                            chat_sse_error(event_name.as_deref(), &chunk)
-                        {
+                        if let Some((message, error_type)) = failure {
                             yield Ok(state.failed_event(message, error_type));
                             stream_failed = true;
                             break;
                         }
+                        let Ok(chunk) = parsed else {
+                            continue;
+                        };
 
                         for event in state.handle_chat_chunk(&chunk) {
                             yield Ok(event);
@@ -1171,6 +1172,79 @@ mod tests {
         assert!(output.contains("quota exceeded"));
         assert!(output.contains("rate_limit_exceeded"));
         assert!(!output.contains("event: response.completed"));
+    }
+
+    fn single_failed_error(output: &str) -> Value {
+        let events = parse_sse_events(output);
+        let failed: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "response.failed")
+            .collect();
+        assert_eq!(failed.len(), 1, "{output}");
+        assert!(!output.contains("event: response.completed"), "{output}");
+        failed[0]["response"]["error"].clone()
+    }
+
+    #[tokio::test]
+    async fn finish_reason_error_without_error_object_emits_failed() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let error = single_failed_error(&output);
+        assert_eq!(
+            error["message"],
+            "Upstream stream finished with finish_reason=error"
+        );
+        assert!(error.get("type").is_none());
+    }
+
+    #[tokio::test]
+    async fn non_json_error_event_emits_failed() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "event: error\ndata: quota exceeded\n\n",
+        ])
+        .await;
+
+        let error = single_failed_error(&output);
+        assert_eq!(error["message"], "quota exceeded");
+        assert!(!output.contains("max_output_tokens"));
+    }
+
+    #[tokio::test]
+    async fn messageless_error_object_with_finish_reason_error_emits_failed() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"error\":{\"code\":500},\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let error = single_failed_error(&output);
+        assert_eq!(
+            error["message"],
+            "Upstream stream finished with finish_reason=error"
+        );
+        assert_eq!(error["type"], "500");
+    }
+
+    #[tokio::test]
+    async fn non_json_data_without_error_event_is_skipped() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: not json \"error\"\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert!(!output.contains("event: response.failed"));
+        assert!(output.contains("\"status\":\"completed\""));
+        assert_eq!(completed_output_text(&output), "hi");
     }
 
     fn completed_output_text(output: &str) -> String {
