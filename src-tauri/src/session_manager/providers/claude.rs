@@ -8,8 +8,8 @@ use crate::config::get_claude_config_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, parse_timestamp_to_ms, path_basename, read_head_tail_lines, truncate_summary,
-    TITLE_MAX_CHARS,
+    extract_text, is_safe_session_id, parse_timestamp_to_ms, path_basename, read_head_tail_lines,
+    truncate_summary, TITLE_MAX_CHARS,
 };
 
 const PROVIDER_ID: &str = "claude";
@@ -248,7 +248,8 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
         created_at,
         last_active_at,
         source_path: Some(path.to_string_lossy().to_string()),
-        resume_command: Some(format!("claude --resume {session_id}")),
+        resume_command: is_safe_session_id(&session_id)
+            .then(|| format!("claude --resume {session_id}")),
     })
 }
 
@@ -496,6 +497,43 @@ mod tests {
 
         let meta = parse_session(&path).unwrap();
         assert_eq!(meta.title.as_deref(), Some("帮我看看工作区的改动"));
+    }
+
+    #[test]
+    fn parse_session_with_malicious_session_id_has_no_resume_command() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("session-evil.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"sessionId\":\"x; touch /tmp/pwned #\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-03-06T10:00:00Z\"}\n",
+                "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"timestamp\":\"2026-03-06T10:01:00Z\"}\n",
+            ),
+        )
+        .expect("write");
+
+        let meta = parse_session(&path).unwrap();
+        assert_eq!(meta.session_id, "x; touch /tmp/pwned #");
+        assert_eq!(meta.resume_command, None);
+    }
+
+    #[test]
+    fn parse_session_keeps_resume_command_for_uuid_session_id() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp
+            .path()
+            .join("4f8a2c1e-9b3d-4e5f-8a7b-1c2d3e4f5a6b.jsonl");
+        std::fs::write(
+            &path,
+            "{\"sessionId\":\"4f8a2c1e-9b3d-4e5f-8a7b-1c2d3e4f5a6b\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-03-06T10:00:00Z\"}\n",
+        )
+        .expect("write");
+
+        let meta = parse_session(&path).unwrap();
+        assert_eq!(
+            meta.resume_command.as_deref(),
+            Some("claude --resume 4f8a2c1e-9b3d-4e5f-8a7b-1c2d3e4f5a6b")
+        );
     }
 
     #[test]

@@ -244,6 +244,25 @@ pub fn truncate_summary(text: &str, max_chars: usize) -> String {
     result
 }
 
+/// Maximum length of a session id that may be spliced into a resume command.
+const MAX_SESSION_ID_LEN: usize = 128;
+
+/// Whether a session id (read from a session file or database) is safe to
+/// splice into a resume command line such as `claude --resume {id}`.
+///
+/// Accepts `^[A-Za-z0-9._:-]{1,128}$` (UUIDs, UUIDv7, `ses_…`, `session-…`)
+/// and additionally rejects a leading `-`, so an id can never be parsed as a
+/// CLI option. Anything else — shell metacharacters, whitespace, quotes,
+/// non-ASCII — means the session gets no resume command.
+pub fn is_safe_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_SESSION_ID_LEN
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
 pub fn path_basename(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -277,6 +296,44 @@ mod tests {
             parse_timestamp_to_ms(&json!("1970-01-01T00:00:01Z")),
             Some(1_000)
         );
+    }
+
+    #[test]
+    fn is_safe_session_id_accepts_known_formats_rejects_metachars() {
+        for ok in [
+            "4f8a2c1e-9b3d-4e5f-8a7b-1c2d3e4f5a6b", // UUIDv4
+            "019f6af2-18b0-7673-958e-d25be650e172", // UUIDv7
+            "ses_2b4c6d8e0f1a3b5c7d9e1f3a5b7c",     // OpenCode
+            "session-to-delete",                    // test fixture style
+            "rollout-2026-03-06T10:00:00.123_abc",  // dots, colons, underscores
+            "a",
+            &"x".repeat(128),
+        ] {
+            assert!(is_safe_session_id(ok), "should accept {ok:?}");
+        }
+
+        for bad in [
+            "",
+            "abc;touch pwned",
+            "abc && rm -rf ~",
+            "$(touch pwned)",
+            "`id`",
+            "$HOME",
+            "abc def",
+            "abc\ndef",
+            "it's",
+            "\"quoted\"",
+            "a|b",
+            "a>b",
+            "a/b",
+            "a\\b",
+            "中文",
+            "--dangerously-skip-permissions",
+            "-x",
+            &"x".repeat(129),
+        ] {
+            assert!(!is_safe_session_id(bad), "should reject {bad:?}");
+        }
     }
 
     fn tail_of(bytes: &[u8], tail_n: usize) -> (Vec<String>, u64) {
