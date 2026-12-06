@@ -39,7 +39,7 @@ pub enum ProxyError {
     #[error("Provider不健康: {0}")]
     ProviderUnhealthy(String),
 
-    #[error("上游错误 (状态码 {status}): {body:?}")]
+    #[error("上游错误 (状态码 {status}): {}", upstream_body_for_display(.body))]
     UpstreamError { status: u16, body: Option<String> },
 
     #[error("超过最大重试次数")]
@@ -74,6 +74,27 @@ pub enum ProxyError {
     #[allow(dead_code)]
     #[error("内部错误: {0}")]
     Internal(String),
+}
+
+/// `UpstreamError` 在 Display 中最多展示的响应体字节数。
+const MAX_UPSTREAM_BODY_DISPLAY_BYTES: usize = 1024;
+
+/// 上游错误体的展示文本：在字符边界处截断到 1 KiB（追加 "…"），None 显示为 `<empty>`。
+///
+/// Display 会进入每条日志、`last_error` 与健康度 error_msg，因此不能带上完整的大错误页；
+/// 完整（≤ 64 KiB）响应体仍由 `IntoResponse` 原样转发给客户端。
+fn upstream_body_for_display(body: &Option<String>) -> String {
+    let Some(body) = body else {
+        return "<empty>".to_string();
+    };
+    if body.len() <= MAX_UPSTREAM_BODY_DISPLAY_BYTES {
+        return body.clone();
+    }
+    let mut end = MAX_UPSTREAM_BODY_DISPLAY_BYTES;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &body[..end])
 }
 
 impl IntoResponse for ProxyError {
@@ -202,5 +223,52 @@ pub fn categorize_error(error: &reqwest::Error) -> ErrorCategory {
         }
     } else {
         ErrorCategory::Retryable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn upstream_display(body: Option<String>) -> String {
+        ProxyError::UpstreamError { status: 502, body }.to_string()
+    }
+
+    #[test]
+    fn upstream_error_display_keeps_short_body_verbatim() {
+        assert_eq!(
+            upstream_display(Some(r#"{"error":"busy"}"#.to_string())),
+            r#"上游错误 (状态码 502): {"error":"busy"}"#
+        );
+    }
+
+    #[test]
+    fn upstream_error_display_truncates_long_ascii_body() {
+        let text = upstream_display(Some("x".repeat(10_000)));
+
+        assert!(text.len() < 1100, "display length {}", text.len());
+        let body = text
+            .strip_prefix("上游错误 (状态码 502): ")
+            .and_then(|rest| rest.strip_suffix('…'))
+            .expect("prefix and ellipsis");
+        assert_eq!(body, "x".repeat(1024));
+    }
+
+    #[test]
+    fn upstream_error_display_truncates_cjk_body_at_char_boundary() {
+        // 每个汉字 3 字节，1024 不是 3 的倍数，截断点必须回退到字符边界
+        let text = upstream_display(Some("错".repeat(2_000)));
+
+        assert!(text.len() < 1100, "display length {}", text.len());
+        let body = text
+            .strip_prefix("上游错误 (状态码 502): ")
+            .and_then(|rest| rest.strip_suffix('…'))
+            .expect("prefix and ellipsis");
+        assert_eq!(body, "错".repeat(341));
+    }
+
+    #[test]
+    fn upstream_error_display_marks_missing_body() {
+        assert_eq!(upstream_display(None), "上游错误 (状态码 502): <empty>");
     }
 }
