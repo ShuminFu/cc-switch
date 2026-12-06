@@ -87,7 +87,10 @@ pub(crate) async fn execute_usage_script_with(
     // 3. 在阻塞线程池中提取 request 配置，避免脚本长时间占用异步 worker
     let request_config = {
         let script = script_with_vars.clone();
-        run_js_stage(move || eval_request_config(&script, &limits)).await?
+        run_js_stage(limits.stage_timeout, move || {
+            eval_request_config(&script, &limits)
+        })
+        .await?
     };
 
     // 4. 解析 request 配置
@@ -107,8 +110,10 @@ pub(crate) async fn execute_usage_script_with(
         send_http_request(client, &request, timeout_secs, limits.max_response_bytes).await?;
 
     // 7. 在阻塞线程池中执行 extractor
-    let result: Value =
-        run_js_stage(move || run_extractor(&script_with_vars, &response_data, &limits)).await?;
+    let result: Value = run_js_stage(limits.stage_timeout, move || {
+        run_extractor(&script_with_vars, &response_data, &limits)
+    })
+    .await?;
 
     // 8. 验证返回值格式
     validate_result(&result)?;
@@ -116,19 +121,42 @@ pub(crate) async fn execute_usage_script_with(
     Ok(result)
 }
 
-/// 在 tokio 阻塞线程池中运行一个 JS 阶段（rquickjs Runtime 为 !Send，须在闭包内创建）
-async fn run_js_stage<T, F>(stage: F) -> Result<T, AppError>
+/// 等待 JS 阶段时在 `stage_timeout` 之外额外给予的宽限时间
+const STAGE_JOIN_GRACE: Duration = Duration::from_secs(1);
+
+/// 在 tokio 阻塞线程池中运行一个 JS 阶段（rquickjs Runtime 为 !Send，须在闭包内创建）。
+///
+/// 中断处理器只在执行 JS 字节码时被调用，正则回溯、对超长类数组对象调用
+/// `Array.prototype.indexOf` 等原生循环无法被它打断，因此等待本身也设上限：
+/// 超过 `stage_timeout` + 宽限时间即报告超时并放弃结果（已在运行的阻塞线程
+/// 无法被强行终止，尚未开始的任务会被取消）。
+async fn run_js_stage<T, F>(stage_timeout: Duration, stage: F) -> Result<T, AppError>
 where
     F: FnOnce() -> Result<T, AppError> + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(stage).await.map_err(|e| {
-        AppError::localized(
-            "usage_script.runtime_task_failed",
-            format!("JS 运行时任务失败: {e}"),
-            format!("JS runtime task failed: {e}"),
-        )
-    })?
+    let mut task = tokio::task::spawn_blocking(stage);
+    match tokio::time::timeout(stage_timeout + STAGE_JOIN_GRACE, &mut task).await {
+        Ok(joined) => joined.map_err(|e| {
+            AppError::localized(
+                "usage_script.runtime_task_failed",
+                format!("JS 运行时任务失败: {e}"),
+                format!("JS runtime task failed: {e}"),
+            )
+        })?,
+        Err(_) => {
+            task.abort();
+            Err(script_timeout_error())
+        }
+    }
+}
+
+fn script_timeout_error() -> AppError {
+    AppError::localized(
+        "usage_script.timeout",
+        "脚本执行超时",
+        "Script execution timed out",
+    )
 }
 
 /// 创建带内存上限和执行截止时间的 QuickJS 运行时。
@@ -167,11 +195,7 @@ fn finish_js_stage<T>(
 ) -> Result<T, AppError> {
     result.map_err(|e| {
         if interrupted.load(Ordering::Relaxed) {
-            AppError::localized(
-                "usage_script.timeout",
-                "脚本执行超时",
-                "Script execution timed out",
-            )
+            script_timeout_error()
         } else {
             e
         }
@@ -454,16 +478,18 @@ async fn read_body_limited(
     mut resp: reqwest::Response,
     max_bytes: usize,
 ) -> Result<(String, bool), AppError> {
-    let mut body: Vec<u8> = Vec::new();
-    let mut truncated = false;
-
-    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+    let read_failed = |e: reqwest::Error| {
         AppError::localized(
             "usage_script.read_response_failed",
             format!("读取响应失败: {e}"),
             format!("Failed to read response: {e}"),
         )
-    })? {
+    };
+    let content_type = resp.headers().get(http::header::CONTENT_TYPE).cloned();
+    let mut body: Vec<u8> = Vec::new();
+    let mut truncated = false;
+
+    while let Some(chunk) = resp.chunk().await.map_err(read_failed)? {
         let remaining = max_bytes - body.len();
         if chunk.len() > remaining {
             body.extend_from_slice(&chunk[..remaining]);
@@ -473,9 +499,19 @@ async fn read_body_limited(
         body.extend_from_slice(&chunk);
     }
 
-    // 与 resp.text() 对 UTF-8 响应的处理一致：去掉 BOM，非法字节替换为 U+FFFD
-    let bytes = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&body);
-    Ok((String::from_utf8_lossy(bytes).into_owned(), truncated))
+    // 用已读取的字节重建响应再调用 text()，保持原有解码语义：
+    // 优先 Content-Type 中的 charset，BOM 嗅探，非法序列替换为 U+FFFD
+    let mut buffered = http::Response::new(body);
+    if let Some(content_type) = content_type {
+        buffered
+            .headers_mut()
+            .insert(http::header::CONTENT_TYPE, content_type);
+    }
+    let text = reqwest::Response::from(buffered)
+        .text()
+        .await
+        .map_err(read_failed)?;
+    Ok((text, truncated))
 }
 
 fn response_too_large_error(max_bytes: usize) -> AppError {
@@ -966,6 +1002,27 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
+    /// 模拟中断处理器无法打断的原生调用（如正则灾难性回溯）：等待仍按时结束
+    #[tokio::test]
+    async fn stage_wait_is_bounded_when_script_cannot_be_interrupted() {
+        let started = Instant::now();
+        let result: Result<(), AppError> = run_js_stage(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_secs(3));
+            Ok(())
+        })
+        .await;
+
+        assert_eq!(
+            localized_key(result.expect_err("stuck stage must time out")),
+            "usage_script.timeout"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited {:?} for a stuck stage",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn deep_recursion_is_an_error() {
         let err = eval_request_config(
@@ -986,7 +1043,10 @@ mod e2e {
     use super::*;
     use axum::body::{Body, Bytes};
     use axum::extract::State;
-    use axum::http::{header::AUTHORIZATION, HeaderMap, StatusCode};
+    use axum::http::{
+        header::{AUTHORIZATION, CONTENT_TYPE},
+        HeaderMap, StatusCode,
+    };
     use axum::routing::get;
     use axum::{Json, Router};
     use serde_json::json;
@@ -1029,6 +1089,7 @@ mod e2e {
                 .route("/text", get(text))
                 .route("/big", get(big))
                 .route("/big-chunked", get(big_chunked))
+                .route("/latin1", get(latin1))
                 .with_state(state.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -1093,6 +1154,17 @@ mod e2e {
         let chunks =
             (0..BIG_BODY_BYTES / chunk.len()).map(move |_| Ok::<_, Infallible>(chunk.clone()));
         Body::from_stream(futures::stream::iter(chunks))
+    }
+
+    /// 声明了非 UTF-8 charset 的响应（"café" 中的 é 为 Latin-1 字节 0xE9）
+    async fn latin1(
+        State(state): State<ServerState>,
+    ) -> ([(axum::http::HeaderName, &'static str); 1], &'static [u8]) {
+        state.hits.fetch_add(1, Ordering::SeqCst);
+        (
+            [(CONTENT_TYPE, "application/json; charset=iso-8859-1")],
+            b"{\"balance\":1,\"plan\":\"caf\xe9\"}",
+        )
     }
 
     fn usage_script(url: &str, extractor: &str) -> String {
@@ -1240,5 +1312,17 @@ mod e2e {
         assert_eq!(expect_key(result), "usage_script.response_too_large");
 
         assert_eq!(server.hits(), 2);
+    }
+
+    #[tokio::test]
+    async fn response_charset_from_content_type_is_honored() {
+        let server = TestServer::start().await;
+        let script = usage_script("{{baseUrl}}/latin1", USAGE_EXTRACTOR);
+
+        let result = run(&script, &server.base_url(), Some("general"))
+            .await
+            .expect("latin-1 response must decode");
+
+        assert_eq!(result["planName"], json!("café"));
     }
 }
