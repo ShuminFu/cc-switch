@@ -17,7 +17,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { toast } from "sonner";
 import { useRequestLogs } from "@/lib/query/usage";
+import { usageApi } from "@/lib/api/usage";
+import { resolveUsageRange } from "@/lib/usageRange";
+import { buildRequestLogsCsv, collectRequestLogs } from "@/lib/usageCsv";
 import {
   getFreshInputTokens,
   isUnpricedUsage,
@@ -26,7 +30,7 @@ import {
   type UsageRangeSelection,
 } from "@/types/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Loader2 } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { RequestDetailPanel } from "./RequestDetailPanel";
 import {
@@ -65,6 +69,7 @@ export function RequestLogTable({
   const pageSize = 20;
   const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
   const activeRowRef = useRef<HTMLTableRowElement | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const effectiveFilters: LogFilters = {
     appType:
@@ -133,6 +138,45 @@ export function RequestLogTable({
     }
   };
 
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      // Resolve the range once so every page shares the same time window.
+      const filters: LogFilters = {
+        ...effectiveFilters,
+        ...resolveUsageRange(range),
+      };
+      const { rows, truncated } = await collectRequestLogs((p, size) =>
+        usageApi.getRequestLogs(filters, p, size),
+      );
+      const savedPath = await usageApi.saveTextExport(
+        `cc-switch-request-logs-${formatFileStamp(new Date())}.csv`,
+        buildRequestLogsCsv(rows),
+      );
+      if (!savedPath) return;
+      if (truncated) {
+        toast.warning(t("usage.exportTruncated", { count: rows.length }), {
+          description: savedPath,
+          closeButton: true,
+        });
+      } else {
+        toast.success(t("usage.exportSuccess", { count: rows.length }), {
+          description: savedPath,
+          closeButton: true,
+        });
+      }
+    } catch (err) {
+      console.error("[RequestLogTable] CSV export failed", err);
+      toast.error(
+        t("usage.exportFailed", {
+          error: extractErrorMessage(err) || String(err),
+        }),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-sm">
@@ -168,6 +212,21 @@ export function RequestLogTable({
               onApply={onRangeChange}
             />
           )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto h-8 text-xs"
+            disabled={exporting || total === 0}
+            onClick={handleExportCsv}
+          >
+            {exporting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {t("usage.exportCsv")}
+          </Button>
         </div>
       </div>
 
@@ -460,4 +519,9 @@ export function RequestLogTable({
       )}
     </div>
   );
+}
+
+function formatFileStamp(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }

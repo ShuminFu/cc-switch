@@ -142,6 +142,14 @@ export const usageApi = {
     return invoke("get_request_detail", { requestId });
   },
 
+  /** Opens a native CSV save dialog; resolves to null when cancelled. */
+  saveTextExport: async (
+    defaultName: string,
+    content: string,
+  ): Promise<string | null> => {
+    return invoke("save_text_export", { defaultName, content });
+  },
+
   getModelPricing: async (): Promise<ModelPricing[]> => {
     return invoke("get_model_pricing");
   },

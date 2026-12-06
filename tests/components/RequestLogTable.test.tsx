@@ -5,6 +5,13 @@ import type { RequestLog, UsageRangeSelection } from "@/types/usage";
 
 const useRequestLogsMock = vi.hoisted(() => vi.fn());
 const useRequestDetailMock = vi.hoisted(() => vi.fn());
+const getRequestLogsMock = vi.hoisted(() => vi.fn());
+const saveTextExportMock = vi.hoisted(() => vi.fn());
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -25,6 +32,15 @@ vi.mock("@/lib/query/usage", () => ({
   useRequestLogs: (args: unknown) => useRequestLogsMock(args),
   useRequestDetail: (id: string) => useRequestDetailMock(id),
 }));
+
+vi.mock("@/lib/api/usage", () => ({
+  usageApi: {
+    getRequestLogs: (...args: unknown[]) => getRequestLogsMock(...args),
+    saveTextExport: (...args: unknown[]) => saveTextExportMock(...args),
+  },
+}));
+
+vi.mock("sonner", () => ({ toast: toastMock }));
 
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, ...props }: any) => (
@@ -111,6 +127,17 @@ describe("RequestLogTable", () => {
       data: { ...failedLog, errorMessage: "upstream timeout" },
       isLoading: false,
     }));
+    getRequestLogsMock.mockReset();
+    getRequestLogsMock.mockResolvedValue({
+      data: [failedLog],
+      total: 1,
+      page: 0,
+      pageSize: 1000,
+    });
+    saveTextExportMock.mockReset();
+    toastMock.success.mockReset();
+    toastMock.warning.mockReset();
+    toastMock.error.mockReset();
   });
 
   const mockSingleFailedRow = () => {
@@ -266,5 +293,70 @@ describe("RequestLogTable", () => {
         }),
       );
     });
+  });
+
+  it("exports the filtered logs as CSV through the native save dialog", async () => {
+    mockSingleFailedRow();
+    saveTextExportMock.mockResolvedValue("/tmp/logs.csv");
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        appType="claude"
+        providerName="Provider One"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /usage\.exportCsv/ }));
+
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
+    expect(getRequestLogsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appType: "claude",
+        providerName: "Provider One",
+        startDate: expect.any(Number),
+        endDate: expect.any(Number),
+      }),
+      0,
+      1000,
+    );
+    const [defaultName, content] = saveTextExportMock.mock.calls[0];
+    expect(defaultName).toMatch(/^cc-switch-request-logs-\d{8}_\d{6}\.csv$/);
+    expect(content).toContain(",claude-sonnet-test,");
+    expect(content.split("\r\n")).toHaveLength(3);
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it("does not report an error when the save dialog is cancelled", async () => {
+    mockSingleFailedRow();
+    saveTextExportMock.mockResolvedValue(null);
+    renderTable();
+
+    fireEvent.click(screen.getByRole("button", { name: /usage\.exportCsv/ }));
+
+    await waitFor(() => expect(saveTextExportMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /usage\.exportCsv/ }),
+      ).not.toBeDisabled(),
+    );
+    expect(toastMock.error).not.toHaveBeenCalled();
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(toastMock.warning).not.toHaveBeenCalled();
+  });
+
+  it("reports export failures", async () => {
+    mockSingleFailedRow();
+    saveTextExportMock.mockRejectedValue("disk full");
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    renderTable();
+
+    fireEvent.click(screen.getByRole("button", { name: /usage\.exportCsv/ }));
+
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
+    consoleError.mockRestore();
   });
 });
