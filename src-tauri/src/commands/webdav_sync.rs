@@ -7,6 +7,8 @@ use crate::commands::sync_support::{
     attach_warning, post_sync_warning_from_result, run_post_import_sync,
 };
 use crate::error::AppError;
+use crate::services::sync_protocol::UploadMode;
+use crate::services::webdav::parse_base_url;
 use crate::services::webdav_sync as webdav_sync_service;
 use crate::settings::{self, WebDavSyncSettings};
 use crate::store::AppState;
@@ -43,17 +45,46 @@ fn require_enabled_webdav_settings() -> Result<WebDavSyncSettings, String> {
     Ok(settings)
 }
 
+/// Whether two configurations address the same account: same scheme, host,
+/// port and username. Path, remote root and profile may differ.
+fn same_webdav_identity(new: &WebDavSyncSettings, old: &WebDavSyncSettings) -> bool {
+    let (Ok(new_url), Ok(old_url)) = (parse_base_url(&new.base_url), parse_base_url(&old.base_url))
+    else {
+        return false;
+    };
+    let host = |url: &reqwest::Url| url.host_str().map(str::to_ascii_lowercase);
+    new_url.scheme() == old_url.scheme()
+        && host(&new_url) == host(&old_url)
+        && new_url.port_or_known_default() == old_url.port_or_known_default()
+        && new.username.trim() == old.username.trim()
+}
+
+/// Fills an empty incoming password with the stored one when the frontend asks
+/// to preserve it. The stored password is only reused for the same server and
+/// username, so it is never sent (as Basic auth) to a host it was not meant for.
 fn resolve_password_for_request(
     mut incoming: WebDavSyncSettings,
     existing: Option<WebDavSyncSettings>,
     preserve_empty_password: bool,
-) -> WebDavSyncSettings {
-    if let Some(existing_settings) = existing {
-        if preserve_empty_password && incoming.password.is_empty() {
-            incoming.password = existing_settings.password;
-        }
+) -> Result<WebDavSyncSettings, AppError> {
+    let Some(existing_settings) = existing else {
+        return Ok(incoming);
+    };
+    if !preserve_empty_password
+        || !incoming.password.is_empty()
+        || existing_settings.password.is_empty()
+    {
+        return Ok(incoming);
     }
-    incoming
+    if !same_webdav_identity(&incoming, &existing_settings) {
+        return Err(AppError::localized(
+            "webdav.password.required_for_new_server",
+            "服务器地址或用户名已更改，请重新输入密码",
+            "Server address or username changed; please re-enter the password.",
+        ));
+    }
+    incoming.password = existing_settings.password;
+    Ok(incoming)
 }
 
 #[cfg(test)]
@@ -91,7 +122,8 @@ pub async fn webdav_test_connection(
         settings,
         settings::get_webdav_sync_settings(),
         preserve_empty,
-    );
+    )
+    .map_err(|e| e.to_string())?;
     webdav_sync_service::check_connection(&resolved)
         .await
         .map_err(|e| e.to_string())?;
@@ -106,7 +138,12 @@ pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, Str
     let db = state.db.clone();
     let mut settings = require_enabled_webdav_settings()?;
 
-    let result = run_with_webdav_lock(webdav_sync_service::upload(&db, &mut settings)).await;
+    let result = run_with_webdav_lock(webdav_sync_service::upload(
+        &db,
+        &mut settings,
+        UploadMode::Force,
+    ))
+    .await;
     map_sync_result(result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })
@@ -146,7 +183,8 @@ pub async fn webdav_sync_save_settings(
     let password_touched = passwordTouched.unwrap_or(false);
     let existing = settings::get_webdav_sync_settings();
     let mut sync_settings =
-        resolve_password_for_request(settings, existing.clone(), !password_touched);
+        resolve_password_for_request(settings, existing.clone(), !password_touched)
+            .map_err(|e| e.to_string())?;
 
     // Preserve server-owned fields that the frontend does not manage
     if let Some(existing_settings) = existing {
@@ -229,35 +267,118 @@ mod tests {
         assert!(lock_released);
     }
 
-    #[test]
-    fn resolve_password_for_request_preserves_existing_when_requested() {
-        let incoming = WebDavSyncSettings {
-            base_url: "https://dav.example.com".to_string(),
+    fn stored_settings() -> WebDavSyncSettings {
+        WebDavSyncSettings {
+            base_url: "https://dav.example.com/dav/".to_string(),
             username: "alice".to_string(),
-            password: String::new(),
-            ..WebDavSyncSettings::default()
-        };
-        let existing = Some(WebDavSyncSettings {
             password: "secret".to_string(),
             ..WebDavSyncSettings::default()
-        });
-        let resolved = resolve_password_for_request(incoming, existing, true);
+        }
+    }
+
+    fn incoming_with(base_url: &str, username: &str) -> WebDavSyncSettings {
+        WebDavSyncSettings {
+            base_url: base_url.to_string(),
+            username: username.to_string(),
+            password: String::new(),
+            ..WebDavSyncSettings::default()
+        }
+    }
+
+    fn assert_requires_new_password(result: Result<WebDavSyncSettings, AppError>) {
+        match result {
+            Err(AppError::Localized { key, .. }) => {
+                assert_eq!(key, "webdav.password.required_for_new_server")
+            }
+            other => panic!("expected password re-entry error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_password_for_request_preserves_existing_when_requested() {
+        let incoming = incoming_with("https://dav.example.com/dav/", "alice");
+        let resolved = resolve_password_for_request(incoming, Some(stored_settings()), true)
+            .expect("same server keeps the stored password");
         assert_eq!(resolved.password, "secret");
     }
 
     #[test]
+    fn resolve_password_for_request_reuses_password_for_path_only_changes() {
+        let mut incoming = incoming_with("HTTPS://DAV.example.com:443/other/path", " alice ");
+        incoming.remote_root = "another-root".to_string();
+        incoming.profile = "work".to_string();
+        let resolved = resolve_password_for_request(incoming, Some(stored_settings()), true)
+            .expect("path, root and profile changes keep the stored password");
+        assert_eq!(resolved.password, "secret");
+    }
+
+    #[test]
+    fn resolve_password_for_request_rejects_changed_server_or_username() {
+        for (base_url, username) in [
+            ("https://evil.example.com/dav/", "alice"),
+            ("https://dav.example.com:8443/dav/", "alice"),
+            ("http://dav.example.com/dav/", "alice"),
+            ("https://dav.example.com/dav/", "bob"),
+        ] {
+            let result = resolve_password_for_request(
+                incoming_with(base_url, username),
+                Some(stored_settings()),
+                true,
+            );
+            assert_requires_new_password(result);
+        }
+    }
+
+    #[test]
+    fn resolve_password_for_request_does_not_reuse_for_unparsable_url() {
+        assert_requires_new_password(resolve_password_for_request(
+            incoming_with("not a url", "alice"),
+            Some(stored_settings()),
+            true,
+        ));
+
+        let mut broken_stored = stored_settings();
+        broken_stored.base_url = "::invalid::".to_string();
+        assert_requires_new_password(resolve_password_for_request(
+            incoming_with("https://dav.example.com/dav/", "alice"),
+            Some(broken_stored),
+            true,
+        ));
+    }
+
+    #[test]
     fn resolve_password_for_request_allows_explicit_empty_password() {
-        let incoming = WebDavSyncSettings {
-            base_url: "https://dav.example.com".to_string(),
-            username: "alice".to_string(),
-            password: String::new(),
-            ..WebDavSyncSettings::default()
-        };
-        let existing = Some(WebDavSyncSettings {
-            password: "secret".to_string(),
-            ..WebDavSyncSettings::default()
-        });
-        let resolved = resolve_password_for_request(incoming, existing, false);
+        let incoming = incoming_with("https://dav.example.com", "alice");
+        let resolved = resolve_password_for_request(incoming, Some(stored_settings()), false)
+            .expect("explicit password is used as-is");
+        assert!(resolved.password.is_empty());
+
+        let moved = incoming_with("https://other.example.com", "alice");
+        let resolved = resolve_password_for_request(moved, Some(stored_settings()), false)
+            .expect("explicit password is used as-is even for a new server");
+        assert!(resolved.password.is_empty());
+    }
+
+    #[test]
+    fn resolve_password_for_request_keeps_explicit_password_for_new_server() {
+        let mut incoming = incoming_with("https://other.example.com/dav/", "bob");
+        incoming.password = "fresh".to_string();
+        let resolved = resolve_password_for_request(incoming, Some(stored_settings()), true)
+            .expect("a typed password needs no reuse");
+        assert_eq!(resolved.password, "fresh");
+    }
+
+    #[test]
+    fn resolve_password_for_request_without_stored_password_never_errors() {
+        let incoming = incoming_with("https://other.example.com/dav/", "bob");
+        let resolved = resolve_password_for_request(incoming.clone(), None, true)
+            .expect("nothing stored, nothing to reuse");
+        assert!(resolved.password.is_empty());
+
+        let mut stored = stored_settings();
+        stored.password.clear();
+        let resolved = resolve_password_for_request(incoming, Some(stored), true)
+            .expect("empty stored password, nothing to reuse");
         assert!(resolved.password.is_empty());
     }
 

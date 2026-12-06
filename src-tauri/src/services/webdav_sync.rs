@@ -4,8 +4,6 @@
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde_json::Value;
@@ -18,10 +16,10 @@ use crate::services::webdav::{
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
+    apply_snapshot, build_local_snapshot, effective_db_compat_version, ensure_upload_allowed,
+    localized, persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
     validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
+    UploadMode, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
     REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
@@ -29,18 +27,9 @@ pub(crate) mod archive;
 
 // ─── Sync lock ───────────────────────────────────────────────
 
-pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
-where
-    Fut: Future<Output = Result<T, AppError>>,
-{
-    let _guard = sync_mutex().lock().await;
-    operation.await
-}
+pub(crate) use super::sync_protocol::run_with_sync_lock;
+#[cfg(test)]
+pub(crate) use super::sync_protocol::sync_mutex;
 
 struct RemoteSnapshot {
     layout: RemoteLayout,
@@ -64,9 +53,13 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
+    mode: UploadMode,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
+    if mode == UploadMode::IfRemoteUnchanged {
+        ensure_remote_unchanged(settings, &auth).await?;
+    }
     let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
     ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
 
@@ -184,6 +177,20 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
     });
 
     Ok(Some(payload))
+}
+
+/// Refuses when the current-layout remote manifest changed since the last
+/// sync. The legacy layout is ignored because uploads only write the current one.
+async fn ensure_remote_unchanged(
+    settings: &WebDavSyncSettings,
+    auth: &WebDavAuth,
+) -> Result<(), AppError> {
+    let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
+    let remote = get_bytes(&manifest_url, auth, MAX_MANIFEST_BYTES).await?;
+    ensure_upload_allowed(
+        settings.status.last_remote_manifest_hash.as_deref(),
+        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+    )
 }
 
 // ─── Sync status persistence ─────────────────────────────────
@@ -310,6 +317,7 @@ fn auth_for(settings: &WebDavSyncSettings) -> WebDavAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::sync_protocol::test_server::RecordingServer;
 
     #[test]
     fn remote_dir_segments_uses_current_layout() {
@@ -331,5 +339,94 @@ mod tests {
         };
         let segs = remote_dir_segments(&settings, RemoteLayout::Legacy);
         assert_eq!(segs, vec!["cc-switch-sync", "v2", "default"]);
+    }
+
+    const REMOTE_MANIFEST_JSON: &str = r#"{"format":"cc-switch-webdav-sync","version":2,"dbCompatVersion":6,"deviceName":"Other Laptop","createdAt":"2026-12-01T10:00:00Z","artifacts":{},"snapshotId":"snap"}"#;
+
+    fn loopback_settings(
+        port: u16,
+        last_remote_manifest_hash: Option<String>,
+    ) -> WebDavSyncSettings {
+        WebDavSyncSettings {
+            enabled: true,
+            auto_sync: true,
+            base_url: format!("http://127.0.0.1:{port}/dav"),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+            status: WebDavSyncStatus {
+                last_remote_manifest_hash,
+                ..WebDavSyncStatus::default()
+            },
+            ..WebDavSyncSettings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn ensure_remote_unchanged_refuses_manifest_from_another_device() {
+        let server = RecordingServer::start("200 OK", REMOTE_MANIFEST_JSON.as_bytes().to_vec());
+        let settings = loopback_settings(server.port, Some("other".to_string()));
+
+        let err = ensure_remote_unchanged(&settings, &auth_for(&settings))
+            .await
+            .expect_err("diverged remote must be refused");
+        let requests = server.finish();
+
+        assert!(
+            matches!(&err, AppError::RemoteDiverged { device_name, .. } if device_name == "Other Laptop"),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(
+            requests,
+            vec!["GET /dav/cc-switch-sync/v2/db-v6/default/manifest.json HTTP/1.1".to_string()],
+            "only the manifest GET may be sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn guarded_upload_sends_nothing_after_manifest_get_when_remote_diverged() {
+        let server = RecordingServer::start("200 OK", REMOTE_MANIFEST_JSON.as_bytes().to_vec());
+        let mut settings = loopback_settings(server.port, Some("other".to_string()));
+        let db = crate::database::Database::memory().expect("memory db");
+
+        let err = upload(&db, &mut settings, UploadMode::IfRemoteUnchanged)
+            .await
+            .expect_err("diverged remote must be refused");
+        let requests = server.finish();
+
+        assert!(
+            matches!(err, AppError::RemoteDiverged { .. }),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(
+            requests,
+            vec!["GET /dav/cc-switch-sync/v2/db-v6/default/manifest.json HTTP/1.1".to_string()],
+            "no MKCOL/PUT may precede or follow the refused manifest check"
+        );
+        assert_eq!(
+            settings.status.last_remote_manifest_hash.as_deref(),
+            Some("other"),
+            "a refused upload must not record sync success"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_remote_unchanged_accepts_manifest_from_last_sync() {
+        let server = RecordingServer::start("200 OK", REMOTE_MANIFEST_JSON.as_bytes().to_vec());
+        let hash = sha256_hex(REMOTE_MANIFEST_JSON.as_bytes());
+        let settings = loopback_settings(server.port, Some(hash));
+
+        let result = ensure_remote_unchanged(&settings, &auth_for(&settings)).await;
+        server.finish();
+        assert!(result.is_ok(), "unexpected error: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn ensure_remote_unchanged_accepts_empty_remote() {
+        let server = RecordingServer::start("404 Not Found", Vec::new());
+        let settings = loopback_settings(server.port, None);
+
+        let result = ensure_remote_unchanged(&settings, &auth_for(&settings)).await;
+        server.finish();
+        assert!(result.is_ok(), "unexpected error: {result:?}");
     }
 }

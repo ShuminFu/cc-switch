@@ -147,6 +147,8 @@ interface SyncStatusUpdatedPayload {
   source?: string;
   status?: string;
   error?: string;
+  deviceName?: string | null;
+  firstOccurrence?: boolean;
 }
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
@@ -450,7 +452,20 @@ function App() {
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
+      if (statusPayload.source !== "auto") {
+        return;
+      }
+      if (statusPayload.status === "conflict") {
+        if (statusPayload.firstOccurrence) {
+          toast.warning(
+            t("settings.webdavSync.autoSyncConflictToast", {
+              device: statusPayload.deviceName || t("common.unknown"),
+            }),
+          );
+        }
+        return;
+      }
+      if (statusPayload.status !== "error") {
         return;
       }
       toast.error(
@@ -466,7 +481,20 @@ function App() {
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
+      if (statusPayload.source !== "auto") {
+        return;
+      }
+      if (statusPayload.status === "conflict") {
+        if (statusPayload.firstOccurrence) {
+          toast.warning(
+            t("settings.s3Sync.autoSyncConflictToast", {
+              device: statusPayload.deviceName || t("common.unknown"),
+            }),
+          );
+        }
+        return;
+      }
+      if (statusPayload.status !== "error") {
         return;
       }
       toast.error(
