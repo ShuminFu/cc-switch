@@ -9,8 +9,9 @@
 //!
 //! Fixtures must pass on the current code. A streaming fix adds its regression
 //! fixture to the corpus of the converter it touches, and pins the stream's
-//! ending in [`regression_fixtures_keep_their_outcome`] when the lifecycle
-//! checkers alone would accept the regressed output.
+//! shape (block / item kinds and ending) in
+//! [`regression_fixtures_keep_their_outcome`] when the lifecycle checkers alone
+//! would accept the regressed output.
 
 use super::streaming::create_anthropic_sse_stream;
 use super::streaming_codex_anthropic::create_responses_sse_stream_from_anthropic;
@@ -1173,28 +1174,52 @@ fn every_input_protocol_has_at_least_five_fixtures() {
     }
 }
 
-/// How an Anthropic stream ended: `"error"` or `"stop:<stop_reason>"`.
+/// Shape of an Anthropic stream: its content block types in order, then how it
+/// ended (`error` or `stop:<stop_reason>`), e.g. `"[thinking+text] stop:end_turn"`.
 fn anthropic_outcome(output: &str) -> String {
     let events = parse_sse_events(output).expect("well-formed SSE output");
-    if events.last().map(event_type) == Some("error") {
-        return "error".to_string();
-    }
-    let stop_reason = events
+    let blocks = events
         .iter()
-        .find(|event| event_type(event) == "message_delta")
-        .and_then(|event| event.pointer("/delta/stop_reason"))
-        .and_then(Value::as_str)
-        .unwrap_or("none");
-    format!("stop:{stop_reason}")
+        .filter(|event| event_type(event) == "content_block_start")
+        .map(|event| {
+            event
+                .pointer("/content_block/type")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    let ending = if events.last().map(event_type) == Some("error") {
+        "error".to_string()
+    } else {
+        let stop_reason = events
+            .iter()
+            .find(|event| event_type(event) == "message_delta")
+            .and_then(|event| event.pointer("/delta/stop_reason"))
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        format!("stop:{stop_reason}")
+    };
+    format!("[{blocks}] {ending}")
 }
 
-/// How a Responses stream ended: the type of its terminal event.
+/// Shape of a Responses stream: its output item types in order, then the type
+/// of its terminal event, e.g. `"[reasoning+message] response.completed"`.
 fn responses_outcome(output: &str) -> String {
     let events = parse_sse_events(output).expect("well-formed SSE output");
-    events
-        .last()
-        .map(|event| event_type(event).to_string())
-        .unwrap_or_default()
+    let items = events
+        .iter()
+        .filter(|event| event_type(event) == "response.output_item.added")
+        .map(|event| {
+            event
+                .pointer("/item/type")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    let ending = events.last().map(event_type).unwrap_or_default();
+    format!("[{items}] {ending}")
 }
 
 fn fixture_body(name: &str) -> &'static str {
@@ -1228,8 +1253,9 @@ fn assert_outcomes(
     }
 }
 
-/// The lifecycle checkers accept both a clean stop and an error ending, so the
-/// ending each streaming fix established is pinned here.
+/// The lifecycle checkers accept any well-formed stream, whether it ends
+/// cleanly or with an error, so the shape each streaming fix established
+/// (block / item kinds and the ending) is pinned here.
 #[test]
 fn regression_fixtures_keep_their_outcome() {
     assert_outcomes(
@@ -1237,18 +1263,25 @@ fn regression_fixtures_keep_their_outcome() {
         chat_to_anthropic,
         anthropic_outcome,
         &[
-            ("chat_mid_stream_error_after_text", "error"),
-            ("chat_finish_reason_error", "error"),
+            ("chat_mid_stream_error_after_text", "[text] error"),
+            ("chat_finish_reason_error", "[text] error"),
             (
                 "chat_done_without_finish_reason_after_text_and_tool",
-                "stop:tool_use",
+                "[text+tool_use] stop:tool_use",
             ),
             (
                 "chat_message_snapshot_object_form_tool_arguments",
-                "stop:tool_use",
+                "[text+tool_use] stop:tool_use",
             ),
-            ("chat_reasoning_null_empty_variants", "stop:end_turn"),
-            ("chat_inline_think_tag_split_across_deltas", "stop:end_turn"),
+            (
+                "chat_reasoning_null_empty_variants",
+                "[thinking+text] stop:end_turn",
+            ),
+            // The Anthropic bridge passes inline <think> tags through as text.
+            (
+                "chat_inline_think_tag_split_across_deltas",
+                "[text] stop:end_turn",
+            ),
         ],
     );
     assert_outcomes(
@@ -1256,20 +1289,29 @@ fn regression_fixtures_keep_their_outcome() {
         chat_to_responses,
         responses_outcome,
         &[
-            ("chat_mid_stream_error_after_text", "response.failed"),
+            (
+                "chat_mid_stream_error_after_text",
+                "[message] response.failed",
+            ),
             (
                 "chat_done_without_finish_reason_after_text_and_tool",
-                "response.completed",
+                "[message+function_call] response.completed",
             ),
             (
                 "chat_message_snapshot_object_form_tool_arguments",
-                "response.completed",
+                "[message+function_call] response.completed",
             ),
-            ("chat_message_snapshot_two_tools", "response.completed"),
-            ("chat_reasoning_null_empty_variants", "response.completed"),
+            (
+                "chat_message_snapshot_two_tools",
+                "[message+function_call+function_call] response.completed",
+            ),
+            (
+                "chat_reasoning_null_empty_variants",
+                "[reasoning+message] response.completed",
+            ),
             (
                 "chat_inline_think_tag_split_across_deltas",
-                "response.completed",
+                "[reasoning+message] response.completed",
             ),
         ],
     );
@@ -1278,16 +1320,29 @@ fn regression_fixtures_keep_their_outcome() {
         gemini_to_anthropic,
         anthropic_outcome,
         &[
-            ("gemini_truncated_text", "stop:max_tokens"),
-            ("gemini_inband_error_after_text", "error"),
+            ("gemini_truncated_text", "[text] stop:max_tokens"),
+            ("gemini_inband_error_after_text", "[text] error"),
             (
                 "gemini_final_event_without_trailing_blank_line",
-                "stop:end_turn",
+                "[text] stop:end_turn",
             ),
-            ("gemini_malformed_function_call", "error"),
-            ("gemini_truncated_tool_call", "error"),
+            ("gemini_malformed_function_call", "[] error"),
+            ("gemini_truncated_tool_call", "[text] error"),
         ],
     );
+
+    // PXT-02: float / null usage counters must not make the finish chunk
+    // undecodable (its usage would silently fall back to zero).
+    let output = chat_to_anthropic(vec![Bytes::from_static(
+        fixture_body("chat_reasoning_null_empty_variants").as_bytes(),
+    )]);
+    let input_tokens = parse_sse_events(&output)
+        .expect("well-formed SSE output")
+        .iter()
+        .find(|event| event_type(event) == "message_delta")
+        .and_then(|event| event.pointer("/usage/input_tokens"))
+        .and_then(Value::as_u64);
+    assert_eq!(input_tokens, Some(3), "{output}");
 }
 
 #[test]
