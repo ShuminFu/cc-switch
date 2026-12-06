@@ -7,6 +7,7 @@
 use super::gemini_schema::build_gemini_function_declaration;
 use super::gemini_shadow::{GeminiAssistantTurn, GeminiShadowStore, GeminiToolCallMeta};
 use crate::proxy::error::ProxyError;
+use crate::proxy::json_canonical::canonical_json_string;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -581,6 +582,10 @@ fn convert_message_content_to_parts(
     };
 
     let mut parts = Vec::new();
+    // Media extracted from tool results. Gemini expects the functionResponse
+    // parts of one turn to stay contiguous, so these are appended after the
+    // last functionResponse of a run of tool_result blocks.
+    let mut pending_media = Vec::new();
 
     for block in blocks {
         let block_type = block
@@ -588,57 +593,32 @@ fn convert_message_content_to_parts(
             .and_then(|value| value.as_str())
             .unwrap_or("");
 
+        if block_type != "tool_result" {
+            parts.append(&mut pending_media);
+        }
+
         match block_type {
             "text" => {
                 if let Some(text) = block.get("text").and_then(|value| value.as_str()) {
                     parts.push(json!({ "text": text }));
                 }
             }
-            "image" => {
-                let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini image block missing source".to_string())
-                })?;
+            "image" | "document" => {
+                if let Some(part) = anthropic_media_to_inline_data(block) {
+                    parts.push(part);
+                    continue;
+                }
 
+                let source = block.get("source").ok_or_else(|| {
+                    ProxyError::TransformError(format!("Gemini {block_type} block missing source"))
+                })?;
                 let source_type = source
                     .get("type")
                     .and_then(|value| value.as_str())
                     .unwrap_or("");
-
-                if source_type != "base64" {
-                    return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 image sources, got `{source_type}`"
-                    )));
-                }
-
-                parts.push(json!({
-                    "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("image/png"),
-                        "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
-                    }
-                }));
-            }
-            "document" => {
-                let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini document block missing source".to_string())
-                })?;
-
-                let source_type = source
-                    .get("type")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-
-                if source_type != "base64" {
-                    return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 document sources, got `{source_type}`"
-                    )));
-                }
-
-                parts.push(json!({
-                    "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("application/pdf"),
-                        "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
-                    }
-                }));
+                return Err(ProxyError::TransformError(format!(
+                    "Gemini Native only supports base64 {block_type} sources, got `{source_type}`"
+                )));
             }
             "tool_use" => {
                 if role != "assistant" {
@@ -710,44 +690,112 @@ fn convert_message_content_to_parts(
                         ))
                     })?;
 
+                let is_error = block
+                    .get("is_error")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let (response, media) = tool_result_to_gemini(block.get("content"), is_error);
+
                 // See `tool_use` above: synthesized ids must not leak upstream.
                 let mut function_response = json!({
                     "name": name,
-                    "response": normalize_tool_result_response(block.get("content"))
+                    "response": response
                 });
                 if !tool_use_id.is_empty() && !is_synthesized_tool_call_id(tool_use_id) {
                     function_response["id"] = json!(tool_use_id);
                 }
 
                 parts.push(json!({ "functionResponse": function_response }));
+                pending_media.extend(media);
             }
             "thinking" | "redacted_thinking" => {}
             _ => {}
         }
     }
 
+    parts.append(&mut pending_media);
     Ok(parts)
 }
 
-fn normalize_tool_result_response(content: Option<&Value>) -> Value {
-    match content {
-        Some(Value::String(text)) => json!({ "content": text }),
-        Some(Value::Array(blocks)) => {
-            let texts: Vec<&str> = blocks
-                .iter()
-                .filter(|block| block.get("type").and_then(|value| value.as_str()) == Some("text"))
-                .filter_map(|block| block.get("text").and_then(|value| value.as_str()))
-                .collect();
+/// Converts a base64 Anthropic `image` / `document` block into a Gemini
+/// `inlineData` part. Returns `None` for other block types and for media
+/// whose source is not base64.
+fn anthropic_media_to_inline_data(block: &Value) -> Option<Value> {
+    let default_mime_type = match block.get("type").and_then(|value| value.as_str())? {
+        "image" => "image/png",
+        "document" => "application/pdf",
+        _ => return None,
+    };
+    let source = block.get("source")?;
+    if source.get("type").and_then(|value| value.as_str()) != Some("base64") {
+        return None;
+    }
 
-            if texts.is_empty() {
-                json!({ "content": Value::Array(blocks.clone()) })
+    Some(json!({
+        "inlineData": {
+            "mimeType": source
+                .get("media_type")
+                .and_then(|value| value.as_str())
+                .unwrap_or(default_mime_type),
+            "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
+        }
+    }))
+}
+
+/// Builds the `functionResponse.response` object for an Anthropic
+/// `tool_result`, plus any media that must travel as separate `inlineData`
+/// parts (base64 never goes into the structured response).
+fn tool_result_to_gemini(content: Option<&Value>, is_error: bool) -> (Value, Vec<Value>) {
+    let key = if is_error { "error" } else { "content" };
+    let mut media = Vec::new();
+
+    let payload = match content {
+        Some(Value::String(text)) => json!(text),
+        Some(Value::Array(blocks)) => {
+            let mut texts: Vec<String> = Vec::new();
+            for block in blocks {
+                let block_type = block.get("type").and_then(|value| value.as_str());
+                if block_type == Some("text") {
+                    if let Some(text) = block.get("text").and_then(|value| value.as_str()) {
+                        texts.push(text.to_string());
+                    }
+                    continue;
+                }
+
+                if let Some(part) = anthropic_media_to_inline_data(block) {
+                    media.push(part);
+                    continue;
+                }
+
+                let url = block
+                    .get("source")
+                    .filter(|source| {
+                        source.get("type").and_then(|value| value.as_str()) == Some("url")
+                    })
+                    .and_then(|source| source.get("url"))
+                    .and_then(|value| value.as_str());
+                match (block_type, url) {
+                    (Some(media_type @ ("image" | "document")), Some(url)) => {
+                        texts.push(format!("[{media_type}: {url}]"));
+                    }
+                    _ => texts.push(canonical_json_string(block)),
+                }
+            }
+
+            let text = texts.join("\n");
+            if text.is_empty() && !media.is_empty() {
+                json!("[attachment(s) follow]")
             } else {
-                json!({ "content": texts.join("\n") })
+                json!(text)
             }
         }
-        Some(value) => json!({ "content": value.clone() }),
-        None => json!({ "content": "" }),
-    }
+        Some(value) => value.clone(),
+        None => json!(""),
+    };
+
+    let mut response = Map::new();
+    response.insert(key.to_string(), payload);
+    (Value::Object(response), media)
 }
 
 fn shadow_parts(content: &Value) -> Option<Vec<Value>> {
@@ -1569,6 +1617,221 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("SAFETY"));
+    }
+
+    fn tool_result_request(tool_results: Vec<Value>) -> Value {
+        let tool_uses: Vec<Value> = tool_results
+            .iter()
+            .map(|result| {
+                json!({
+                    "type": "tool_use",
+                    "id": result["tool_use_id"],
+                    "name": "Read",
+                    "input": { "file_path": "/tmp/shot.png" }
+                })
+            })
+            .collect();
+        json!({
+            "messages": [
+                { "role": "assistant", "content": tool_uses },
+                { "role": "user", "content": tool_results }
+            ]
+        })
+    }
+
+    #[test]
+    fn tool_result_image_becomes_inline_data_part() {
+        let input = tool_result_request(vec![json!({
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [{
+                "type": "image",
+                "source": { "type": "base64", "media_type": "image/jpeg", "data": "QUJDRA==" }
+            }]
+        })]);
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let parts = result["contents"][1]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        let response = &parts[0]["functionResponse"]["response"];
+        assert_eq!(response, &json!({ "content": "[attachment(s) follow]" }));
+        assert!(!response.to_string().contains("QUJDRA=="));
+        assert_eq!(
+            parts[1],
+            json!({ "inlineData": { "mimeType": "image/jpeg", "data": "QUJDRA==" } })
+        );
+    }
+
+    #[test]
+    fn tool_result_text_and_image_preserved() {
+        let input = tool_result_request(vec![json!({
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+                { "type": "text", "text": "Screenshot captured" },
+                {
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": "image/png", "data": "UE5H" }
+                },
+                {
+                    "type": "image",
+                    "source": { "type": "url", "url": "https://example.com/a.png" }
+                }
+            ]
+        })]);
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let parts = result["contents"][1]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(
+            parts[0]["functionResponse"]["response"]["content"],
+            "Screenshot captured\n[image: https://example.com/a.png]"
+        );
+        assert_eq!(parts[1]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(parts[1]["inlineData"]["data"], "UE5H");
+    }
+
+    #[test]
+    fn tool_result_text_only_output_is_unchanged() {
+        let input = tool_result_request(vec![
+            json!({ "type": "tool_result", "tool_use_id": "call_1", "content": "plain" }),
+            json!({
+                "type": "tool_result",
+                "tool_use_id": "call_2",
+                "content": [
+                    { "type": "text", "text": "line 1" },
+                    { "type": "text", "text": "line 2" }
+                ]
+            }),
+        ]);
+
+        let result = anthropic_to_gemini(input).unwrap();
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([
+                {
+                    "functionResponse": {
+                        "id": "call_1",
+                        "name": "Read",
+                        "response": { "content": "plain" }
+                    }
+                },
+                {
+                    "functionResponse": {
+                        "id": "call_2",
+                        "name": "Read",
+                        "response": { "content": "line 1\nline 2" }
+                    }
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn parallel_tool_results_media_after_function_responses() {
+        let image = |data: &str| {
+            json!([{
+                "type": "image",
+                "source": { "type": "base64", "media_type": "image/png", "data": data }
+            }])
+        };
+        let mut input = tool_result_request(vec![
+            json!({ "type": "tool_result", "tool_use_id": "call_1", "content": image("AAAA") }),
+            json!({ "type": "tool_result", "tool_use_id": "call_2", "content": image("BBBB") }),
+        ]);
+        input["messages"][1]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "text", "text": "Compare them" }));
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let parts = result["contents"][1]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts[0]["functionResponse"]["id"], "call_1");
+        assert_eq!(parts[1]["functionResponse"]["id"], "call_2");
+        assert_eq!(parts[2]["inlineData"]["data"], "AAAA");
+        assert_eq!(parts[3]["inlineData"]["data"], "BBBB");
+        assert_eq!(parts[4]["text"], "Compare them");
+    }
+
+    #[test]
+    fn tool_result_is_error_uses_error_key() {
+        let input = tool_result_request(vec![
+            json!({
+                "type": "tool_result",
+                "tool_use_id": "call_1",
+                "is_error": true,
+                "content": "File not found"
+            }),
+            json!({
+                "type": "tool_result",
+                "tool_use_id": "call_2",
+                "is_error": false,
+                "content": "ok"
+            }),
+        ]);
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let parts = &result["contents"][1]["parts"];
+        assert_eq!(
+            parts[0]["functionResponse"]["response"],
+            json!({ "error": "File not found" })
+        );
+        assert_eq!(
+            parts[1]["functionResponse"]["response"],
+            json!({ "content": "ok" })
+        );
+    }
+
+    #[test]
+    fn tool_result_document_inline_data() {
+        let input = tool_result_request(vec![json!({
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+                { "type": "text", "text": "Report attached" },
+                {
+                    "type": "document",
+                    "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBERi0=" }
+                },
+                { "type": "search_result", "title": "t", "source": "s" }
+            ]
+        })]);
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let parts = result["contents"][1]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        let content = parts[0]["functionResponse"]["response"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(content.starts_with("Report attached\n{"), "{content}");
+        assert!(content.contains("\"search_result\""));
+        assert!(!content.contains("JVBERi0="));
+        assert_eq!(
+            parts[1],
+            json!({ "inlineData": { "mimeType": "application/pdf", "data": "JVBERi0=" } })
+        );
+    }
+
+    #[test]
+    fn top_level_non_base64_media_still_rejected() {
+        let input = json!({
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "image",
+                    "source": { "type": "url", "url": "https://example.com/a.png" }
+                }]
+            }]
+        });
+
+        match anthropic_to_gemini(input) {
+            Err(ProxyError::TransformError(message)) => assert_eq!(
+                message,
+                "Gemini Native only supports base64 image sources, got `url`"
+            ),
+            other => panic!("expected TransformError, got {other:?}"),
+        }
     }
 
     #[test]
