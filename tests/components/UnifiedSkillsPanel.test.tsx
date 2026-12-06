@@ -1,10 +1,12 @@
 import { createRef } from "react";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { toast } from "sonner";
 
 import UnifiedSkillsPanel, {
   type UnifiedSkillsPanelHandle,
 } from "@/components/skills/UnifiedSkillsPanel";
+import { skillsApi } from "@/lib/api";
 
 const scanUnmanagedMock = vi.fn();
 const toggleSkillAppMock = vi.fn();
@@ -13,6 +15,7 @@ const importSkillsMock = vi.fn();
 const installFromZipMock = vi.fn();
 const deleteSkillBackupMock = vi.fn();
 const restoreSkillBackupMock = vi.fn();
+const checkUpdatesMock = vi.fn();
 
 vi.mock("sonner", () => ({
   toast: {
@@ -66,7 +69,7 @@ vi.mock("@/hooks/useSkills", () => ({
   }),
   useCheckSkillUpdates: () => ({
     data: [],
-    refetch: vi.fn(),
+    refetch: checkUpdatesMock,
     isFetching: false,
   }),
   useUpdateSkill: () => ({
@@ -94,6 +97,64 @@ describe("UnifiedSkillsPanel", () => {
     installFromZipMock.mockReset();
     deleteSkillBackupMock.mockReset();
     restoreSkillBackupMock.mockReset();
+    checkUpdatesMock.mockReset();
+  });
+
+  const renderPanel = () => {
+    const ref = createRef<UnifiedSkillsPanelHandle>();
+    render(
+      <UnifiedSkillsPanel
+        ref={ref}
+        onOpenDiscovery={() => {}}
+        currentApp="claude"
+      />,
+    );
+    return ref;
+  };
+
+  it("shows a translated toast instead of raw JSON when ZIP install fails", async () => {
+    vi.spyOn(skillsApi, "openZipFileDialog").mockResolvedValue(
+      "/tmp/skills.zip",
+    );
+    installFromZipMock.mockRejectedValue(
+      JSON.stringify({
+        code: "NO_SKILLS_IN_ZIP",
+        context: {},
+        suggestion: "checkZipContent",
+      }),
+    );
+    const ref = renderPanel();
+
+    await act(async () => {
+      await ref.current?.openInstallFromZip();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith("skills.installFailed", {
+      description:
+        "skills.error.noSkillsInZip\n\nskills.error.suggestion.checkZipContent",
+    });
+  });
+
+  it("reports check-update failures instead of claiming there are no updates", async () => {
+    checkUpdatesMock.mockRejectedValue(
+      JSON.stringify({
+        code: "DOWNLOAD_TIMEOUT",
+        context: { owner: "acme", name: "skills", timeout: "60" },
+        suggestion: "checkNetwork",
+      }),
+    );
+    const ref = renderPanel();
+
+    await act(async () => {
+      await ref.current?.checkUpdates();
+    });
+
+    expect(checkUpdatesMock).toHaveBeenCalledWith({ throwOnError: true });
+    expect(toast.error).toHaveBeenCalledWith("common.error", {
+      description:
+        "skills.error.downloadTimeout\n\nskills.error.suggestion.checkNetwork",
+    });
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("opens the import dialog without crashing when app toggles render", async () => {

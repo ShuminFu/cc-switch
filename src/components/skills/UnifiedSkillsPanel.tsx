@@ -245,7 +245,8 @@ const UnifiedSkillsPanel = React.forwardRef<
 
   const handleCheckUpdates = async () => {
     try {
-      const result = await checkUpdates();
+      // refetch 默认吞掉错误（只写入 result.error），失败会被误报为“没有更新”
+      const result = await checkUpdates({ throwOnError: true });
       const updates = result.data || [];
       if (updates.length === 0) {
         toast.success(t("skills.noUpdates"), { closeButton: true });
