@@ -3,8 +3,8 @@
 use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
-        chat_sse_error, extract_reasoning_field_text, is_empty_value, InlineThinkSplitter,
-        ThinkPiece,
+        chat_sse_error, chat_tool_arguments_text, extract_reasoning_field_text, is_empty_value,
+        InlineThinkSplitter, ThinkPiece,
     },
     transform_codex_chat::{
         chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
@@ -309,9 +309,8 @@ impl ChatToResponsesState {
             .map(str::to_string);
         let args_delta = function
             .get("arguments")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .and_then(chat_tool_arguments_text)
+            .unwrap_or_default();
 
         let mut output_index = None;
         let mut item_id = String::new();
@@ -1279,6 +1278,35 @@ mod tests {
         assert_eq!(items[1]["call_id"], "call_b");
         assert_eq!(items[1]["name"], "list_dir");
         assert_eq!(items[1]["arguments"], r#"{"path":"."}"#);
+    }
+
+    #[tokio::test]
+    async fn message_snapshot_object_form_tool_arguments_preserved() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"checking\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":{\"city\":\"SF\"}}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+        let args_done = events
+            .iter()
+            .find(|event| event["type"] == "response.function_call_arguments.done")
+            .expect("function_call_arguments.done");
+        assert_eq!(args_done["arguments"], r#"{"city":"SF"}"#);
+
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .expect("response.completed");
+        let items = completed["response"]["output"].as_array().unwrap();
+        let call = items
+            .iter()
+            .find(|item| item["type"] == "function_call")
+            .expect("function_call item");
+        assert_eq!(call["call_id"], "call_1");
+        assert_eq!(call["name"], "get_weather");
+        assert_eq!(call["arguments"], r#"{"city":"SF"}"#);
+        assert_eq!(completed_output_text(&output), "checking");
     }
 
     #[tokio::test]

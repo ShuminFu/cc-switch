@@ -5,7 +5,7 @@
 use super::hyper_client::ProxyResponse;
 use super::{
     body_filter::filter_private_params_with_whitelist,
-    content_encoding::{decompress_body, get_content_encoding},
+    content_encoding::{decompress_body, decompress_body_prefix, get_content_encoding},
     error::*,
     failover_switch::FailoverSwitchManager,
     json_canonical::{canonicalize_value, short_value_hash},
@@ -3040,7 +3040,8 @@ async fn read_body_bounded(
 /// 把非 2xx 上游响应转换为 `ProxyError::UpstreamError`。
 ///
 /// 响应体在 `read_timeout` 内最多读取 [`MAX_ERROR_BODY_BYTES`]；读超时或读失败时
-/// 只保留真实状态码（body 为 None），让故障转移按状态码继续进行。
+/// 只保留真实状态码（body 为 None），让故障转移按状态码继续进行。声明了
+/// content-encoding 却解不出明文时 body 同样为 None；body 文本不超过上限字节数。
 async fn upstream_error_from_response(
     response: ProxyResponse,
     read_timeout: std::time::Duration,
@@ -3050,35 +3051,47 @@ async fn upstream_error_from_response(
     // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
     // 变成乱码，隐藏掉上游的限流/鉴权等详情。
     let encoding = get_content_encoding(response.headers());
-    let raw = match read_body_bounded(response, MAX_ERROR_BODY_BYTES, read_timeout).await {
+    let read = read_body_bounded(response, MAX_ERROR_BODY_BYTES, read_timeout).await;
+    let (raw, truncated) = match read {
         Ok((raw, truncated)) => {
             if truncated {
                 log::warn!(
                     "[Forwarder] 上游错误响应体超过 {MAX_ERROR_BODY_BYTES} 字节，已截断 (status={status})"
                 );
             }
-            raw
+            (raw, truncated)
         }
         Err(error) => {
             log::warn!("[Forwarder] 读取上游错误响应体失败 (status={status}): {error}");
             return ProxyError::UpstreamError { status, body: None };
         }
     };
-    let mut decoded = match encoding {
-        Some(encoding) => match decompress_body(&encoding, &raw) {
-            Ok(Some(decompressed)) => decompressed,
-            // 不支持的编码 / 解压失败：退回原始字节，尽量保留可读信息
-            _ => raw.to_vec(),
-        },
-        None => raw.to_vec(),
+    let decoded = match encoding {
+        // 截断的压缩体只能解出明文前缀；不支持的编码 / 解压失败时绝不把压缩字节
+        // 有损解码成乱码转发，仅保留被误标 content-encoding 的明文（否则 body 为 None）
+        Some(encoding) => decompress_body_prefix(&encoding, &raw, MAX_ERROR_BODY_BYTES, truncated)
+            .or_else(|| {
+                std::str::from_utf8(&raw)
+                    .ok()
+                    .map(|text| text.as_bytes().to_vec())
+            }),
+        None => Some(raw.to_vec()),
     };
-    decoded.truncate(MAX_ERROR_BODY_BYTES);
 
-    // 非 UTF-8（GBK / Latin-1 页面、截断的多字节序列）按有损解码保留可读部分
-    ProxyError::UpstreamError {
-        status,
-        body: Some(String::from_utf8_lossy(&decoded).into_owned()),
-    }
+    // 非 UTF-8（GBK / Latin-1 页面、截断的多字节序列）按有损解码保留可读部分；
+    // 有损替换会膨胀字节数，故按字符边界再截到上限
+    let body = decoded.map(|decoded| {
+        let mut text = String::from_utf8_lossy(&decoded).into_owned();
+        if text.len() > MAX_ERROR_BODY_BYTES {
+            let mut end = MAX_ERROR_BODY_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
+        text
+    });
+    ProxyError::UpstreamError { status, body }
 }
 
 fn summarize_text_for_log(text: &str, max_chars: usize) -> String {
@@ -3866,6 +3879,114 @@ mod tests {
                 status: 502,
                 body: Some(body),
             } => assert_eq!(body.len(), MAX_ERROR_BODY_BYTES),
+            other => panic!("expected UpstreamError with body, got {other:?}"),
+        }
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn encoded_response(status: StatusCode, encoding: &str, body: Vec<u8>) -> ProxyResponse {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-encoding", HeaderValue::from_str(encoding).unwrap());
+        ProxyResponse::buffered(status, headers, Bytes::from(body))
+    }
+
+    /// Deterministic pseudo-random alphanumeric text that gzip barely compresses.
+    fn incompressible_text(len: usize) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ALPHABET[(state % ALPHABET.len() as u64) as usize] as char
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn compressed_oversized_error_body_is_not_garbled() {
+        let plain = format!(
+            r#"{{"error":{{"message":"{}"}}}}"#,
+            incompressible_text(200_000)
+        );
+        let compressed = gzip(plain.as_bytes());
+        assert!(compressed.len() > MAX_ERROR_BODY_BYTES);
+
+        let response = encoded_response(StatusCode::SERVICE_UNAVAILABLE, "gzip", compressed);
+        let error = upstream_error_from_response(response, Duration::from_secs(1)).await;
+
+        match error {
+            ProxyError::UpstreamError {
+                status: 503,
+                body: Some(body),
+            } => {
+                assert!(!body.is_empty());
+                assert!(body.len() <= MAX_ERROR_BODY_BYTES);
+                assert!(!body.contains('\u{fffd}'));
+                assert!(plain.starts_with(&body), "body is not a plaintext prefix");
+            }
+            other => panic!("expected UpstreamError with a plaintext prefix, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn undecodable_compressed_error_body_is_none() {
+        for (encoding, body) in [
+            ("compress", vec![0x1f, 0x9d, 0x90, 0xff]),
+            ("gzip", vec![0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0x00]),
+        ] {
+            let response = encoded_response(StatusCode::BAD_GATEWAY, encoding, body);
+            let error = upstream_error_from_response(response, Duration::from_secs(1)).await;
+            assert!(
+                matches!(
+                    error,
+                    ProxyError::UpstreamError {
+                        status: 502,
+                        body: None
+                    }
+                ),
+                "{encoding}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mislabelled_plain_error_body_is_kept() {
+        let response = encoded_response(
+            StatusCode::BAD_GATEWAY,
+            "gzip",
+            br#"{"error":{"message":"plain"}}"#.to_vec(),
+        );
+        let error = upstream_error_from_response(response, Duration::from_secs(1)).await;
+        match error {
+            ProxyError::UpstreamError { body, .. } => {
+                assert_eq!(body.as_deref(), Some(r#"{"error":{"message":"plain"}}"#));
+            }
+            other => panic!("expected UpstreamError, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn lossy_body_never_exceeds_cap() {
+        let response = ProxyResponse::buffered(
+            StatusCode::BAD_GATEWAY,
+            HeaderMap::new(),
+            Bytes::from(vec![0xff; MAX_ERROR_BODY_BYTES]),
+        );
+        let error = upstream_error_from_response(response, Duration::from_secs(1)).await;
+        match error {
+            ProxyError::UpstreamError {
+                body: Some(body), ..
+            } => {
+                assert!(body.len() <= MAX_ERROR_BODY_BYTES);
+                assert!(body.chars().all(|c| c == '\u{fffd}'));
+            }
             other => panic!("expected UpstreamError with body, got {other:?}"),
         }
     }

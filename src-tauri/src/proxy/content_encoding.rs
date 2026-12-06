@@ -99,6 +99,44 @@ pub(crate) fn decompress_body(
     Ok(data)
 }
 
+/// 解压 body 并最多产出 `max` 字节明文（输出有界，小压缩体不会膨胀成巨大缓冲）。
+///
+/// 单一 coding 流式解码；`allow_partial` 为 true（压缩体本身已被截断）时，解码出错
+/// 仍返回已解出的非空前缀。堆叠编码整体解压后截断。不支持的编码或解码失败返回
+/// `None`——调用方不得把仍处于压缩态的字节当明文使用。
+pub(crate) fn decompress_body_prefix(
+    content_encoding: &str,
+    body: &[u8],
+    max: usize,
+    allow_partial: bool,
+) -> Option<Vec<u8>> {
+    let codings = split_codings(content_encoding);
+    let [coding] = codings.as_slice() else {
+        let mut decompressed = decompress_body(content_encoding, body).ok().flatten()?;
+        decompressed.truncate(max);
+        return Some(decompressed);
+    };
+
+    let read_prefix = |reader: &mut dyn Read| -> Option<Vec<u8>> {
+        let mut decoded = Vec::new();
+        match reader.take(max as u64).read_to_end(&mut decoded) {
+            Ok(_) => Some(decoded),
+            // read_to_end 出错时已读出的字节仍留在缓冲区中
+            Err(_) if allow_partial && !decoded.is_empty() => Some(decoded),
+            Err(_) => None,
+        }
+    };
+    match *coding {
+        "gzip" | "x-gzip" => read_prefix(&mut flate2::read::GzDecoder::new(body)),
+        // 与 decompress_single 一致：先按 RFC 9110 的 zlib 包裹格式，失败再回退 raw deflate
+        "deflate" => read_prefix(&mut flate2::read::ZlibDecoder::new(body))
+            .or_else(|| read_prefix(&mut flate2::read::DeflateDecoder::new(body))),
+        "br" => read_prefix(&mut brotli::Decompressor::new(body, 4096)),
+        "zstd" | "zst" => read_prefix(&mut zstd::stream::read::Decoder::new(body).ok()?),
+        _ => None,
+    }
+}
+
 /// 该 content-encoding（含堆叠，如 `gzip, zstd`）是否全部可被解压。
 ///
 /// 请求侧用它做闸门：无法解压的压缩体不能透传给 JSON 解析，需直接拒绝。
@@ -193,6 +231,104 @@ mod tests {
         // 头被剥掉，下游诊断会把压缩字节误报成明文
         let result = decompress_body("snappy", b"\x00\x01\x02\x03").unwrap();
         assert!(result.is_none());
+    }
+
+    fn compress(coding: &str, payload: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        match coding {
+            "gzip" => {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(payload).unwrap();
+                encoder.finish().unwrap()
+            }
+            "deflate" => {
+                let mut encoder =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(payload).unwrap();
+                encoder.finish().unwrap()
+            }
+            "br" => {
+                let mut compressed = Vec::new();
+                {
+                    let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+                    encoder.write_all(payload).unwrap();
+                }
+                compressed
+            }
+            "zstd" => zstd::stream::encode_all(payload, 0).unwrap(),
+            other => panic!("unexpected coding {other}"),
+        }
+    }
+
+    #[test]
+    fn decompress_body_prefix_caps_output_for_every_coding() {
+        let payload = "0123456789".repeat(1_000);
+        for coding in ["gzip", "deflate", "br", "zstd"] {
+            let compressed = compress(coding, payload.as_bytes());
+            assert_eq!(
+                decompress_body_prefix(coding, &compressed, 64, false).as_deref(),
+                Some(&payload.as_bytes()[..64]),
+                "{coding}"
+            );
+            assert_eq!(
+                decompress_body_prefix(coding, &compressed, usize::MAX, false).as_deref(),
+                Some(payload.as_bytes()),
+                "{coding}"
+            );
+        }
+    }
+
+    #[test]
+    fn decompress_body_prefix_keeps_decoded_prefix_of_truncated_stream_only_when_allowed() {
+        // zstd only emits whole blocks (up to 128 KiB of plaintext), so the payload
+        // spans several blocks and the cut keeps at least the first one.
+        let payload: String = (0..60_000).map(|n| format!("{n},")).collect();
+        for coding in ["gzip", "deflate", "br", "zstd"] {
+            let compressed = compress(coding, payload.as_bytes());
+            let cut = &compressed[..compressed.len() * 3 / 4];
+
+            let prefix = decompress_body_prefix(coding, cut, usize::MAX, true)
+                .unwrap_or_else(|| panic!("{coding}: no prefix"));
+            assert!(!prefix.is_empty(), "{coding}");
+            assert!(payload.as_bytes().starts_with(&prefix), "{coding}");
+
+            // flate2's zlib/raw deflate readers report a cut-off stream as a clean
+            // EOF, so only the codings with an end-of-stream check can tell.
+            if coding != "deflate" {
+                assert_eq!(
+                    decompress_body_prefix(coding, cut, usize::MAX, false).map(|p| p.len()),
+                    None,
+                    "{coding}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decompress_body_prefix_rejects_unsupported_and_corrupt_bodies() {
+        assert_eq!(
+            decompress_body_prefix("compress", b"\x1f\x9d\x90", 64, true),
+            None
+        );
+        assert_eq!(
+            decompress_body_prefix("gzip", b"plain text", 64, true),
+            None
+        );
+        assert_eq!(
+            decompress_body_prefix("snappy, zstd", b"\x00\x01", 64, true),
+            None
+        );
+    }
+
+    #[test]
+    fn decompress_body_prefix_decodes_stacked_codings() {
+        let payload = br#"{"stacked":true}"#;
+        let stacked = compress("zstd", &compress("gzip", payload));
+        assert_eq!(
+            decompress_body_prefix("gzip, zstd", &stacked, 8, false).as_deref(),
+            Some(&payload[..8])
+        );
     }
 
     #[test]

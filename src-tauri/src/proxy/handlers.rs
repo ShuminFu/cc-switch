@@ -17,7 +17,7 @@ use super::{
     },
     handler_context::RequestContext,
     providers::{
-        codex_chat_common::extract_reasoning_field_text,
+        codex_chat_common::{chat_tool_arguments_text, extract_reasoning_field_text},
         codex_chat_history::record_responses_sse_stream,
         get_adapter, get_claude_api_format,
         streaming::create_anthropic_sse_stream,
@@ -2327,19 +2327,10 @@ fn merge_tool_call_delta(
         // arguments：string 直接拼接；object/array 序列化后拼接——非流 message
         // 快照常把 arguments 作对象回传（OpenAI 兼容偏差），只认 string 会丢参数
         // 致工具空输入执行（C16）
-        match func.get("arguments") {
-            Some(Value::String(args)) => {
-                if let Some(existing) = target["function"]["arguments"].as_str() {
-                    target["function"]["arguments"] = json!(format!("{existing}{args}"));
-                }
+        if let Some(args) = func.get("arguments").and_then(chat_tool_arguments_text) {
+            if let Some(existing) = target["function"]["arguments"].as_str() {
+                target["function"]["arguments"] = json!(format!("{existing}{args}"));
             }
-            Some(v @ (Value::Object(_) | Value::Array(_))) => {
-                let serialized = serde_json::to_string(v).unwrap_or_default();
-                if let Some(existing) = target["function"]["arguments"].as_str() {
-                    target["function"]["arguments"] = json!(format!("{existing}{serialized}"));
-                }
-            }
-            _ => {}
         }
     }
 }
