@@ -16,10 +16,9 @@ import {
 import { useDarkMode } from "@/hooks/useDarkMode";
 import type { HermesMemoryKind } from "@/types";
 import { cn } from "@/lib/utils";
+import { isTextDirty } from "@/utils/textNormalization";
 
 type MemoryTextByKind = Partial<Record<HermesMemoryKind, string>>;
-
-const normalizeEol = (text: string) => text.replace(/\r\n?/g, "\n");
 
 /**
  * Whether a memory draft differs from the last loaded/saved content. Line
@@ -29,9 +28,7 @@ export function isMemoryDirty(
   draft: string | undefined,
   saved: string | undefined,
 ): boolean {
-  return (
-    draft !== undefined && normalizeEol(draft) !== normalizeEol(saved ?? "")
-  );
+  return draft !== undefined && isTextDirty(draft, saved ?? "");
 }
 
 interface MemoryTabPaneProps {

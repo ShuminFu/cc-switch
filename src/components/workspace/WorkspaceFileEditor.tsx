@@ -6,6 +6,7 @@ import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { workspaceApi } from "@/lib/api/workspace";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { isTextDirty } from "@/utils/textNormalization";
 
 interface WorkspaceFileEditorProps {
   filename: string;
@@ -54,7 +55,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
     };
   }, [isOpen, filename, t]);
 
-  const isDirty = !loading && content !== savedContent;
+  const isDirty = !loading && isTextDirty(content, savedContent);
 
   const handleSave = useCallback(async () => {
     setSaving(true);
