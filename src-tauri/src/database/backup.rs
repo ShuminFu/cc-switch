@@ -27,13 +27,18 @@ const IMPORT_ALLOWED_PRAGMAS: &[&str] = &["foreign_keys", "user_version"];
 /// can reach other files (`ATTACH`, and `VACUUM INTO`, which attaches internally), touch
 /// another schema, or leave executable objects behind (triggers, views, virtual tables)
 /// is denied, as is every pragma the exporter never writes (e.g. `writable_schema`).
+///
+/// `AuthAction::Unknown` is denied too: rusqlite reports an action that way when SQLite
+/// passes it without the expected arguments, e.g. `ATTACH 'a' || 'b'`, whose computed
+/// filename reaches the authorizer as NULL instead of as `AuthAction::Attach`.
 fn sql_import_authorization(ctx: AuthContext<'_>) -> Authorization {
     if ctx.database_name.is_some_and(|db| db != "main") {
         return Authorization::Deny;
     }
 
     match ctx.action {
-        AuthAction::Attach { .. }
+        AuthAction::Unknown { .. }
+        | AuthAction::Attach { .. }
         | AuthAction::Detach { .. }
         | AuthAction::CreateTrigger { .. }
         | AuthAction::CreateTempTrigger { .. }
@@ -1584,6 +1589,26 @@ mod tests {
         Ok(())
     }
 
+    /// SQLite only hands a string-literal ATTACH/DETACH argument to the authorizer; a
+    /// computed one arrives as NULL, which rusqlite reports as `AuthAction::Unknown`.
+    #[test]
+    #[serial]
+    fn import_rejects_attach_with_computed_filename() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let live = db_with_providers(&["live-provider"])?;
+        let evil = home.dir.path().join("evil.db");
+        let dir = home.dir.path().display().to_string();
+
+        for statement in [
+            format!("ATTACH DATABASE '{dir}/' || 'evil.db' AS e;"),
+            format!("ATTACH DATABASE trim(' {dir}/evil.db ') AS e;"),
+        ] {
+            assert_import_forbidden(&home, &live, &export_with(&statement)?)?;
+            assert!(!evil.exists(), "ATTACH must not create files: {statement}");
+        }
+        Ok(())
+    }
+
     #[test]
     #[serial]
     fn import_rejects_vacuum_into() -> Result<(), AppError> {
@@ -1760,6 +1785,14 @@ mod tests {
                 None,
             ),
             ctx(AuthAction::Detach { database_name: "e" }, None),
+            ctx(
+                AuthAction::Unknown {
+                    code: rusqlite::ffi::SQLITE_ATTACH,
+                    arg1: None,
+                    arg2: None,
+                },
+                None,
+            ),
             ctx(
                 AuthAction::CreateTrigger {
                     trigger_name: "t",
