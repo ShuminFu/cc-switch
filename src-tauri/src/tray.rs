@@ -2,7 +2,6 @@
 //!
 //! 负责系统托盘图标和菜单的创建、更新和事件处理。
 
-use once_cell::sync::Lazy;
 use tauri::menu::{CheckMenuItem, Menu, MenuBuilder, MenuItem, Submenu, SubmenuBuilder};
 use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -41,9 +40,9 @@ const TIER_LABEL_GROUPS: &[(&str, &[&str])] = &[
 
 /// 每个 app 分区的子菜单句柄，用于 usage 更新时就地改 label 而非整菜单重建。
 /// `create_tray_menu` 每次重建都会整表覆盖写入，保证句柄始终指向当前活跃菜单。
-static TRAY_SECTION_SUBMENUS: Lazy<
+static TRAY_SECTION_SUBMENUS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<AppType, Submenu<tauri::Wry>>>,
-> = Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// 托盘菜单文本（国际化）
 #[derive(Clone, Copy)]

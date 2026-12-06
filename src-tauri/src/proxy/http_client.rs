@@ -3,21 +3,20 @@
 //! 提供支持全局代理配置的 HTTP 客户端。
 //! 所有需要发送 HTTP 请求的模块都应使用此模块提供的客户端。
 
-use once_cell::sync::OnceCell;
 use reqwest::Client;
 use std::env;
 use std::net::IpAddr;
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 /// 全局 HTTP 客户端实例
-static GLOBAL_CLIENT: OnceCell<RwLock<Client>> = OnceCell::new();
+static GLOBAL_CLIENT: OnceLock<RwLock<Client>> = OnceLock::new();
 
 /// 当前代理 URL（用于日志和状态查询）
-static CURRENT_PROXY_URL: OnceCell<RwLock<Option<String>>> = OnceCell::new();
+static CURRENT_PROXY_URL: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 
 /// CC Switch 代理服务器当前监听的端口
-static CC_SWITCH_PROXY_PORT: OnceCell<RwLock<u16>> = OnceCell::new();
+static CC_SWITCH_PROXY_PORT: OnceLock<RwLock<u16>> = OnceLock::new();
 
 /// 设置 CC Switch 代理服务器的监听端口
 ///
@@ -315,8 +314,13 @@ fn proxy_points_to_loopback(value: &str) -> bool {
     false
 }
 
-/// 隐藏 URL 中的敏感信息（用于日志）
+/// 隐藏 URL 中的敏感信息（用于日志和错误消息）
+///
+/// 输入来自用户（例如手动填写的代理地址），因此本函数绝不能 panic：
+/// 解析失败时按字符（而非字节）截断，并丢弃最后一个 `@` 之前可能含凭据的部分。
 pub fn mask_url(url: &str) -> String {
+    const MAX_FALLBACK_CHARS: usize = 20;
+
     if let Ok(parsed) = url::Url::parse(url) {
         // 隐藏用户名和密码，保留 scheme、host 和端口
         let host = parsed.host_str().unwrap_or("?");
@@ -325,11 +329,17 @@ pub fn mask_url(url: &str) -> String {
             None => format!("{}://{}", parsed.scheme(), host),
         }
     } else {
-        // URL 解析失败，返回部分内容
-        if url.len() > 20 {
-            format!("{}...", &url[..20])
+        // URL 解析失败：去掉 userinfo，再按字符截断
+        let (prefix, rest) = match url.rfind('@') {
+            Some(idx) => ("***@", &url[idx + 1..]),
+            None => ("", url),
+        };
+        let mut chars = rest.chars();
+        let head: String = chars.by_ref().take(MAX_FALLBACK_CHARS).collect();
+        if chars.next().is_some() {
+            format!("{prefix}{head}...")
         } else {
-            url.to_string()
+            format!("{prefix}{head}")
         }
     }
 }
@@ -364,6 +374,54 @@ mod tests {
             mask_url("https://user:pass@proxy.example.com"),
             "https://proxy.example.com"
         );
+    }
+
+    #[test]
+    fn mask_url_never_panics_on_non_ascii() {
+        // 全角冒号：Url::parse 失败，且第 20 个字节落在多字节字符内部
+        let full_width = "http：//127.0.0.1：7890";
+        assert_eq!(full_width.chars().count(), 21);
+        let out = mask_url(full_width);
+        assert!(out.ends_with("..."), "unexpected output: {out}");
+        assert_eq!(out, "http：//127.0.0.1：789...");
+
+        // 4 字节 emoji 横跨第 20 个字节
+        let emoji = "proxy-host-name-xy🚀🚀-tail";
+        assert!(!emoji.is_char_boundary(20));
+        let out = mask_url(emoji);
+        assert!(out.ends_with("..."), "unexpected output: {out}");
+        assert_eq!(out.chars().count(), 23);
+
+        // 短的非 ASCII 字符串原样返回
+        assert_eq!(mask_url("代理地址"), "代理地址");
+    }
+
+    #[test]
+    fn mask_url_hides_credentials_when_unparsable() {
+        let out = mask_url("http//user:secretpw@proxy.local:8080");
+        assert!(!out.contains("secretpw"), "password leaked: {out}");
+        assert!(!out.contains("user:"), "username leaked: {out}");
+        assert!(out.starts_with("***@"), "unexpected output: {out}");
+        assert_eq!(out, "***@proxy.local:8080");
+
+        // 密码中包含 '@' 时也只保留最后一个 '@' 之后的部分
+        let out = mask_url("http//user:p@ss@w0rd@proxy.local:8080");
+        assert!(!out.contains("p@ss"), "password leaked: {out}");
+        assert!(!out.contains("w0rd"), "password leaked: {out}");
+        assert_eq!(out, "***@proxy.local:8080");
+
+        // 可解析的 URL 保持原有掩码格式
+        assert_eq!(
+            mask_url("http://user:pw@127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+    }
+
+    #[test]
+    fn build_client_reports_invalid_non_ascii_url_without_panicking() {
+        let err = build_client(Some("http：//127.0.0.1：7890"))
+            .expect_err("full-width colon URL must be rejected");
+        assert!(err.contains("Invalid proxy URL"), "unexpected error: {err}");
     }
 
     #[test]
