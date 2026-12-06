@@ -30,7 +30,7 @@ pub fn launch_terminal(
 }
 
 fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let full_command = build_shell_command(command, cwd);
+    let full_command = build_shell_command(command, cwd)?;
     let escaped = escape_osascript(&full_command);
     let script = format!(
         r#"tell application "Terminal"
@@ -53,7 +53,7 @@ end tell"#
 }
 
 fn launch_iterm(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let full_command = build_shell_command(command, cwd);
+    let full_command = build_shell_command(command, cwd)?;
     let escaped = escape_osascript(&full_command);
     // iTerm2 AppleScript to create a new window and execute command
     let script = format!(
@@ -114,7 +114,7 @@ fn launch_ghostty(command: &str, cwd: Option<&str>) -> Result<(), String> {
 }
 
 fn launch_kitty(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let full_command = build_shell_command(command, cwd);
+    let full_command = build_shell_command(command, cwd)?;
 
     // 获取用户默认 shell
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
@@ -182,7 +182,8 @@ fn build_wezterm_compatible_args_with_shell(
     cwd: Option<&str>,
     shell: &str,
 ) -> Vec<String> {
-    let full_command = build_shell_command(command, None);
+    // cwd travels as a separate argv element (`--cwd`), never through the shell string.
+    let full_command = command.to_string();
     let mut args = vec![
         "-na".to_string(),
         app_name.to_string(),
@@ -247,7 +248,8 @@ fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
 
 fn launch_alacritty(command: &str, cwd: Option<&str>) -> Result<(), String> {
     // Alacritty: open -na Alacritty --args --working-directory ... -e shell -c command
-    let full_command = build_shell_command(command, None);
+    // cwd travels as a separate argv element, never through the shell string.
+    let full_command = command.to_string();
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
 
     let mut args = vec!["-na", "Alacritty", "--args"];
@@ -285,12 +287,7 @@ fn launch_custom(
         return Err("Custom terminal command template is empty".to_string());
     }
 
-    let cmd_str = command;
-    let dir_str = cwd.unwrap_or(".");
-
-    let final_cmd_line = template
-        .replace("{command}", cmd_str)
-        .replace("{cwd}", dir_str);
+    let final_cmd_line = build_custom_command_line(template, command, cwd)?;
 
     // Execute via sh -c
     let status = Command::new("sh")
@@ -306,18 +303,61 @@ fn launch_custom(
     }
 }
 
-fn build_shell_command(command: &str, cwd: Option<&str>) -> String {
+/// Fill a custom launcher template (run via `sh -c`).
+///
+/// `{cwd}` is substituted already single-quoted, so templates must use it bare
+/// (`cd {cwd}`). A template that wraps it in its own quotes (`cd "{cwd}"`)
+/// would double-quote it and, inside double quotes, re-enable `$(...)`
+/// expansion. No custom template can be configured from the session UI today
+/// (SessionManagerPage never passes `customConfig`).
+fn build_custom_command_line(
+    template: &str,
+    command: &str,
+    cwd: Option<&str>,
+) -> Result<String, String> {
+    let quoted_dir = quote_cwd_for_shell(cwd.unwrap_or("."))?;
+    Ok(template
+        .replace("{command}", command)
+        .replace("{cwd}", &quoted_dir))
+}
+
+/// Build `cd '<cwd>' && <command>` for launchers that run a shell string.
+///
+/// Fails (instead of silently dropping the `cd`) when the directory cannot be
+/// quoted unambiguously for every common login shell; see [`quote_cwd_for_shell`].
+fn build_shell_command(command: &str, cwd: Option<&str>) -> Result<String, String> {
     match cwd {
         Some(dir) if !dir.trim().is_empty() => {
-            format!("cd {} && {}", shell_escape(dir), command)
+            Ok(format!("cd {} && {}", quote_cwd_for_shell(dir)?, command))
         }
-        _ => command.to_string(),
+        _ => Ok(command.to_string()),
     }
 }
 
+/// Validate a working directory and single-quote it for a shell string.
+///
+/// NUL, CR and LF are refused because they cannot be embedded in a one-line
+/// command. Backslashes are refused because fish (a common login shell)
+/// treats `\\` and `\'` as escapes even inside single quotes; without them,
+/// POSIX single quoting means the same thing in sh, bash, zsh and fish.
+fn quote_cwd_for_shell(dir: &str) -> Result<String, String> {
+    if let Some(bad) = dir.chars().find(|c| matches!(c, '\0' | '\n' | '\r' | '\\')) {
+        let what = match bad {
+            '\0' => "a NUL character",
+            '\n' | '\r' => "a line break",
+            _ => "a backslash",
+        };
+        return Err(format!(
+            "Cannot resume in directory {dir:?}: it contains {what}, which cannot be passed to the terminal safely"
+        ));
+    }
+    Ok(shell_escape(dir))
+}
+
+/// POSIX single-quote quoting: nothing inside single quotes is expanded
+/// (`$(...)`, backticks, `$VAR`), and an embedded `'` becomes `'\''`.
 fn shell_escape(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn escape_osascript(value: &str) -> String {
@@ -331,9 +371,136 @@ mod tests {
     #[test]
     fn build_shell_command_keeps_command_without_cwd_prefix_when_not_provided() {
         assert_eq!(
-            build_shell_command("claude --resume abc-123", None),
-            "claude --resume abc-123"
+            build_shell_command("claude --resume abc-123", None).as_deref(),
+            Ok("claude --resume abc-123")
         );
+        assert_eq!(
+            build_shell_command("claude --resume abc-123", Some("  ")).as_deref(),
+            Ok("claude --resume abc-123")
+        );
+    }
+
+    #[test]
+    fn build_shell_command_single_quotes_cwd() {
+        assert_eq!(
+            build_shell_command("claude --resume abc-123", Some("/tmp/project dir")).as_deref(),
+            Ok("cd '/tmp/project dir' && claude --resume abc-123")
+        );
+    }
+
+    #[test]
+    fn shell_escape_prevents_command_substitution() {
+        assert_eq!(
+            shell_escape("/tmp/x$(touch ~/pwned)"),
+            "'/tmp/x$(touch ~/pwned)'"
+        );
+        assert_eq!(shell_escape("/tmp/`id`"), "'/tmp/`id`'");
+        assert_eq!(shell_escape("~/work/$proj"), "'~/work/$proj'");
+        assert_eq!(shell_escape("/tmp/a \"b\" c"), "'/tmp/a \"b\" c'");
+    }
+
+    #[test]
+    fn shell_escape_handles_single_quotes() {
+        assert_eq!(shell_escape("it's"), r#"'it'\''s'"#);
+        assert_eq!(shell_escape("'"), r#"''\'''"#);
+        assert_eq!(shell_escape(""), "''");
+    }
+
+    #[test]
+    fn build_shell_command_rejects_backslash_and_newline() {
+        for dir in [
+            "/tmp/a\\b",
+            "/tmp/a\nb",
+            "/tmp/a\rb",
+            "/tmp/a\0b",
+            "/tmp/x\n$(touch pwned)",
+        ] {
+            let err = build_shell_command("claude --resume abc", Some(dir))
+                .expect_err("unsafe cwd must be rejected");
+            assert!(err.contains("Cannot resume in directory"), "{err}");
+        }
+    }
+
+    #[test]
+    fn custom_template_substitutes_quoted_cwd() {
+        assert_eq!(
+            build_custom_command_line(
+                "my-term --cwd {cwd} -e {command}",
+                "claude --resume abc",
+                Some("/tmp/$(id) dir"),
+            )
+            .as_deref(),
+            Ok("my-term --cwd '/tmp/$(id) dir' -e claude --resume abc")
+        );
+        assert_eq!(
+            build_custom_command_line("run {cwd}", "x", None).as_deref(),
+            Ok("run '.'")
+        );
+        assert!(build_custom_command_line("run {cwd}", "x", Some("/tmp/a\\b")).is_err());
+    }
+
+    /// Directory names that must reach the shell verbatim.
+    #[cfg(unix)]
+    const HOSTILE_DIRS: &[&str] = &[
+        "/tmp/x$(touch pwned)",
+        "/tmp/`touch pwned`",
+        "/tmp/$HOME and ${PATH}",
+        "/tmp/it's here",
+        "/tmp/'$(touch pwned)'",
+        "/tmp/a \"b\" c",
+        "/tmp/project dir",
+        "/tmp/semi;colon&bg|pipe>redirect<in",
+        "/tmp/glob*?[x]",
+        "/tmp/%s%d%%",
+        "/tmp/中文 目录",
+        "-n",
+    ];
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_escape_round_trips_through_sh() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        for input in HOSTILE_DIRS {
+            let script = format!("printf %s {}", shell_escape(input));
+            let output = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&script)
+                .current_dir(scratch.path())
+                .output()
+                .expect("run /bin/sh");
+            assert!(output.status.success(), "sh failed for {input:?}");
+            assert_eq!(
+                output.stdout,
+                input.as_bytes(),
+                "round trip changed {input:?}"
+            );
+        }
+        assert!(
+            !scratch.path().join("pwned").exists(),
+            "command substitution must not run"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_shell_command_cds_into_hostile_directory_through_sh() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path().canonicalize().expect("canonical tempdir");
+        let dir = root.join("x$(touch pwned) `touch pwned2` it's $HOME");
+        std::fs::create_dir(&dir).expect("create hostile dir");
+        let dir_str = dir.to_str().expect("utf-8 path");
+
+        let script = build_shell_command("pwd -P", Some(dir_str)).expect("quotable cwd");
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&script)
+            .current_dir(&root)
+            .output()
+            .expect("run /bin/sh");
+        assert!(output.status.success(), "sh failed: {script}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), dir_str);
+        assert!(!root.join("pwned").exists());
+        assert!(!root.join("pwned2").exists());
     }
 
     #[test]
@@ -372,11 +539,11 @@ mod tests {
         // Verify build_shell_command does NOT include cwd when used in ghostty context
         // (ghostty passes cwd via --working-directory flag instead)
         assert_eq!(
-            build_shell_command(command, None),
-            "claude --resume abc-123"
+            build_shell_command(command, None).as_deref(),
+            Ok("claude --resume abc-123")
         );
 
         // Verify shell_escape works correctly for paths with spaces
-        assert_eq!(shell_escape(cwd), "\"/tmp/project dir\"");
+        assert_eq!(shell_escape(cwd), "'/tmp/project dir'");
     }
 }
