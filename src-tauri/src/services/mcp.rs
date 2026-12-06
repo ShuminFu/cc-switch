@@ -1,5 +1,4 @@
 use indexmap::IndexMap;
-use std::collections::HashMap;
 
 use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
@@ -157,11 +156,28 @@ impl McpService {
         id: &str,
         server: &McpServer,
     ) -> Result<(), AppError> {
-        // 从所有曾启用的应用中移除
+        // Best-effort：各应用 live 文件互相独立。调用方已删除 DB 行，若在
+        // 某个应用（如坏 config.toml）处短路，排在后面的应用会残留一个再也
+        // 无法从 UI 管理、也不会被重投影清理的孤儿条目。全部尝试后再上报。
+        let mut failures: Vec<(AppType, AppError)> = Vec::new();
         for app in server.apps.enabled_apps() {
-            Self::remove_server_from_app(state, id, &app)?;
+            if let Err(err) = Self::remove_server_from_app(state, id, &app) {
+                log::warn!("从 {app:?} 移除 MCP 服务器 '{id}' 失败: {err}");
+                failures.push((app, err));
+            }
         }
-        Ok(())
+
+        if failures.len() <= 1 {
+            return failures.pop().map_or(Ok(()), |(_, err)| Err(err));
+        }
+        Err(AppError::Message(format!(
+            "部分应用移除 MCP 服务器 '{id}' 失败: {}",
+            failures
+                .iter()
+                .map(|(app, err)| format!("{}: {err}", app.as_str()))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )))
     }
 
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
@@ -236,54 +252,6 @@ impl McpService {
                 Self::sync_server_to_app(state, server, app)?;
             } else {
                 Self::remove_server_from_app(state, &server.id, app)?;
-            }
-        }
-
-        Ok(())
-    }
-
-    // ========================================================================
-    // 兼容层：支持旧的 v3.6.x 命令（已废弃，将在 v4.0 移除）
-    // ========================================================================
-
-    /// [已废弃] 获取指定应用的 MCP 服务器（兼容旧 API）
-    #[deprecated(since = "3.7.0", note = "Use get_all_servers instead")]
-    pub fn get_servers(
-        state: &AppState,
-        app: AppType,
-    ) -> Result<HashMap<String, serde_json::Value>, AppError> {
-        let all_servers = Self::get_all_servers(state)?;
-        let mut result = HashMap::new();
-
-        for (id, server) in all_servers {
-            if server.apps.is_enabled_for(&app) {
-                result.insert(id, server.server);
-            }
-        }
-
-        Ok(result)
-    }
-
-    /// [已废弃] 设置 MCP 服务器在指定应用的启用状态（兼容旧 API）
-    #[deprecated(since = "3.7.0", note = "Use toggle_app instead")]
-    pub fn set_enabled(
-        state: &AppState,
-        app: AppType,
-        id: &str,
-        enabled: bool,
-    ) -> Result<bool, AppError> {
-        Self::toggle_app(state, id, app, enabled)?;
-        Ok(true)
-    }
-
-    /// [已废弃] 同步启用的 MCP 到指定应用（兼容旧 API）
-    #[deprecated(since = "3.7.0", note = "Use sync_all_enabled instead")]
-    pub fn sync_enabled(state: &AppState, app: AppType) -> Result<(), AppError> {
-        let servers = Self::get_all_servers(state)?;
-
-        for server in servers.values() {
-            if server.apps.is_enabled_for(&app) {
-                Self::sync_server_to_app(state, server, &app)?;
             }
         }
 

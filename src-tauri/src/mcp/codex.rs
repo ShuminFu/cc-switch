@@ -71,20 +71,26 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                 continue;
             };
 
-            // type 缺省为 stdio
+            // type 缺省时按字段推断：有 url 视为 http（Codex 原生 streamable HTTP 写法），否则为 stdio
             let typ = entry_tbl
                 .get("type")
                 .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
+                .unwrap_or_else(|| {
+                    if entry_tbl.contains_key("url") {
+                        "http"
+                    } else {
+                        "stdio"
+                    }
+                });
 
             // 构建 JSON 规范
             let mut spec = serde_json::Map::new();
             spec.insert("type".into(), json!(typ));
 
-            // 核心字段（需要手动处理的字段）
+            // 核心字段（需要手动处理的字段）；http_headers 与旧版 headers 统一归一化为 headers
             let core_fields = match typ {
                 "stdio" => vec!["type", "command", "args", "env", "cwd"],
-                "http" | "sse" => vec!["type", "url", "http_headers"],
+                "http" | "sse" => vec!["type", "url", "http_headers", "headers"],
                 _ => vec!["type"],
             };
 
@@ -145,7 +151,7 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                 }
                 _ => {
                     log::warn!("跳过未知类型 '{typ}' 的 Codex MCP 项 '{id}'");
-                    return changed;
+                    continue;
                 }
             }
 
@@ -414,27 +420,32 @@ pub fn remove_server_from_codex(id: &str) -> Result<(), AppError> {
     let content =
         std::fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?;
 
-    // 尝试解析现有配置，如果失败则直接返回（无法删除不存在的内容）
-    let mut doc = match content.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(e) => {
-            log::warn!("解析 Codex config.toml 失败: {e}，跳过删除操作");
-            return Ok(());
-        }
-    };
+    // 解析失败必须报错：静默跳过会让调用方以为已移除，而服务器在 Codex 中仍然生效
+    let mut doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        AppError::McpValidation(format!("解析 {} 失败: {e}", config_path.display()))
+    })?;
 
     // 从正确的位置删除：[mcp_servers]
-    if let Some(mcp_servers) = doc.get_mut("mcp_servers").and_then(|s| s.as_table_mut()) {
-        mcp_servers.remove(id);
-    }
+    let mut removed = doc
+        .get_mut("mcp_servers")
+        .and_then(|s| s.as_table_like_mut())
+        .is_some_and(|servers| servers.remove(id).is_some());
 
     // 同时清理可能存在于错误位置的数据：[mcp.servers]（如果存在）
-    if let Some(mcp_table) = doc.get_mut("mcp").and_then(|t| t.as_table_mut()) {
-        if let Some(servers) = mcp_table.get_mut("servers").and_then(|s| s.as_table_mut()) {
-            if servers.remove(id).is_some() {
-                log::warn!("从错误的 MCP 格式 [mcp.servers] 中清理了服务器 '{id}'");
-            }
+    if let Some(servers) = doc
+        .get_mut("mcp")
+        .and_then(|t| t.as_table_like_mut())
+        .and_then(|mcp| mcp.get_mut("servers"))
+        .and_then(|s| s.as_table_like_mut())
+    {
+        if servers.remove(id).is_some() {
+            log::warn!("从错误的 MCP 格式 [mcp.servers] 中清理了服务器 '{id}'");
+            removed = true;
         }
+    }
+
+    if !removed {
+        return Ok(());
     }
 
     // 写回文件
@@ -564,10 +575,10 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
     let typ = spec.get("type").and_then(|v| v.as_str()).unwrap_or("stdio");
     t["type"] = toml_edit::value(typ);
 
-    // 定义核心字段（已在下方处理，跳过通用转换）
+    // 定义核心字段（已在下方处理，跳过通用转换）；headers 只以 [http_headers] 子表输出
     let core_fields = match typ {
         "stdio" => vec!["type", "command", "args", "env", "cwd"],
-        "http" | "sse" => vec!["type", "url", "http_headers"],
+        "http" | "sse" => vec!["type", "url", "http_headers", "headers"],
         _ => vec!["type"],
     };
 
@@ -675,4 +686,78 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
     }
 
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_headers_are_written_only_as_http_headers_table() {
+        let table = json_server_to_toml_table(&json!({
+            "type": "http",
+            "url": "https://example.com/mcp",
+            "headers": { "A": "B" }
+        }))
+        .expect("convert server");
+
+        assert_eq!(table.get("type").and_then(|v| v.as_str()), Some("http"));
+        assert_eq!(
+            table.get("url").and_then(|v| v.as_str()),
+            Some("https://example.com/mcp")
+        );
+        assert!(
+            !table.contains_key("headers"),
+            "headers must not be duplicated as an inline table"
+        );
+        assert_eq!(
+            table
+                .get("http_headers")
+                .and_then(toml_edit::Item::as_table)
+                .and_then(|headers| headers.get("A"))
+                .and_then(toml_edit::Item::as_str),
+            Some("B")
+        );
+    }
+
+    #[test]
+    fn stdio_conversion_keeps_core_and_extra_fields() {
+        let table = json_server_to_toml_table(&json!({
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", "server"],
+            "env": { "TOKEN": "x" },
+            "cwd": "/tmp/work",
+            "startup_timeout_sec": 30
+        }))
+        .expect("convert server");
+
+        assert_eq!(table.get("type").and_then(|v| v.as_str()), Some("stdio"));
+        assert_eq!(table.get("command").and_then(|v| v.as_str()), Some("npx"));
+        let args = table
+            .get("args")
+            .and_then(|v| v.as_array())
+            .expect("args array");
+        assert_eq!(
+            args.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
+            vec!["-y", "server"]
+        );
+        assert_eq!(
+            table
+                .get("env")
+                .and_then(toml_edit::Item::as_table)
+                .and_then(|env| env.get("TOKEN"))
+                .and_then(toml_edit::Item::as_str),
+            Some("x")
+        );
+        assert_eq!(table.get("cwd").and_then(|v| v.as_str()), Some("/tmp/work"));
+        assert_eq!(
+            table
+                .get("startup_timeout_sec")
+                .and_then(|v| v.as_integer()),
+            Some(30)
+        );
+        assert!(!table.contains_key("http_headers"));
+        assert!(!table.contains_key("headers"));
+    }
 }

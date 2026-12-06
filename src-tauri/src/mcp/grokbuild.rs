@@ -164,18 +164,15 @@ pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
         return Ok(());
     }
     let text = read_config_text()?;
-    let mut doc = match text.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(error) => {
-            log::warn!("解析 Grok Build config.toml 失败: {error}，跳过删除操作");
-            return Ok(());
-        }
-    };
-    if let Some(servers) = doc
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| {
+        AppError::McpValidation(format!("解析 {} 失败: {error}", path.display()))
+    })?;
+    let removed = doc
         .get_mut("mcp_servers")
-        .and_then(toml_edit::Item::as_table_mut)
-    {
-        servers.remove(id);
+        .and_then(toml_edit::Item::as_table_like_mut)
+        .is_some_and(|servers| servers.remove(id).is_some());
+    if !removed {
+        return Ok(());
     }
     crate::config::write_text_file(&path, &doc.to_string())
 }
