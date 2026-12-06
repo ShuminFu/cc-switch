@@ -24,6 +24,26 @@ fn parse_app_type(app: &str) -> Result<AppType, String> {
     AppType::from_str(app).map_err(|e| e.to_string())
 }
 
+/// 串行化改写 Skill 文件系统（SSOT 与各应用目录）的命令。
+///
+/// 这些命令在后台线程执行，不再被主线程隐式串行，因此用该锁保持互斥。
+/// 使用 tokio Mutex 以异步方式等待，不占用线程、也不会中毒；
+/// 网络型命令（安装/更新/检查更新）不持有它，避免长时间下载阻塞开关等操作。
+static SKILL_FS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 持有 [`SKILL_FS_LOCK`] 并在阻塞线程池中执行 Skill 文件系统操作，避免卡住 UI 线程。
+async fn run_skill_fs_task<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    let _guard = SKILL_FS_LOCK.lock().await;
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|e| format!("Skill task failed to complete: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
 // ========== 统一管理命令 ==========
 
 /// 获取所有已安装的 Skills
@@ -66,52 +86,56 @@ pub async fn install_skill_unified(
 
 /// 卸载 Skill（新版统一卸载）
 #[tauri::command]
-pub fn uninstall_skill_unified(
+pub async fn uninstall_skill_unified(
     id: String,
     app_state: State<'_, AppState>,
 ) -> Result<SkillUninstallResult, String> {
-    SkillService::uninstall(&app_state.db, &id).map_err(|e| e.to_string())
+    let db = app_state.db.clone();
+    run_skill_fs_task(move || SkillService::uninstall(&db, &id)).await
 }
 
 #[tauri::command]
-pub fn restore_skill_backup(
+pub async fn restore_skill_backup(
     backup_id: String,
     current_app: String,
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, String> {
     let app_type = parse_app_type(&current_app)?;
-    SkillService::restore_from_backup(&app_state.db, &backup_id, &app_type)
-        .map_err(|e| e.to_string())
+    let db = app_state.db.clone();
+    run_skill_fs_task(move || SkillService::restore_from_backup(&db, &backup_id, &app_type)).await
 }
 
 /// 切换 Skill 的应用启用状态
 #[tauri::command]
-pub fn toggle_skill_app(
+pub async fn toggle_skill_app(
     id: String,
     app: String,
     enabled: bool,
     app_state: State<'_, AppState>,
 ) -> Result<bool, String> {
     let app_type = parse_app_type(&app)?;
-    SkillService::toggle_app(&app_state.db, &id, &app_type, enabled).map_err(|e| e.to_string())?;
+    let db = app_state.db.clone();
+    run_skill_fs_task(move || SkillService::toggle_app(&db, &id, &app_type, enabled)).await?;
     Ok(true)
 }
 
 /// 扫描未管理的 Skills
 #[tauri::command]
-pub fn scan_unmanaged_skills(
+pub async fn scan_unmanaged_skills(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<UnmanagedSkill>, String> {
-    SkillService::scan_unmanaged(&app_state.db).map_err(|e| e.to_string())
+    let db = app_state.db.clone();
+    run_skill_fs_task(move || SkillService::scan_unmanaged(&db)).await
 }
 
 /// 从应用目录导入 Skills
 #[tauri::command]
-pub fn import_skills_from_apps(
+pub async fn import_skills_from_apps(
     imports: Vec<ImportSkillSelection>,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, String> {
-    SkillService::import_from_apps(&app_state.db, imports).map_err(|e| e.to_string())
+    let db = app_state.db.clone();
+    run_skill_fs_task(move || SkillService::import_from_apps(&db, imports)).await
 }
 
 // ========== 发现功能命令 ==========
@@ -163,7 +187,8 @@ pub async fn migrate_skill_storage(
     target: SkillStorageLocation,
     app_state: State<'_, AppState>,
 ) -> Result<MigrationResult, String> {
-    SkillService::migrate_storage(&app_state.db, target).map_err(|e| e.to_string())
+    let db = app_state.db.clone();
+    run_skill_fs_task(move || SkillService::migrate_storage(&db, target)).await
 }
 
 /// 搜索 skills.sh 公共目录
@@ -324,13 +349,67 @@ pub fn remove_skill_repo(
 
 /// 从 ZIP 文件安装 Skills
 #[tauri::command]
-pub fn install_skills_from_zip(
+pub async fn install_skills_from_zip(
     file_path: String,
     current_app: String,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, String> {
     let app_type = parse_app_type(&current_app)?;
-    let path = std::path::Path::new(&file_path);
+    let db = app_state.db.clone();
 
-    SkillService::install_from_zip(&app_state.db, path, &app_type).map_err(|e| e.to_string())
+    run_skill_fs_task(move || {
+        SkillService::install_from_zip(&db, std::path::Path::new(&file_path), &app_type)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{run_skill_fs_task, SKILL_FS_LOCK};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn skill_fs_lock_serializes_concurrent_tasks() {
+        let guard = SKILL_FS_LOCK.lock().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_bg = Arc::clone(&ran);
+
+        let waiter = tokio::spawn(async move {
+            run_skill_fs_task(move || {
+                ran_bg.store(true, Ordering::SeqCst);
+                Ok(42)
+            })
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "task must wait while another holder owns the skill filesystem lock"
+        );
+
+        drop(guard);
+        let result = tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("task should run after the lock is released")
+            .expect("task should not panic");
+
+        assert_eq!(result, Ok(42));
+        assert!(ran.load(Ordering::SeqCst));
+        assert!(
+            SKILL_FS_LOCK.try_lock().is_ok(),
+            "lock should be released once the task finishes"
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn run_skill_fs_task_maps_errors_to_strings() {
+        let result: Result<(), String> =
+            run_skill_fs_task(|| Err(anyhow::anyhow!("disk full"))).await;
+        assert_eq!(result, Err("disk full".to_string()));
+    }
 }
