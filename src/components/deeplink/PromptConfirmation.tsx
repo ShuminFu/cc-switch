@@ -14,7 +14,7 @@ export function PromptConfirmation({
     if (!request.content) return "";
     return decodeBase64Utf8(request.content);
   }, [request.content]);
-  // Count code points, not UTF-16 units, so emoji/CJK are counted once.
+  // Count code points, not UTF-16 units, so emoji are counted once.
   const charCount = useMemo(
     () => Array.from(decodedContent).length,
     [decodedContent],
