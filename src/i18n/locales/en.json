@@ -2400,7 +2400,15 @@
       "title": "Batch Import MCP Servers",
       "targetApps": "Target Apps",
       "serverCount": "MCP Servers ({{count}})",
-      "enabledWarning": "After import, configurations will be written to all specified apps immediately"
+      "enabledWarning": "After import, configurations will be written to all specified apps immediately",
+      "storedOnly": "Servers will only be saved to CC Switch and not written to any app config. Enable them per app later on the MCP page.",
+      "transport": "Transport",
+      "command": "Command",
+      "args": "Arguments",
+      "cwd": "Working Directory",
+      "url": "URL",
+      "env": "Environment Variables",
+      "headers": "Headers"
     },
     "prompt": {
       "title": "Import System Prompt",

@@ -2400,7 +2400,15 @@
       "title": "批量导入 MCP Servers",
       "targetApps": "目标应用",
       "serverCount": "MCP Servers ({{count}} 个)",
-      "enabledWarning": "导入后将立即写入所有指定应用的配置文件"
+      "enabledWarning": "导入后将立即写入所有指定应用的配置文件",
+      "storedOnly": "仅保存到 CC Switch，不会写入任何应用的配置文件。之后可在 MCP 页面按应用启用。",
+      "transport": "传输方式",
+      "command": "命令",
+      "args": "参数",
+      "cwd": "工作目录",
+      "url": "URL",
+      "env": "环境变量",
+      "headers": "请求头"
     },
     "prompt": {
       "title": "导入系统提示词",

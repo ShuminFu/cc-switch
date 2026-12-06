@@ -2400,7 +2400,15 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
-      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
+      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます",
+      "storedOnly": "CC Switch に保存するだけで、どのアプリの設定ファイルにも書き込みません。後で MCP ページからアプリごとに有効化できます。",
+      "transport": "トランスポート",
+      "command": "コマンド",
+      "args": "引数",
+      "cwd": "作業ディレクトリ",
+      "url": "URL",
+      "env": "環境変数",
+      "headers": "ヘッダー"
     },
     "prompt": {
       "title": "システムプロンプトをインポート",

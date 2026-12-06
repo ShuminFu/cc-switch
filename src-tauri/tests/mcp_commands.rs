@@ -1099,3 +1099,59 @@ fn sync_all_enabled_removes_known_disabled_but_preserves_unknown_live_entries() 
         "live entries unknown to DB should be preserved"
     );
 }
+
+#[test]
+fn upsert_server_rejects_invalid_spec() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    // Claude is "installed", so a valid spec would be written to ~/.claude.json.
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude dir");
+
+    let state = create_test_state().expect("create test state");
+    let invalid_specs = [
+        json!({ "type": "http" }),
+        json!({ "type": "sse", "url": "  " }),
+        json!({ "type": "stdio" }),
+        json!({ "type": "websocket", "url": "wss://example.com" }),
+        json!("not an object"),
+    ];
+
+    for spec in invalid_specs {
+        let result = McpService::upsert_server(
+            &state,
+            McpServer {
+                id: "bad".to_string(),
+                name: "bad".to_string(),
+                server: spec.clone(),
+                apps: McpApps {
+                    claude: true,
+                    ..McpApps::default()
+                },
+                description: None,
+                homepage: None,
+                docs: None,
+                tags: Vec::new(),
+            },
+        );
+        assert!(
+            matches!(result, Err(AppError::McpValidation(_))),
+            "spec {spec} must be rejected, got {result:?}"
+        );
+    }
+
+    assert!(
+        state
+            .db
+            .get_all_mcp_servers()
+            .expect("read servers")
+            .get("bad")
+            .is_none(),
+        "invalid spec must not be stored"
+    );
+    assert!(
+        !get_claude_mcp_path().exists(),
+        "invalid spec must not be written to the Claude live config"
+    );
+}
