@@ -2,7 +2,13 @@
  * 代理服务状态管理 Hook
  */
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
+import {
+  queryOptions,
+  useQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -14,6 +20,67 @@ import type {
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 /**
+ * 代理状态查询的共享定义（["proxyStatus"]）。
+ *
+ * 所有读取代理状态的 Hook 都基于它，避免多处定义的 key / 轮询策略漂移。
+ * 轮询间隔基于缓存中的原始数据（query.state.data）计算，而非 select 之后的值，
+ * 因此即使唯一的观察者只订阅了派生摘要，运行期间仍会持续轮询。
+ */
+export const proxyStatusQueryOptions = queryOptions({
+  queryKey: ["proxyStatus"],
+  queryFn: () => invoke<ProxyStatus>("get_proxy_status"),
+  // 仅在服务运行时轮询
+  refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+});
+
+/**
+ * 各应用接管状态查询的共享定义（["proxyTakeoverStatus"]，不轮询）。
+ */
+export const proxyTakeoverStatusQueryOptions = queryOptions({
+  queryKey: ["proxyTakeoverStatus"],
+  queryFn: () => invoke<ProxyTakeoverStatus>("get_proxy_takeover_status"),
+});
+
+export interface ProxyRuntimeSummary {
+  isRunning: boolean;
+  activeProviderId: string | undefined;
+}
+
+const EMPTY_PROXY_RUNTIME_SUMMARY: ProxyRuntimeSummary = {
+  isRunning: false,
+  activeProviderId: undefined,
+};
+
+/**
+ * 代理运行摘要：仅暴露「是否运行」与指定应用当前的活跃供应商。
+ *
+ * 通过 select + 结构共享，uptime / 请求计数等每次轮询都会变化的字段不会触发
+ * 消费者重渲染；只有 running 或该应用的 active target 变化时才会更新。
+ */
+export function useProxyRuntimeSummary(appId: string): ProxyRuntimeSummary {
+  const select = useCallback(
+    (status: ProxyStatus): ProxyRuntimeSummary => ({
+      isRunning: !!status?.running,
+      activeProviderId: status?.active_targets?.find(
+        (target) => target.app_type === appId,
+      )?.provider_id,
+    }),
+    [appId],
+  );
+
+  const { data } = useQuery({ ...proxyStatusQueryOptions, select });
+  return data ?? EMPTY_PROXY_RUNTIME_SUMMARY;
+}
+
+/**
+ * 各应用接管状态（只读、不轮询），供只需要接管状态的组件使用。
+ */
+export function useProxyTakeoverStatusQuery(): ProxyTakeoverStatus | undefined {
+  const { data } = useQuery(proxyTakeoverStatusQueryOptions);
+  return data;
+}
+
+/**
  * 代理服务状态管理
  */
 export function useProxyStatus() {
@@ -22,18 +89,14 @@ export function useProxyStatus() {
 
   // 查询状态（自动轮询）
   const { data: status, isLoading } = useQuery({
-    queryKey: ["proxyStatus"],
-    queryFn: () => invoke<ProxyStatus>("get_proxy_status"),
-    // 仅在服务运行时轮询
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    ...proxyStatusQueryOptions,
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });
 
   // 查询各应用接管状态
   const { data: takeoverStatus } = useQuery({
-    queryKey: ["proxyTakeoverStatus"],
-    queryFn: () => invoke<ProxyTakeoverStatus>("get_proxy_takeover_status"),
+    ...proxyTakeoverStatusQueryOptions,
     placeholderData: (previousData) => previousData,
   });
 

@@ -348,6 +348,95 @@ describe("useSettings hook", () => {
     expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
   });
 
+  it("syncs live providers when only hermes dir changes", async () => {
+    serverSettings = {
+      ...serverSettings,
+      hermesConfigDir: "/server/hermes",
+    };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        hermesConfigDir: "  /custom/hermes  ",
+        language: "zh",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.saveSettings(undefined, { silent: true });
+    });
+
+    const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    expect(payload.hermesConfigDir).toBe("/custom/hermes");
+    expect(applyClaudePluginConfigMock).not.toHaveBeenCalled();
+    expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not sync when only language changes", async () => {
+    serverSettings = {
+      ...serverSettings,
+      hermesConfigDir: "/server/hermes",
+      grokConfigDir: "/server/grok",
+    };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        // Same dirs, only surrounding whitespace differs: not a change.
+        hermesConfigDir: " /server/hermes ",
+        language: "en",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.saveSettings(undefined, { silent: true });
+    });
+
+    expect(mutateAsyncMock).toHaveBeenCalledTimes(1);
+    expect((mutateAsyncMock.mock.calls[0][0] as Settings).language).toBe("en");
+    expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
+  });
+
+  it("sanitizes blank hermes dir in payload", async () => {
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        hermesConfigDir: "  ",
+        grokConfigDir: "  /custom/grok  ",
+        language: "zh",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.saveSettings(undefined, { silent: true });
+    });
+
+    const savePayload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    expect(savePayload).toHaveProperty("hermesConfigDir", undefined);
+    expect(savePayload.grokConfigDir).toBe("/custom/grok");
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ hermesConfigDir: "   " });
+    });
+
+    const autoSavePayload = mutateAsyncMock.mock.calls[1][0] as Settings;
+    expect(autoSavePayload).toHaveProperty("hermesConfigDir", undefined);
+    expect(autoSavePayload.grokConfigDir).toBe("/custom/grok");
+    expect(autoSavePayload.claudeConfigDir).toBe("/server/claude");
+  });
+
   it("shows toast when Claude plugin sync fails but continues flow", async () => {
     // 设置服务器状态为 false,本地状态为 true,触发状态变化
     serverSettings = {
@@ -420,7 +509,9 @@ describe("useSettings hook", () => {
     });
 
     // 修复生效：读的是缓存实时值 true，payload=false，差异触发 clear_claude_config
-    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({ official: true });
+    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({
+      official: true,
+    });
     expect(syncCurrentProvidersLiveMock).toHaveBeenCalled();
   });
 

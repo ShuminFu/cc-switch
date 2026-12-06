@@ -41,7 +41,10 @@ import { useProviderActions } from "@/hooks/useProviderActions";
 import { openclawKeys, useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
 import { hermesApi } from "@/lib/api/hermes";
-import { useProxyStatus } from "@/hooks/useProxyStatus";
+import {
+  useProxyRuntimeSummary,
+  useProxyTakeoverStatusQuery,
+} from "@/hooks/useProxyStatus";
 import { useAutoCompact } from "@/hooks/useAutoCompact";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
@@ -263,22 +266,27 @@ function App() {
   const addActionButtonClass =
     "bg-orange-500 hover:bg-orange-600 dark:bg-orange-500 dark:hover:bg-orange-600 text-white shadow-lg shadow-orange-500/30 dark:shadow-orange-500/40 rounded-full w-8 h-8";
 
-  const {
-    isRunning: isProxyRunning,
-    takeoverStatus,
-    status: proxyStatus,
-  } = useProxyStatus();
+  // 只订阅派生摘要：代理运行时每 2 秒的状态轮询（uptime、请求计数等）
+  // 不会让整个 App 重渲染，仅在运行状态或当前应用的活跃供应商变化时更新。
+  const { isRunning: isProxyRunning, activeProviderId } =
+    useProxyRuntimeSummary(activeApp);
+  const takeoverStatus = useProxyTakeoverStatusQuery();
   const isCurrentAppTakeoverActive = takeoverStatus?.[activeApp] || false;
-  const activeProviderId = useMemo(() => {
-    const target = proxyStatus?.active_targets?.find(
-      (t) => t.app_type === activeApp,
-    );
-    return target?.provider_id;
-  }, [proxyStatus?.active_targets, activeApp]);
 
-  const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
+  const {
+    data,
+    isLoading,
+    isError: isProvidersError,
+    error: providersError,
+    refetch,
+  } = useProvidersQuery(activeApp, {
     isProxyRunning,
   });
+  // 仅在「没有任何可展示数据」时才视为加载失败：refetch 失败时 TanStack 会保留
+  // 上一次成功的数据，列表继续可见。注意出错后 placeholderData 不再生效，
+  // 因此 isError && !data 正好对应首次加载失败。
+  const providersLoadError =
+    isProvidersError && !data ? providersError : undefined;
   const providers = useMemo(() => data?.providers ?? {}, [data]);
   const currentProviderId = data?.currentProviderId ?? "";
   const isOpenClawView =
@@ -653,41 +661,65 @@ function App() {
     setEditingProvider(null);
   };
 
+  // 防止确认操作重入（双击等）：ref 同步生效，不依赖重渲染
+  const confirmPendingRef = useRef(false);
+
+  // 该函数永不 reject：失败时提示并关闭对话框
   const handleConfirmAction = async () => {
-    if (!confirmAction) return;
+    if (!confirmAction || confirmPendingRef.current) return;
+    confirmPendingRef.current = true;
     const { provider, action } = confirmAction;
 
-    if (action === "remove") {
-      // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
-      // Does NOT delete from database - provider remains in the list
-      await providersApi.removeFromLiveConfig(provider.id, activeApp);
-      // Invalidate queries to refresh the isInConfig state
-      if (activeApp === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
-        });
-      } else if (activeApp === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      } else if (activeApp === "hermes") {
-        await queryClient.invalidateQueries({
-          queryKey: hermesKeys.liveProviderIds,
-        });
+    try {
+      if (action === "remove") {
+        // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
+        // Does NOT delete from database - provider remains in the list
+        await providersApi.removeFromLiveConfig(provider.id, activeApp);
+        // Invalidate queries to refresh the isInConfig state
+        if (activeApp === "opencode") {
+          await queryClient.invalidateQueries({
+            queryKey: ["opencodeLiveProviderIds"],
+          });
+        } else if (activeApp === "openclaw") {
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.liveProviderIds,
+          });
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.health,
+          });
+        } else if (activeApp === "hermes") {
+          await queryClient.invalidateQueries({
+            queryKey: hermesKeys.liveProviderIds,
+          });
+        }
+        toast.success(
+          t("notifications.removeFromConfigSuccess", {
+            defaultValue: "已从配置移除",
+          }),
+          { closeButton: true },
+        );
+      } else {
+        await deleteProvider(provider.id);
       }
-      toast.success(
-        t("notifications.removeFromConfigSuccess", {
-          defaultValue: "已从配置移除",
-        }),
-        { closeButton: true },
-      );
-    } else {
-      await deleteProvider(provider.id);
+    } catch (error) {
+      if (action === "remove") {
+        const detail =
+          extractErrorMessage(error) ||
+          t("common.unknown", { defaultValue: "未知错误" });
+        toast.error(
+          t("notifications.removeFromConfigFailed", {
+            error: detail,
+            defaultValue: "从配置移除失败：{{error}}",
+          }),
+        );
+      } else {
+        // 删除失败的提示已由 deleteProvider 的 mutation onError 负责
+        console.error("[App] Failed to delete provider", error);
+      }
+    } finally {
+      confirmPendingRef.current = false;
+      setConfirmAction(null);
     }
-    setConfirmAction(null);
   };
 
   const generateUniqueProviderCopyKey = (
@@ -985,6 +1017,8 @@ function App() {
                       currentProviderId={currentProviderId}
                       appId={activeApp}
                       isLoading={isLoading}
+                      loadError={providersLoadError}
+                      onRetry={() => void refetch()}
                       isProxyRunning={isProxyRunning}
                       isProxyTakeover={
                         isProxyRunning && isCurrentAppTakeoverActive
@@ -1638,7 +1672,8 @@ function App() {
                 })
             : ""
         }
-        onConfirm={() => void handleConfirmAction()}
+        // 返回 Promise：ConfirmDialog 在其完成前禁用按钮，防止重复提交
+        onConfirm={() => handleConfirmAction()}
         onCancel={() => setConfirmAction(null)}
       />
 

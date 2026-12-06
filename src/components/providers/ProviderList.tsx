@@ -13,7 +13,7 @@ import {
   type CSSProperties,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Search, X } from "lucide-react";
+import { AlertTriangle, RefreshCw, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -46,6 +46,7 @@ import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -63,6 +64,9 @@ interface ProviderListProps {
   onOpenTerminal?: (provider: Provider) => void;
   onCreate?: () => void;
   isLoading?: boolean;
+  /** 供应商列表首次加载失败时的错误；设置后以错误面板代替空状态（不提供导入入口） */
+  loadError?: unknown;
+  onRetry?: () => void;
   isProxyRunning?: boolean; // 代理服务运行状态
   isProxyTakeover?: boolean; // 代理接管模式（Live配置已被接管）
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
@@ -85,6 +89,8 @@ export function ProviderList({
   onOpenTerminal,
   onCreate,
   isLoading = false,
+  loadError,
+  onRetry,
   isProxyRunning = false,
   isProxyTakeover = false,
   activeProviderId,
@@ -354,6 +360,37 @@ export function ProviderList({
             className="w-full border border-dashed rounded-lg h-28 border-muted-foreground/40 bg-muted/40"
           />
         ))}
+      </div>
+    );
+  }
+
+  if (sortedProviders.length === 0 && loadError) {
+    // 加载失败 ≠ 没有供应商：不能渲染空状态，否则其「导入当前配置」入口
+    // 可能在数据库暂时不可读时向非空数据库导入重复的默认供应商。
+    const errorDetail =
+      extractErrorMessage(loadError) ||
+      t("common.unknown", { defaultValue: "Unknown" });
+    return (
+      <div
+        role="alert"
+        data-testid="provider-load-error"
+        className="flex flex-col items-center justify-center rounded-lg border border-dashed border-destructive/50 p-10 text-center"
+      >
+        <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-destructive/10">
+          <AlertTriangle className="h-7 w-7 text-destructive" />
+        </div>
+        <p className="max-w-lg whitespace-pre-wrap break-words text-sm text-muted-foreground">
+          {t("provider.loadFailed", {
+            error: errorDetail,
+            defaultValue: "Failed to load providers: {{error}}",
+          })}
+        </p>
+        {onRetry && (
+          <Button className="mt-6" variant="outline" onClick={onRetry}>
+            <RefreshCw className="mr-2 h-4 w-4" />
+            {t("common.retry", { defaultValue: "Retry" })}
+          </Button>
+        )}
       </div>
     );
   }
