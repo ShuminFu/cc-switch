@@ -5342,5 +5342,516 @@ mod tests {
             assert_eq!(status.failover_count, 1);
             assert_eq!(status.failed_requests, 0);
         }
+
+        // ===== PXC-10：attempt 成功/失败记账的特征测试 =====
+        // 固定每条出口路径对 ProxyStatus、current_providers 与各 provider 熔断器的影响，
+        // 保证重构 forward_with_retry_inner 前后完全一致。
+
+        #[derive(Debug, PartialEq)]
+        pub(super) struct Bookkeeping {
+            pub(super) success_requests: u64,
+            pub(super) failed_requests: u64,
+            pub(super) failover_count: u64,
+            pub(super) success_rate: f32,
+            pub(super) last_error: Option<String>,
+            pub(super) current_provider: Option<String>,
+            /// (provider id, 熔断器 (total_requests, failed_requests))；None 表示熔断器从未创建
+            pub(super) breakers: Vec<(&'static str, Option<(u32, u32)>)>,
+        }
+
+        pub(super) async fn bookkeeping(
+            forwarder: &RequestForwarder,
+            provider_ids: &[&'static str],
+        ) -> Bookkeeping {
+            let status = forwarder.status.read().await.clone();
+            let current_provider = forwarder
+                .current_providers
+                .read()
+                .await
+                .get("claude")
+                .map(|(id, _)| id.clone());
+            let mut breakers = Vec::new();
+            for id in provider_ids {
+                let stats = forwarder
+                    .router
+                    .get_circuit_breaker_stats(id, "claude")
+                    .await
+                    .map(|stats| (stats.total_requests, stats.failed_requests));
+                breakers.push((*id, stats));
+            }
+            Bookkeeping {
+                success_requests: status.success_requests,
+                failed_requests: status.failed_requests,
+                failover_count: status.failover_count,
+                success_rate: status.success_rate,
+                last_error: status.last_error,
+                current_provider,
+                breakers,
+            }
+        }
+
+        /// 普通成功结果的熔断器记录是异步的：轮询到与期望一致（或超时）后再断言。
+        pub(super) async fn assert_bookkeeping(
+            forwarder: &RequestForwarder,
+            expected: Bookkeeping,
+        ) {
+            let ids: Vec<&'static str> = expected.breakers.iter().map(|(id, _)| *id).collect();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let actual = bookkeeping(forwarder, &ids).await;
+                if actual == expected || tokio::time::Instant::now() >= deadline {
+                    assert_eq!(actual, expected);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        fn upstream_error_text(status: u16, body: &str) -> String {
+            ProxyError::UpstreamError {
+                status,
+                body: Some(body.to_string()),
+            }
+            .to_string()
+        }
+
+        const BAD_REQUEST_BODY: &str = r#"{"error":{"message":"max_tokens: field required"}}"#;
+        const BUDGET_ERROR_BODY: &str = r#"{"error":{"type":"invalid_request_error","message":"thinking.budget_tokens: Input should be greater than or equal to 1024"}}"#;
+        const IMAGE_ERROR_BODY: &str =
+            r#"{"error":{"message":"This model does not support image input"}}"#;
+
+        async fn characterize(
+            routes: Vec<MockRoute>,
+            body: Value,
+        ) -> (
+            RequestForwarder,
+            MockHits,
+            Result<ForwardResult, ForwardError>,
+        ) {
+            let (addr, hits) = spawn_mock_upstream(routes).await;
+            let forwarder = failover_forwarder(2, "a");
+            let result = send(&forwarder, providers_for(addr, &["/a", "/b"]), body).await;
+            (forwarder, hits, result)
+        }
+
+        #[tokio::test]
+        async fn characterize_first_provider_success() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route("/a", vec![ok_response()]),
+                    route("/b", vec![ok_response()]),
+                ],
+                plain_body(),
+            )
+            .await;
+
+            assert_eq!(expect_ok(result).provider.id, "a");
+            assert_eq!(hits.order(), vec!["/a"]);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 0,
+                    failover_count: 0,
+                    success_rate: 100.0,
+                    last_error: None,
+                    current_provider: Some("a".into()),
+                    breakers: vec![("a", Some((1, 0))), ("b", None)],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_retryable_failover_success() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route(
+                        "/a",
+                        vec![json_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            r#"{"error":{"message":"a is down"}}"#,
+                        )],
+                    ),
+                    route("/b", vec![ok_response()]),
+                ],
+                plain_body(),
+            )
+            .await;
+
+            assert_eq!(expect_ok(result).provider.id, "b");
+            assert_eq!(hits.order(), vec!["/a", "/b"]);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 0,
+                    failover_count: 1,
+                    success_rate: 100.0,
+                    last_error: None,
+                    current_provider: Some("b".into()),
+                    breakers: vec![("a", Some((1, 1))), ("b", Some((1, 0)))],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_signature_rectifier_retry_success() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route("/a", vec![signature_error_response(), ok_response()]),
+                    route("/b", vec![ok_response()]),
+                ],
+                body_with_thinking(),
+            )
+            .await;
+
+            assert_eq!(expect_ok(result).provider.id, "a");
+            assert_eq!(hits.order(), vec!["/a", "/a"]);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 0,
+                    failover_count: 0,
+                    success_rate: 100.0,
+                    last_error: None,
+                    current_provider: Some("a".into()),
+                    breakers: vec![("a", Some((1, 0))), ("b", None)],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_budget_rectifier_retry_success() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route(
+                        "/a",
+                        vec![
+                            json_response(StatusCode::BAD_REQUEST, BUDGET_ERROR_BODY),
+                            ok_response(),
+                        ],
+                    ),
+                    route("/b", vec![ok_response()]),
+                ],
+                plain_body(),
+            )
+            .await;
+
+            assert_eq!(expect_ok(result).provider.id, "a");
+            assert_eq!(hits.order(), vec!["/a", "/a"]);
+            let retried = &hits.bodies("/a")[1];
+            assert_eq!(retried["thinking"]["type"], "enabled");
+            assert_eq!(retried["thinking"]["budget_tokens"], 32000);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 0,
+                    failover_count: 0,
+                    success_rate: 100.0,
+                    last_error: None,
+                    current_provider: Some("a".into()),
+                    breakers: vec![("a", Some((1, 0))), ("b", None)],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_media_retry_success() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route(
+                        "/a",
+                        vec![
+                            json_response(StatusCode::BAD_REQUEST, IMAGE_ERROR_BODY),
+                            ok_response(),
+                        ],
+                    ),
+                    route("/b", vec![ok_response()]),
+                ],
+                body_with_image("claude-sonnet-4-5"),
+            )
+            .await;
+
+            assert_eq!(expect_ok(result).provider.id, "a");
+            assert_eq!(hits.order(), vec!["/a", "/a"]);
+            let bodies = hits.bodies("/a");
+            assert!(crate::proxy::media_sanitizer::contains_image_blocks(
+                &bodies[0]
+            ));
+            assert!(!crate::proxy::media_sanitizer::contains_image_blocks(
+                &bodies[1]
+            ));
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 0,
+                    failover_count: 0,
+                    success_rate: 100.0,
+                    last_error: None,
+                    current_provider: Some("a".into()),
+                    breakers: vec![("a", Some((1, 0))), ("b", None)],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_non_retryable_failure() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route(
+                        "/a",
+                        vec![json_response(StatusCode::BAD_REQUEST, BAD_REQUEST_BODY)],
+                    ),
+                    route("/b", vec![ok_response()]),
+                ],
+                plain_body(),
+            )
+            .await;
+
+            assert_eq!(upstream_error(&expect_err(result)).0, 400);
+            assert_eq!(hits.order(), vec!["/a"]);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 0,
+                    failed_requests: 1,
+                    failover_count: 0,
+                    success_rate: 0.0,
+                    last_error: Some(upstream_error_text(400, BAD_REQUEST_BODY)),
+                    current_provider: None,
+                    breakers: vec![("a", Some((0, 0))), ("b", None)],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_all_providers_failed() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route(
+                        "/a",
+                        vec![json_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            r#"{"error":{"message":"a is down"}}"#,
+                        )],
+                    ),
+                    route(
+                        "/b",
+                        vec![json_response(
+                            StatusCode::BAD_GATEWAY,
+                            r#"{"error":{"message":"b is down"}}"#,
+                        )],
+                    ),
+                ],
+                plain_body(),
+            )
+            .await;
+
+            let err = expect_err(result);
+            assert_eq!(upstream_error(&err).0, 502);
+            assert_eq!(err.provider.map(|p| p.id), Some("b".to_string()));
+            assert_eq!(hits.order(), vec!["/a", "/b"]);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 0,
+                    failed_requests: 1,
+                    failover_count: 0,
+                    success_rate: 0.0,
+                    last_error: Some("所有供应商都失败".into()),
+                    current_provider: None,
+                    breakers: vec![("a", Some((1, 1))), ("b", Some((1, 1)))],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_rectified_retry_non_retryable_failure() {
+            let retry_body = r#"{"error":{"message":"messages: still malformed"}}"#;
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route(
+                        "/a",
+                        vec![
+                            signature_error_response(),
+                            json_response(StatusCode::UNPROCESSABLE_ENTITY, retry_body),
+                        ],
+                    ),
+                    route("/b", vec![ok_response()]),
+                ],
+                body_with_thinking(),
+            )
+            .await;
+
+            let err = expect_err(result);
+            assert_eq!(upstream_error(&err).0, 422);
+            assert_eq!(err.provider.map(|p| p.id), Some("a".to_string()));
+            assert_eq!(hits.order(), vec!["/a", "/a"]);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 0,
+                    failed_requests: 1,
+                    failover_count: 0,
+                    success_rate: 0.0,
+                    last_error: Some(upstream_error_text(422, retry_body)),
+                    current_provider: None,
+                    breakers: vec![("a", Some((0, 0))), ("b", None)],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_rectified_retry_retryable_failure_then_all_failed() {
+            let (forwarder, hits, result) = characterize(
+                vec![
+                    route(
+                        "/a",
+                        vec![
+                            signature_error_response(),
+                            json_response(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                r#"{"error":{"message":"a is down"}}"#,
+                            ),
+                        ],
+                    ),
+                    route(
+                        "/b",
+                        vec![json_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            r#"{"error":{"message":"b is down"}}"#,
+                        )],
+                    ),
+                ],
+                body_with_thinking(),
+            )
+            .await;
+
+            let err = expect_err(result);
+            assert_eq!(err.provider.map(|p| p.id), Some("b".to_string()));
+            assert_eq!(hits.order(), vec!["/a", "/a", "/b"]);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 0,
+                    failed_requests: 1,
+                    failover_count: 0,
+                    success_rate: 0.0,
+                    last_error: Some("所有供应商都失败".into()),
+                    current_provider: None,
+                    breakers: vec![("a", Some((1, 1))), ("b", Some((1, 1)))],
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn characterize_counters_accumulate_across_requests() {
+            let (addr, _hits) = spawn_mock_upstream(vec![
+                route("/a", vec![ok_response()]),
+                route(
+                    "/c",
+                    vec![json_response(StatusCode::BAD_REQUEST, BAD_REQUEST_BODY)],
+                ),
+                route(
+                    "/d",
+                    vec![json_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        r#"{"error":{"message":"d is down"}}"#,
+                    )],
+                ),
+                route(
+                    "/e",
+                    vec![json_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        r#"{"error":{"message":"e is down"}}"#,
+                    )],
+                ),
+                route(
+                    "/f",
+                    vec![json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        r#"{"error":{"message":"f is down"}}"#,
+                    )],
+                ),
+                route("/g", vec![ok_response()]),
+            ])
+            .await;
+            let forwarder = failover_forwarder(2, "a");
+            let rate = |success: u64, total: u64| (success as f32 / total as f32) * 100.0;
+
+            expect_ok(send(&forwarder, providers_for(addr, &["/a"]), plain_body()).await);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 0,
+                    failover_count: 0,
+                    success_rate: rate(1, 1),
+                    last_error: None,
+                    current_provider: Some("a".into()),
+                    breakers: vec![("a", Some((1, 0)))],
+                },
+            )
+            .await;
+
+            expect_err(send(&forwarder, providers_for(addr, &["/c"]), plain_body()).await);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 1,
+                    failover_count: 0,
+                    success_rate: rate(1, 2),
+                    last_error: Some(upstream_error_text(400, BAD_REQUEST_BODY)),
+                    current_provider: Some("a".into()),
+                    breakers: vec![("a", Some((1, 0))), ("c", None)],
+                },
+            )
+            .await;
+
+            expect_err(send(&forwarder, providers_for(addr, &["/d", "/e"]), plain_body()).await);
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 1,
+                    failed_requests: 2,
+                    failover_count: 0,
+                    success_rate: rate(1, 3),
+                    last_error: Some("所有供应商都失败".into()),
+                    current_provider: Some("a".into()),
+                    breakers: vec![("d", Some((1, 1))), ("e", Some((1, 1)))],
+                },
+            )
+            .await;
+
+            let result =
+                expect_ok(send(&forwarder, providers_for(addr, &["/f", "/g"]), plain_body()).await);
+            assert_eq!(result.provider.id, "g");
+            assert_bookkeeping(
+                &forwarder,
+                Bookkeeping {
+                    success_requests: 2,
+                    failed_requests: 2,
+                    failover_count: 1,
+                    success_rate: rate(2, 4),
+                    last_error: None,
+                    current_provider: Some("g".into()),
+                    breakers: vec![("f", Some((1, 1))), ("g", Some((1, 0)))],
+                },
+            )
+            .await;
+        }
     }
 }
