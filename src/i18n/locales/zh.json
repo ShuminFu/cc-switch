@@ -2386,6 +2386,8 @@
     "importing": "导入中...",
     "warning": "请确认以上信息准确无误后再导入。导入后可在供应商列表中编辑或删除。",
     "parseError": "深链接解析失败",
+    "queued": "已有导入请求正在确认中，此链接已加入队列，将在之后显示。",
+    "queueFull": "待处理的导入请求过多，已忽略此链接。请完成当前确认后重新打开。",
     "importSuccess": "导入成功",
     "importSuccessDescription": "供应商 \"{{name}}\" 已成功导入",
     "importError": "导入失败",
@@ -2402,6 +2404,8 @@
       "serverCount": "MCP Servers ({{count}} 个)",
       "enabledWarning": "导入后将立即写入所有指定应用的配置文件",
       "storedOnly": "仅保存到 CC Switch，不会写入任何应用的配置文件。之后可在 MCP 页面按应用启用。",
+      "alreadyInstalled": "已安装。仅会更改应用启用状态，现有配置保持不变。",
+      "alreadyInstalledUnchanged": "已安装。将保持不变。",
       "transport": "传输方式",
       "command": "命令",
       "args": "参数",
@@ -2416,6 +2420,7 @@
       "name": "名称",
       "description": "描述",
       "contentPreview": "内容预览",
+      "length": "{{count}} 个字符",
       "enabledWarning": "导入后将立即启用此提示词，其他提示词将被禁用"
     },
     "skill": {

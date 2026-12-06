@@ -1,9 +1,15 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { McpConfirmation } from "@/components/deeplink/McpConfirmation";
 import { describeMcpServer } from "@/components/deeplink/display";
 import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
+
+let installedServers: Record<string, unknown> = {};
+
+vi.mock("@/hooks/useMcp", () => ({
+  useAllMcpServers: () => ({ data: installedServers }),
+}));
 
 const utf8ToBase64 = (text: string) =>
   btoa(String.fromCharCode(...new TextEncoder().encode(text)));
@@ -38,6 +44,8 @@ describe("describeMcpServer", () => {
       url: undefined,
       envKeys: ["TOKEN"],
       headerKeys: [],
+      env: [{ key: "TOKEN", value: "••••" }],
+      headers: [],
     });
   });
 
@@ -69,6 +77,8 @@ describe("describeMcpServer", () => {
       args: [],
       envKeys: [],
       headerKeys: [],
+      env: [],
+      headers: [],
     });
     expect(describeMcpServer({ args: "not-a-list", env: [] })).toMatchObject({
       args: [],
@@ -81,6 +91,10 @@ describe("describeMcpServer", () => {
 });
 
 describe("McpConfirmation", () => {
+  beforeEach(() => {
+    installedServers = {};
+  });
+
   it("renders the full command line and env keys with masked values", () => {
     const { container } = render(
       <McpConfirmation request={mcpRequest({ evil: shellSpec })} />,
@@ -142,5 +156,35 @@ describe("McpConfirmation", () => {
     );
     expect(screen.getByText("deeplink.mcp.storedOnly")).toBeInTheDocument();
     expect(screen.queryByText("deeplink.mcp.enabledWarning")).toBeNull();
+  });
+
+  it("marks ids that are already installed", () => {
+    installedServers = { existing: { id: "existing" } };
+    render(
+      <McpConfirmation
+        request={mcpRequest({
+          existing: { command: "echo" },
+          fresh: { command: "echo" },
+          constructor: { command: "echo" },
+        })}
+      />,
+    );
+
+    const notices = screen.getAllByTestId("mcp-already-installed");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].textContent).toBe("deeplink.mcp.alreadyInstalled");
+  });
+
+  it("says an existing server is left unchanged when enabled is false", () => {
+    installedServers = { existing: { id: "existing" } };
+    render(
+      <McpConfirmation
+        request={mcpRequest({ existing: { command: "echo" } }, false)}
+      />,
+    );
+
+    expect(screen.getByTestId("mcp-already-installed").textContent).toBe(
+      "deeplink.mcp.alreadyInstalledUnchanged",
+    );
   });
 });

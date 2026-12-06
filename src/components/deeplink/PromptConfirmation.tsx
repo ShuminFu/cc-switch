@@ -14,6 +14,11 @@ export function PromptConfirmation({
     if (!request.content) return "";
     return decodeBase64Utf8(request.content);
   }, [request.content]);
+  // Count code points, not UTF-16 units, so emoji/CJK are counted once.
+  const charCount = useMemo(
+    () => Array.from(decodedContent).length,
+    [decodedContent],
+  );
 
   return (
     <div className="space-y-4">
@@ -43,12 +48,23 @@ export function PromptConfirmation({
       )}
 
       <div>
-        <label className="block text-sm font-medium text-muted-foreground">
-          {t("deeplink.prompt.contentPreview")}
-        </label>
-        <pre className="mt-1 max-h-48 overflow-auto bg-muted/50 p-2 rounded text-xs whitespace-pre-wrap border">
-          {decodedContent.substring(0, 500)}
-          {decodedContent.length > 500 && "..."}
+        <div className="flex items-baseline justify-between gap-2">
+          <label className="block text-sm font-medium text-muted-foreground">
+            {t("deeplink.prompt.contentPreview")}
+          </label>
+          <span
+            className="text-xs text-muted-foreground"
+            data-testid="prompt-length"
+          >
+            {t("deeplink.prompt.length", { count: charCount })}
+          </span>
+        </div>
+        {/* The full content is written to CLAUDE.md/AGENTS.md, so show all of it */}
+        <pre
+          className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words bg-muted/50 p-2 rounded text-xs border"
+          data-testid="prompt-content"
+        >
+          {decodedContent}
         </pre>
       </div>
 

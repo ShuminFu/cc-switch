@@ -2386,6 +2386,8 @@
     "importing": "Importing...",
     "warning": "Please confirm the information above is correct before importing. You can edit or delete it later in the provider list.",
     "parseError": "Failed to parse deep link",
+    "queued": "Another import is being reviewed. This link has been queued and will be shown next.",
+    "queueFull": "Too many pending imports. This link was ignored; finish the current review and open it again.",
     "importSuccess": "Import successful",
     "importSuccessDescription": "Provider \"{{name}}\" has been successfully imported",
     "importError": "Failed to import",
@@ -2402,6 +2404,8 @@
       "serverCount": "MCP Servers ({{count}})",
       "enabledWarning": "After import, configurations will be written to all specified apps immediately",
       "storedOnly": "Servers will only be saved to CC Switch and not written to any app config. Enable them per app later on the MCP page.",
+      "alreadyInstalled": "Already installed. Only app enablement will change; the existing configuration is kept.",
+      "alreadyInstalledUnchanged": "Already installed. It will be left unchanged.",
       "transport": "Transport",
       "command": "Command",
       "args": "Arguments",
@@ -2416,6 +2420,7 @@
       "name": "Name",
       "description": "Description",
       "contentPreview": "Content Preview",
+      "length": "{{count}} characters",
       "enabledWarning": "After import, this prompt will be enabled immediately and other prompts will be disabled"
     },
     "skill": {

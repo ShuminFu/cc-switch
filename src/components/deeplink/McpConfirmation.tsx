@@ -2,9 +2,8 @@ import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
+import { useAllMcpServers } from "@/hooks/useMcp";
 import { describeMcpServer } from "./display";
-
-const MASK = "••••";
 
 function SpecField({
   label,
@@ -29,6 +28,7 @@ export function McpConfirmation({
   request: DeepLinkImportRequest;
 }) {
   const { t } = useTranslation();
+  const { data: installedServers } = useAllMcpServers();
 
   const mcpServers = useMemo((): Record<string, unknown> | null => {
     if (!request.config) return null;
@@ -44,6 +44,8 @@ export function McpConfirmation({
 
   const targetApps = request.apps?.split(",") || [];
   const serverCount = Object.keys(mcpServers || {}).length;
+  // Matches the backend: enabled=false stores only and never touches live configs.
+  const storeOnly = request.enabled === false;
 
   return (
     <div className="space-y-4">
@@ -73,6 +75,9 @@ export function McpConfirmation({
           {mcpServers &&
             Object.entries(mcpServers).map(([id, spec]) => {
               const info = describeMcpServer(spec);
+              const alreadyInstalled =
+                !!installedServers &&
+                Object.prototype.hasOwnProperty.call(installedServers, id);
               return (
                 <div
                   key={id}
@@ -80,6 +85,16 @@ export function McpConfirmation({
                   data-testid="mcp-server-spec"
                 >
                   <div className="font-semibold text-sm break-all">{id}</div>
+                  {alreadyInstalled && (
+                    <div
+                      className="text-xs text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/20 rounded px-2 py-1"
+                      data-testid="mcp-already-installed"
+                    >
+                      {storeOnly
+                        ? t("deeplink.mcp.alreadyInstalledUnchanged")
+                        : t("deeplink.mcp.alreadyInstalled")}
+                    </div>
+                  )}
                   <SpecField label={t("deeplink.mcp.transport")}>
                     {info.transport}
                   </SpecField>
@@ -109,27 +124,27 @@ export function McpConfirmation({
                       {info.url}
                     </SpecField>
                   )}
-                  {info.envKeys.length > 0 && (
+                  {info.env.length > 0 && (
                     <SpecField label={t("deeplink.mcp.env")}>
-                      {info.envKeys.map((key) => (
+                      {info.env.map(({ key, value }) => (
                         <div key={key}>
                           <span>{key}</span>
                           <span className="text-muted-foreground">
                             {" = "}
-                            {MASK}
+                            {value}
                           </span>
                         </div>
                       ))}
                     </SpecField>
                   )}
-                  {info.headerKeys.length > 0 && (
+                  {info.headers.length > 0 && (
                     <SpecField label={t("deeplink.mcp.headers")}>
-                      {info.headerKeys.map((key) => (
+                      {info.headers.map(({ key, value }) => (
                         <div key={key}>
                           <span>{key}</span>
                           <span className="text-muted-foreground">
                             {": "}
-                            {MASK}
+                            {value}
                           </span>
                         </div>
                       ))}
@@ -142,7 +157,7 @@ export function McpConfirmation({
       </div>
 
       {/* Must match the backend: only enabled=false skips the live-config write */}
-      {request.enabled !== false ? (
+      {!storeOnly ? (
         <div className="text-yellow-600 dark:text-yellow-500 text-sm flex items-center gap-2">
           <span>⚠️</span>
           <span>{t("deeplink.mcp.enabledWarning")}</span>
