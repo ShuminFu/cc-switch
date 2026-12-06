@@ -1,6 +1,6 @@
 //! Deep link module tests
 
-use super::mcp::parse_mcp_apps;
+use super::mcp::{import_mcp_from_deeplink, parse_mcp_apps};
 use super::parser::parse_deeplink_url;
 use super::prompt::import_prompt_from_deeplink;
 use super::provider::parse_and_merge_config;
@@ -812,6 +812,166 @@ fn test_parse_mcp_apps() {
 
     let err = parse_mcp_apps("invalid").unwrap_err();
     assert!(err.to_string().contains("Invalid app"));
+}
+
+// MCP deep-link import tests touch the DB and the Claude live config, so HOME is
+// isolated and the tests are serialized. `~/.claude/` must exist, otherwise
+// `should_sync_claude_mcp()` skips the live write and the "no write" checks would
+// pass vacuously.
+
+fn mcp_import_request(config: serde_json::Value, enabled: Option<bool>) -> DeepLinkImportRequest {
+    DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "mcp".to_string(),
+        apps: Some("claude".to_string()),
+        enabled,
+        config: Some(BASE64_STANDARD.encode(config.to_string())),
+        config_format: Some("json".to_string()),
+        ..Default::default()
+    }
+}
+
+fn prepare_claude_home() -> (TestHomeGuard, std::path::PathBuf) {
+    let guard = TestHomeGuard::new();
+    let home = crate::config::get_home_dir();
+    std::fs::create_dir_all(home.join(".claude")).expect("create ~/.claude");
+    (guard, home)
+}
+
+fn claude_live_has_server(id: &str) -> bool {
+    let path = crate::config::get_claude_mcp_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).expect("parse ~/.claude.json");
+    value
+        .get("mcpServers")
+        .and_then(|servers| servers.get(id))
+        .is_some()
+}
+
+#[test]
+#[serial_test::serial]
+fn deeplink_mcp_rejects_invalid_spec() {
+    let (_guard, home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    let request = mcp_import_request(
+        serde_json::json!({ "mcpServers": { "x": { "type": "stdio" } } }),
+        None,
+    );
+    let result = import_mcp_from_deeplink(&state, request).expect("import runs");
+
+    assert_eq!(result.imported_count, 0);
+    assert!(result.imported_ids.is_empty());
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].id, "x");
+    assert!(state.db.get_all_mcp_servers().unwrap().get("x").is_none());
+    assert!(!home.join(".claude.json").exists());
+}
+
+#[test]
+#[serial_test::serial]
+fn deeplink_mcp_rejects_untrimmed_id() {
+    let (_guard, home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    let long_id = "a".repeat(129);
+    let mut servers = serde_json::Map::new();
+    for id in [" x", "y ", "", "bad\nid", long_id.as_str()] {
+        servers.insert(id.to_string(), serde_json::json!({ "command": "echo" }));
+    }
+    servers.insert("ok".to_string(), serde_json::json!({ "command": "echo" }));
+    let request = mcp_import_request(serde_json::json!({ "mcpServers": servers }), None);
+
+    let result = import_mcp_from_deeplink(&state, request).expect("import runs");
+
+    let mut failed: Vec<&str> = result.failed.iter().map(|f| f.id.as_str()).collect();
+    failed.sort();
+    let mut expected = vec![" x", "y ", "", "bad\nid", long_id.as_str()];
+    expected.sort();
+    assert_eq!(failed, expected);
+    assert_eq!(result.imported_ids, vec!["ok".to_string()]);
+
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    assert_eq!(stored.keys().collect::<Vec<_>>(), vec!["ok"]);
+    assert!(claude_live_has_server("ok"));
+    assert!(!claude_live_has_server(" x"));
+    let _ = home;
+}
+
+#[test]
+#[serial_test::serial]
+fn deeplink_mcp_enabled_false_stores_without_live_write() {
+    let (_guard, home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    let request = mcp_import_request(
+        serde_json::json!({ "mcpServers": { "echo": { "command": "echo", "args": ["hi"] } } }),
+        Some(false),
+    );
+    let result = import_mcp_from_deeplink(&state, request).expect("import runs");
+
+    assert_eq!(result.imported_ids, vec!["echo".to_string()]);
+    assert!(result.failed.is_empty());
+
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    let server = stored.get("echo").expect("server stored");
+    assert!(server.apps.is_empty(), "all apps must be disabled");
+    assert!(!home.join(".claude.json").exists());
+    assert!(!claude_live_has_server("echo"));
+}
+
+#[test]
+#[serial_test::serial]
+fn deeplink_mcp_enabled_false_leaves_existing_server_untouched() {
+    let (_guard, _home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    // Seed an existing server that is not enabled for Claude.
+    let existing = crate::app_config::McpServer {
+        id: "echo".to_string(),
+        name: "Echo".to_string(),
+        server: serde_json::json!({ "command": "echo" }),
+        apps: crate::app_config::McpApps::default(),
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    };
+    state.db.save_mcp_server(&existing).unwrap();
+
+    let request = mcp_import_request(
+        serde_json::json!({ "mcpServers": { "echo": { "command": "other" } } }),
+        Some(false),
+    );
+    let result = import_mcp_from_deeplink(&state, request).expect("import runs");
+
+    assert_eq!(result.imported_ids, vec!["echo".to_string()]);
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    let server = stored.get("echo").unwrap();
+    assert!(server.apps.is_empty());
+    assert_eq!(server.server, serde_json::json!({ "command": "echo" }));
+    assert!(!claude_live_has_server("echo"));
+}
+
+#[test]
+#[serial_test::serial]
+fn deeplink_mcp_default_enabled_still_syncs() {
+    let (_guard, home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    let request = mcp_import_request(
+        serde_json::json!({ "mcpServers": { "echo": { "command": "echo" } } }),
+        None,
+    );
+    let result = import_mcp_from_deeplink(&state, request).expect("import runs");
+
+    assert_eq!(result.imported_ids, vec!["echo".to_string()]);
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    assert!(stored.get("echo").unwrap().apps.claude);
+    assert!(home.join(".claude.json").exists());
+    assert!(claude_live_has_server("echo"));
 }
 
 #[test]

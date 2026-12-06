@@ -97,3 +97,98 @@ pub fn infer_homepage_from_endpoint(endpoint: &str) -> Option<String> {
 
     Some(format!("https://{clean_host}"))
 }
+
+/// Redact a deep-link URL for logging.
+///
+/// Deep links carry secrets (`apiKey`, `usageApiKey`, base64 configs, ...), so a
+/// raw URL must never reach a log line. The output keeps only
+/// `scheme://host/path` plus the sorted, de-duplicated query **keys**
+/// (`?[keys:a,b]`). A URL that does not parse keeps everything before `?`/`#`
+/// and replaces the query with `?[redacted]`.
+pub(crate) fn redact_url_for_log(url_str: &str) -> String {
+    match Url::parse(url_str) {
+        Ok(url) => {
+            let mut output = format!("{}://", url.scheme());
+            if let Some(host) = url.host_str() {
+                output.push_str(host);
+            }
+            output.push_str(url.path());
+
+            let mut keys: Vec<String> = url.query_pairs().map(|(k, _)| k.to_string()).collect();
+            keys.sort();
+            keys.dedup();
+
+            if !keys.is_empty() {
+                output.push_str("?[keys:");
+                output.push_str(&keys.join(","));
+                output.push(']');
+            }
+
+            output
+        }
+        Err(_) => {
+            let base = url_str.split('#').next().unwrap_or(url_str);
+            match base.split_once('?') {
+                Some((prefix, _)) => format!("{prefix}?[redacted]"),
+                None => base.to_string(),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::redact_url_for_log;
+
+    #[test]
+    fn redact_keeps_scheme_host_path_and_query_keys_only() {
+        let out = redact_url_for_log("ccswitch://v1/import?resource=provider&apiKey=sk-secret");
+        assert_eq!(out, "ccswitch://v1/import?[keys:apiKey,resource]");
+        assert!(out.contains("apiKey"));
+        assert!(out.contains("resource"));
+        assert!(!out.contains("sk-secret"));
+        assert!(!out.contains("provider"));
+    }
+
+    #[test]
+    fn redact_dedups_and_sorts_keys() {
+        let out = redact_url_for_log(
+            "ccswitch://v1/import?name=a&apiKey=k1&apiKey=k2&config=Zm9v&name=b#frag-secret",
+        );
+        assert_eq!(out, "ccswitch://v1/import?[keys:apiKey,config,name]");
+        assert!(!out.contains("k1"));
+        assert!(!out.contains("frag-secret"));
+    }
+
+    #[test]
+    fn redact_unparseable_url_strips_query_and_fragment() {
+        // No scheme: `Url::parse` fails, so the fallback path is used.
+        let out = redact_url_for_log("not a url?apiKey=sk-secret#frag");
+        assert_eq!(out, "not a url?[redacted]");
+        assert!(!out.contains("sk-secret"));
+
+        let out = redact_url_for_log("not a url#apiKey=sk-secret");
+        assert_eq!(out, "not a url");
+        assert!(!out.contains("sk-secret"));
+    }
+
+    #[test]
+    fn redact_url_without_query_is_unchanged() {
+        assert_eq!(
+            redact_url_for_log("ccswitch://v1/import"),
+            "ccswitch://v1/import"
+        );
+        assert_eq!(
+            redact_url_for_log("https://example.com/path"),
+            "https://example.com/path"
+        );
+    }
+
+    #[test]
+    fn redact_empty_query_has_no_keys_section() {
+        assert_eq!(
+            redact_url_for_log("ccswitch://v1/import?"),
+            "ccswitch://v1/import"
+        );
+    }
+}

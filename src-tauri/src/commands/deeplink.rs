@@ -1,6 +1,6 @@
 use crate::deeplink::{
     import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
-    import_skill_from_deeplink, parse_deeplink_url, DeepLinkImportRequest,
+    import_skill_from_deeplink, parse_deeplink_url, redact_url_for_log, DeepLinkImportRequest,
 };
 use crate::store::AppState;
 use tauri::State;
@@ -8,8 +8,19 @@ use tauri::State;
 /// Parse a deep link URL and return the parsed request for frontend confirmation
 #[tauri::command]
 pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
-    log::info!("Parsing deep link URL: {url}");
+    log::info!("Parsing deep link URL: {}", redact_url_for_log(&url));
     parse_deeplink_url(&url).map_err(|e| e.to_string())
+}
+
+/// Take every deep-link import request queued by the backend.
+///
+/// The frontend calls this on mount and whenever a `deeplink-import` event
+/// arrives, so links received before the webview listened (cold start,
+/// lightweight mode) are still delivered. Draining empties the queue, so each
+/// request is returned exactly once.
+#[tauri::command]
+pub fn take_pending_deeplinks() -> Vec<DeepLinkImportRequest> {
+    crate::deeplink::drain_pending()
 }
 
 /// Merge configuration from Base64/URL into a deep link request

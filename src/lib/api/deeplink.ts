@@ -80,6 +80,17 @@ export const deeplinkApi = {
   },
 
   /**
+   * Take every deep link import request queued by the backend.
+   * The backend queues each parsed link before emitting `deeplink-import`, so
+   * links that arrive before the webview listens (cold start, lightweight
+   * mode) are not lost. Draining empties the queue (exactly-once delivery).
+   * @returns Queued requests in arrival order (empty when nothing is pending)
+   */
+  takePendingDeeplinks: async (): Promise<DeepLinkImportRequest[]> => {
+    return invoke("take_pending_deeplinks");
+  },
+
+  /**
    * Merge configuration from Base64/URL into a deep link request
    * This is used to show the complete configuration in the confirmation dialog
    * @param request The deep link import request

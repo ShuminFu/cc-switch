@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
@@ -17,11 +17,16 @@ import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
+import { displayValue, maskSecret } from "./deeplink/display";
+import { decodeBase64Utf8 } from "@/lib/utils/base64";
 
 interface DeeplinkError {
   url: string;
   error: string;
 }
+
+/** Requests held while another one is under review (extra ones are dropped). */
+const MAX_QUEUED_REQUESTS = 5;
 
 export function DeepLinkImportDialog() {
   const { t } = useTranslation();
@@ -29,6 +34,68 @@ export function DeepLinkImportDialog() {
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+
+  // Review gate. These are refs, not state: the event listener is registered
+  // once, so reading state there would see a stale closure.
+  // - busyRef: a request is accepted (merging, under review or importing); it
+  //   is set synchronously before the async merge and cleared on close.
+  // - queueRef: raw requests that arrived while busy, shown one after another.
+  // - requestRef: the request currently displayed.
+  const busyRef = useRef(false);
+  const queueRef = useRef<DeepLinkImportRequest[]>([]);
+  const requestRef = useRef<DeepLinkImportRequest | null>(null);
+  const importingRef = useRef(false);
+
+  // Accept one request: queue it while another is under review, otherwise
+  // merge its config (if any) and open the dialog.
+  const processRequest = useCallback(
+    async (req: DeepLinkImportRequest) => {
+      if (busyRef.current) {
+        if (queueRef.current.length >= MAX_QUEUED_REQUESTS) {
+          toast.warning(t("deeplink.queueFull"));
+          return;
+        }
+        queueRef.current.push(req);
+        toast.info(t("deeplink.queued"));
+        return;
+      }
+      busyRef.current = true;
+
+      let shown = req;
+      // If config is present, merge it to get the complete configuration
+      if (req.config || req.configUrl) {
+        try {
+          shown = await deeplinkApi.mergeDeeplinkConfig(req);
+        } catch (error) {
+          console.error("Failed to merge config:", error);
+          toast.error(t("deeplink.configMergeError"), {
+            description: error instanceof Error ? error.message : String(error),
+          });
+          // Fall back to original request
+          shown = req;
+        }
+      }
+
+      requestRef.current = shown;
+      setRequest(shown);
+      setIsOpen(true);
+    },
+    [t],
+  );
+
+  // The only way the dialog closes (Cancel, dismiss, import success): release
+  // the gate and show the next queued request, if any.
+  const closeDialog = useCallback(() => {
+    setIsOpen(false);
+    setRequest(null);
+    requestRef.current = null;
+    busyRef.current = false;
+
+    const next = queueRef.current.shift();
+    if (next) {
+      void processRequest(next);
+    }
+  }, [processRequest]);
 
   // 容错判断：MCP 导入结果可能缺少 type 字段
   const isMcpImportResult = (
@@ -49,31 +116,30 @@ export function DeepLinkImportDialog() {
   };
 
   useEffect(() => {
-    // Listen for deep link import events
+    let disposed = false;
+
+    // The backend queues every parsed link before emitting `deeplink-import`;
+    // pulling the queue delivers each request exactly once, including links
+    // that arrived before this listener existed (cold start, lightweight mode).
+    const drainPending = async () => {
+      let pending: DeepLinkImportRequest[];
+      try {
+        pending = (await deeplinkApi.takePendingDeeplinks()) ?? [];
+      } catch (error) {
+        console.error("Failed to take pending deep links:", error);
+        return;
+      }
+      for (const req of pending) {
+        await processRequest(req);
+      }
+    };
+
+    // The event is only a signal: its payload is ignored, the queue is the
+    // source of truth.
     const unlistenImport = listen<DeepLinkImportRequest>(
       "deeplink-import",
-      async (event) => {
-        // If config is present, merge it to get the complete configuration
-        if (event.payload.config || event.payload.configUrl) {
-          try {
-            const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
-              event.payload,
-            );
-            setRequest(mergedRequest);
-          } catch (error) {
-            console.error("Failed to merge config:", error);
-            toast.error(t("deeplink.configMergeError"), {
-              description:
-                error instanceof Error ? error.message : String(error),
-            });
-            // Fall back to original request
-            setRequest(event.payload);
-          }
-        } else {
-          setRequest(event.payload);
-        }
-
-        setIsOpen(true);
+      () => {
+        void drainPending();
       },
     );
 
@@ -85,15 +151,24 @@ export function DeepLinkImportDialog() {
       });
     });
 
+    // Pick up requests queued before the listeners were registered.
+    void Promise.all([unlistenImport, unlistenError]).then(() => {
+      if (!disposed) {
+        void drainPending();
+      }
+    });
+
     return () => {
+      disposed = true;
       unlistenImport.then((fn) => fn());
       unlistenError.then((fn) => fn());
     };
-  }, [t]);
+  }, [t, processRequest]);
 
   const handleImport = async () => {
-    if (!request) return;
+    if (!request || importingRef.current) return;
 
+    importingRef.current = true;
     setIsImporting(true);
 
     try {
@@ -190,27 +265,37 @@ export function DeepLinkImportDialog() {
         });
       }
 
-      // Close dialog after all refreshes complete
-      setIsOpen(false);
+      // Close dialog after all refreshes complete. Only close the request
+      // that was imported, never one that replaced it.
+      if (requestRef.current === request) {
+        closeDialog();
+      }
     } catch (error) {
       console.error("Failed to import from deep link:", error);
       toast.error(t("deeplink.importError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
+      importingRef.current = false;
       setIsImporting(false);
     }
   };
 
   const handleCancel = () => {
-    setIsOpen(false);
+    if (importingRef.current) return;
+    closeDialog();
   };
 
-  // Mask API key for display (show first 4 chars + ***)
-  const maskedApiKey =
-    request?.apiKey && request.apiKey.length > 4
-      ? `${request.apiKey.substring(0, 4)}${"*".repeat(20)}`
-      : "****";
+  const handleOpenChange = (open: boolean) => {
+    // Dismissing (Esc / overlay) while an import runs would let the next
+    // queued request be closed by this import's completion.
+    if (!open && !importingRef.current) {
+      closeDialog();
+    }
+  };
+
+  // Mask API key for display
+  const maskedApiKey = maskSecret(request?.apiKey ?? "");
 
   // Check if config file is present
   const hasConfigFile = !!(request?.config || request?.configUrl);
@@ -229,22 +314,10 @@ export function DeepLinkImportDialog() {
     raw: Record<string, unknown>;
   }
 
-  // Helper to decode base64 with UTF-8 support
-  const b64ToUtf8 = (str: string): string => {
-    try {
-      const binString = atob(str);
-      const bytes = Uint8Array.from(binString, (m) => m.codePointAt(0) || 0);
-      return new TextDecoder().decode(bytes);
-    } catch (e) {
-      console.error("Failed to decode base64:", e);
-      return atob(str);
-    }
-  };
-
   const parsedConfig = useMemo((): ParsedConfig | null => {
     if (!request?.config) return null;
     try {
-      const decoded = b64ToUtf8(request.config);
+      const decoded = decodeBase64Utf8(request.config);
       const parsed = JSON.parse(decoded) as Record<string, unknown>;
 
       if (request.app === "claude") {
@@ -277,18 +350,6 @@ export function DeepLinkImportDialog() {
     }
   }, [request?.config, request?.app]);
 
-  // Helper to mask sensitive values
-  const maskValue = (key: string, value: string): string => {
-    const sensitiveKeys = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
-    const isSensitive = sensitiveKeys.some((k) =>
-      key.toUpperCase().includes(k),
-    );
-    if (isSensitive && value.length > 8) {
-      return `${value.substring(0, 8)}${"*".repeat(12)}`;
-    }
-    return value;
-  };
-
   const getTitle = () => {
     if (!request) return t("deeplink.confirmImport");
     switch (request.resource) {
@@ -318,7 +379,7 @@ export function DeepLinkImportDialog() {
   };
 
   return (
-    <Dialog open={isOpen && !!request} onOpenChange={setIsOpen}>
+    <Dialog open={isOpen && !!request} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-[500px]" zIndex="top">
         {request && (
           <>
@@ -535,7 +596,7 @@ export function DeepLinkImportDialog() {
                                         {key}
                                       </span>
                                       <span className="font-mono truncate">
-                                        {maskValue(key, String(value))}
+                                        {displayValue(key, value)}
                                       </span>
                                     </div>
                                   ),
@@ -562,7 +623,7 @@ export function DeepLinkImportDialog() {
                                             {key}
                                           </span>
                                           <span className="font-mono truncate">
-                                            {maskValue(key, String(value))}
+                                            {displayValue(key, value)}
                                           </span>
                                         </div>
                                       ),
@@ -598,7 +659,7 @@ export function DeepLinkImportDialog() {
                                         {key}
                                       </span>
                                       <span className="font-mono truncate">
-                                        {maskValue(key, String(value))}
+                                        {displayValue(key, value)}
                                       </span>
                                     </div>
                                   ),
@@ -660,9 +721,7 @@ export function DeepLinkImportDialog() {
                               })}
                             </div>
                             <div className="col-span-2 text-sm font-mono text-muted-foreground">
-                              {request.usageApiKey.length > 4
-                                ? `${request.usageApiKey.substring(0, 4)}${"*".repeat(12)}`
-                                : "****"}
+                              {maskSecret(request.usageApiKey)}
                             </div>
                           </div>
                         )}

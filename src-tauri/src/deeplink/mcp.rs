@@ -33,10 +33,41 @@ pub struct McpImportError {
     pub error: String,
 }
 
+/// Maximum length (in characters) of an MCP server id received via deep link.
+const MAX_DEEPLINK_MCP_ID_CHARS: usize = 128;
+
+/// Validate an MCP server id that comes from deep-link input.
+///
+/// Only applied to deep-link imports (not to `McpService::upsert_server`), so
+/// existing rows stay editable.
+fn validate_deeplink_mcp_id(id: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return Err("MCP server id must not be empty".to_string());
+    }
+    if id.trim() != id {
+        return Err("MCP server id must not have leading or trailing whitespace".to_string());
+    }
+    if id.chars().count() > MAX_DEEPLINK_MCP_ID_CHARS {
+        return Err(format!(
+            "MCP server id must be at most {MAX_DEEPLINK_MCP_ID_CHARS} characters"
+        ));
+    }
+    if id.chars().any(char::is_control) {
+        return Err("MCP server id must not contain control characters".to_string());
+    }
+    Ok(())
+}
+
 /// Import MCP servers from deep link request
 ///
 /// This function handles batch import of MCP servers from standard MCP JSON format.
 /// If a server already exists, only the apps flags are merged (existing config preserved).
+///
+/// New servers are rejected (reported in `failed`) when their id or spec is
+/// invalid. With `enabled=false` new servers are stored with every app
+/// disabled (no live config is written) and existing servers are left
+/// untouched; a missing `enabled` keeps the historical "enable for the target
+/// apps" behaviour.
 pub fn import_mcp_from_deeplink(
     state: &AppState,
     request: DeepLinkImportRequest,
@@ -88,6 +119,9 @@ pub fn import_mcp_from_deeplink(
         ));
     }
 
+    // `enabled=false`: store only, never touch live configs.
+    let store_only = request.enabled == Some(false);
+
     // Get existing servers to check for duplicates
     let existing_servers = state.db.get_all_mcp_servers()?;
 
@@ -98,6 +132,15 @@ pub fn import_mcp_from_deeplink(
     for (id, server_spec) in mcp_servers.iter() {
         // Check if server already exists
         let server = if let Some(existing) = existing_servers.get(id) {
+            if store_only {
+                // Already stored and nothing to enable: leave it untouched.
+                log::info!(
+                    "MCP server '{id}' already exists and enabled=false, leaving it untouched"
+                );
+                imported_ids.push(id.clone());
+                continue;
+            }
+
             // Server exists - merge apps only, keep other fields unchanged
             log::info!("MCP server '{id}' already exists, merging apps only");
 
@@ -114,13 +157,29 @@ pub fn import_mcp_from_deeplink(
                 tags: existing.tags.clone(),
             }
         } else {
-            // New server - create with provided config
+            // New server - validate untrusted deep-link input before storing it
+            let validation = validate_deeplink_mcp_id(id).and_then(|_| {
+                crate::mcp::validate_server_spec(server_spec).map_err(|e| e.to_string())
+            });
+            if let Err(error) = validation {
+                log::warn!("Rejected MCP server from deep link: {error}");
+                failed.push(McpImportError {
+                    id: id.clone(),
+                    error,
+                });
+                continue;
+            }
+
             log::info!("Creating new MCP server: {id}");
             McpServer {
                 id: id.clone(),
                 name: id.clone(),
                 server: server_spec.clone(),
-                apps: target_apps.clone(),
+                apps: if store_only {
+                    McpApps::default()
+                } else {
+                    target_apps.clone()
+                },
                 description: None,
                 homepage: None,
                 docs: None,

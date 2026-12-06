@@ -2426,6 +2426,8 @@
     "importing": "インポート中...",
     "warning": "インポート前に内容を確認してください。後から一覧で編集・削除できます。",
     "parseError": "ディープリンクの解析に失敗しました",
+    "queued": "別のインポートを確認中です。このリンクはキューに追加され、次に表示されます。",
+    "queueFull": "保留中のインポートが多すぎるため、このリンクは無視されました。現在の確認を完了してから再度開いてください。",
     "importSuccess": "インポート成功",
     "importSuccessDescription": "プロバイダー「{{name}}」をインポートしました",
     "importError": "インポートに失敗しました",
@@ -2440,7 +2442,17 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
-      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
+      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます",
+      "storedOnly": "CC Switch に保存するだけで、どのアプリの設定ファイルにも書き込みません。後で MCP ページからアプリごとに有効化できます。",
+      "alreadyInstalled": "インストール済みです。アプリの有効化のみが変更され、既存の設定は保持されます。",
+      "alreadyInstalledUnchanged": "インストール済みです。変更されません。",
+      "transport": "トランスポート",
+      "command": "コマンド",
+      "args": "引数",
+      "cwd": "作業ディレクトリ",
+      "url": "URL",
+      "env": "環境変数",
+      "headers": "ヘッダー"
     },
     "prompt": {
       "title": "システムプロンプトをインポート",
@@ -2448,6 +2460,7 @@
       "name": "名前",
       "description": "説明",
       "contentPreview": "内容プレビュー",
+      "length": "{{count}} 文字",
       "enabledWarning": "インポート後すぐにこのプロンプトが有効になり、他は無効になります"
     },
     "skill": {

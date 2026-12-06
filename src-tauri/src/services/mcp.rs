@@ -16,7 +16,12 @@ impl McpService {
     }
 
     /// 添加或更新 MCP 服务器
+    ///
+    /// 写库前先校验连接定义（stdio 需 command，http/sse 需 url），避免把无效 spec
+    /// 写入数据库并同步到各客户端的 live 配置。
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
+        mcp::validate_server_spec(&server.server)?;
+
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）
         let prev_apps = state
             .db
