@@ -22,6 +22,7 @@ import {
   getResolvedLang,
   parseFiniteNumber,
 } from "./format";
+import { UsageQueryError, UsageStaleDataNote } from "./UsageQueryError";
 import {
   CACHE_INCLUSIVE_APP_TYPES,
   type AppType,
@@ -172,7 +173,7 @@ export function UsageHero({
   const { t, i18n } = useTranslation();
   const lang = getResolvedLang(i18n);
 
-  const { data, isLoading } = useUsageSummaryByApp(
+  const { data, isLoading, isError, error, refetch } = useUsageSummaryByApp(
     range,
     { providerName, model },
     {
@@ -234,6 +235,17 @@ export function UsageHero({
     );
   }
 
+  // A failed first load must not render zeros: that reads as "no usage".
+  if (isError && !data) {
+    return (
+      <UsageQueryError
+        error={error}
+        onRetry={() => void refetch()}
+        className="min-h-[200px]"
+      />
+    );
+  }
+
   const hitPercent = Math.max(0, Math.min(100, hitRate * 100));
   const hitPercentLabel = hitPercent.toFixed(hitPercent >= 99.95 ? 0 : 1);
 
@@ -246,6 +258,7 @@ export function UsageHero({
       <Card className="relative overflow-hidden border border-border/50 bg-card/60 backdrop-blur-xl shadow-sm">
         <CardContent className="p-4 md:p-5">
           <div className="flex flex-col gap-4">
+            {isError && <UsageStaleDataNote error={error} />}
             {/* Top row: Main Token Count, Requests, Cost */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex items-center gap-3">

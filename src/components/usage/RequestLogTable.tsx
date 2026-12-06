@@ -26,6 +26,7 @@ import {
 } from "@/types/usage";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
+import { UsageQueryError, UsageStaleDataNote } from "./UsageQueryError";
 import {
   fmtInt,
   fmtUsd,
@@ -71,7 +72,13 @@ export function RequestLogTable({
     statusCode,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const {
+    data: result,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -147,9 +154,16 @@ export function RequestLogTable({
       </div>
 
       {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+        <div className="h-[400px] animate-pulse rounded bg-muted" />
+      ) : isError && !result ? (
+        <UsageQueryError
+          error={error}
+          onRetry={() => void refetch()}
+          className="min-h-[200px]"
+        />
       ) : (
         <>
+          {isError && <UsageStaleDataNote error={error} />}
           <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">
             <Table>
               <TableHeader>
@@ -302,8 +316,8 @@ export function RequestLogTable({
                           <span
                             className={
                               log.statusCode >= 200 && log.statusCode < 300
-                                ? "text-green-600"
-                                : "text-red-600"
+                                ? "text-green-600 dark:text-green-400"
+                                : "text-red-600 dark:text-red-400"
                             }
                           >
                             {log.statusCode}
