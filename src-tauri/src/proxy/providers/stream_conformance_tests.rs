@@ -8,7 +8,9 @@
 //! invariants ([`assert_anthropic_lifecycle`] / [`assert_responses_lifecycle`]).
 //!
 //! Fixtures must pass on the current code. A streaming fix adds its regression
-//! fixture to the corpus of the converter it touches.
+//! fixture to the corpus of the converter it touches, and pins the stream's
+//! ending in [`regression_fixtures_keep_their_outcome`] when the lifecycle
+//! checkers alone would accept the regressed output.
 
 use super::streaming::create_anthropic_sse_stream;
 use super::streaming_codex_anthropic::create_responses_sse_stream_from_anthropic;
@@ -604,6 +606,63 @@ const CHAT_FIXTURES: &[Fixture] = &[
             "data: [DONE]\n\n",
         ),
     },
+    Fixture {
+        name: "chat_mid_stream_error_after_text",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_e","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"Partial"}}]}"#,
+            "\n\n",
+            r#"data: {"error":{"message":"upstream overloaded","type":"server_error"}}"#,
+            "\n\n",
+        ),
+    },
+    Fixture {
+        name: "chat_finish_reason_error",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_f","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Partial"}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_f","model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"error"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
+    Fixture {
+        name: "chat_done_without_finish_reason_after_text_and_tool",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_d","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Listing."}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_d","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_d","type":"function","function":{"name":"run","arguments":"{\"cmd\":\"ls\"}"}}]}}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
+    Fixture {
+        name: "chat_reasoning_null_empty_variants",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_n","model":"kimi","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":null}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_n","model":"kimi","choices":[{"index":0,"delta":{"reasoning_content":"","reasoning":"Think."}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_n","model":"kimi","choices":[{"index":0,"delta":{"content":"Answer."}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_n","model":"kimi","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3.0,"completion_tokens":null,"total_tokens":3}}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
+    Fixture {
+        name: "chat_inline_think_tag_split_across_deltas",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_k","model":"qwen3","choices":[{"index":0,"delta":{"content":"<thi"}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_k","model":"qwen3","choices":[{"index":0,"delta":{"content":"nk>Plan.</th"}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_k","model":"qwen3","choices":[{"index":0,"delta":{"content":"ink>\n\nDone."}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_k","model":"qwen3","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
 ];
 
 /// Chat streams with several tool-call slots. The Chat→Anthropic converter
@@ -635,6 +694,14 @@ const CHAT_MULTI_TOOL_FIXTURES: &[Fixture] = &[
             r#"data: {"id":"chatcmpl_o","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"lookup","arguments":"\"a\"}"}}]}}]}"#,
             "\n\n",
             r#"data: {"id":"chatcmpl_o","model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
+    Fixture {
+        name: "chat_message_snapshot_two_tools",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_s2","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"Two lookups.","tool_calls":[{"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}},{"id":"call_b","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"b\"}"}}]},"finish_reason":"tool_calls"}]}"#,
             "\n\n",
             "data: [DONE]\n\n",
         ),
@@ -821,6 +888,46 @@ const GEMINI_FIXTURES: &[Fixture] = &[
             "\r\n\r\n",
             r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"你好，世界 👋"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":4,"totalTokenCount":8},"responseId":"gem_x","modelVersion":"gemini-2.5-pro"}"#,
             "\r\n\r\n",
+        ),
+    },
+    Fixture {
+        name: "gemini_truncated_text",
+        body: concat!(
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hel"}]}}],"usageMetadata":{"promptTokenCount":4,"totalTokenCount":6},"responseId":"gem_tt","modelVersion":"gemini-2.5-pro"}"#,
+            "\n\n",
+        ),
+    },
+    Fixture {
+        name: "gemini_inband_error_after_text",
+        body: concat!(
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":4,"totalTokenCount":6},"responseId":"gem_ie","modelVersion":"gemini-2.5-pro"}"#,
+            "\n\n",
+            r#"data: {"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota"}}"#,
+            "\n\n",
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial text"}]},"finishReason":"STOP"}],"responseId":"gem_ie","modelVersion":"gemini-2.5-pro"}"#,
+            "\n\n",
+        ),
+    },
+    Fixture {
+        name: "gemini_final_event_without_trailing_blank_line",
+        body: concat!(
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}],"responseId":"gem_nb","modelVersion":"gemini-2.5-pro"}"#,
+            "\n\n",
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello world"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6},"responseId":"gem_nb","modelVersion":"gemini-2.5-pro"}"#,
+        ),
+    },
+    Fixture {
+        name: "gemini_malformed_function_call",
+        body: concat!(
+            r#"data: {"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":4,"totalTokenCount":4},"responseId":"gem_mf","modelVersion":"gemini-2.5-pro"}"#,
+            "\n\n",
+        ),
+    },
+    Fixture {
+        name: "gemini_truncated_tool_call",
+        body: concat!(
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Running"},{"functionCall":{"id":"call_1","name":"Bash","args":{"command":"ls"}}}]}}],"usageMetadata":{"promptTokenCount":4,"totalTokenCount":6},"responseId":"gem_tc","modelVersion":"gemini-2.5-pro"}"#,
+            "\n\n",
         ),
     },
 ];
@@ -1064,6 +1171,123 @@ fn every_input_protocol_has_at_least_five_fixtures() {
             fixtures.len()
         );
     }
+}
+
+/// How an Anthropic stream ended: `"error"` or `"stop:<stop_reason>"`.
+fn anthropic_outcome(output: &str) -> String {
+    let events = parse_sse_events(output).expect("well-formed SSE output");
+    if events.last().map(event_type) == Some("error") {
+        return "error".to_string();
+    }
+    let stop_reason = events
+        .iter()
+        .find(|event| event_type(event) == "message_delta")
+        .and_then(|event| event.pointer("/delta/stop_reason"))
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    format!("stop:{stop_reason}")
+}
+
+/// How a Responses stream ended: the type of its terminal event.
+fn responses_outcome(output: &str) -> String {
+    let events = parse_sse_events(output).expect("well-formed SSE output");
+    events
+        .last()
+        .map(|event| event_type(event).to_string())
+        .unwrap_or_default()
+}
+
+fn fixture_body(name: &str) -> &'static str {
+    [
+        CHAT_FIXTURES,
+        CHAT_MULTI_TOOL_FIXTURES,
+        RESPONSES_FIXTURES,
+        GEMINI_FIXTURES,
+        ANTHROPIC_FIXTURES,
+    ]
+    .iter()
+    .flat_map(|fixtures| fixtures.iter())
+    .find(|fixture| fixture.name == name)
+    .unwrap_or_else(|| panic!("no fixture named {name}"))
+    .body
+}
+
+fn assert_outcomes(
+    converter: &str,
+    convert: fn(Vec<Bytes>) -> String,
+    outcome: fn(&str) -> String,
+    expectations: &[(&str, &str)],
+) {
+    for (name, expected) in expectations {
+        let output = convert(vec![Bytes::from_static(fixture_body(name).as_bytes())]);
+        assert_eq!(
+            outcome(&output),
+            *expected,
+            "{converter} / {name}\n--- output ---\n{output}"
+        );
+    }
+}
+
+/// The lifecycle checkers accept both a clean stop and an error ending, so the
+/// ending each streaming fix established is pinned here.
+#[test]
+fn regression_fixtures_keep_their_outcome() {
+    assert_outcomes(
+        "chat→anthropic",
+        chat_to_anthropic,
+        anthropic_outcome,
+        &[
+            ("chat_mid_stream_error_after_text", "error"),
+            ("chat_finish_reason_error", "error"),
+            (
+                "chat_done_without_finish_reason_after_text_and_tool",
+                "stop:tool_use",
+            ),
+            (
+                "chat_message_snapshot_object_form_tool_arguments",
+                "stop:tool_use",
+            ),
+            ("chat_reasoning_null_empty_variants", "stop:end_turn"),
+            ("chat_inline_think_tag_split_across_deltas", "stop:end_turn"),
+        ],
+    );
+    assert_outcomes(
+        "chat→responses",
+        chat_to_responses,
+        responses_outcome,
+        &[
+            ("chat_mid_stream_error_after_text", "response.failed"),
+            (
+                "chat_done_without_finish_reason_after_text_and_tool",
+                "response.completed",
+            ),
+            (
+                "chat_message_snapshot_object_form_tool_arguments",
+                "response.completed",
+            ),
+            ("chat_message_snapshot_two_tools", "response.completed"),
+            ("chat_reasoning_null_empty_variants", "response.completed"),
+            (
+                "chat_inline_think_tag_split_across_deltas",
+                "response.completed",
+            ),
+        ],
+    );
+    assert_outcomes(
+        "gemini→anthropic",
+        gemini_to_anthropic,
+        anthropic_outcome,
+        &[
+            ("gemini_truncated_text", "stop:max_tokens"),
+            ("gemini_inband_error_after_text", "error"),
+            (
+                "gemini_final_event_without_trailing_blank_line",
+                "stop:end_turn",
+            ),
+            ("gemini_malformed_function_call", "error"),
+            ("gemini_truncated_tool_call", "error"),
+        ],
+    );
 }
 
 #[test]
