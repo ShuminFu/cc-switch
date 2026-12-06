@@ -1,7 +1,8 @@
 use std::fs;
 
 use cc_switch_lib::{
-    migrate_skills_to_ssot, AppType, ImportSkillSelection, InstalledSkill, SkillApps, SkillService,
+    migrate_skills_to_ssot, update_settings, AppSettings, AppType, ImportSkillSelection,
+    InstalledSkill, SkillApps, SkillService, SkillStorageLocation,
 };
 
 #[path = "support.rs"]
@@ -165,6 +166,130 @@ fn sync_to_app_removes_disabled_and_orphaned_ssot_symlinks() {
         !opencode_skills_dir.join("orphan-skill").exists(),
         "orphaned symlink into SSOT should be cleaned up"
     );
+}
+
+fn local_skill(directory: &str, name: &str, apps: SkillApps) -> InstalledSkill {
+    InstalledSkill {
+        id: format!("local:{directory}"),
+        name: name.to_string(),
+        description: None,
+        directory: directory.to_string(),
+        repo_owner: None,
+        repo_name: None,
+        repo_branch: None,
+        readme_url: None,
+        apps,
+        installed_at: 0,
+        content_hash: None,
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn sync_to_app_preserves_foreign_symlinks_in_unified_mode() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    update_settings(AppSettings {
+        skill_storage_location: SkillStorageLocation::Unified,
+        ..Default::default()
+    })
+    .expect("switch to unified skill storage");
+
+    let ssot_dir = home.join(".agents").join("skills");
+    let foreign_skill = ssot_dir.join("foreign");
+    let disabled_skill = ssot_dir.join("disabled-skill");
+    write_skill(&foreign_skill, "Foreign");
+    write_skill(&disabled_skill, "Disabled");
+
+    let opencode_skills_dir = home.join(".config").join("opencode").join("skills");
+    fs::create_dir_all(&opencode_skills_dir).expect("create opencode skills dir");
+    let foreign_link = opencode_skills_dir.join("foreign");
+    let gone_link = opencode_skills_dir.join("gone");
+    let disabled_link = opencode_skills_dir.join("disabled-skill");
+    symlink_dir(&foreign_skill, &foreign_link);
+    symlink_dir(&ssot_dir.join("gone"), &gone_link);
+    symlink_dir(&disabled_skill, &disabled_link);
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&local_skill(
+            "disabled-skill",
+            "Disabled",
+            SkillApps::default(),
+        ))
+        .expect("save disabled skill");
+
+    SkillService::sync_to_app(&state.db, &AppType::OpenCode).expect("reconcile skills");
+
+    assert!(
+        foreign_link.join("SKILL.md").is_file(),
+        "a link created by another tool into the shared SSOT should survive"
+    );
+    assert!(
+        fs::symlink_metadata(&gone_link).is_err(),
+        "a dangling orphan link into the SSOT should be removed"
+    );
+    assert!(
+        fs::symlink_metadata(&disabled_link).is_err(),
+        "a DB-known skill disabled for the app should be removed in unified mode too"
+    );
+    assert!(
+        foreign_skill.join("SKILL.md").is_file() && disabled_skill.join("SKILL.md").is_file(),
+        "SSOT contents must never be touched"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn sync_to_app_continues_after_missing_ssot_skill() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    write_skill(
+        &home.join(".cc-switch").join("skills").join("b-present"),
+        "B Present",
+    );
+
+    let opencode_only = SkillApps {
+        opencode: true,
+        ..Default::default()
+    };
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&local_skill(
+            "a-missing",
+            "A Missing",
+            opencode_only.clone(),
+        ))
+        .expect("save missing skill");
+    state
+        .db
+        .save_skill(&local_skill("b-present", "B Present", opencode_only))
+        .expect("save present skill");
+
+    let err = SkillService::sync_to_app(&state.db, &AppType::OpenCode)
+        .expect_err("a skill missing from the SSOT should be reported");
+
+    assert!(
+        format!("{err:#}").contains("a-missing"),
+        "error should name the failing skill: {err:#}"
+    );
+    assert!(
+        home.join(".config")
+            .join("opencode")
+            .join("skills")
+            .join("b-present")
+            .join("SKILL.md")
+            .is_file(),
+        "skills after the failing one should still be synced"
+    );
+
+    reset_test_fs();
 }
 
 #[test]
@@ -424,4 +549,67 @@ fn migration_snapshot_overrides_multi_source_directory_inference() {
         !migrated.apps.opencode,
         "migration should no longer infer OpenCode enablement from a duplicate directory alone"
     );
+}
+
+#[test]
+fn install_from_zip_replaces_existing_ssot_dir() {
+    use std::io::Write;
+
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let zip_dir = tempfile::tempdir().expect("zip tempdir");
+    let zip_path = zip_dir.path().join("foo.zip");
+    let mut writer = zip::ZipWriter::new(fs::File::create(&zip_path).expect("create zip"));
+    writer
+        .start_file("foo/SKILL.md", zip::write::SimpleFileOptions::default())
+        .expect("start zip entry");
+    writer
+        .write_all(b"---\nname: foo\ndescription: v2\n---\n")
+        .expect("write zip entry");
+    writer.finish().expect("finish zip");
+
+    let ssot_dir = home.join(".cc-switch").join("skills");
+    let ssot_skill_dir = ssot_dir.join("foo");
+    fs::create_dir_all(&ssot_skill_dir).expect("create stale ssot dir");
+    fs::write(
+        ssot_skill_dir.join("SKILL.md"),
+        "---\nname: foo\ndescription: v1\n---\n",
+    )
+    .expect("write stale SKILL.md");
+    fs::write(ssot_skill_dir.join("stale.md"), "v1 only").expect("write stale file");
+
+    let state = create_test_state().expect("create test state");
+    let installed = SkillService::install_from_zip(&state.db, &zip_path, &AppType::OpenCode)
+        .expect("install from zip");
+
+    assert_eq!(installed.len(), 1, "expected exactly one installed skill");
+    assert_eq!(installed[0].directory, "foo");
+    assert_eq!(
+        fs::read_to_string(ssot_skill_dir.join("SKILL.md")).expect("read SSOT SKILL.md"),
+        "---\nname: foo\ndescription: v2\n---\n",
+        "SSOT should hold the ZIP's version"
+    );
+    assert!(
+        !ssot_skill_dir.join("stale.md").exists(),
+        "files of the replaced directory should be gone"
+    );
+    let leftovers: Vec<String> = fs::read_dir(&ssot_dir)
+        .expect("read SSOT dir")
+        .map(|entry| {
+            entry
+                .expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .to_string()
+        })
+        .filter(|name| name.starts_with(".foo.tmp-") || name.starts_with(".foo.old-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no staging/old siblings should remain, found {leftovers:?}"
+    );
+
+    reset_test_fs();
 }

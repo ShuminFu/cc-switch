@@ -27,8 +27,20 @@ export function parseSkillError(errorString: string): SkillError | null {
 
 /**
  * 将错误码映射到 i18n key
+ *
+ * INVALID_SKILL_DIRECTORY 的上下文因来源而异：仓库安装携带 `directory`，
+ * ZIP 安装（无法推导安装名时）只携带 `zip`，需选用对应占位符的文案。
  */
-function getErrorI18nKey(code: string): string {
+export function getErrorI18nKey(
+  code: string,
+  context?: Record<string, string>,
+): string {
+  if (code === "INVALID_SKILL_DIRECTORY") {
+    return context?.zip && !context.directory
+      ? "skills.error.invalidSkillInZip"
+      : "skills.error.invalidSkillDirectory";
+  }
+
   const mapping: Record<string, string> = {
     SKILL_NOT_FOUND: "skills.error.skillNotFound",
     MISSING_REPO_INFO: "skills.error.missingRepoInfo",
@@ -89,7 +101,7 @@ export function formatSkillError(
   const { code, context, suggestion } = parsedError;
 
   // 获取错误消息的 i18n key
-  const errorKey = getErrorI18nKey(code);
+  const errorKey = getErrorI18nKey(code, context);
 
   // 构建描述（错误消息 + 建议）
   let description = t(errorKey, context);

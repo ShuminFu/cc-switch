@@ -2283,6 +2283,8 @@
       "parseMetadataFailed": "Failed to parse skill metadata",
       "getHomeDirFailed": "Unable to get user home directory",
       "noSkillsInZip": "No skills found in ZIP file (requires SKILL.md file)",
+      "invalidSkillDirectory": "Invalid skill directory: {{directory}}",
+      "invalidSkillInZip": "Could not derive a valid skill directory name from the ZIP: {{zip}}",
       "networkError": "Network error",
       "fsError": "File system error",
       "unknownError": "Unknown error",

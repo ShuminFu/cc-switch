@@ -27,6 +27,7 @@ pub fn ensure_test_home() -> &'static Path {
 pub fn reset_test_fs() {
     let home = ensure_test_home();
     for sub in [
+        ".agents",
         ".claude",
         ".codex",
         ".cc-switch",

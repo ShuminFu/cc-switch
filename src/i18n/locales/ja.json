@@ -2283,6 +2283,8 @@
       "parseMetadataFailed": "スキルメタデータの解析に失敗しました",
       "getHomeDirFailed": "ユーザーのホームディレクトリを取得できません",
       "noSkillsInZip": "ZIP ファイルにスキルが見つかりません（SKILL.md ファイルが必要です）",
+      "invalidSkillDirectory": "無効なスキルディレクトリです: {{directory}}",
+      "invalidSkillInZip": "ZIP ファイルから有効なスキルディレクトリ名を取得できません: {{zip}}",
       "networkError": "ネットワークエラー",
       "fsError": "ファイルシステムエラー",
       "unknownError": "不明なエラー",

@@ -2284,6 +2284,8 @@
       "parseMetadataFailed": "解析技能中繼資料失敗",
       "getHomeDirFailed": "無法取得使用者主目錄",
       "noSkillsInZip": "ZIP 檔案中未找到技能（需包含 SKILL.md 檔案）",
+      "invalidSkillDirectory": "無效的技能目錄：{{directory}}",
+      "invalidSkillInZip": "無法從 ZIP 檔案推導出有效的技能目錄名稱：{{zip}}",
       "networkError": "網路錯誤",
       "fsError": "檔案系統錯誤",
       "unknownError": "未知錯誤",
