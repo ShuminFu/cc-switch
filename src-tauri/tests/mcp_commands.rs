@@ -1098,3 +1098,66 @@ fn sync_all_enabled_removes_known_disabled_but_preserves_unknown_live_entries() 
         "live entries unknown to DB should be preserved"
     );
 }
+
+#[test]
+fn gemini_sync_preserves_native_timeout_and_injects_no_default() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let settings_path = gemini_dir.join("settings.json");
+    fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&json!({
+            "theme": "x",
+            "mcpServers": {
+                "ext": { "command": "a", "timeout": 300000 }
+            }
+        }))
+        .expect("serialize gemini settings"),
+    )
+    .expect("seed ~/.gemini/settings.json");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_mcp_server(&McpServer {
+            id: "managed".to_string(),
+            name: "Managed".to_string(),
+            server: json!({ "type": "stdio", "command": "managed" }),
+            apps: McpApps {
+                claude: false,
+                codex: false,
+                gemini: true,
+                grokbuild: false,
+                opencode: false,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .expect("save gemini server");
+
+    McpService::sync_all_enabled(&state).expect("sync all enabled");
+
+    let text = fs::read_to_string(&settings_path).expect("read gemini settings");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("parse gemini settings");
+    assert_eq!(value["theme"], json!("x"), "non-MCP settings must be kept");
+
+    let servers = value["mcpServers"].as_object().expect("mcpServers object");
+    assert_eq!(
+        servers["ext"]["timeout"],
+        json!(300000),
+        "unmanaged entry keeps its native Gemini timeout"
+    );
+    let managed = servers.get("managed").expect("managed server projected");
+    assert_eq!(managed["command"], json!("managed"));
+    assert!(
+        managed.get("timeout").is_none(),
+        "no default timeout should be injected: {managed}"
+    );
+}
