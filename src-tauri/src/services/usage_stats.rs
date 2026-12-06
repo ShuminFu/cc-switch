@@ -4,7 +4,7 @@
 
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::ModelPricing;
+use crate::proxy::usage::calculator::{CostBreakdown, ModelPricing};
 use crate::services::sql_helpers::{billable_input_tokens, fresh_input_sql};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -464,6 +464,138 @@ pub(crate) fn has_matching_proxy_usage_log(
         |row| row.get::<_, bool>(0),
     )
     .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))
+}
+
+/// 已落库日志行的来源与 token 快照，供 session 同步判断能否用新快照覆盖它。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExistingSessionRow {
+    pub data_source: String,
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+}
+
+/// 按 `request_id` 读取已存在的日志行；`data_source` 为 NULL 的旧行视作 'proxy'。
+pub(crate) fn find_existing_row(
+    conn: &Connection,
+    request_id: &str,
+) -> Result<Option<ExistingSessionRow>, AppError> {
+    let data_source = data_source_expr("l");
+    let sql = format!(
+        "SELECT {data_source}, l.model, l.input_tokens, l.output_tokens,
+                l.cache_read_tokens, l.cache_creation_tokens
+         FROM proxy_request_logs l
+         WHERE l.request_id = ?1"
+    );
+    conn.query_row(&sql, params![request_id], |row| {
+        Ok(ExistingSessionRow {
+            data_source: row.get(0)?,
+            model: row.get(1)?,
+            input_tokens: row.get(2)?,
+            output_tokens: row.get(3)?,
+            cache_read_tokens: row.get(4)?,
+            cache_creation_tokens: row.get(5)?,
+        })
+    })
+    .optional()
+    .map_err(|e| AppError::Database(format!("查询已有日志行失败: {e}")))
+}
+
+/// 同一 `request_id` 的新 session 快照是否应覆盖已落库的行。
+///
+/// Claude Code 对同一条 assistant 消息会先写 message_start 的中间 usage、
+/// 再写最终 usage；后台同步若恰好在两者之间运行，落库的是中间快照。Gemini
+/// 会话文件则会被整体重写并带上更新后的 token。规则：
+/// - 只覆盖本来源（`data_source`）写入的行，proxy 行永不修改；
+/// - 至少一个 token 维度或模型发生变化；
+/// - 新快照的 output 不小于已存值，较早/残缺的快照不能把最终用量降级。
+pub(crate) fn session_snapshot_supersedes(
+    existing: &ExistingSessionRow,
+    new: &DedupKey,
+    data_source: &str,
+) -> bool {
+    let changed = existing.model != new.model
+        || existing.input_tokens != i64::from(new.input_tokens)
+        || existing.output_tokens != i64::from(new.output_tokens)
+        || existing.cache_read_tokens != i64::from(new.cache_read_tokens)
+        || existing.cache_creation_tokens != i64::from(new.cache_creation_tokens);
+    existing.data_source == data_source
+        && changed
+        && i64::from(new.output_tokens) >= existing.output_tokens
+}
+
+/// session 行的费用列（十进制字符串，无定价时全部为 "0"）。
+pub(crate) struct SessionCosts {
+    pub input: String,
+    pub output: String,
+    pub cache_read: String,
+    pub cache_creation: String,
+    pub total: String,
+}
+
+impl SessionCosts {
+    pub(crate) fn from_breakdown(cost: Option<CostBreakdown>) -> Self {
+        match cost {
+            Some(cost) => Self {
+                input: cost.input_cost.to_string(),
+                output: cost.output_cost.to_string(),
+                cache_read: cost.cache_read_cost.to_string(),
+                cache_creation: cost.cache_creation_cost.to_string(),
+                total: cost.total_cost.to_string(),
+            },
+            None => Self {
+                input: "0".to_string(),
+                output: "0".to_string(),
+                cache_read: "0".to_string(),
+                cache_creation: "0".to_string(),
+                total: "0".to_string(),
+            },
+        }
+    }
+}
+
+/// 用新的 token 快照及重算后的费用覆盖一条 session 行，返回是否有行被修改。
+///
+/// WHERE 同时约束 `data_source`，因此 proxy（含 NULL）来源的行永远不会被改写。
+pub(crate) fn update_session_snapshot(
+    conn: &Connection,
+    request_id: &str,
+    data_source: &str,
+    key: &DedupKey,
+    costs: &SessionCosts,
+) -> Result<bool, AppError> {
+    let data_source_sql = data_source_expr("proxy_request_logs");
+    let sql = format!(
+        "UPDATE proxy_request_logs SET
+            model = ?1, request_model = ?1,
+            input_tokens = ?2, output_tokens = ?3,
+            cache_read_tokens = ?4, cache_creation_tokens = ?5,
+            input_cost_usd = ?6, output_cost_usd = ?7, cache_read_cost_usd = ?8,
+            cache_creation_cost_usd = ?9, total_cost_usd = ?10
+         WHERE request_id = ?11 AND {data_source_sql} = ?12"
+    );
+    let changed = conn
+        .execute(
+            &sql,
+            params![
+                key.model,
+                key.input_tokens,
+                key.output_tokens,
+                key.cache_read_tokens,
+                key.cache_creation_tokens,
+                costs.input,
+                costs.output,
+                costs.cache_read,
+                costs.cache_creation,
+                costs.total,
+                request_id,
+                data_source,
+            ],
+        )
+        .map_err(|e| AppError::Database(format!("更新会话日志快照失败: {e}")))?;
+    Ok(changed > 0)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2317,6 +2449,100 @@ mod tests {
             )",
             [],
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn session_snapshot_supersedes_rules() {
+        let existing = ExistingSessionRow {
+            data_source: "session_log".to_string(),
+            model: "claude-opus-4-7".to_string(),
+            input_tokens: 3,
+            output_tokens: 26,
+            cache_read_tokens: 5000,
+            cache_creation_tokens: 10000,
+        };
+        let key = |model, output_tokens, cache_read_tokens| DedupKey {
+            app_type: "claude",
+            model,
+            input_tokens: 3,
+            output_tokens,
+            cache_read_tokens,
+            cache_creation_tokens: 10000,
+            created_at: 1000,
+        };
+
+        // 最终快照：output 变大 → 覆盖
+        assert!(session_snapshot_supersedes(
+            &existing,
+            &key("claude-opus-4-7", 1349, 5000),
+            "session_log"
+        ));
+        // 完全相同 → 不覆盖（避免无意义 UPDATE / 通知）
+        assert!(!session_snapshot_supersedes(
+            &existing,
+            &key("claude-opus-4-7", 26, 5000),
+            "session_log"
+        ));
+        // output 更小 → 永不降级
+        assert!(!session_snapshot_supersedes(
+            &existing,
+            &key("claude-opus-4-7", 1, 9000),
+            "session_log"
+        ));
+        // output 不变但其他维度或模型变化 → 覆盖
+        assert!(session_snapshot_supersedes(
+            &existing,
+            &key("claude-opus-4-7", 26, 6000),
+            "session_log"
+        ));
+        assert!(session_snapshot_supersedes(
+            &existing,
+            &key("claude-opus-4-8", 26, 5000),
+            "session_log"
+        ));
+        // 来源不同（含 proxy 行）→ 永不覆盖
+        assert!(!session_snapshot_supersedes(
+            &existing,
+            &key("claude-opus-4-7", 1349, 5000),
+            "gemini_session"
+        ));
+        let proxy_row = ExistingSessionRow {
+            data_source: "proxy".to_string(),
+            ..existing
+        };
+        assert!(!session_snapshot_supersedes(
+            &proxy_row,
+            &key("claude-opus-4-7", 1349, 5000),
+            "session_log"
+        ));
+    }
+
+    #[test]
+    fn find_existing_row_maps_null_data_source_to_proxy() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        create_legacy_nullable_logs_table(&conn)?;
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, app_type, model, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, status_code, created_at, data_source
+            ) VALUES ('session:legacy', 'claude', 'claude-opus-4-7', 10, 2, 1, 4, 200, 1000, NULL)",
+            [],
+        )?;
+
+        assert_eq!(
+            find_existing_row(&conn, "session:legacy")?,
+            Some(ExistingSessionRow {
+                data_source: "proxy".to_string(),
+                model: "claude-opus-4-7".to_string(),
+                input_tokens: 10,
+                output_tokens: 2,
+                cache_read_tokens: 1,
+                cache_creation_tokens: 4,
+            })
+        );
+        assert_eq!(find_existing_row(&conn, "session:missing")?, None);
+
         Ok(())
     }
 
