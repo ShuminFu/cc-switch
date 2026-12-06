@@ -96,11 +96,10 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
 /// Upper bound for `save_text_export` payloads.
 const MAX_TEXT_EXPORT_BYTES: usize = 50 * 1024 * 1024;
 
-fn ensure_text_export_size(content: &str) -> Result<(), AppError> {
-    if content.len() > MAX_TEXT_EXPORT_BYTES {
+fn ensure_text_export_size(len: usize) -> Result<(), AppError> {
+    if len > MAX_TEXT_EXPORT_BYTES {
         return Err(AppError::InvalidInput(format!(
-            "export content is {} bytes, exceeding the {} MB limit",
-            content.len(),
+            "export content is {len} bytes, exceeding the {} MB limit",
             MAX_TEXT_EXPORT_BYTES / (1024 * 1024)
         )));
     }
@@ -121,7 +120,7 @@ pub async fn save_text_export<R: tauri::Runtime>(
     #[allow(non_snake_case)] defaultName: String,
     content: String,
 ) -> Result<Option<String>, String> {
-    ensure_text_export_size(&content).map_err(|e| e.to_string())?;
+    ensure_text_export_size(content.len()).map_err(|e| e.to_string())?;
 
     tauri::async_runtime::spawn_blocking(move || {
         let Some(picked) = app
@@ -233,11 +232,10 @@ mod tests {
 
     #[test]
     fn text_export_size_limit_rejects_oversized_content() {
-        let at_limit = "a".repeat(MAX_TEXT_EXPORT_BYTES);
-        assert!(ensure_text_export_size(&at_limit).is_ok());
+        assert!(ensure_text_export_size(0).is_ok());
+        assert!(ensure_text_export_size(MAX_TEXT_EXPORT_BYTES).is_ok());
 
-        let over_limit = "a".repeat(MAX_TEXT_EXPORT_BYTES + 1);
-        let err = ensure_text_export_size(&over_limit).unwrap_err();
+        let err = ensure_text_export_size(MAX_TEXT_EXPORT_BYTES + 1).unwrap_err();
         assert!(matches!(err, AppError::InvalidInput(_)), "got {err:?}");
     }
 

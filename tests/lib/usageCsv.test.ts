@@ -6,7 +6,7 @@ import {
 } from "@/lib/usageCsv";
 import type { PaginatedLogs, RequestLog } from "@/types/usage";
 
-const BOM = "﻿";
+const BOM = "\uFEFF";
 const HEADER =
   "time,app,provider,requestModel,model,inputTokens,outputTokens," +
   "cacheReadTokens,cacheCreationTokens,totalCostUsd,latencyMs,firstTokenMs," +
@@ -114,6 +114,12 @@ describe("buildRequestLogsCsv", () => {
       "2024-01-01T00:00:00.000Z,claude,provider-1,,claude-sonnet," +
         "100,20,5,0,0.000600,1234,,200,,proxy",
     );
+  });
+
+  it("falls back to the provider id when the provider name is blank", () => {
+    const csv = buildRequestLogsCsv([makeLog({ providerName: "" })]);
+
+    expect(dataLines(csv)[0]).toContain(",claude,provider-1,");
   });
 
   it("supports a custom column subset", () => {

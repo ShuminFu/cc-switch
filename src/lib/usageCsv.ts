@@ -18,7 +18,7 @@ export const REQUEST_LOG_CSV_COLUMNS: CsvColumn<RequestLog>[] = [
     value: (log) => new Date(log.createdAt * 1000).toISOString(),
   },
   { header: "app", value: (log) => log.appType },
-  { header: "provider", value: (log) => log.providerName ?? log.providerId },
+  { header: "provider", value: (log) => log.providerName || log.providerId },
   { header: "requestModel", value: (log) => log.requestModel },
   { header: "model", value: (log) => log.model },
   { header: "inputTokens", numeric: true, value: (log) => log.inputTokens },
@@ -41,7 +41,7 @@ export const REQUEST_LOG_CSV_COLUMNS: CsvColumn<RequestLog>[] = [
   { header: "dataSource", value: (log) => log.dataSource || "proxy" },
 ];
 
-const UTF8_BOM = "﻿";
+const UTF8_BOM = "\uFEFF";
 const CRLF = "\r\n";
 const NUMERIC_LITERAL = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/;
 const FORMULA_TRIGGER = /^[=+\-@\t\r]/;
