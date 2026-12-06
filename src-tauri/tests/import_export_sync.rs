@@ -1162,6 +1162,45 @@ fn export_sql_writes_to_target_path() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn export_sql_creates_owner_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+
+    let export_path = home.join("private-export.sql");
+    state
+        .db
+        .export_sql(&export_path)
+        .expect("export should succeed");
+    let mode = fs::metadata(&export_path)
+        .expect("stat export")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "new export must be owner-only");
+
+    fs::set_permissions(&export_path, fs::Permissions::from_mode(0o644))
+        .expect("loosen existing export");
+    state
+        .db
+        .export_sql(&export_path)
+        .expect("re-export should succeed");
+    let mode = fs::metadata(&export_path)
+        .expect("stat re-export")
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o777,
+        0o600,
+        "overwriting a world-readable export must tighten it"
+    );
+}
+
 #[test]
 fn export_sql_returns_error_for_invalid_path() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
