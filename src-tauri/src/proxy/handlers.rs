@@ -2038,7 +2038,10 @@ fn sse_block_parts(block: &str) -> Option<(String, String)> {
 /// （Claude 侧 openai_to_anthropic、Codex 侧 chat_completion_to_response_with_context），
 /// 客户端拿到的仍是合法 JSON，非流语义不变。
 /// 增量合并语义与 providers/streaming.rs 对齐：tool_calls 按 delta.index 定位，
-/// id/name 出现即覆盖、arguments 字符串拼接；reasoning 各形态（reasoning_content /
+/// 缺 index 时按 id 定位、无 id 则续接最近触及的调用（同 resolve_tool_key），
+/// id/name 出现即覆盖、arguments 字符串拼接；缺 id 的调用保留空 id，交给下游转换器
+/// 合成（Claude 侧 openai_to_anthropic 生成唯一 id，Codex 侧按序号回填）；
+/// reasoning 各形态（reasoning_content /
 /// reasoning / reasoning_details）经 codex_chat_common 公共提取器并入同一累加器；
 /// finish_reason 首个非 null 即锁定（kimi-k2.6 会在 tool_use 后再发带
 /// finish_reason 的尾块，见 streaming.rs）。
@@ -2057,6 +2060,8 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
     // 进程（C1）。BTreeMap 既免去无界分配，又天然保持 index 有序输出。
     let mut tool_calls: std::collections::BTreeMap<usize, Value> =
         std::collections::BTreeMap::new();
+    // 最近一次触及的 tool_calls key：既无 index 也无 id 的续片段接到这里
+    let mut last_tool_key: Option<usize> = None;
     let mut finish_reason = Value::Null;
     let mut usage = Value::Null;
     let mut saw_choice = false;
@@ -2168,6 +2173,7 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                 content.clear();
                 reasoning_content.clear();
                 tool_calls.clear();
+                last_tool_key = None;
             }
             match payload.get("content") {
                 Some(Value::String(text)) => content.push_str(text),
@@ -2194,8 +2200,8 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                 reasoning_content.push_str(&text);
             }
             if let Some(deltas) = payload.get("tool_calls").and_then(|t| t.as_array()) {
-                for (pos, tc) in deltas.iter().enumerate() {
-                    merge_tool_call_delta(&mut tool_calls, tc, pos);
+                for tc in deltas {
+                    merge_tool_call_delta(&mut tool_calls, &mut last_tool_key, tc, is_full_message);
                 }
             } else if let Some(fc) = payload.get("function_call").filter(|v| !v.is_null()) {
                 // legacy function_call（2023 弃用但仍有中转回传）→ 当单个 tool_call。
@@ -2207,7 +2213,12 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                     "type": "function",
                     "function": fc,
                 });
-                merge_tool_call_delta(&mut tool_calls, &synthetic, 0);
+                merge_tool_call_delta(
+                    &mut tool_calls,
+                    &mut last_tool_key,
+                    &synthetic,
+                    is_full_message,
+                );
             }
             Ok(())
         };
@@ -2238,9 +2249,11 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
     }
 
     // tool_calls 终结化：全空壳（index 空洞或未收到任何字段）直接丢弃（避免幽灵
-    // tool_use）；缺 id/name 的按原始 index 回填合成值（对齐 streaming.rs 的
-    // tool_call_{idx}/unknown_tool）——空 id 会破坏 Claude 的 tool_use_id ↔
-    // tool_result 回程
+    // tool_use）；缺 name 的回填 unknown_tool（对齐 streaming.rs）。缺 id 的保留空
+    // id，不在这里填占位值：Claude 侧 openai_to_anthropic 经 anthropic_safe_tool_id
+    // 合成跨轮唯一的 id（与 streaming.rs 一致），Codex 侧转换器按序号回填 call_{n}。
+    // 预填 tool_call_{index} 这类合法字符集的占位值会绕过唯一 id 合成，让每轮都
+    // 产出同一个 tool_use id，破坏 tool_use_id ↔ tool_result 配对。
     let tool_calls: Vec<Value> = tool_calls
         .into_iter()
         .filter(|(_, tc)| {
@@ -2252,10 +2265,7 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                     .as_str()
                     .is_some_and(|s| !s.is_empty())
         })
-        .map(|(index, mut tc)| {
-            if tc["id"].as_str().is_none_or(str::is_empty) {
-                tc["id"] = json!(format!("tool_call_{index}"));
-            }
+        .map(|(_, mut tc)| {
             if tc["function"]["name"].as_str().is_none_or(str::is_empty) {
                 tc["function"]["name"] = json!("unknown_tool");
             }
@@ -2309,19 +2319,45 @@ fn envelope_value_meaningful(v: &Value) -> bool {
     }
 }
 
-/// 合并单条 tool_calls 增量到按 index 聚合的 BTreeMap：OpenAI 流式把 id/name 放
-/// 首个增量、arguments 分片下发，按 delta.index 定位目标；缺 index 时退到所在数组
-/// 中的位置（message 形态的完整 tool_calls 常不带 index，按 0 会互相覆盖）。
+/// 合并单条 tool_calls 增量到按 key 聚合的 BTreeMap：OpenAI 流式把 id/name 放
+/// 首个增量、arguments 分片下发。key 解析与 streaming.rs 的
+/// `ChatToAnthropicState::resolve_tool_key` 一致，不单靠数组位置：
+/// - 有 delta.index 用 index；
+/// - 无 index 有 id：已有同 id 的条目则并入，否则取高于现有全部 key 的新 key；
+/// - 两者都无：续接最近一次触及的条目（无则 key 0）。
+///
+/// `is_snapshot` 表示来自 message 快照（完整 tool_calls 数组，常既无 index 也无
+/// id）：快照里每条都是完整调用，无 id 的条目各取新 key，不能互相覆盖。
 fn merge_tool_call_delta(
     tool_calls: &mut std::collections::BTreeMap<usize, Value>,
+    last_tool_key: &mut Option<usize>,
     delta: &Value,
-    fallback_index: usize,
+    is_snapshot: bool,
 ) {
-    let index = delta
-        .get("index")
-        .and_then(|i| i.as_u64())
-        .map(|i| i as usize)
-        .unwrap_or(fallback_index);
+    let call_id = delta
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    // 新 key 取现有最大 key + 1：key 稀疏存放，巨大的上游 index 也不会 densify（C1）
+    let fresh_key = |tool_calls: &std::collections::BTreeMap<usize, Value>| {
+        tool_calls
+            .keys()
+            .next_back()
+            .map_or(0, |max| max.saturating_add(1))
+    };
+    let index = match delta.get("index").and_then(|i| i.as_u64()) {
+        Some(index) => index as usize,
+        None => match call_id {
+            Some(id) => tool_calls
+                .iter()
+                .find(|(_, tc)| tc["id"].as_str() == Some(id))
+                .map(|(key, _)| *key)
+                .unwrap_or_else(|| fresh_key(tool_calls)),
+            None if is_snapshot => fresh_key(tool_calls),
+            None => last_tool_key.unwrap_or(0),
+        },
+    };
+    *last_tool_key = Some(index);
     let target = tool_calls.entry(index).or_insert_with(|| {
         json!({
             "id": "",
@@ -2329,11 +2365,7 @@ fn merge_tool_call_delta(
             "function": {"name": "", "arguments": ""}
         })
     });
-    if let Some(v) = delta
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(v) = call_id {
         target["id"] = json!(v);
     }
     if let Some(func) = delta.get("function") {
@@ -2761,8 +2793,8 @@ data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant
     }
 
     #[test]
-    fn chat_sse_to_response_value_backfills_sparse_tool_call_ids() {
-        // index 空洞的空壳被丢弃；缺 id 的按原始 index 回填 tool_call_{idx}
+    fn chat_sse_to_response_value_drops_sparse_tool_call_shells() {
+        // index 空洞的空壳被丢弃；缺 id 的保留空 id，交给下游转换器合成唯一 id
         let sse = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"f2\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n";
 
         let response = chat_sse_to_response_value(sse).unwrap();
@@ -2771,8 +2803,134 @@ data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant
             .as_array()
             .unwrap();
         assert_eq!(tool_calls.len(), 1, "index 0 的空壳应被丢弃");
-        assert_eq!(tool_calls[0]["id"], "tool_call_1");
+        assert_eq!(tool_calls[0]["id"], "");
         assert_eq!(tool_calls[0]["function"]["name"], "f2");
+
+        let anthropic = transform::openai_to_anthropic(response).unwrap();
+        let id = anthropic["content"][0]["id"].as_str().unwrap();
+        assert!(
+            id.starts_with("toolu_"),
+            "missing id must be synthesized: {id}"
+        );
+    }
+
+    fn aggregated_tool_calls(response: &serde_json::Value) -> Vec<serde_json::Value> {
+        response["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn anthropic_tool_use_ids(sse: &str) -> Vec<String> {
+        let anthropic =
+            transform::openai_to_anthropic(chat_sse_to_response_value(sse).unwrap()).unwrap();
+        anthropic["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "tool_use")
+            .map(|block| block["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn chat_sse_missing_tool_ids_become_unique_anthropic_ids() {
+        // 缺 id 的工具调用交给 openai_to_anthropic 合成唯一 id：每轮都回填同一个
+        // 占位 id 会让会话历史出现重复 tool_use id（与 JSON 路径行为一致）
+        let sse = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"Read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n";
+
+        let turn1 = anthropic_tool_use_ids(sse);
+        let turn2 = anthropic_tool_use_ids(sse);
+        assert_eq!(turn1.len(), 1);
+        assert_eq!(turn2.len(), 1);
+        assert_ne!(
+            turn1[0], turn2[0],
+            "missing ids must not repeat across turns"
+        );
+        for id in turn1.iter().chain(&turn2) {
+            assert!(
+                !id.is_empty()
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+                "tool_use id must be charset-valid: {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_sse_indexless_tool_calls_in_separate_chunks_stay_distinct() {
+        // 与 streaming.rs 的 tool_calls_without_index_in_separate_chunks_stay_distinct
+        // 同输入：缺 index 时按 id 区分，不能按数组位置合并成一个调用
+        let sse = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"file_path\\\":\\\"a.txt\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"file_path\\\":\\\"b.txt\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let tool_calls = aggregated_tool_calls(&chat_sse_to_response_value(sse).unwrap());
+        assert_eq!(tool_calls.len(), 2, "{tool_calls:?}");
+        assert_eq!(tool_calls[0]["id"], "call_a");
+        assert_eq!(
+            tool_calls[0]["function"]["arguments"],
+            "{\"file_path\":\"a.txt\"}"
+        );
+        assert_eq!(tool_calls[1]["id"], "call_b");
+        assert_eq!(
+            tool_calls[1]["function"]["arguments"],
+            "{\"file_path\":\"b.txt\"}"
+        );
+        assert_eq!(anthropic_tool_use_ids(sse), vec!["call_a", "call_b"]);
+    }
+
+    #[test]
+    fn chat_sse_indexless_continuation_fragments_append_to_current_call() {
+        // 无 index 也无 id 的续片段接到最近一次触及的调用上
+        let sse = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"file_path\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a.txt\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{\\\"command\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"ls\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let tool_calls = aggregated_tool_calls(&chat_sse_to_response_value(sse).unwrap());
+        assert_eq!(tool_calls.len(), 2, "{tool_calls:?}");
+        assert_eq!(tool_calls[0]["id"], "call_a");
+        assert_eq!(tool_calls[0]["function"]["name"], "Read");
+        assert_eq!(
+            tool_calls[0]["function"]["arguments"],
+            "{\"file_path\":\"a.txt\"}"
+        );
+        assert_eq!(tool_calls[1]["id"], "call_b");
+        assert_eq!(tool_calls[1]["function"]["name"], "Bash");
+        assert_eq!(
+            tool_calls[1]["function"]["arguments"],
+            "{\"command\":\"ls\"}"
+        );
+    }
+
+    #[test]
+    fn chat_sse_message_snapshot_without_index_or_ids_keeps_calls_distinct() {
+        // message 快照里的完整 tool_calls 常既无 index 也无 id：同一快照内的
+        // 各条仍是不同调用，不能互相覆盖
+        let sse = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"file_path\\\":\\\"a.txt\\\"}\"}},{\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n";
+
+        let tool_calls = aggregated_tool_calls(&chat_sse_to_response_value(sse).unwrap());
+        assert_eq!(tool_calls.len(), 2, "{tool_calls:?}");
+        assert_eq!(tool_calls[0]["function"]["name"], "Read");
+        assert_eq!(tool_calls[1]["function"]["name"], "Bash");
+        assert_eq!(
+            tool_calls[1]["function"]["arguments"],
+            "{\"command\":\"ls\"}"
+        );
+
+        let ids = anthropic_tool_use_ids(sse);
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]
@@ -2940,7 +3098,7 @@ data: [DONE]\n\n";
     #[test]
     fn chat_sse_to_response_value_huge_tool_call_index_does_not_oom() {
         // C1：上游可控的巨大 index 不得 densify 数组（旧实现会 OOM 整个进程）；
-        // BTreeMap 只占一个槽，且原始 index 用于回填合成 id
+        // BTreeMap 只占一个槽
         let sse = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":4000000000,\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n";
 
         let response = chat_sse_to_response_value(sse).unwrap();
@@ -2948,7 +3106,7 @@ data: [DONE]\n\n";
             .as_array()
             .unwrap();
         assert_eq!(tool_calls.len(), 1);
-        assert_eq!(tool_calls[0]["id"], "tool_call_4000000000");
+        assert_eq!(tool_calls[0]["id"], "");
         assert_eq!(tool_calls[0]["function"]["name"], "f");
     }
 
