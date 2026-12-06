@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Table,
@@ -17,15 +17,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { toast } from "sonner";
 import { useRequestLogs } from "@/lib/query/usage";
+import { usageApi } from "@/lib/api/usage";
+import { resolveUsageRange } from "@/lib/usageRange";
+import { buildRequestLogsCsv, collectRequestLogs } from "@/lib/usageCsv";
 import {
   getFreshInputTokens,
   isUnpricedUsage,
   type LogFilters,
+  type RequestLog,
   type UsageRangeSelection,
 } from "@/types/usage";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { extractErrorMessage } from "@/utils/errorUtils";
+import { ChevronLeft, ChevronRight, Download, Loader2 } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
+import { RequestDetailPanel } from "./RequestDetailPanel";
 import {
   fmtInt,
   fmtUsd,
@@ -60,6 +67,9 @@ export function RequestLogTable({
   const [page, setPage] = useState(0);
   const [pageInput, setPageInput] = useState("");
   const pageSize = 20;
+  const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
+  const activeRowRef = useRef<HTMLTableRowElement | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const effectiveFilters: LogFilters = {
     appType:
@@ -71,7 +81,12 @@ export function RequestLogTable({
     statusCode,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const {
+    data: result,
+    isLoading,
+    isError,
+    error,
+  } = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -108,6 +123,60 @@ export function RequestLogTable({
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const locale = getLocaleFromLanguage(language);
 
+  const loadErrorDetail = isError ? extractErrorMessage(error) : "";
+
+  const openDetail = (log: RequestLog, row: HTMLTableRowElement) => {
+    activeRowRef.current = row;
+    setSelectedLog(log);
+  };
+
+  const restoreRowFocus = (event: Event) => {
+    const row = activeRowRef.current;
+    if (row?.isConnected) {
+      event.preventDefault();
+      row.focus();
+    }
+  };
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      // Resolve the range once so every page shares the same time window.
+      const filters: LogFilters = {
+        ...effectiveFilters,
+        ...resolveUsageRange(range),
+      };
+      const { rows, truncated } = await collectRequestLogs((p, size) =>
+        usageApi.getRequestLogs(filters, p, size),
+      );
+      const savedPath = await usageApi.saveTextExport(
+        `cc-switch-request-logs-${formatFileStamp(new Date())}.csv`,
+        buildRequestLogsCsv(rows),
+      );
+      if (!savedPath) return;
+      if (truncated) {
+        toast.warning(t("usage.exportTruncated", { count: rows.length }), {
+          description: savedPath,
+          closeButton: true,
+        });
+      } else {
+        toast.success(t("usage.exportSuccess", { count: rows.length }), {
+          description: savedPath,
+          closeButton: true,
+        });
+      }
+    } catch (err) {
+      console.error("[RequestLogTable] CSV export failed", err);
+      toast.error(
+        t("usage.exportFailed", {
+          error: extractErrorMessage(err) || String(err),
+        }),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-sm">
@@ -143,11 +212,26 @@ export function RequestLogTable({
               onApply={onRangeChange}
             />
           )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto h-8 text-xs"
+            disabled={exporting || total === 0}
+            onClick={handleExportCsv}
+          >
+            {exporting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {t("usage.exportCsv")}
+          </Button>
         </div>
       </div>
 
       {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+        <div className="h-[400px] animate-pulse rounded bg-muted" />
       ) : (
         <>
           <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">
@@ -186,28 +270,53 @@ export function RequestLogTable({
               <TableBody>
                 {logs.length === 0 ? (
                   <TableRow>
-                    <TableCell
-                      colSpan={9}
-                      className="text-center text-muted-foreground"
-                    >
-                      {t("usage.noData")}
-                    </TableCell>
+                    {isError ? (
+                      <TableCell
+                        colSpan={9}
+                        className="text-center text-red-600 dark:text-red-400"
+                        role="alert"
+                      >
+                        {t("usage.logsLoadFailed")}
+                        {loadErrorDetail && `: ${loadErrorDetail}`}
+                      </TableCell>
+                    ) : (
+                      <TableCell
+                        colSpan={9}
+                        className="text-center text-muted-foreground"
+                      >
+                        {t("usage.noData")}
+                      </TableCell>
+                    )}
                   </TableRow>
                 ) : (
                   logs.map((log) => {
                     const unpriced = isUnpricedUsage(log);
+                    const timeLabel = new Date(
+                      log.createdAt * 1000,
+                    ).toLocaleString(locale, {
+                      month: "2-digit",
+                      day: "2-digit",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    });
                     return (
-                      <TableRow key={log.requestId}>
+                      <TableRow
+                        key={log.requestId}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`${t("usage.requestDetail")}: ${timeLabel}, ${log.model}`}
+                        className="cursor-pointer focus-visible:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        onClick={(e) => openDetail(log, e.currentTarget)}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openDetail(log, e.currentTarget);
+                          }
+                        }}
+                      >
                         <TableCell className="text-center whitespace-nowrap text-xs px-1.5">
-                          {new Date(log.createdAt * 1000).toLocaleString(
-                            locale,
-                            {
-                              month: "2-digit",
-                              day: "2-digit",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            },
-                          )}
+                          {timeLabel}
                         </TableCell>
                         <TableCell className="text-center">
                           {log.providerName || t("usage.unknownProvider")}
@@ -399,6 +508,20 @@ export function RequestLogTable({
           </div>
         </>
       )}
+
+      {selectedLog && (
+        <RequestDetailPanel
+          requestId={selectedLog.requestId}
+          initialData={selectedLog}
+          onClose={() => setSelectedLog(null)}
+          onCloseAutoFocus={restoreRowFocus}
+        />
+      )}
     </div>
   );
+}
+
+function formatFileStamp(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }

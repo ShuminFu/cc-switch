@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
@@ -93,6 +93,57 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
     Ok(result.map(|p| p.to_string()))
 }
 
+/// Upper bound for `save_text_export` payloads.
+const MAX_TEXT_EXPORT_BYTES: usize = 50 * 1024 * 1024;
+
+fn ensure_text_export_size(len: usize) -> Result<(), AppError> {
+    if len > MAX_TEXT_EXPORT_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "export content is {len} bytes, exceeding the {} MB limit",
+            MAX_TEXT_EXPORT_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
+fn write_export_file(path: &Path, content: &str) -> Result<(), AppError> {
+    crate::config::write_text_file(path, content)
+}
+
+/// Ask the user where to save a CSV export, then write `content` there.
+///
+/// The path always comes from the native save dialog, never from the
+/// frontend. Returns `Ok(None)` when the dialog is cancelled.
+#[tauri::command]
+pub async fn save_text_export<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    #[allow(non_snake_case)] defaultName: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    ensure_text_export_size(content.len()).map_err(|e| e.to_string())?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(picked) = app
+            .dialog()
+            .file()
+            .add_filter("CSV", &["csv"])
+            .set_file_name(&defaultName)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = picked
+            .simplified()
+            .into_path()
+            .map_err(|e| AppError::InvalidInput(format!("invalid save path: {e}")))?;
+        write_export_file(&path, &content)?;
+        Ok::<_, AppError>(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("Export failed: {e}"))?
+    .map_err(|e: AppError| e.to_string())
+}
+
 /// 打开文件对话框
 #[tauri::command]
 pub async fn open_file_dialog<R: tauri::Runtime>(
@@ -173,4 +224,31 @@ pub fn rename_db_backup(
 #[tauri::command]
 pub fn delete_db_backup(filename: String) -> Result<(), String> {
     Database::delete_backup(&filename).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_export_size_limit_rejects_oversized_content() {
+        assert!(ensure_text_export_size(0).is_ok());
+        assert!(ensure_text_export_size(MAX_TEXT_EXPORT_BYTES).is_ok());
+
+        let err = ensure_text_export_size(MAX_TEXT_EXPORT_BYTES + 1).unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn write_export_file_writes_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("logs.csv");
+        let content = "\u{feff}time,model\r\n\"2024-01-01T00:00:00.000Z\",\"a,b\"\r\n";
+
+        write_export_file(&path, content).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), content.as_bytes());
+
+        write_export_file(&path, "time\r\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"time\r\n");
+    }
 }
