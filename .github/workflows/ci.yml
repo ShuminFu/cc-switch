@@ -21,7 +21,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version-file: .node-version
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -52,6 +52,9 @@ jobs:
 
       - name: Unit tests
         run: pnpm test:unit
+
+      - name: Build renderer
+        run: pnpm build:renderer
 
   backend:
     name: Backend Checks
@@ -99,7 +102,12 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
+
+      # Test code is only linted where its platform-gated parts can be verified.
+      - name: Clippy (all targets)
+        if: runner.os == 'Linux'
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
