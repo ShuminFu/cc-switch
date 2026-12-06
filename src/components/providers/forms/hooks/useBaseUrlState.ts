@@ -10,6 +10,11 @@ interface UseBaseUrlStateProps {
   appType: AppId;
   category: ProviderCategory | undefined;
   settingsConfig: string;
+  /**
+   * Reads the current JSON config when a Claude/Gemini URL changes, so the
+   * edit is applied to the latest JSON even if `settingsConfig` is stale.
+   */
+  getSettingsConfig?: () => string;
   codexConfig?: string;
   onSettingsConfigChange: (config: string) => void;
   onCodexConfigChange?: (config: string) => void;
@@ -23,6 +28,7 @@ export function useBaseUrlState({
   appType,
   category,
   settingsConfig,
+  getSettingsConfig,
   codexConfig,
   onSettingsConfigChange,
   onCodexConfigChange,
@@ -91,7 +97,9 @@ export function useBaseUrlState({
       isUpdatingRef.current = true;
 
       try {
-        const config = JSON.parse(settingsConfig || "{}");
+        const config = JSON.parse(
+          (getSettingsConfig?.() ?? settingsConfig) || "{}",
+        );
         if (!config.env) {
           config.env = {};
         }
@@ -105,7 +113,7 @@ export function useBaseUrlState({
         }, 0);
       }
     },
-    [settingsConfig, onSettingsConfigChange],
+    [settingsConfig, getSettingsConfig, onSettingsConfigChange],
   );
 
   // 处理 Codex Base URL 变化
@@ -141,7 +149,9 @@ export function useBaseUrlState({
       isUpdatingRef.current = true;
 
       try {
-        const config = JSON.parse(settingsConfig || "{}");
+        const config = JSON.parse(
+          (getSettingsConfig?.() ?? settingsConfig) || "{}",
+        );
         if (!config.env) {
           config.env = {};
         }
@@ -155,7 +165,7 @@ export function useBaseUrlState({
         }, 0);
       }
     },
-    [settingsConfig, onSettingsConfigChange],
+    [settingsConfig, getSettingsConfig, onSettingsConfigChange],
   );
 
   return {

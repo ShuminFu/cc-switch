@@ -14,6 +14,11 @@ const DEFAULT_COMMON_CONFIG_SNIPPET = `{
 
 interface UseCommonConfigSnippetProps {
   settingsConfig: string;
+  /**
+   * Reads the current config when the toggle or snippet changes, so the
+   * snippet is merged into the latest JSON even if `settingsConfig` is stale.
+   */
+  getSettingsConfig?: () => string;
   onConfigChange: (config: string) => void;
   initialData?: {
     settingsConfig?: Record<string, unknown>;
@@ -30,6 +35,7 @@ interface UseCommonConfigSnippetProps {
  */
 export function useCommonConfigSnippet({
   settingsConfig,
+  getSettingsConfig,
   onConfigChange,
   initialData,
   initialEnabled,
@@ -203,7 +209,7 @@ export function useCommonConfigSnippet({
   const handleCommonConfigToggle = useCallback(
     (checked: boolean) => {
       const { updatedConfig, error: snippetError } = updateCommonConfigSnippet(
-        settingsConfig,
+        getSettingsConfig?.() ?? settingsConfig,
         commonConfigSnippet,
         checked,
       );
@@ -224,13 +230,14 @@ export function useCommonConfigSnippet({
         isUpdatingFromCommonConfig.current = false;
       }, 0);
     },
-    [settingsConfig, commonConfigSnippet, onConfigChange],
+    [settingsConfig, getSettingsConfig, commonConfigSnippet, onConfigChange],
   );
 
   // 处理通用配置片段变化
   const handleCommonConfigSnippetChange = useCallback(
     (value: string) => {
       const previousSnippet = commonConfigSnippet;
+      const currentConfig = getSettingsConfig?.() ?? settingsConfig;
       setCommonConfigSnippetState(value);
 
       if (!value.trim()) {
@@ -247,7 +254,7 @@ export function useCommonConfigSnippet({
 
         if (useCommonConfig) {
           const { updatedConfig } = updateCommonConfigSnippet(
-            settingsConfig,
+            currentConfig,
             previousSnippet,
             false,
           );
@@ -277,7 +284,7 @@ export function useCommonConfigSnippet({
       // 若当前启用通用配置且格式正确，需要替换为最新片段
       if (useCommonConfig && !validationError) {
         const removeResult = updateCommonConfigSnippet(
-          settingsConfig,
+          currentConfig,
           previousSnippet,
           false,
         );
@@ -305,7 +312,13 @@ export function useCommonConfigSnippet({
         }, 0);
       }
     },
-    [commonConfigSnippet, settingsConfig, useCommonConfig, onConfigChange],
+    [
+      commonConfigSnippet,
+      settingsConfig,
+      getSettingsConfig,
+      useCommonConfig,
+      onConfigChange,
+    ],
   );
 
   // 当配置变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）

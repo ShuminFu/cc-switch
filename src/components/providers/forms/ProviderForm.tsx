@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -368,6 +368,16 @@ function ProviderFormFull({
   });
   const { isSubmitting } = form.formState;
 
+  // Subscribe to settingsConfig: setValue only re-renders the form for watched
+  // fields, and the field hooks below must see JSON-editor edits.
+  const watchedSettingsConfig =
+    useWatch({ control: form.control, name: "settingsConfig" }) ?? "";
+  // Handlers read the live value at call time instead of a render snapshot.
+  const getSettingsConfig = useCallback(
+    () => form.getValues("settingsConfig"),
+    [form],
+  );
+
   const handleSettingsConfigChange = useCallback(
     (config: string) => {
       form.setValue("settingsConfig", config);
@@ -407,7 +417,8 @@ function ProviderFormFull({
     handleApiKeyChange,
     showApiKey: shouldShowApiKey,
   } = useApiKeyState({
-    initialConfig: form.getValues("settingsConfig"),
+    initialConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     selectedPresetId,
     category,
@@ -418,7 +429,8 @@ function ProviderFormFull({
   const { baseUrl, handleClaudeBaseUrlChange } = useBaseUrlState({
     appType: appId,
     category,
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     codexConfig: "",
     onSettingsConfigChange: handleSettingsConfigChange,
     onCodexConfigChange: () => {},
@@ -437,7 +449,8 @@ function ProviderFormFull({
     subagentModel,
     handleModelChange,
   } = useModelState({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -674,7 +687,7 @@ function ProviderFormFull({
   } = useTemplateValues({
     selectedPresetId: appId === "claude" ? selectedPresetId : null,
     presetEntries: appId === "claude" ? presetEntries : [],
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -687,7 +700,8 @@ function ProviderFormFull({
     isExtracting: isClaudeExtracting,
     handleExtract: handleClaudeExtract,
   } = useCommonConfigSnippet({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     initialData: appId === "claude" ? initialData : undefined,
     initialEnabled:
@@ -823,7 +837,7 @@ function ProviderFormFull({
     appId,
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
+    getSettingsConfig,
   });
 
   const initialOmoSettings =
@@ -844,7 +858,7 @@ function ProviderFormFull({
     appId,
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
+    getSettingsConfig,
   });
   const {
     data: openclawLiveProviderIds = [],
@@ -856,7 +870,7 @@ function ProviderFormFull({
     appId,
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
+    getSettingsConfig,
   });
   const {
     data: hermesLiveProviderIds = [],
@@ -2014,8 +2028,8 @@ function ProviderFormFull({
               providerId={providerId}
               shouldShowApiKey={
                 (category !== "cloud_provider" ||
-                  hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
-                shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
+                  hasApiKeyField(watchedSettingsConfig, "claude")) &&
+                shouldShowApiKey(watchedSettingsConfig, isEditMode)
               }
               apiKey={apiKey}
               onApiKeyChange={handleApiKeyChange}
@@ -2144,7 +2158,7 @@ function ProviderFormFull({
             <GeminiFormFields
               providerId={providerId}
               shouldShowApiKey={shouldShowApiKey(
-                form.getValues("settingsConfig"),
+                watchedSettingsConfig,
                 isEditMode,
               )}
               apiKey={geminiApiKey}
@@ -2327,7 +2341,7 @@ function ProviderFormFull({
                   {t("provider.configJson")}
                 </Label>
                 <JsonEditor
-                  value={form.getValues("settingsConfig")}
+                  value={watchedSettingsConfig}
                   onChange={(config) => form.setValue("settingsConfig", config)}
                   placeholder={`{
   "npm": "@ai-sdk/openai-compatible",
@@ -2352,7 +2366,7 @@ function ProviderFormFull({
                   {t("provider.configJson")}
                 </Label>
                 <JsonEditor
-                  value={form.getValues("settingsConfig")}
+                  value={watchedSettingsConfig}
                   onChange={(config) => form.setValue("settingsConfig", config)}
                   placeholder={
                     appId === "hermes"
@@ -2387,7 +2401,7 @@ function ProviderFormFull({
           ) : (
             <>
               <CommonConfigEditor
-                value={form.getValues("settingsConfig")}
+                value={watchedSettingsConfig}
                 onChange={(value) => form.setValue("settingsConfig", value)}
                 useCommonConfig={useCommonConfig}
                 onCommonConfigToggle={handleCommonConfigToggle}

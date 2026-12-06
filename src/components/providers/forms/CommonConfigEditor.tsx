@@ -53,8 +53,9 @@ export function CommonConfigEditor({
     return () => observer.disconnect();
   }, []);
 
-  // Mirror value prop to local state so checkbox toggles and JsonEditor stay in sync
-  // (parent uses form.getValues which doesn't trigger re-renders)
+  // Mirror the value prop locally so the checkbox toggles and the JsonEditor
+  // reflect an edit immediately; the prop catches up when the parent's
+  // settingsConfig subscription re-renders it.
   const [localValue, setLocalValue] = useState(value);
 
   useEffect(() => {

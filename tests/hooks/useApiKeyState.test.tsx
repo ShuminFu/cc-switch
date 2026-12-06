@@ -64,4 +64,60 @@ describe("useApiKeyState", () => {
     });
     expect(cloudProviderConfigChange).toHaveBeenLastCalledWith(initialConfig);
   });
+
+  it("writes the key onto the getter's config instead of a stale snapshot", () => {
+    const onConfigChange = vi.fn();
+    const staleConfig = JSON.stringify({ env: {} }, null, 2);
+    const liveConfig = JSON.stringify(
+      { env: { FOO: "bar", ANTHROPIC_BASE_URL: "https://live.example.com" } },
+      null,
+      2,
+    );
+
+    const { result } = renderHook(() =>
+      useApiKeyState({
+        initialConfig: staleConfig,
+        getSettingsConfig: () => liveConfig,
+        onConfigChange,
+        selectedPresetId: "custom",
+        category: undefined,
+        appType: "claude",
+      }),
+    );
+
+    act(() => {
+      result.current.handleApiKeyChange("sk-live");
+    });
+
+    expect(JSON.parse(onConfigChange.mock.calls.at(-1)?.[0])).toEqual({
+      env: {
+        FOO: "bar",
+        ANTHROPIC_BASE_URL: "https://live.example.com",
+        ANTHROPIC_AUTH_TOKEN: "sk-live",
+      },
+    });
+  });
+
+  it("follows config changes made outside the key input", () => {
+    const { result, rerender } = renderHook(
+      ({ config }: { config: string }) =>
+        useApiKeyState({
+          initialConfig: config,
+          onConfigChange: vi.fn(),
+          selectedPresetId: "custom",
+          appType: "claude",
+        }),
+      { initialProps: { config: JSON.stringify({ env: {} }) } },
+    );
+    expect(result.current.apiKey).toBe("");
+
+    rerender({
+      config: JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "sk-json" } }),
+    });
+    expect(result.current.apiKey).toBe("sk-json");
+
+    // Half-typed JSON keeps the last good value instead of clearing the input.
+    rerender({ config: '{ "env": { "ANTHROPIC_AUTH_TOKEN": ' });
+    expect(result.current.apiKey).toBe("sk-json");
+  });
 });

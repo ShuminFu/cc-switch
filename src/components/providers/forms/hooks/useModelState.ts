@@ -2,6 +2,11 @@ import { useState, useCallback, useEffect, useRef } from "react";
 
 interface UseModelStateProps {
   settingsConfig: string;
+  /**
+   * Reads the current config when a model field changes, so the edit is
+   * applied to the latest JSON even if `settingsConfig` is a stale snapshot.
+   */
+  getSettingsConfig?: () => string;
   onConfigChange: (config: string) => void;
 }
 
@@ -121,6 +126,7 @@ function parseModelsFromConfig(settingsConfig: string) {
  */
 export function useModelState({
   settingsConfig,
+  getSettingsConfig,
   onConfigChange,
 }: UseModelStateProps) {
   const initial = useState(() => parseModelsFromConfig(settingsConfig))[0];
@@ -198,8 +204,9 @@ export function useModelState({
       if (field === "CLAUDE_CODE_SUBAGENT_MODEL") setSubagentModel(value);
 
       try {
-        const currentConfig = latestConfigRef.current
-          ? JSON.parse(latestConfigRef.current)
+        const sourceConfig = getSettingsConfig?.() ?? latestConfigRef.current;
+        const currentConfig = sourceConfig
+          ? JSON.parse(sourceConfig)
           : { env: {} };
         if (!currentConfig.env) currentConfig.env = {};
         const env = currentConfig.env as Record<string, unknown>;
@@ -221,7 +228,7 @@ export function useModelState({
         console.error("Failed to update model config:", err);
       }
     },
-    [onConfigChange],
+    [getSettingsConfig, onConfigChange],
   );
 
   return {
