@@ -105,3 +105,45 @@ fn load_valid_v2_config_succeeds() {
         .is_some());
     assert!(loaded.get_manager(&cc_switch_lib::AppType::Codex).is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn database_init_restricts_default_data_dir_and_db_to_owner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let data_dir = home.join(".cc-switch");
+    let db_path = data_dir.join("cc-switch.db");
+    let mode =
+        |path: &std::path::Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+    let chmod = |path: &std::path::Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+
+    fs::create_dir_all(&data_dir).expect("create data dir");
+    chmod(&data_dir, 0o755);
+    let state = support::create_test_state().expect("init database");
+    assert_eq!(
+        mode(&data_dir),
+        0o700,
+        "fresh data dir should be owner-only"
+    );
+    assert_eq!(mode(&db_path), 0o600, "fresh database should be owner-only");
+    drop(state);
+
+    chmod(&data_dir, 0o755);
+    chmod(&db_path, 0o644);
+    let _state = support::create_test_state().expect("re-init database");
+    assert_eq!(
+        mode(&data_dir),
+        0o700,
+        "existing permissive data dir should be tightened"
+    );
+    assert_eq!(
+        mode(&db_path),
+        0o600,
+        "existing permissive database should be tightened"
+    );
+}

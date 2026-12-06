@@ -42,10 +42,11 @@ pub(crate) use dao::proxy::{
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;
 
-use crate::config::get_app_config_dir;
+use crate::config::{ensure_private_dir, ensure_private_file, get_app_config_dir};
 use crate::error::AppError;
 use rusqlite::{hooks::Action, Connection};
 use serde::Serialize;
+use std::path::Path;
 use std::sync::Mutex;
 
 // DAO 方法通过 impl Database 提供，无需额外导出
@@ -80,6 +81,22 @@ pub struct Database {
     pub(crate) conn: Mutex<Connection>,
 }
 
+/// 数据库保存了所有供应商的 API Key：在 unix 上将数据库文件（及可能存在的
+/// `-wal`/`-shm` 文件）收紧为 0600；`restrict_dir` 为 true 时同时将所在目录收紧为 0700。
+fn restrict_db_permissions(db_path: &Path, restrict_dir: bool) {
+    if restrict_dir {
+        if let Some(parent) = db_path.parent() {
+            ensure_private_dir(parent);
+        }
+    }
+    ensure_private_file(db_path);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = db_path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        ensure_private_file(Path::new(&sidecar));
+    }
+}
+
 fn register_db_change_hook(conn: &Connection) {
     conn.update_hook(Some(
         |action: Action, _database: &str, table: &str, _row_id: i64| match action {
@@ -106,6 +123,10 @@ impl Database {
         }
 
         let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
+
+        // 用户自选的数据目录可能是共享/同步目录：只收紧文件，不改目录权限
+        let is_default_dir = crate::app_store::get_app_config_dir_override().is_none();
+        restrict_db_permissions(&db_path, is_default_dir);
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])

@@ -501,6 +501,37 @@ fn commit_temp_file(
     Ok(())
 }
 
+/// 将目录权限收紧为 0700（仅 unix 生效）。
+///
+/// 仅当 group/other 拥有任何权限时才修改；路径不存在时静默跳过；
+/// chmod 失败只记录警告，不会让调用方（例如启动流程）失败。
+pub fn ensure_private_dir(path: &Path) {
+    restrict_permissions(path, 0o700);
+}
+
+/// 将文件权限收紧为 0600（仅 unix 生效），规则同 [`ensure_private_dir`]。
+pub fn ensure_private_file(path: &Path) {
+    restrict_permissions(path, 0o600);
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    if meta.permissions().mode() & 0o077 == 0 {
+        return;
+    }
+    if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+        log::warn!("收紧权限失败 {} -> {mode:o}: {e}", path.display());
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &Path, _mode: u32) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,6 +919,62 @@ mod tests {
             "content must match one payload"
         );
         assert!(temp_entries(dir.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_restricts_group_and_other_access() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).expect("create dir");
+        set_file_mode(&data_dir, 0o755);
+
+        ensure_private_dir(&data_dir);
+
+        assert_eq!(file_mode(&data_dir), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_file_restricts_group_and_other_access() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("cc-switch.db");
+        fs::write(&file, b"db").expect("seed file");
+        set_file_mode(&file, 0o644);
+
+        ensure_private_file(&file);
+
+        assert_eq!(file_mode(&file), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_helpers_leave_already_private_paths_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).expect("create dir");
+        set_file_mode(&data_dir, 0o500);
+        let file = dir.path().join("readonly.db");
+        fs::write(&file, b"db").expect("seed file");
+        set_file_mode(&file, 0o400);
+
+        ensure_private_dir(&data_dir);
+        ensure_private_file(&file);
+
+        assert_eq!(file_mode(&data_dir), 0o500);
+        assert_eq!(file_mode(&file), 0o400);
+        set_file_mode(&data_dir, 0o700);
+    }
+
+    #[test]
+    fn ensure_private_helpers_ignore_missing_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing");
+
+        ensure_private_dir(&missing);
+        ensure_private_file(&missing.join("cc-switch.db"));
+
+        assert!(!missing.exists());
     }
 
     #[cfg(unix)]

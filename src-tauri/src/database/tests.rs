@@ -919,3 +919,58 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
 }
+
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[cfg(unix)]
+fn chmod(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+#[cfg(unix)]
+#[test]
+fn restrict_db_permissions_tightens_default_dir_db_and_sidecars() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let data_dir = temp.path().join(".cc-switch");
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    chmod(&data_dir, 0o755);
+    let db_path = data_dir.join("cc-switch.db");
+    for name in ["cc-switch.db", "cc-switch.db-wal", "cc-switch.db-shm"] {
+        let path = data_dir.join(name);
+        std::fs::write(&path, b"").expect("seed file");
+        chmod(&path, 0o644);
+    }
+
+    restrict_db_permissions(&db_path, true);
+
+    assert_eq!(mode_of(&data_dir), 0o700);
+    for name in ["cc-switch.db", "cc-switch.db-wal", "cc-switch.db-shm"] {
+        assert_eq!(mode_of(&data_dir.join(name)), 0o600, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn restrict_db_permissions_leaves_override_dir_mode_alone() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let data_dir = temp.path().join("synced-folder");
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    chmod(&data_dir, 0o755);
+    let db_path = data_dir.join("cc-switch.db");
+    std::fs::write(&db_path, b"").expect("seed db");
+    chmod(&db_path, 0o644);
+
+    restrict_db_permissions(&db_path, false);
+
+    assert_eq!(mode_of(&data_dir), 0o755);
+    assert_eq!(mode_of(&db_path), 0o600);
+}
