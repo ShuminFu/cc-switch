@@ -146,6 +146,12 @@ vi.mock("@/components/UpdateBadge", () => ({
   ),
 }));
 
+vi.mock("@/components/settings/SettingsPage", () => ({
+  SettingsPage: ({ defaultTab }: any) => (
+    <div data-testid="settings-page">{defaultTab}</div>
+  ),
+}));
+
 vi.mock("@/components/mcp/McpPanel", () => ({
   default: ({ open, onOpenChange }: any) =>
     open ? (
@@ -156,6 +162,8 @@ vi.mock("@/components/mcp/McpPanel", () => ({
       <button onClick={() => onOpenChange(true)}>open-mcp</button>
     ),
 }));
+
+const VIEW_STORAGE_KEY = "cc-switch-last-view";
 
 const renderApp = (
   AppComponent: ComponentType,
@@ -173,8 +181,38 @@ const renderApp = (
 describe("App integration with MSW", () => {
   beforeEach(() => {
     resetProviderState();
+    localStorage.removeItem(VIEW_STORAGE_KEY);
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();
+  });
+
+  it("restores a lazily loaded view from localStorage on first paint", async () => {
+    localStorage.setItem(VIEW_STORAGE_KEY, "settings");
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    expect(await screen.findByTestId("settings-page")).toHaveTextContent(
+      "general",
+    );
+    expect(screen.queryByTestId("provider-list")).toBeNull();
+  });
+
+  it("loads a lazy view when navigating away from providers", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+    expect(screen.queryByTestId("settings-page")).toBeNull();
+
+    fireEvent.click(screen.getByTitle("common.settings"));
+
+    expect(await screen.findByTestId("settings-page")).toBeInTheDocument();
+    expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBe("settings");
   });
 
   it("covers basic provider flows via real hooks", async () => {
