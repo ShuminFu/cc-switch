@@ -425,3 +425,66 @@ fn migration_snapshot_overrides_multi_source_directory_inference() {
         "migration should no longer infer OpenCode enablement from a duplicate directory alone"
     );
 }
+
+#[test]
+fn install_from_zip_replaces_existing_ssot_dir() {
+    use std::io::Write;
+
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let zip_dir = tempfile::tempdir().expect("zip tempdir");
+    let zip_path = zip_dir.path().join("foo.zip");
+    let mut writer = zip::ZipWriter::new(fs::File::create(&zip_path).expect("create zip"));
+    writer
+        .start_file("foo/SKILL.md", zip::write::SimpleFileOptions::default())
+        .expect("start zip entry");
+    writer
+        .write_all(b"---\nname: foo\ndescription: v2\n---\n")
+        .expect("write zip entry");
+    writer.finish().expect("finish zip");
+
+    let ssot_dir = home.join(".cc-switch").join("skills");
+    let ssot_skill_dir = ssot_dir.join("foo");
+    fs::create_dir_all(&ssot_skill_dir).expect("create stale ssot dir");
+    fs::write(
+        ssot_skill_dir.join("SKILL.md"),
+        "---\nname: foo\ndescription: v1\n---\n",
+    )
+    .expect("write stale SKILL.md");
+    fs::write(ssot_skill_dir.join("stale.md"), "v1 only").expect("write stale file");
+
+    let state = create_test_state().expect("create test state");
+    let installed = SkillService::install_from_zip(&state.db, &zip_path, &AppType::OpenCode)
+        .expect("install from zip");
+
+    assert_eq!(installed.len(), 1, "expected exactly one installed skill");
+    assert_eq!(installed[0].directory, "foo");
+    assert_eq!(
+        fs::read_to_string(ssot_skill_dir.join("SKILL.md")).expect("read SSOT SKILL.md"),
+        "---\nname: foo\ndescription: v2\n---\n",
+        "SSOT should hold the ZIP's version"
+    );
+    assert!(
+        !ssot_skill_dir.join("stale.md").exists(),
+        "files of the replaced directory should be gone"
+    );
+    let leftovers: Vec<String> = fs::read_dir(&ssot_dir)
+        .expect("read SSOT dir")
+        .map(|entry| {
+            entry
+                .expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .to_string()
+        })
+        .filter(|name| name.starts_with(".foo.tmp-") || name.starts_with(".foo.old-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no staging/old siblings should remain, found {leftovers:?}"
+    );
+
+    reset_test_fs();
+}
