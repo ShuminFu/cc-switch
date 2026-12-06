@@ -420,6 +420,9 @@ fn copy_dir_recursive_inner(
         let entry = entry.map_err(|e| AppError::io(src, e))?;
         let path = entry.path();
         let dest_path = dest.join(entry.file_name());
+        if entry.file_type().is_ok_and(|t| t.is_symlink()) && copy_symlink(&path, &dest_path)? {
+            continue;
+        }
         if path.is_dir() {
             copy_dir_recursive_inner(&path, &dest_path, visited)?;
         } else {
@@ -427,6 +430,34 @@ fn copy_dir_recursive_inner(
         }
     }
     Ok(())
+}
+
+/// Copies the symlink entry `path` of a copied tree. Returns `false` when the
+/// caller should copy the link's target like a regular entry instead.
+///
+/// On Unix the link itself is recreated, so the SSOT backup and its rollback
+/// keep links as links, including dangling ones another tool left behind.
+#[cfg(unix)]
+fn copy_symlink(path: &Path, dest_path: &Path) -> Result<bool, AppError> {
+    let target = fs::read_link(path).map_err(|e| AppError::io(path, e))?;
+    std::os::unix::fs::symlink(&target, dest_path).map_err(|e| AppError::io(dest_path, e))?;
+    Ok(true)
+}
+
+/// Copies the symlink entry `path` of a copied tree. Returns `false` when the
+/// caller should copy the link's target like a regular entry instead.
+///
+/// Elsewhere recreating links needs extra privileges, so resolvable links are
+/// copied by content and dangling ones are skipped, as `zip_dir_recursive` does.
+#[cfg(not(unix))]
+fn copy_symlink(path: &Path, _dest_path: &Path) -> Result<bool, AppError> {
+    match fs::metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) => {
+            log::warn!("[WebDAV] Skipping dangling symlink {}: {e}", path.display());
+            Ok(true)
+        }
+    }
 }
 
 fn mark_visited_dir(path: &Path, visited: &mut HashSet<PathBuf>) -> Result<bool, AppError> {
@@ -476,6 +507,7 @@ mod tests {
     };
     use crate::app_config::{InstalledSkill, SkillApps};
     use crate::database::Database;
+    use crate::error::AppError;
     use crate::provider::Provider;
     use crate::services::skill::SkillService;
     use crate::services::sync_protocol::{apply_snapshot, unmanaged_top_level_entries};
@@ -596,6 +628,38 @@ mod tests {
         }
     }
 
+    /// Sync dump of a remote DB that manages the skill folder `directory`.
+    fn remote_sql_managing(directory: &str) -> String {
+        let remote_db = Database::memory().expect("remote db");
+        remote_db
+            .save_skill(&installed_skill(directory))
+            .expect("save remote skill");
+        // A sync import refuses dumps without any provider or MCP data.
+        let provider = Provider::with_id(
+            "remote-provider".to_string(),
+            "Remote Provider".to_string(),
+            serde_json::json!({}),
+            None,
+        );
+        remote_db
+            .save_provider("claude", &provider)
+            .expect("save remote provider");
+        remote_db
+            .export_sql_string_for_sync()
+            .expect("export remote db")
+    }
+
+    #[cfg(unix)]
+    fn assert_symlink_to(path: &Path, target: &Path) {
+        let meta = fs::symlink_metadata(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(
+            meta.file_type().is_symlink(),
+            "{} must still be a symlink",
+            path.display()
+        );
+        assert_eq!(fs::read_link(path).expect("read link"), target);
+    }
+
     #[test]
     #[serial]
     fn restore_skills_zip_keeps_unmanaged_local_entries() {
@@ -681,23 +745,7 @@ mod tests {
         local_db
             .save_skill(&installed_skill("managed-a"))
             .expect("save local skill");
-        let remote_db = Database::memory().expect("remote db");
-        remote_db
-            .save_skill(&installed_skill("managed-b"))
-            .expect("save remote skill");
-        // A sync import refuses dumps without any provider or MCP data.
-        let provider = Provider::with_id(
-            "remote-provider".to_string(),
-            "Remote Provider".to_string(),
-            serde_json::json!({}),
-            None,
-        );
-        remote_db
-            .save_provider("claude", &provider)
-            .expect("save remote provider");
-        let remote_sql = remote_db
-            .export_sql_string_for_sync()
-            .expect("export remote db");
+        let remote_sql = remote_sql_managing("managed-b");
 
         let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
         apply_snapshot(&local_db, remote_sql.as_bytes(), &archive).expect("apply snapshot");
@@ -730,6 +778,64 @@ mod tests {
         );
         assert_eq!(read_file(&ssot.join("managed-a/SKILL.md")), "managed a");
         assert_eq!(read_file(&ssot.join("foreign-x/SKILL.md")), "foreign x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn apply_snapshot_succeeds_with_dangling_symlink_in_ssot() {
+        use std::os::unix::fs::symlink;
+
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        write_file(&ssot.join("skill-a/SKILL.md"), "a");
+        symlink("missing.md", ssot.join("skill-a/dangling.md")).expect("dangling link");
+        let local_db = Database::memory().expect("local db");
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        apply_snapshot(
+            &local_db,
+            remote_sql_managing("managed-b").as_bytes(),
+            &archive,
+        )
+        .expect("a dangling link in the SSOT must not block a download");
+
+        assert_eq!(read_file(&ssot.join("managed-b/SKILL.md")), "managed b");
+        assert_eq!(read_file(&ssot.join("skill-a/SKILL.md")), "a");
+        assert_symlink_to(&ssot.join("skill-a/dangling.md"), Path::new("missing.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn apply_snapshot_db_failure_keeps_symlinks_as_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        let target = tempdir().expect("link target");
+        write_file(&target.path().join("SKILL.md"), "linked");
+        write_file(&ssot.join("skill-a/SKILL.md"), "a");
+        symlink(target.path(), ssot.join("linked-skill")).expect("top-level link");
+        symlink("missing.md", ssot.join("skill-a/dangling.md")).expect("dangling link");
+        let db = Database::memory().expect("db");
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        let err = apply_snapshot(&db, b"-- not a CC Switch export", &archive)
+            .expect_err("an invalid database dump must fail the import");
+        assert!(
+            matches!(&err, AppError::Localized { key, .. } if *key == "backup.sql.invalid_format"),
+            "the import, not the skills backup, must fail: {err:?}"
+        );
+
+        assert_eq!(
+            top_level_names(&ssot),
+            string_set(&["linked-skill", "skill-a"])
+        );
+        assert_symlink_to(&ssot.join("linked-skill"), target.path());
+        assert_eq!(read_file(&ssot.join("linked-skill/SKILL.md")), "linked");
+        assert_symlink_to(&ssot.join("skill-a/dangling.md"), Path::new("missing.md"));
+        assert_eq!(read_file(&ssot.join("skill-a/SKILL.md")), "a");
     }
 
     #[cfg(unix)]
