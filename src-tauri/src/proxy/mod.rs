@@ -7,6 +7,8 @@ pub mod cache_injector;
 pub mod circuit_breaker;
 pub(crate) mod content_encoding;
 pub mod copilot_optimizer;
+#[cfg(test)]
+mod e2e_tests;
 pub mod error;
 pub mod error_mapper;
 pub(crate) mod failover_switch;
@@ -30,6 +32,8 @@ pub(crate) mod server;
 pub mod session;
 pub(crate) mod sse;
 pub(crate) mod switch_lock;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod thinking_budget_rectifier;
 pub mod thinking_optimizer;
 pub mod thinking_rectifier;

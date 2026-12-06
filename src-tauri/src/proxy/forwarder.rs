@@ -433,7 +433,7 @@ impl RequestForwarder {
             .release_permit_neutral(&provider.id, app_type_str, permit);
         let mut status = self.status.write().await;
         status.failed_requests += 1;
-        status.last_error = Some(err.to_string());
+        status.last_error = Some(summarize_proxy_error(err));
         recompute_success_rate(&mut status);
     }
 
@@ -477,7 +477,8 @@ impl RequestForwarder {
                 let mut status = self.status.write().await;
                 status.last_error = Some(format!(
                     "Provider {} {rectifier_label}重试失败: {}",
-                    provider.name, retry_err
+                    provider.name,
+                    summarize_proxy_error(&retry_err)
                 ));
             }
             *last_error = Some(retry_err);
@@ -966,8 +967,11 @@ impl RequestForwarder {
 
                             {
                                 let mut status = self.status.write().await;
-                                status.last_error =
-                                    Some(format!("Provider {} 失败: {}", provider.name, e));
+                                status.last_error = Some(format!(
+                                    "Provider {} 失败: {}",
+                                    provider.name,
+                                    summarize_proxy_error(&e)
+                                ));
                             }
 
                             let (log_code, log_message) = build_retryable_failure_log(
@@ -2618,6 +2622,7 @@ fn build_terminal_failure_log(
     ))
 }
 
+/// 生成单行、有界的错误摘要（日志与 UI 轮询的 `ProxyStatus.last_error` 共用）。
 fn summarize_proxy_error(error: &ProxyError) -> String {
     match error {
         ProxyError::UpstreamError { status, body } => {
@@ -4364,9 +4369,90 @@ mod tests {
         let status = fwd.status.read().await.clone();
         assert_eq!(status.failed_requests, 1);
         assert_eq!(status.success_requests, 1);
-        assert_eq!(status.last_error, Some(err.to_string()));
+        assert_eq!(status.last_error, Some(summarize_proxy_error(&err)));
         assert!((status.success_rate - 25.0).abs() < f32::EPSILON);
         assert_eq!(status.failover_count, 0);
+    }
+
+    #[tokio::test]
+    async fn last_error_uses_summary() {
+        // 上游返回不可重试的 400，body 为 JSON 错误 + 大量填充
+        let upstream_body = json!({
+            "error": {"message": "invalid request: messages.0.content is empty"},
+            "padding": "x".repeat(16 * 1024),
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            upstream_body.len(),
+            upstream_body
+        );
+        let url = spawn_stalling_upstream(response.into_bytes()).await;
+        let fwd = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+
+        let err = forward_single_claude(&fwd, &url, false, Extensions::new()).await;
+        assert!(
+            matches!(err, ProxyError::UpstreamError { status: 400, .. }),
+            "got {err:?}"
+        );
+
+        let last_error = fwd
+            .status
+            .read()
+            .await
+            .last_error
+            .clone()
+            .expect("last_error should be set");
+        assert_eq!(
+            last_error,
+            "上游 HTTP 400: invalid request: messages.0.content is empty"
+        );
+        assert!(!last_error.contains("Some("), "{last_error}");
+        assert!(last_error.chars().count() <= 200, "{last_error}");
+    }
+
+    #[tokio::test]
+    async fn retryable_failure_records_bounded_provider_health_error() {
+        let upstream_body = format!("<html>{}</html>", "gateway exploded ".repeat(2_000));
+        let response = format!(
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{}",
+            upstream_body.len(),
+            upstream_body
+        );
+        let url = spawn_stalling_upstream(response.into_bytes()).await;
+        let db = Arc::new(Database::memory().expect("memory db"));
+        // provider_health 依赖 providers 表中的记录
+        db.save_provider("claude", &claude_provider_with_base_url("p1", &url))
+            .expect("save p1");
+        let fwd = test_forwarder_with_db(
+            db.clone(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            1,
+        );
+
+        let err = forward_single_claude(&fwd, &url, false, Extensions::new()).await;
+        assert!(
+            matches!(err, ProxyError::UpstreamError { status: 502, .. }),
+            "got {err:?}"
+        );
+
+        // provider 健康度里的 last_error 取自 `ProxyError` 的 Display：有界且不含 Debug 输出
+        let health = db
+            .get_provider_health("p1", "claude")
+            .await
+            .expect("provider health");
+        let health_error = health.last_error.expect("health last_error should be set");
+        assert!(
+            health_error.starts_with("上游错误 (状态码 502): <html>gateway exploded"),
+            "{health_error}"
+        );
+        assert!(!health_error.contains("Some("), "{health_error}");
+        assert!(
+            health_error.chars().count() <= 550,
+            "{}",
+            health_error.chars().count()
+        );
     }
 
     #[test]

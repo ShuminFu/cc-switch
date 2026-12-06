@@ -140,6 +140,18 @@ impl ProxyServer {
         self.tracked_connections.load(Ordering::Relaxed)
     }
 
+    /// 共享给 handler 的服务器状态（仅测试使用）。
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> &ProxyState {
+        &self.state
+    }
+
+    /// handler 当前看到的"启用日志"开关（仅测试使用）。
+    #[cfg(test)]
+    pub(crate) async fn runtime_logging_enabled(&self) -> bool {
+        self.state.config.read().await.enable_logging
+    }
+
     pub async fn start(&self) -> Result<ProxyServerInfo, ProxyError> {
         // 检查是否已在运行
         if self.shutdown_tx.read().await.is_some() {
@@ -401,6 +413,14 @@ impl ProxyServer {
             // handlers::read_body_limited 以同一上限强制执行。
             .layer(DefaultBodyLimit::max(handlers::MAX_REQUEST_BODY_BYTES))
             .with_state(self.state.clone())
+    }
+
+    /// 运行时切换"启用日志"开关，无需重启即可对后续请求生效。
+    ///
+    /// 只修改 `enable_logging`：监听地址/端口等字段描述的是已绑定的监听器，
+    /// 不能被全局配置里的值覆盖。
+    pub async fn set_runtime_enable_logging(&self, enabled: bool) {
+        self.state.config.write().await.enable_logging = enabled;
     }
 
     /// 在不重启服务的情况下更新运行时配置

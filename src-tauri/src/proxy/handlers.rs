@@ -12,6 +12,7 @@ use super::{
         decompress_body_limited, get_content_encoding, is_supported_content_encoding,
         DecompressLimitExceeded, MAX_DECOMPRESSED_BYTES,
     },
+    error::truncate_chars_with_ellipsis,
     error_mapper::{get_error_message, map_proxy_error_to_status},
     forwarder::ActiveConnectionGuard,
     handler_config::{
@@ -2370,6 +2371,22 @@ fn merge_tool_call_delta(
 // 使用量记录（保留用于 Claude 转换逻辑）
 // ============================================================================
 
+/// 失败请求日志（`proxy_request_logs.error_message`）中保存的最大字符数。
+///
+/// 错误消息可能内嵌完整的上游响应体（例如 HTML 错误页），不加限制会让日志表无限膨胀。
+const MAX_ERROR_LOG_MESSAGE_CHARS: usize = 4096;
+
+/// 生成写入失败请求日志的错误消息：按字符截断到 [`MAX_ERROR_LOG_MESSAGE_CHARS`]。
+fn bounded_error_log_message(error: &ProxyError) -> String {
+    truncate_chars_with_ellipsis(&get_error_message(error), MAX_ERROR_LOG_MESSAGE_CHARS)
+        .into_owned()
+}
+
+/// 失败请求是否需要写入请求日志：与成功请求的用量记录共用同一个"启用日志"开关。
+fn should_log_forward_error(state: &ProxyState) -> bool {
+    usage_logging_enabled(state)
+}
+
 fn log_forward_error(
     state: &ProxyState,
     ctx: &RequestContext,
@@ -2378,9 +2395,13 @@ fn log_forward_error(
 ) {
     use super::usage::logger::UsageLogger;
 
+    if !should_log_forward_error(state) {
+        return;
+    }
+
     let logger = UsageLogger::new(&state.db);
     let status_code = map_proxy_error_to_status(error);
-    let error_message = get_error_message(error);
+    let error_message = bounded_error_log_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
 
     if let Err(e) = logger.log_error_with_context(
@@ -2459,12 +2480,50 @@ async fn log_usage(
 #[cfg(test)]
 mod tests {
     use super::{
-        body_looks_like_sse, body_snippet, chat_sse_to_response_value, codex_proxy_error_json,
-        decode_codex_request_body, decode_codex_request_body_limited, parse_json_body,
-        read_body_limited, responses_sse_to_response_value, should_use_claude_transform_streaming,
-        transform, upstream_body_parse_error,
+        body_looks_like_sse, body_snippet, bounded_error_log_message, chat_sse_to_response_value,
+        codex_proxy_error_json, decode_codex_request_body, decode_codex_request_body_limited,
+        parse_json_body, read_body_limited, responses_sse_to_response_value,
+        should_log_forward_error, should_use_claude_transform_streaming, transform,
+        upstream_body_parse_error, MAX_ERROR_LOG_MESSAGE_CHARS,
     };
     use crate::proxy::ProxyError;
+
+    #[test]
+    fn bounded_error_log_message_truncates_char_safe() {
+        // 多字节字符 + 超长 body：按字符截断，不会切在 UTF-8 字符中间
+        let error = ProxyError::UpstreamError {
+            status: 500,
+            body: Some("上游炸了".repeat(5_000)),
+        };
+        let message = bounded_error_log_message(&error);
+        assert_eq!(message.chars().count(), MAX_ERROR_LOG_MESSAGE_CHARS);
+        assert!(message.starts_with("上游错误 (500): 上游炸了"), "{message}");
+        assert!(message.ends_with('…'));
+
+        // 短消息原样保留
+        let error = ProxyError::ForwardFailed("connection refused".to_string());
+        assert_eq!(
+            bounded_error_log_message(&error),
+            "转发失败: connection refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn log_forward_error_skips_when_logging_disabled() {
+        let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
+        let server = crate::proxy::server::ProxyServer::new(
+            crate::proxy::types::ProxyConfig::default(),
+            db,
+            None,
+        );
+        assert!(should_log_forward_error(server.state()));
+
+        server.set_runtime_enable_logging(false).await;
+        assert!(!should_log_forward_error(server.state()));
+
+        server.set_runtime_enable_logging(true).await;
+        assert!(should_log_forward_error(server.state()));
+    }
 
     fn zstd_encoded_headers() -> axum::http::HeaderMap {
         let mut headers = axum::http::HeaderMap::new();

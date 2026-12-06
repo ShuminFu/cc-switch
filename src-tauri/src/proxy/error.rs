@@ -4,6 +4,7 @@ use axum::{
     Json,
 };
 use serde_json::json;
+use std::borrow::Cow;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -39,7 +40,9 @@ pub enum ProxyError {
     #[error("Provider不健康: {0}")]
     ProviderUnhealthy(String),
 
-    #[error("上游错误 (状态码 {status}): {body:?}")]
+    /// Display 只展示截断后的上游响应体（最多 500 字符），
+    /// 不使用 Debug 格式；完整响应体仍保留在 `body` 字段中供透传与错误识别使用。
+    #[error("上游错误 (状态码 {status}){}", fmt_upstream_body(.body))]
     UpstreamError { status: u16, body: Option<String> },
 
     #[error("超过最大重试次数")]
@@ -78,6 +81,41 @@ pub enum ProxyError {
     #[allow(dead_code)]
     #[error("内部错误: {0}")]
     Internal(String),
+}
+
+/// `ProxyError::UpstreamError` 的 Display 中最多展示的上游响应体字符数。
+///
+/// 该文本会进入 `ProxyStatus.last_error`、provider 健康度和日志，上游 body 可能很大
+/// （例如 HTML 错误页），这里只保留足以定位问题的前缀。
+const UPSTREAM_BODY_DISPLAY_MAX_CHARS: usize = 500;
+
+/// 渲染 `UpstreamError` Display 的响应体后缀：有内容时为 `": <截断后的 body>"`，否则为空。
+fn fmt_upstream_body(body: &Option<String>) -> String {
+    match body.as_deref().map(str::trim) {
+        Some(body) if !body.is_empty() => format!(
+            ": {}",
+            truncate_chars_with_ellipsis(body, UPSTREAM_BODY_DISPLAY_MAX_CHARS)
+        ),
+        _ => String::new(),
+    }
+}
+
+/// 按字符（而非字节）截断文本，保证不会切在 UTF-8 多字节字符中间。
+///
+/// 超出 `max_chars` 时保留前 `max_chars - 1` 个字符并追加 `…`，
+/// 因此结果的字符数始终不超过 `max_chars`；未超出时原样返回。
+pub(crate) fn truncate_chars_with_ellipsis(text: &str, max_chars: usize) -> Cow<'_, str> {
+    if text.char_indices().nth(max_chars).is_none() {
+        return Cow::Borrowed(text);
+    }
+    if max_chars == 0 {
+        return Cow::Borrowed("");
+    }
+    let cut = text
+        .char_indices()
+        .nth(max_chars - 1)
+        .map_or(text.len(), |(idx, _)| idx);
+    Cow::Owned(format!("{}…", &text[..cut]))
 }
 
 impl IntoResponse for ProxyError {
@@ -226,5 +264,74 @@ mod tests {
     fn invalid_request_into_response_is_400() {
         let response = ProxyError::InvalidRequest("bad json".into()).into_response();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn upstream_error_display_is_bounded_and_not_debug() {
+        // 超长 body（含多字节字符）：Display 截断且不走 Debug 格式
+        let huge_body = format!("{}{}", "错".repeat(300), "x\"y\n".repeat(20_000));
+        let error = ProxyError::UpstreamError {
+            status: 502,
+            body: Some(huge_body.clone()),
+        };
+        let display = error.to_string();
+        assert!(
+            display.starts_with("上游错误 (状态码 502): 错错"),
+            "{display}"
+        );
+        assert!(display.ends_with('…'), "{display}");
+        assert!(
+            display.chars().count() <= 550,
+            "{}",
+            display.chars().count()
+        );
+        assert!(!display.contains("Some("), "{display}");
+        assert!(
+            !display.contains("\\\""),
+            "Debug escaping leaked: {display}"
+        );
+
+        // 短 body 原样展示
+        let error = ProxyError::UpstreamError {
+            status: 429,
+            body: Some(r#"{"error":{"message":"rate limited"}}"#.to_string()),
+        };
+        assert_eq!(
+            error.to_string(),
+            r#"上游错误 (状态码 429): {"error":{"message":"rate limited"}}"#
+        );
+
+        // 无 body / 空白 body：不带后缀
+        let error = ProxyError::UpstreamError {
+            status: 500,
+            body: None,
+        };
+        assert_eq!(error.to_string(), "上游错误 (状态码 500)");
+        let error = ProxyError::UpstreamError {
+            status: 500,
+            body: Some("  \n".to_string()),
+        };
+        assert_eq!(error.to_string(), "上游错误 (状态码 500)");
+
+        // 透传给客户端的响应体不受 Display 截断影响
+        let error = ProxyError::UpstreamError {
+            status: 502,
+            body: Some(huge_body),
+        };
+        assert_eq!(error.into_response().status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[test]
+    fn truncate_chars_with_ellipsis_is_char_safe() {
+        assert_eq!(truncate_chars_with_ellipsis("abc", 3), "abc");
+        assert_eq!(truncate_chars_with_ellipsis("abcd", 3), "ab…");
+        assert_eq!(truncate_chars_with_ellipsis("错误信息", 3), "错误…");
+        assert_eq!(truncate_chars_with_ellipsis("错误信息", 4), "错误信息");
+        assert_eq!(truncate_chars_with_ellipsis("", 0), "");
+        assert_eq!(truncate_chars_with_ellipsis("a", 0), "");
+        assert!(matches!(
+            truncate_chars_with_ellipsis("short", 10),
+            Cow::Borrowed("short")
+        ));
     }
 }
