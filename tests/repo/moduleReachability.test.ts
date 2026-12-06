@@ -25,7 +25,8 @@ export const ALLOW_UNREACHABLE: readonly { file: string; reason: string }[] =
 const CODE_EXTENSIONS = [".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs"];
 const PROBE_EXTENSIONS = [...CODE_EXTENSIONS, ".json", ".css"];
 const INDEX_FILES = ["index.ts", "index.tsx", "index.js"];
-const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
+/** Mirrors vitest's default `test.include` (`*.{test,spec}.?(c|m)[jt]s?(x)`). */
+const TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
 const toRepoPath = (file: string) =>
   path.relative(REPO_ROOT, file).split(path.sep).join("/");
