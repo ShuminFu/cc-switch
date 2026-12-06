@@ -692,6 +692,16 @@ pub struct UniversalProvider {
     pub sort_index: Option<usize>,
 }
 
+/// Trimmed model override; blank values count as unset so the converters fall
+/// back to their defaults instead of writing an empty model name.
+fn non_empty(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 impl UniversalProvider {
     /// 创建新的统一供应商
     pub fn new(
@@ -727,16 +737,16 @@ impl UniversalProvider {
 
         let models = self.models.claude.as_ref();
         let model = models
-            .and_then(|m| m.model.clone())
+            .and_then(|m| non_empty(&m.model))
             .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
         let haiku = models
-            .and_then(|m| m.haiku_model.clone())
+            .and_then(|m| non_empty(&m.haiku_model))
             .unwrap_or_else(|| model.clone());
         let sonnet = models
-            .and_then(|m| m.sonnet_model.clone())
+            .and_then(|m| non_empty(&m.sonnet_model))
             .unwrap_or_else(|| model.clone());
         let opus = models
-            .and_then(|m| m.opus_model.clone())
+            .and_then(|m| non_empty(&m.opus_model))
             .unwrap_or_else(|| model.clone());
 
         let settings_config = serde_json::json!({
@@ -774,10 +784,10 @@ impl UniversalProvider {
 
         let models = self.models.codex.as_ref();
         let model = models
-            .and_then(|m| m.model.clone())
+            .and_then(|m| non_empty(&m.model))
             .unwrap_or_else(|| "gpt-4o".to_string());
         let reasoning_effort = models
-            .and_then(|m| m.reasoning_effort.clone())
+            .and_then(|m| non_empty(&m.reasoning_effort))
             .unwrap_or_else(|| "high".to_string());
 
         // Codex/OpenAI 的 base_url 既可能是纯 origin（需要补 /v1），也可能包含自定义前缀（不应强行补版本）
@@ -839,7 +849,7 @@ requires_openai_auth = true"#
 
         let models = self.models.gemini.as_ref();
         let model = models
-            .and_then(|m| m.model.clone())
+            .and_then(|m| non_empty(&m.model))
             .unwrap_or_else(|| "gemini-2.5-pro".to_string());
 
         let settings_config = serde_json::json!({
@@ -969,6 +979,7 @@ mod tests {
     use super::{
         ClaudeModelConfig, CodexModelConfig, GeminiModelConfig, LocalProxyRequestOverrides,
         OpenCodeProviderConfig, Provider, ProviderManager, ProviderMeta, UniversalProvider,
+        UniversalProviderApps, UniversalProviderModels,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -1369,6 +1380,151 @@ mod tests {
 
         assert!(toml.contains("base_url = \"https://example.com/openai\""));
         assert!(!toml.contains("https://example.com/openai/v1"));
+    }
+
+    fn universal_with_all_apps(base_url: &str) -> UniversalProvider {
+        let mut universal = UniversalProvider::new(
+            "u1".to_string(),
+            "Universal".to_string(),
+            "newapi".to_string(),
+            base_url.to_string(),
+            "sk-test".to_string(),
+        );
+        universal.apps = UniversalProviderApps {
+            claude: true,
+            codex: true,
+            gemini: true,
+        };
+        universal
+    }
+
+    #[test]
+    fn universal_provider_blank_model_overrides_fall_back_to_defaults() {
+        for blank in ["", "   "] {
+            let mut universal = universal_with_all_apps("https://api.example.com");
+            universal.models = UniversalProviderModels {
+                claude: Some(ClaudeModelConfig {
+                    model: Some(blank.to_string()),
+                    haiku_model: Some(blank.to_string()),
+                    sonnet_model: Some(blank.to_string()),
+                    opus_model: Some(blank.to_string()),
+                }),
+                codex: Some(CodexModelConfig {
+                    model: Some(blank.to_string()),
+                    reasoning_effort: Some(blank.to_string()),
+                }),
+                gemini: Some(GeminiModelConfig {
+                    model: Some(blank.to_string()),
+                }),
+            };
+
+            let claude = universal.to_claude_provider().expect("claude provider");
+            for key in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            ] {
+                assert_eq!(
+                    claude.settings_config["env"][key], "claude-sonnet-4-20250514",
+                    "{key} with blank override {blank:?}"
+                );
+            }
+
+            let codex = universal.to_codex_provider().expect("codex provider");
+            let toml = codex.settings_config["config"].as_str().expect("toml");
+            assert!(toml.contains("model = \"gpt-4o\""), "{toml}");
+            assert!(toml.contains("model_reasoning_effort = \"high\""), "{toml}");
+
+            let gemini = universal.to_gemini_provider().expect("gemini provider");
+            assert_eq!(
+                gemini.settings_config["env"]["GEMINI_MODEL"],
+                "gemini-2.5-pro"
+            );
+        }
+    }
+
+    #[test]
+    fn universal_provider_blank_tier_models_fall_back_to_main_model() {
+        let mut universal = universal_with_all_apps("https://api.example.com");
+        universal.models.claude = Some(ClaudeModelConfig {
+            model: Some("  claude-main  ".to_string()),
+            haiku_model: Some(String::new()),
+            sonnet_model: Some("  ".to_string()),
+            opus_model: None,
+        });
+
+        let claude = universal.to_claude_provider().expect("claude provider");
+        let env = &claude.settings_config["env"];
+        assert_eq!(env["ANTHROPIC_MODEL"], "claude-main");
+        assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "claude-main");
+        assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "claude-main");
+        assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-main");
+    }
+
+    // Expected values below are mirrored by tests/components/universalPreview.test.ts,
+    // which checks that the form preview matches what the backend writes.
+    #[test]
+    fn universal_provider_shared_preview_fixture_origin_url() {
+        let mut universal = universal_with_all_apps("https://api.example.com");
+        universal.models.claude = Some(ClaudeModelConfig {
+            model: Some("claude-main".to_string()),
+            ..Default::default()
+        });
+
+        let claude = universal.to_claude_provider().expect("claude provider");
+        assert_eq!(
+            claude.settings_config,
+            serde_json::json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://api.example.com",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-test",
+                    "ANTHROPIC_MODEL": "claude-main",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-main",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-main",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-main",
+                }
+            })
+        );
+
+        let codex = universal.to_codex_provider().expect("codex provider");
+        assert_eq!(
+            codex.settings_config,
+            serde_json::json!({
+                "auth": { "OPENAI_API_KEY": "sk-test" },
+                "config": "model_provider = \"custom\"\nmodel = \"gpt-4o\"\nmodel_reasoning_effort = \"high\"\ndisable_response_storage = true\n\n[model_providers.custom]\nname = \"NewAPI\"\nbase_url = \"https://api.example.com/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true",
+            })
+        );
+
+        let gemini = universal.to_gemini_provider().expect("gemini provider");
+        assert_eq!(
+            gemini.settings_config,
+            serde_json::json!({
+                "env": {
+                    "GOOGLE_GEMINI_BASE_URL": "https://api.example.com",
+                    "GEMINI_API_KEY": "sk-test",
+                    "GEMINI_MODEL": "gemini-2.5-pro",
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn universal_provider_shared_preview_fixture_codex_base_urls() {
+        for (base_url, expected) in [
+            ("https://api.example.com/", "https://api.example.com/v1"),
+            ("https://api.example.com/v1/", "https://api.example.com/v1"),
+            ("https://example.com/openai/", "https://example.com/openai"),
+            ("api.example.com", "api.example.com/v1"),
+        ] {
+            let universal = universal_with_all_apps(base_url);
+            let codex = universal.to_codex_provider().expect("codex provider");
+            let toml = codex.settings_config["config"].as_str().expect("toml");
+            assert!(
+                toml.contains(&format!("base_url = \"{expected}\"")),
+                "{base_url} -> {toml}"
+            );
+        }
     }
 
     // ── resolve_usage_credentials (per-app credential extraction) ──

@@ -8,6 +8,7 @@ import { UniversalProviderFormModal } from "./UniversalProviderFormModal";
 import { universalProvidersApi } from "@/lib/api";
 import type { UniversalProvider, UniversalProvidersMap } from "@/types";
 import { deepClone } from "@/utils/deepClone";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 export function UniversalProviderPanel() {
   const { t } = useTranslation();
@@ -51,28 +52,27 @@ export function UniversalProviderPanel() {
     loadProviders();
   }, [loadProviders]);
 
+  // 已保存但同步失败：表单已关闭且供应商已入库，刷新列表并提示，避免用户重复添加
+  const handleSavedButSyncFailed = useCallback(
+    (error: unknown) => {
+      console.error("Universal provider saved but sync failed:", error);
+      loadProviders();
+      setEditingProvider(null);
+      toast.warning(
+        t("universalProvider.savedButSyncFailed", {
+          error: extractErrorMessage(error) || t("common.unknown"),
+          defaultValue: "统一供应商已保存，但同步到应用失败：{{error}}",
+        }),
+      );
+    },
+    [loadProviders, t],
+  );
+
   // 添加/编辑供应商
   const handleSave = useCallback(
     async (provider: UniversalProvider) => {
       try {
         await universalProvidersApi.upsert(provider);
-
-        // 新建模式下自动同步到各应用
-        if (!editingProvider) {
-          await universalProvidersApi.sync(provider.id);
-        }
-
-        toast.success(
-          editingProvider
-            ? t("universalProvider.updated", {
-                defaultValue: "统一供应商已更新",
-              })
-            : t("universalProvider.addedAndSynced", {
-                defaultValue: "统一供应商已添加并同步",
-              }),
-        );
-        loadProviders();
-        setEditingProvider(null);
       } catch (error) {
         console.error("Failed to save universal provider:", error);
         toast.error(
@@ -80,9 +80,32 @@ export function UniversalProviderPanel() {
             defaultValue: "保存统一供应商失败",
           }),
         );
+        return;
       }
+
+      // 新建模式下自动同步到各应用
+      if (!editingProvider) {
+        try {
+          await universalProvidersApi.sync(provider.id);
+        } catch (error) {
+          handleSavedButSyncFailed(error);
+          return;
+        }
+      }
+
+      toast.success(
+        editingProvider
+          ? t("universalProvider.updated", {
+              defaultValue: "统一供应商已更新",
+            })
+          : t("universalProvider.addedAndSynced", {
+              defaultValue: "统一供应商已添加并同步",
+            }),
+      );
+      loadProviders();
+      setEditingProvider(null);
     },
-    [editingProvider, loadProviders, t],
+    [editingProvider, handleSavedButSyncFailed, loadProviders, t],
   );
 
   // 保存并同步供应商
@@ -90,14 +113,6 @@ export function UniversalProviderPanel() {
     async (provider: UniversalProvider) => {
       try {
         await universalProvidersApi.upsert(provider);
-        await universalProvidersApi.sync(provider.id);
-        toast.success(
-          t("universalProvider.savedAndSynced", {
-            defaultValue: "已保存并同步到所有应用",
-          }),
-        );
-        loadProviders();
-        setEditingProvider(null);
       } catch (error) {
         console.error("Failed to save and sync universal provider:", error);
         toast.error(
@@ -105,9 +120,25 @@ export function UniversalProviderPanel() {
             defaultValue: "保存并同步失败",
           }),
         );
+        return;
       }
+
+      try {
+        await universalProvidersApi.sync(provider.id);
+      } catch (error) {
+        handleSavedButSyncFailed(error);
+        return;
+      }
+
+      toast.success(
+        t("universalProvider.savedAndSynced", {
+          defaultValue: "已保存并同步到所有应用",
+        }),
+      );
+      loadProviders();
+      setEditingProvider(null);
     },
-    [loadProviders, t],
+    [handleSavedButSyncFailed, loadProviders, t],
   );
 
   // 删除供应商
@@ -177,13 +208,6 @@ export function UniversalProviderPanel() {
       };
       try {
         await universalProvidersApi.upsert(duplicated);
-        await universalProvidersApi.sync(duplicated.id);
-        toast.success(
-          t("universalProvider.duplicatedAndSynced", {
-            defaultValue: "统一供应商已复制并同步",
-          }),
-        );
-        loadProviders();
       } catch (error) {
         console.error("Failed to duplicate universal provider:", error);
         toast.error(
@@ -191,9 +215,24 @@ export function UniversalProviderPanel() {
             defaultValue: "复制统一供应商失败",
           }),
         );
+        return;
       }
+
+      try {
+        await universalProvidersApi.sync(duplicated.id);
+      } catch (error) {
+        handleSavedButSyncFailed(error);
+        return;
+      }
+
+      toast.success(
+        t("universalProvider.duplicatedAndSynced", {
+          defaultValue: "统一供应商已复制并同步",
+        }),
+      );
+      loadProviders();
     },
-    [loadProviders, t],
+    [handleSavedButSyncFailed, loadProviders, t],
   );
 
   // 打开编辑
