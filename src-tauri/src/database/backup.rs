@@ -2,7 +2,7 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
-use super::{lock_conn, Database, SCHEMA_VERSION};
+use super::{lock_conn, Database, SCHEMA_VERSION, USAGE_DETAIL_RETAIN_DAYS};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use chrono::{Local, Utc};
@@ -17,21 +17,30 @@ use tempfile::NamedTempFile;
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
+///
+/// `session_log_sync` holds per-device file offsets for the session-log parsers.
+/// Shipping it to another device (or replacing the local copy with a remote one)
+/// makes the next session sync re-parse every local file from the start and
+/// re-insert history that rollup already pruned, permanently inflating usage.
 const SYNC_SKIP_TABLES: &[&str] = &[
     "proxy_request_logs",
     "stream_check_logs",
     "provider_health",
     "proxy_live_backup",
     "usage_daily_rollups",
+    "session_log_sync",
 ];
 
 /// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
 /// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
+/// `session_log_sync` is listed so rows from an older remote snapshot are discarded
+/// and the local per-device sync state is kept.
 const SYNC_PRESERVE_TABLES: &[&str] = &[
     "proxy_request_logs",
     "stream_check_logs",
     "proxy_live_backup",
     "usage_daily_rollups",
+    "session_log_sync",
 ];
 
 /// The only pragmas an imported SQL dump may run. `dump_sql` emits exactly these.
@@ -363,7 +372,7 @@ impl Database {
                 log::warn!("Periodic stream_check_logs cleanup failed: {e}");
             }
         }
-        match self.rollup_and_prune(30) {
+        match self.rollup_and_prune(USAGE_DETAIL_RETAIN_DAYS) {
             Ok(deleted) => {
                 reclaimed_rows += deleted;
             }
@@ -1071,6 +1080,109 @@ mod tests {
             env.backup_files(),
             files_before,
             "a rejected restore must not create or delete backup files"
+        );
+        Ok(())
+    }
+
+    /// Points `CC_SWITCH_TEST_HOME` at a fresh temp dir for the test's duration so
+    /// pre-import backups never touch the real config directory.
+    struct TestHomeGuard {
+        old: Option<std::ffi::OsString>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl TestHomeGuard {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("create test home");
+            let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            Self { old, _dir: dir }
+        }
+    }
+
+    impl Drop for TestHomeGuard {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn insert_session_log_sync(
+        db: &Database,
+        file_path: &str,
+        last_modified: i64,
+        last_offset: i64,
+    ) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+             VALUES (?1, ?2, ?3, 100)",
+            rusqlite::params![file_path, last_modified, last_offset],
+        )?;
+        Ok(())
+    }
+
+    fn session_log_sync_rows(db: &Database) -> Result<Vec<(String, i64, i64)>, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let mut stmt = conn.prepare(
+            "SELECT file_path, last_modified, last_line_offset
+             FROM session_log_sync ORDER BY file_path",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    #[test]
+    #[serial]
+    fn sync_export_skips_session_log_sync() -> Result<(), AppError> {
+        let _home = TestHomeGuard::new();
+        let db = Database::memory()?;
+        insert_session_log_sync(&db, "/local/a.jsonl", 5, 10)?;
+
+        let sync_sql = db.export_sql_string_for_sync()?;
+        assert!(
+            !sync_sql.contains("INSERT INTO \"session_log_sync\""),
+            "per-device session sync state must not travel with sync exports"
+        );
+        // A regular (full) export still carries it.
+        assert!(db
+            .export_sql_string()?
+            .contains("INSERT INTO \"session_log_sync\""));
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sync_import_preserves_local_session_log_sync() -> Result<(), AppError> {
+        let _home = TestHomeGuard::new();
+
+        // An older app version's snapshot still contains session_log_sync rows.
+        let remote_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(remote_db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('remote-provider', 'claude', 'Remote Provider', '{}', '{}')",
+                [],
+            )?;
+        }
+        insert_session_log_sync(&remote_db, "/remote/b.jsonl", 1, 1)?;
+        let remote_sql = remote_db.export_sql_string()?;
+        assert!(remote_sql.contains("INSERT INTO \"session_log_sync\""));
+
+        let local_db = Database::memory()?;
+        insert_session_log_sync(&local_db, "/local/a.jsonl", 5, 10)?;
+
+        local_db.import_sql_string_for_sync(&remote_sql)?;
+
+        assert_eq!(
+            session_log_sync_rows(&local_db)?,
+            vec![("/local/a.jsonl".to_string(), 5, 10)],
+            "local sync state must be kept and remote rows discarded"
         );
         Ok(())
     }

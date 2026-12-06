@@ -11,12 +11,10 @@
 use crate::config::get_claude_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
-use crate::services::usage_stats::{
-    effective_usage_log_filter, find_model_pricing, should_skip_session_insert, DedupKey,
+use crate::services::session_usage_store::{
+    self, parse_session_timestamp, write_session_row, SessionUsageRow,
 };
-use rust_decimal::Decimal;
+use crate::services::usage_stats::effective_usage_log_filter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -178,6 +176,87 @@ fn push_jsonl_children(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+/// 只产出「完整」行的 JSONL 读取器，供增量解析器计算可持久化的行 offset。
+///
+/// `BufRead::lines()` 会把末尾缺 `\n` 的半截行当作 `Ok` 返回、把截断在
+/// UTF-8 中间的行当作 `Err` 返回，调用方若照常计数并持久化 offset，与 CLI
+/// 写入竞争的那一行就会被永久跳过。本读取器：
+/// - 按 `\n` 切行，去掉 `\n` 与一个结尾 `\r`，行号与 `lines()` 完全一致
+///   （空行同样计数）；
+/// - 用 `String::from_utf8_lossy` 解码，非法 UTF-8 的中间行不再被整行丢弃；
+/// - 末尾无 `\n` 的残块只有在本身是完整 JSON 值时才产出并计数（截断的 JSON
+///   对象无法解析，因而安全；否则一条永远不补换行的末行会饿死）；不完整时停止，
+///   留待下次同步在写入完成后重读。
+///
+/// 读到 I/O 错误时同样停止且不计数该行。
+pub(crate) struct CompleteJsonlLines<R> {
+    reader: R,
+    buf: Vec<u8>,
+    consumed: i64,
+    finished: bool,
+}
+
+impl<R: BufRead> CompleteJsonlLines<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
+            consumed: 0,
+            finished: false,
+        }
+    }
+
+    /// 已完整消费（并已产出）的行数，即可安全持久化的 `last_line_offset`。
+    pub(crate) fn lines_consumed(&self) -> i64 {
+        self.consumed
+    }
+}
+
+impl<R: BufRead> Iterator for CompleteJsonlLines<R> {
+    /// (从 1 开始的行号, 行内容)
+    type Item = (i64, String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        self.buf.clear();
+        loop {
+            match self.reader.read_until(b'\n', &mut self.buf) {
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.finished = true;
+                    return None;
+                }
+            }
+        }
+        if self.buf.is_empty() {
+            self.finished = true;
+            return None;
+        }
+
+        if self.buf.last() == Some(&b'\n') {
+            self.buf.pop();
+            if self.buf.last() == Some(&b'\r') {
+                self.buf.pop();
+            }
+        } else {
+            // 文件末尾的未终结残块：只有完整 JSON 值才算一行
+            self.finished = true;
+            if serde_json::from_slice::<serde::de::IgnoredAny>(self.buf.trim_ascii()).is_err() {
+                return None;
+            }
+        }
+
+        self.consumed += 1;
+        Some((
+            self.consumed,
+            String::from_utf8_lossy(&self.buf).into_owned(),
+        ))
+    }
+}
+
 /// 同步单个 JSONL 文件，返回 (imported, skipped)
 fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppError> {
     let file_path_str = file_path.to_string_lossy().to_string();
@@ -200,22 +279,15 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
     let reader = BufReader::new(file);
 
-    let mut line_offset: i64 = 0;
+    let mut lines = CompleteJsonlLines::new(reader);
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
+    for (line_offset, line) in lines.by_ref() {
         // 跳过已处理的行
         if line_offset <= last_offset {
             continue;
         }
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
 
         if line.trim().is_empty() {
             continue;
@@ -325,7 +397,9 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         //
         // 去重选择逻辑（上方按 message.id 取 stop_reason 优先 / output 最大者）保持
         // 不变：它选出的代表行的 input/cache 本就准确；request_id = session:msg_id
-        // 主键 + INSERT OR IGNORE 保证一个 message 仍只落库一次，放宽 gate 不会双算。
+        // 主键保证一个 message 仍只落库一次，放宽 gate 不会双算。若本轮恰好在
+        // 快照与最终块之间同步、先导入了快照，下一轮解析到的最终块会经
+        // `decide_session_write` 原地升级该行（output 只增不减）。
         let has_billable_tokens = msg.input_tokens > 0
             || msg.output_tokens > 0
             || msg.cache_read_tokens > 0
@@ -350,10 +424,24 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         }
     }
 
-    // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    // 更新同步状态：只记录完整消费的行，末尾半截行留待下次重读
+    update_sync_state(db, &file_path_str, file_modified, lines.lines_consumed())?;
 
     Ok((imported, skipped))
+}
+
+/// 判断一条会话消息是否属于「已被 rollup 剪枝的历史」的重读，应跳过不导入。
+///
+/// `rollup_and_prune` 会把早于 [`crate::database::session_reimport_cutoff`] 的明细行
+/// 汇总进 `usage_daily_rollups` 后删除，此后按 `request_id` 去重就失效了。若一个
+/// 已同步过的文件/会话（`has_prior_sync_state`）被续写（如 `gemini --resume`、
+/// `opencode -s`）而整体重读，其中的旧消息会以原始 `created_at` 重新插入，与该日
+/// rollup 重复计数，下次剪枝还会再次累加进 rollup，造成历史用量永久膨胀。
+///
+/// 代价（有意为之）：在已同步文件/会话里**首次**出现、且时间戳早于 cutoff 的消息
+/// 也会被跳过而少计。首次导入（无同步状态）不受影响，仍导入完整历史。
+pub(crate) fn is_pruned_reimport(created_at: i64, has_prior_sync_state: bool, cutoff: i64) -> bool {
+    has_prior_sync_state && created_at < cutoff
 }
 
 /// 获取 session_log_sync 表中某条目的同步进度。
@@ -406,127 +494,29 @@ pub(crate) fn update_sync_state(
     Ok(())
 }
 
-/// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)
+/// 写入单条会话日志到 proxy_request_logs。
+///
+/// 返回 `true` 表示确实写入了行（新插入，或把已有快照行升级为更完整的用量；
+/// 均计入 imported），`false` 表示跳过（已存在相同/更完整的行、他源行、命中
+/// proxy 去重，或 INSERT 未写入任何行）。
 fn insert_session_log_entry(
     db: &Database,
     request_id: &str,
     msg: &ParsedAssistantUsage,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
-    let created_at = msg
-        .timestamp
-        .as_ref()
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
-    let dedup_key = DedupKey {
-        app_type: "claude",
+    let row = SessionUsageRow {
+        request_id,
         model: &msg.model,
-        input_tokens: msg.input_tokens,
-        output_tokens: msg.output_tokens,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_creation_tokens,
-        created_at,
+        input: msg.input_tokens,
+        output: msg.output_tokens,
+        cache_read: msg.cache_read_tokens,
+        cache_creation: msg.cache_creation_tokens,
+        session_id: msg.session_id.as_deref(),
+        created_at: parse_session_timestamp(msg.timestamp.as_deref()),
+        cost_override: None,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
-    // 计算费用
-    let usage = TokenUsage {
-        input_tokens: msg.input_tokens,
-        output_tokens: msg.output_tokens,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_creation_tokens,
-        model: Some(msg.model.clone()),
-        message_id: None,
-    };
-
-    let pricing = find_model_pricing_for_session(&conn, &msg.model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate(&usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
-        }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
-
-    let inserted_rows = conn
-        .execute(
-            "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-            rusqlite::params![
-                request_id,
-                "_session",         // provider_id: 标记为会话来源
-                "claude",           // app_type
-                msg.model,
-                msg.model,          // request_model = model
-                msg.input_tokens,
-                msg.output_tokens,
-                msg.cache_read_tokens,
-                msg.cache_creation_tokens,
-                input_cost,
-                output_cost,
-                cache_read_cost,
-                cache_creation_cost,
-                total_cost,
-                0i64,               // latency_ms: 会话日志无此数据
-                Option::<i64>::None, // first_token_ms
-                200i64,             // status_code: 会话日志中的请求只要产生计费 token 即视为成功
-                Option::<String>::None, // error_message
-                msg.session_id,
-                Some("session_log"), // provider_type
-                1i64,               // is_streaming: Claude Code 通常使用流式
-                "1.0",              // cost_multiplier
-                created_at,
-                "session_log",      // data_source
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
-
-    // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
-    if inserted_rows > 0 {
-        crate::usage_events::notify_log_recorded();
-    }
-
-    Ok(true)
-}
-
-/// 从 model_pricing 表查找模型定价（支持模糊匹配）
-fn find_model_pricing_for_session(
-    conn: &rusqlite::Connection,
-    model_id: &str,
-) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
+    Ok(write_session_row(&conn, &session_usage_store::CLAUDE, &row)?.is_imported())
 }
 
 /// 查询数据来源分布统计
@@ -561,9 +551,489 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
     Ok(summaries)
 }
 
+/// 会话解析器测试共用的小工具。
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::database::{lock_conn, Database};
+    use crate::error::AppError;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    /// 把文件 mtime 设为固定的 epoch 秒，使「文件已变化」判定在测试中确定可控。
+    pub(crate) fn set_mtime_secs(path: &Path, secs: u64) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open file to set mtime");
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+            .expect("set mtime");
+    }
+
+    /// 以追加方式写入文本（不自动补换行）。
+    pub(crate) fn append(path: &Path, text: &str) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open file for append");
+        file.write_all(text.as_bytes()).expect("append");
+    }
+
+    /// 把 `SELECT * FROM proxy_request_logs ORDER BY request_id` 逐列转成稳定文本，
+    /// 用于逐列比对写入结果（每行一条记录，`列=值` 以 `; ` 分隔）。
+    pub(crate) fn dump_request_log_rows(db: &Database) -> Result<String, AppError> {
+        use rusqlite::types::ValueRef;
+
+        let conn = lock_conn!(db.conn);
+        let mut stmt = conn.prepare("SELECT * FROM proxy_request_logs ORDER BY request_id")?;
+        let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+        let mut rows = stmt.query([])?;
+        let mut out = String::new();
+        while let Some(row) = rows.next()? {
+            let mut fields = Vec::with_capacity(columns.len());
+            for (index, column) in columns.iter().enumerate() {
+                let value = match row.get_ref(index)? {
+                    ValueRef::Null => "NULL".to_string(),
+                    ValueRef::Integer(v) => v.to_string(),
+                    ValueRef::Real(v) => format!("{v:?}"),
+                    ValueRef::Text(v) => format!("'{}'", String::from_utf8_lossy(v)),
+                    ValueRef::Blob(v) => format!("blob({})", v.len()),
+                };
+                fields.push(format!("{column}={value}"));
+            }
+            out.push_str(&fields.join("; "));
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
+    /// 让之后对 proxy_request_logs 的每条 INSERT 都静默写入 0 行
+    /// （`RAISE(IGNORE)`），用于观察「INSERT 未写入任何行」时各解析器的计数口径。
+    pub(crate) fn make_request_log_inserts_noop(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        conn.execute_batch(
+            "CREATE TRIGGER test_noop_request_log_insert
+             BEFORE INSERT ON proxy_request_logs
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )?;
+        Ok(())
+    }
+
+    /// 当前 proxy_request_logs 行数。
+    pub(crate) fn request_log_count(db: &Database) -> Result<i64, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(
+            conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })?,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::{append, set_mtime_secs};
     use super::*;
+    use crate::proxy::usage::calculator::CostCalculator;
+    use crate::proxy::usage::parser::TokenUsage;
+    use crate::services::usage_stats::find_model_pricing;
+    use rust_decimal::Decimal;
+    use tempfile::tempdir;
+
+    const SONNET: &str = "claude-sonnet-4-5";
+
+    fn claude_line(
+        msg_id: &str,
+        output: u32,
+        stop_reason: Option<&str>,
+        timestamp: &str,
+    ) -> String {
+        serde_json::json!({
+            "type": "assistant",
+            "sessionId": "session-resync",
+            "timestamp": timestamp,
+            "message": {
+                "id": msg_id,
+                "model": SONNET,
+                "stop_reason": stop_reason,
+                "usage": {
+                    "input_tokens": 3,
+                    "output_tokens": output,
+                    "cache_read_input_tokens": 5000,
+                    "cache_creation_input_tokens": 10000
+                }
+            }
+        })
+        .to_string()
+    }
+
+    /// (output_tokens, total_cost_usd, created_at, data_source)
+    fn claude_row(db: &Database, request_id: &str) -> Result<(i64, String, i64, String), AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT output_tokens, total_cost_usd, created_at, data_source
+             FROM proxy_request_logs WHERE request_id = ?1",
+            [request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?)
+    }
+
+    fn expected_claude_total_cost(db: &Database, output: u32) -> Result<String, AppError> {
+        let conn = lock_conn!(db.conn);
+        let pricing = find_model_pricing(&conn, SONNET).expect("seeded sonnet pricing");
+        let usage = TokenUsage {
+            input_tokens: 3,
+            output_tokens: output,
+            cache_read_tokens: 5000,
+            cache_creation_tokens: 10000,
+            model: Some(SONNET.to_string()),
+            message_id: None,
+        };
+        Ok(
+            CostCalculator::calculate(&usage, &pricing, Decimal::from(1))
+                .total_cost
+                .to_string(),
+        )
+    }
+
+    fn collect_complete_lines(bytes: &[u8]) -> (Vec<(i64, String)>, i64) {
+        let mut lines = CompleteJsonlLines::new(std::io::Cursor::new(bytes));
+        let collected: Vec<_> = lines.by_ref().collect();
+        (collected, lines.lines_consumed())
+    }
+
+    #[test]
+    fn complete_lines_numbering_matches_std_lines() {
+        // 空行、CRLF、非法 UTF-8 的中间行、全部以 \n 结尾
+        let mut fixture: Vec<u8> = Vec::new();
+        fixture.extend_from_slice(b"{\"a\":1}\n");
+        fixture.extend_from_slice(b"\n");
+        fixture.extend_from_slice(b"{\"b\":2}\r\n");
+        fixture.extend_from_slice(b"{\"bad\":\"\xff\xfe\"}\n");
+        fixture.extend_from_slice(b"   \n");
+        fixture.extend_from_slice(b"{\"c\":3}\n");
+
+        let std_lines: Vec<std::io::Result<String>> =
+            BufReader::new(std::io::Cursor::new(&fixture))
+                .lines()
+                .collect();
+        let (ours, consumed) = collect_complete_lines(&fixture);
+
+        assert_eq!(ours.len(), std_lines.len());
+        assert_eq!(consumed, std_lines.len() as i64);
+        for (index, ((line_no, line), std_line)) in ours.iter().zip(&std_lines).enumerate() {
+            assert_eq!(*line_no, index as i64 + 1);
+            match std_line {
+                Ok(expected) => assert_eq!(line, expected),
+                // std 对非法 UTF-8 行返回 Err；这里按 lossy 解码保留该行
+                Err(_) => assert_eq!(line, "{\"bad\":\"\u{FFFD}\u{FFFD}\"}"),
+            }
+        }
+        assert!(std_lines[3].is_err(), "fixture 必须包含非法 UTF-8 行");
+        assert_eq!(ours[2].1, "{\"b\":2}", "CRLF 的 \\r 必须被去掉");
+    }
+
+    #[test]
+    fn complete_lines_skips_unterminated_partial_json() {
+        let (lines, consumed) = collect_complete_lines(b"{\"a\":1}\n{\"b\":");
+        assert_eq!(lines, vec![(1, "{\"a\":1}".to_string())]);
+        assert_eq!(consumed, 1);
+
+        // 末尾仅有空白的残块同样不计数
+        let (lines, consumed) = collect_complete_lines(b"{\"a\":1}\n  ");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(consumed, 1);
+
+        let (lines, consumed) = collect_complete_lines(b"");
+        assert!(lines.is_empty());
+        assert_eq!(consumed, 0);
+    }
+
+    #[test]
+    fn complete_lines_accepts_unterminated_complete_json() {
+        let (lines, consumed) = collect_complete_lines(b"{\"a\":1}\n{\"b\":2}");
+        assert_eq!(
+            lines,
+            vec![(1, "{\"a\":1}".to_string()), (2, "{\"b\":2}".to_string())]
+        );
+        assert_eq!(consumed, 2);
+    }
+
+    #[test]
+    fn test_partial_trailing_line_is_retried_next_sync() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+
+        let line1 = claude_line("msg_one", 10, Some("end_turn"), "2026-04-05T12:00:00Z");
+        let line2 = claude_line("msg_two", 20, Some("end_turn"), "2026-04-05T12:01:00Z");
+        let (head, tail) = line2.split_at(line2.len() / 2);
+
+        // 同步与 CLI 写第 2 行竞争：只写了一半、没有换行
+        fs::write(&file, format!("{line1}\n{head}")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(
+            get_sync_state(&db, &file_key)?.1,
+            1,
+            "半截行不得计入 offset"
+        );
+
+        // 写入完成后，下次同步必须导入第 2 行
+        append(&file, &format!("{tail}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 2);
+
+        let conn = lock_conn!(db.conn);
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn test_is_pruned_reimport_table() {
+        let cutoff = 1_000;
+        // (created_at, has_prior_sync_state, expected)
+        let cases = [
+            (999, true, true),
+            (1_000, true, false),
+            (1_001, true, false),
+            (999, false, false),
+            (1_001, false, false),
+            (0, true, true),
+        ];
+        for (created_at, has_prior, expected) in cases {
+            assert_eq!(
+                is_pruned_reimport(created_at, has_prior, cutoff),
+                expected,
+                "created_at={created_at}, has_prior={has_prior}"
+            );
+        }
+    }
+
+    /// 逐列快照：Claude 解析器对固定 fixture 写入的行（含快照行升级）。
+    const CLAUDE_GOLDEN_ROWS: &str = concat!(
+        "request_id='session:msg_a'; provider_id='_session'; app_type='claude'; model='claude-sonnet-4-5'; request_model='claude-sonnet-4-5'; pricing_model=NULL; input_tokens=3; output_tokens=150; cache_read_tokens=5000; cache_creation_tokens=10000; input_token_semantics=0; input_cost_usd='0.000009'; output_cost_usd='0.00225'; cache_read_cost_usd='0.0015'; cache_creation_cost_usd='0.0375'; total_cost_usd='0.041259'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='session-resync'; provider_type='session_log'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390400; data_source='session_log'\n",
+        "request_id='session:msg_b'; provider_id='_session'; app_type='claude'; model='claude-sonnet-4-5'; request_model='claude-sonnet-4-5'; pricing_model=NULL; input_tokens=3; output_tokens=1349; cache_read_tokens=5000; cache_creation_tokens=10000; input_token_semantics=0; input_cost_usd='0.000009'; output_cost_usd='0.020235'; cache_read_cost_usd='0.0015'; cache_creation_cost_usd='0.0375'; total_cost_usd='0.059244'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='session-resync'; provider_type='session_log'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390460; data_source='session_log'\n",
+    );
+
+    #[test]
+    fn characterize_claude_session_writes() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::dump_request_log_rows;
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("characterize.jsonl");
+        let final_a = claude_line("msg_a", 150, Some("end_turn"), "2026-04-05T12:00:00Z");
+        let snapshot_b = claude_line("msg_b", 1, None, "2026-04-05T12:01:00Z");
+        let zero = r#"{"type":"assistant","sessionId":"session-resync","timestamp":"2026-04-05T12:02:00Z","message":{"id":"msg_zero","model":"claude-sonnet-4-5","usage":{"input_tokens":0,"output_tokens":0}}}"#;
+        fs::write(&file, format!("{final_a}\n{snapshot_b}\n{zero}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        assert_eq!(sync_single_file(&db, &file)?, (2, 0));
+        assert_eq!(take_notify_count(), 2);
+
+        // mtime 变了但没有新行：什么都不做
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 0));
+        assert_eq!(take_notify_count(), 0);
+
+        // 最终块升级快照行：计入 imported 并通知
+        let final_b = claude_line("msg_b", 1349, Some("end_turn"), "2026-04-05T12:01:30Z");
+        append(&file, &format!("{final_b}\n"));
+        set_mtime_secs(&file, 1_900_000_200);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        assert_eq!(take_notify_count(), 1);
+
+        // 未变化的重复最终块：跳过、不通知
+        append(&file, &format!("{final_b}\n"));
+        set_mtime_secs(&file, 1_900_000_300);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+        assert_eq!(take_notify_count(), 0);
+
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, CLAUDE_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_claude_insert_that_writes_nothing() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        make_request_log_inserts_noop(&db)?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("noop.jsonl");
+        let line = claude_line("msg_a", 150, Some("end_turn"), "2026-04-05T12:00:00Z");
+        fs::write(&file, format!("{line}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        // DATA-18：imported 只统计真正写入的行（此前此处被计为 imported 而虚增）
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&db)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_resync_updates_snapshot_to_final_usage() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+
+        // 第一轮：同步恰好落在 message_start 快照之后、最终块之前
+        let snapshot = claude_line("msg_resync", 1, None, "2026-04-05T12:00:00Z");
+        fs::write(&file, format!("{snapshot}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        let (output, snapshot_cost, created_at, _) = claude_row(&db, "session:msg_resync")?;
+        assert_eq!(output, 1);
+        assert_eq!(snapshot_cost, expected_claude_total_cost(&db, 1)?);
+
+        // 第二轮：最终块（同一 message.id）追加在已同步 offset 之后
+        let final_line = claude_line("msg_resync", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        append(&file, &format!("{final_line}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(
+            sync_single_file(&db, &file)?,
+            (1, 0),
+            "升级快照行应计入 imported"
+        );
+
+        let (output, final_cost, final_created_at, data_source) =
+            claude_row(&db, "session:msg_resync")?;
+        assert_eq!(output, 1349, "快照行必须升级为最终 output");
+        assert_eq!(final_cost, expected_claude_total_cost(&db, 1349)?);
+        assert_ne!(final_cost, snapshot_cost, "费用必须按最终用量重算");
+        assert_eq!(final_created_at, created_at, "created_at 必须保持不变");
+        assert_eq!(data_source, "session_log");
+
+        let conn = lock_conn!(db.conn);
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_updated_session_row_is_deduped_against_proxy_row() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let started_at = chrono::DateTime::parse_from_rfc3339("2026-04-05T12:00:00Z")
+            .unwrap()
+            .timestamp();
+
+        // 同一次调用经代理记录的最终用量
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('proxy-req', 'p1', 'claude', ?1, ?1, 3, 1349, 5000, 10000,
+                          '0.5', 100, 200, ?2, 'proxy')",
+                rusqlite::params![SONNET, started_at + 2],
+            )?;
+        }
+
+        let snapshot = claude_line("msg_dedup", 1, None, "2026-04-05T12:00:00Z");
+        fs::write(&file, format!("{snapshot}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        // 快照行 output 与 proxy 行不同，修复前它会与 proxy 行重复计入
+        let before = db.get_usage_summary(None, None, None, None, None)?;
+        assert_eq!(before.total_requests, 2);
+
+        let final_line = claude_line("msg_dedup", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        append(&file, &format!("{final_line}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        let after = db.get_usage_summary(None, None, None, None, None)?;
+        assert_eq!(after.total_requests, 1, "升级后应只计一次");
+        assert_eq!(after.total_input_tokens, 3);
+        assert_eq!(after.total_output_tokens, 1349);
+        assert_eq!(after.total_cache_read_tokens, 5000);
+        assert_eq!(after.total_cache_creation_tokens, 10000);
+        let total_cost: f64 = after.total_cost.parse().unwrap();
+        assert!(
+            (total_cost - 0.5).abs() < 1e-9,
+            "只应计 proxy 行费用: {total_cost}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_resync_never_downgrades_output_tokens() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+
+        let final_line = claude_line("msg_mono", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        fs::write(&file, format!("{final_line}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        let (_, final_cost, _, _) = claude_row(&db, "session:msg_mono")?;
+
+        // 之后出现同 id 的更小 output 行：不得降级
+        let snapshot = claude_line("msg_mono", 1, None, "2026-04-05T12:00:00Z");
+        append(&file, &format!("{snapshot}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+
+        let (output, cost, _, _) = claude_row(&db, "session:msg_mono")?;
+        assert_eq!(output, 1349);
+        assert_eq!(cost, final_cost);
+        Ok(())
+    }
+
+    #[test]
+    fn test_update_never_touches_foreign_data_source() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('session:msg_x', 'p1', 'claude', ?1, ?1, 3, 1, 5000, 10000,
+                          '0.01', 100, 200, 1000, 'proxy')",
+                [SONNET],
+            )?;
+        }
+
+        let final_line = claude_line("msg_x", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        fs::write(&file, format!("{final_line}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+
+        let (output, cost, created_at, data_source) = claude_row(&db, "session:msg_x")?;
+        assert_eq!(
+            (output, cost.as_str(), created_at, data_source.as_str()),
+            (1, "0.01", 1000, "proxy"),
+            "他源行必须保持原样"
+        );
+        Ok(())
+    }
 
     #[test]
     fn test_parse_usage_from_jsonl_line() {

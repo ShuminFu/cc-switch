@@ -13,19 +13,19 @@
 //! - 无需状态恢复：不依赖前一条消息的累计值
 //! - 天然去重：每条消息有唯一 id 字段
 
-use crate::database::{lock_conn, Database};
+use crate::database::{lock_conn, session_reimport_cutoff, Database};
 use crate::error::AppError;
 use crate::gemini_config::get_gemini_dir;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_state, is_pruned_reimport, metadata_modified_nanos, update_sync_state,
+    SessionSyncResult,
 };
-use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
-use rust_decimal::Decimal;
+use crate::services::session_usage_store::{
+    self, parse_session_timestamp, write_session_row, SessionUsageRow,
+};
+use chrono::Local;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// 从 Gemini message 中提取的 token 数据
 #[derive(Debug)]
@@ -138,6 +138,11 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
         return Ok((0, 0));
     }
 
+    // Gemini 每次 mtime 变化都全量重读文件（`gemini --resume` 续写旧会话即会触发）。
+    // 已同步过的文件里早于剪枝 cutoff 的消息，其明细行已被 rollup 删除，不能再导入。
+    let has_prior_sync_state = last_modified > 0;
+    let reimport_cutoff = session_reimport_cutoff(Local::now())?;
+
     // 读取并解析整个 JSON 文件
     let content = fs::read_to_string(file_path)
         .map_err(|e| AppError::Config(format!("无法读取文件: {e}")))?;
@@ -185,7 +190,11 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
             .get("model")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown");
-        let timestamp = msg.get("timestamp").and_then(|v| v.as_str());
+        let created_at = parse_session_timestamp(msg.get("timestamp").and_then(|v| v.as_str()));
+        if is_pruned_reimport(created_at, has_prior_sync_state, reimport_cutoff) {
+            skipped += 1;
+            continue;
+        }
 
         // 生成唯一 request_id
         let session_id_str = session_id.as_deref().unwrap_or("unknown");
@@ -197,7 +206,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
             &tokens,
             model,
             session_id.as_deref(),
-            timestamp,
+            created_at,
         ) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
@@ -224,147 +233,276 @@ fn parse_gemini_tokens(tokens: &serde_json::Value) -> GeminiTokens {
     }
 }
 
-/// 插入单条 Gemini 会话记录到 proxy_request_logs
+/// 写入单条 Gemini 会话记录到 proxy_request_logs，返回是否确实写入或更新了行。
+///
+/// Gemini 每次 mtime 变化都会全量重读文件，同一消息若携带更大的 token，会经
+/// [`session_usage_store::GEMINI`] 的可升级策略原地更新（output 单调不减，不改他源行）。
 fn insert_gemini_session_entry(
     db: &Database,
     request_id: &str,
     tokens: &GeminiTokens,
     model: &str,
     session_id: Option<&str>,
-    timestamp: Option<&str>,
+    created_at: i64,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
-    let created_at = timestamp
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
-    // 合并 thoughts 到 output（思考 token 按输出计费）
-    let output_tokens = tokens.output + tokens.thoughts;
-
-    let dedup_key = DedupKey {
-        app_type: "gemini",
+    let row = SessionUsageRow {
+        request_id,
         model,
-        input_tokens: tokens.input,
-        output_tokens,
-        cache_read_tokens: tokens.cached,
-        cache_creation_tokens: 0,
+        input: tokens.input,
+        // 合并 thoughts 到 output（思考 token 按输出计费）
+        output: tokens.output.saturating_add(tokens.thoughts),
+        cache_read: tokens.cached,
+        cache_creation: 0,
+        session_id,
         created_at,
+        cost_override: None,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
-    // 计算费用
-    let usage = TokenUsage {
-        input_tokens: tokens.input,
-        output_tokens,
-        cache_read_tokens: tokens.cached,
-        cache_creation_tokens: 0,
-        model: Some(model.to_string()),
-        message_id: None,
-    };
-
-    let pricing = find_gemini_pricing(&conn, model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate_for_app("gemini", &usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
-        }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
-
-    // 使用 UPSERT：新记录插入，已存在记录更新 token 和费用（Gemini 全量重读可能携带更新值）
-    conn.execute(
-        "INSERT INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
-        ON CONFLICT(request_id) DO UPDATE SET
-            model = excluded.model,
-            input_tokens = excluded.input_tokens,
-            output_tokens = excluded.output_tokens,
-            cache_read_tokens = excluded.cache_read_tokens,
-            input_cost_usd = excluded.input_cost_usd,
-            output_cost_usd = excluded.output_cost_usd,
-            cache_read_cost_usd = excluded.cache_read_cost_usd,
-            cache_creation_cost_usd = excluded.cache_creation_cost_usd,
-            total_cost_usd = excluded.total_cost_usd
-        WHERE input_tokens != excluded.input_tokens
-           OR output_tokens != excluded.output_tokens
-           OR cache_read_tokens != excluded.cache_read_tokens
-           OR model != excluded.model",
-        rusqlite::params![
-            request_id,
-            "_gemini_session",   // provider_id
-            "gemini",            // app_type
-            model,
-            model,               // request_model = model
-            tokens.input,
-            output_tokens,
-            tokens.cached,
-            0i64,                // cache_creation_tokens
-            input_cost,
-            output_cost,
-            cache_read_cost,
-            cache_creation_cost,
-            total_cost,
-            0i64,                // latency_ms
-            Option::<i64>::None, // first_token_ms
-            200i64,              // status_code
-            Option::<String>::None, // error_message
-            session_id.map(|s| s.to_string()),
-            Some("gemini_session"), // provider_type
-            1i64,                // is_streaming
-            "1.0",               // cost_multiplier
-            created_at,
-            "gemini_session",    // data_source
-        ],
-    )
-    .map_err(|e| AppError::Database(format!("插入 Gemini 会话日志失败: {e}")))?;
-
-    // changes() > 0 表示新插入或已更新，== 0 表示值完全相同（无实际变更）
-    let changed = conn.changes() > 0;
-    if changed {
-        crate::usage_events::notify_log_recorded();
-    }
-    Ok(changed)
-}
-
-/// 查找 Gemini 模型定价
-fn find_gemini_pricing(conn: &rusqlite::Connection, model_id: &str) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
+    Ok(write_session_row(&conn, &session_usage_store::GEMINI, &row)?.is_imported())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::session_usage::test_support::set_mtime_secs;
+    use tempfile::tempdir;
+
+    fn gemini_message(
+        id: &str,
+        timestamp: &str,
+        input: u64,
+        output: u64,
+        thoughts: u64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "type": "gemini",
+            "id": id,
+            "model": "gemini-2.5-pro",
+            "timestamp": timestamp,
+            "tokens": { "input": input, "output": output, "cached": 0, "thoughts": thoughts }
+        })
+    }
+
+    fn write_gemini_session(path: &Path, messages: &[serde_json::Value]) {
+        let content = serde_json::json!({ "sessionId": "gemini-s1", "messages": messages });
+        fs::write(path, content.to_string()).unwrap();
+    }
+
+    /// (output_tokens, total_cost_usd)
+    fn gemini_row(db: &Database, request_id: &str) -> Result<(i64, String), AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT output_tokens, total_cost_usd FROM proxy_request_logs WHERE request_id = ?1",
+            [request_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    fn rfc3339_days_ago(days: i64) -> String {
+        (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339()
+    }
+
+    /// (request_count, input_tokens, output_tokens, total_cost)
+    fn rollup_sums(db: &Database) -> Result<(i64, i64, i64, f64), AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(request_count), 0), COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0)
+             FROM usage_daily_rollups",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?)
+    }
+
+    fn request_exists(db: &Database, request_id: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = ?1)",
+            [request_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// 逐列快照：Gemini 解析器首次导入固定 fixture 写入的行。
+    const GEMINI_GOLDEN_ROWS: &str = concat!(
+        "request_id='gemini_session:gemini-s1:m_cache'; provider_id='_gemini_session'; app_type='gemini'; model='gemini-2.5-pro'; request_model='gemini-2.5-pro'; pricing_model=NULL; input_tokens=0; output_tokens=0; cache_read_tokens=5000; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0'; output_cost_usd='0'; cache_read_cost_usd='0.000625'; cache_creation_cost_usd='0'; total_cost_usd='0.000625'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='gemini-s1'; provider_type='gemini_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390700; data_source='gemini_session'\n",
+        "request_id='gemini_session:gemini-s1:m_full'; provider_id='_gemini_session'; app_type='gemini'; model='gemini-2.5-pro'; request_model='gemini-2.5-pro'; pricing_model=NULL; input_tokens=8522; output_tokens=434; cache_read_tokens=3138; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.00673'; output_cost_usd='0.00434'; cache_read_cost_usd='0.00039225'; cache_creation_cost_usd='0'; total_cost_usd='0.01146225'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='gemini-s1'; provider_type='gemini_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390400; data_source='gemini_session'\n",
+    );
+
+    #[test]
+    fn characterize_gemini_first_import_rows() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::dump_request_log_rows;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-golden.json");
+        let cache_only = serde_json::json!({
+            "type": "gemini",
+            "id": "m_cache",
+            "model": "gemini-2.5-pro",
+            "timestamp": "2026-04-05T12:05:00Z",
+            "tokens": { "input": 0, "output": 0, "cached": 5000, "thoughts": 0 }
+        });
+        let full = serde_json::json!({
+            "type": "gemini",
+            "id": "m_full",
+            "model": "gemini-2.5-pro",
+            "timestamp": "2026-04-05T12:00:00Z",
+            "tokens": { "input": 8522, "output": 29, "cached": 3138, "thoughts": 405 }
+        });
+        write_gemini_session(&file, &[full, cache_only]);
+        set_mtime_secs(&file, 1_900_000_000);
+
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, GEMINI_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_gemini_sync_counts_and_notifications() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-counts.json");
+        let ts = rfc3339_days_ago(1);
+        write_gemini_session(
+            &file,
+            &[
+                gemini_message("m1", &ts, 100, 10, 0),
+                gemini_message("m2", &ts, 200, 20, 0),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+        assert_eq!(take_notify_count(), 2);
+
+        // m1 token 变大 → 更新并计入 imported；m2 未变 → 跳过
+        write_gemini_session(
+            &file,
+            &[
+                gemini_message("m1", &ts, 100, 30, 0),
+                gemini_message("m2", &ts, 200, 20, 0),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 1));
+        assert_eq!(take_notify_count(), 1);
+
+        // INSERT 未写入任何行时计为 skipped、不通知
+        let noop_db = Database::memory()?;
+        make_request_log_inserts_noop(&noop_db)?;
+        set_mtime_secs(&file, 1_900_000_200);
+        assert_eq!(sync_single_gemini_file(&noop_db, &file)?, (0, 2));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&noop_db)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_resumed_old_session_does_not_reimport_pruned_messages() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-resume.json");
+        let old = gemini_message("m_old", &rfc3339_days_ago(40), 1000, 100, 0);
+        let recent = gemini_message("m_recent", &rfc3339_days_ago(1), 2000, 200, 0);
+
+        write_gemini_session(&file, &[old.clone(), recent.clone()]);
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+
+        // 旧消息被汇总进 rollup 并删除明细
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let rollups_before = rollup_sums(&db)?;
+        assert_eq!(rollups_before.0, 1);
+        assert!(!request_exists(&db, "gemini_session:gemini-s1:m_old")?);
+
+        // `gemini --resume` 续写会话：文件整体重写并追加新消息
+        let new = gemini_message("m_new", &rfc3339_days_ago(0), 3000, 300, 0);
+        write_gemini_session(&file, &[old, recent, new]);
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(
+            sync_single_gemini_file(&db, &file)?,
+            (1, 2),
+            "只导入新消息；已剪枝的旧消息与未变的近期消息均跳过"
+        );
+
+        assert!(
+            !request_exists(&db, "gemini_session:gemini-s1:m_old")?,
+            "已剪枝的历史不得被重新导入"
+        );
+        assert!(request_exists(&db, "gemini_session:gemini-s1:m_new")?);
+        assert_eq!(rollup_sums(&db)?, rollups_before, "旧日 rollup 不得变化");
+
+        // 再次剪枝也不会把旧消息二次累加进 rollup
+        db.rollup_and_prune(30)?;
+        assert_eq!(rollup_sums(&db)?, rollups_before);
+        Ok(())
+    }
+
+    #[test]
+    fn test_first_import_of_old_gemini_file_imports_history() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-old.json");
+        write_gemini_session(
+            &file,
+            &[gemini_message("m_old", &rfc3339_days_ago(40), 1000, 100, 0)],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 0));
+        assert!(request_exists(&db, "gemini_session:gemini-s1:m_old")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_gemini_resync_updates_changed_tokens() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session-1.json");
+        // 近期消息（早于剪枝 cutoff 的消息在已同步文件里会被 DATA-04 守卫跳过）
+        let ts = rfc3339_days_ago(1);
+        let ts = ts.as_str();
+
+        write_gemini_session(&file, &[gemini_message("m1", ts, 100, 10, 0)]);
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 0));
+        let (output, first_cost) = gemini_row(&db, "gemini_session:gemini-s1:m1")?;
+        assert_eq!(output, 10);
+
+        // 全量重读时同一消息携带了更大的 token：应原地更新并计入 imported
+        write_gemini_session(&file, &[gemini_message("m1", ts, 100, 50, 5)]);
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 0));
+        let (output, updated_cost) = gemini_row(&db, "gemini_session:gemini-s1:m1")?;
+        assert_eq!(output, 55, "output + thoughts 应被更新");
+        assert_ne!(updated_cost, first_cost, "费用应按新 token 重算");
+
+        // 值未变：跳过
+        set_mtime_secs(&file, 1_900_000_200);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 1));
+
+        // output 变小：不得降级
+        write_gemini_session(&file, &[gemini_message("m1", ts, 100, 5, 0)]);
+        set_mtime_secs(&file, 1_900_000_300);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 1));
+        assert_eq!(gemini_row(&db, "gemini_session:gemini-s1:m1")?.0, 55);
+
+        let conn = lock_conn!(db.conn);
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
 
     #[test]
     fn test_collect_gemini_session_files_nonexistent() {
@@ -414,7 +552,7 @@ mod tests {
             &tokens,
             "gemini-2.5-pro",
             Some("session-1"),
-            Some("1970-01-01T00:16:45Z"),
+            parse_session_timestamp(Some("1970-01-01T00:16:45Z")),
         )?;
         assert!(!inserted);
 

@@ -16,17 +16,16 @@
 use crate::codex_config::get_codex_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_state, metadata_modified_nanos, update_sync_state, CompleteJsonlLines,
+    SessionSyncResult,
 };
-use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
-use rust_decimal::Decimal;
+use crate::services::session_usage_store::{
+    self, parse_session_timestamp, write_session_row, SessionUsageRow,
+};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 const CODEX_THREAD_REQUEST_ID_PREFIX: &str = "codex_session:thread-v1";
 
@@ -219,7 +218,7 @@ fn get_codex_sync_state(db: &Database, file_path: &Path) -> Result<(i64, i64), A
 /// 2. 剥离 provider 前缀：`openai/gpt-5.4` → `gpt-5.4`
 /// 3. 剥离 ISO 日期后缀：`gpt-5.4-2026-03-05` → `gpt-5.4`
 /// 4. 剥离紧凑日期后缀：`gpt-5.4-20260305` → `gpt-5.4`
-fn normalize_codex_model(raw: &str) -> String {
+pub(crate) fn normalize_codex_model(raw: &str) -> String {
     // Step 1: 小写
     let mut name = raw.to_lowercase();
 
@@ -415,18 +414,11 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
         history_replay_boundary,
     };
 
-    let mut line_offset: i64 = 0;
+    let mut lines = CompleteJsonlLines::new(reader);
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
-
+    for (line_offset, line) in lines.by_ref() {
         if line.trim().is_empty() {
             continue;
         }
@@ -585,13 +577,17 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
         }
     }
 
-    // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    // 更新同步状态：只记录完整消费的行。若末尾半截的 token_count 被计入 offset，
+    // 补全后它会在下次同步时被解析（推进 prev_total）却因 offset 被跳过插入，
+    // 该 delta 将永久丢失。
+    update_sync_state(db, &file_path_str, file_modified, lines.lines_consumed())?;
 
     Ok((imported, skipped))
 }
 
-/// 插入单条 Codex 会话记录到 proxy_request_logs
+/// 写入单条 Codex 会话记录到 proxy_request_logs，返回是否确实写入了新行。
+///
+/// Codex 行是累计值的 delta，一经写入不可变（[`session_usage_store::CODEX`]）。
 fn insert_codex_session_entry(
     db: &Database,
     request_id: &str,
@@ -601,114 +597,18 @@ fn insert_codex_session_entry(
     timestamp: Option<&str>,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
-    let created_at = timestamp
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
-    let dedup_key = DedupKey {
-        app_type: "codex",
+    let row = SessionUsageRow {
+        request_id,
         model,
-        input_tokens: delta.input,
-        output_tokens: delta.output,
-        cache_read_tokens: delta.cached_input,
-        cache_creation_tokens: 0,
-        created_at,
+        input: delta.input,
+        output: delta.output,
+        cache_read: delta.cached_input,
+        cache_creation: 0, // Codex 日志无此数据
+        session_id,
+        created_at: parse_session_timestamp(timestamp),
+        cost_override: None,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
-    // 计算费用
-    let usage = TokenUsage {
-        input_tokens: delta.input,
-        output_tokens: delta.output,
-        cache_read_tokens: delta.cached_input,
-        cache_creation_tokens: 0,
-        model: Some(model.to_string()),
-        message_id: None,
-    };
-
-    let pricing = find_codex_pricing(&conn, model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate_for_app("codex", &usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
-        }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
-
-    let inserted_rows = conn
-        .execute(
-            "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-            rusqlite::params![
-                request_id,
-                "_codex_session",    // provider_id
-                "codex",             // app_type
-                model,
-                model,               // request_model = model
-                delta.input,
-                delta.output,
-                delta.cached_input,
-                0i64,                // cache_creation_tokens: Codex 日志无此数据
-                input_cost,
-                output_cost,
-                cache_read_cost,
-                cache_creation_cost,
-                total_cost,
-                0i64,                // latency_ms
-                Option::<i64>::None, // first_token_ms
-                200i64,              // status_code
-                Option::<String>::None, // error_message
-                session_id.map(|s| s.to_string()),
-                Some("codex_session"), // provider_type
-                1i64,                // is_streaming
-                "1.0",               // cost_multiplier
-                created_at,
-                "codex_session",     // data_source
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("插入 Codex 会话日志失败: {e}")))?;
-
-    if inserted_rows > 0 {
-        crate::usage_events::notify_log_recorded();
-    }
-
-    Ok(true)
-}
-
-/// 查找 Codex 模型定价（带归一化）
-fn find_codex_pricing(conn: &rusqlite::Connection, model_id: &str) -> Option<ModelPricing> {
-    find_model_pricing(conn, &normalize_codex_model(model_id))
+    Ok(write_session_row(&conn, &session_usage_store::CODEX, &row)?.is_imported())
 }
 
 #[cfg(test)]
@@ -1024,6 +924,126 @@ mod tests {
         drop(conn);
         assert_eq!(get_sync_state(&db, &archived_file.to_string_lossy())?.1, 4);
 
+        Ok(())
+    }
+
+    /// 逐列快照：Codex 解析器对固定 fixture 写入的行。
+    const CODEX_GOLDEN_ROWS: &str = concat!(
+        "request_id='codex_session:thread-v1:parent:1'; provider_id='_codex_session'; app_type='codex'; model='gpt-5.6-sol'; request_model='gpt-5.6-sol'; pricing_model=NULL; input_tokens=1000; output_tokens=100; cache_read_tokens=400; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.003'; output_cost_usd='0.003'; cache_read_cost_usd='0.0002'; cache_creation_cost_usd='0'; total_cost_usd='0.0062'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='parent'; provider_type='codex_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1783652402; data_source='codex_session'\n",
+        "request_id='codex_session:thread-v1:parent:2'; provider_id='_codex_session'; app_type='codex'; model='gpt-5.6-sol'; request_model='gpt-5.6-sol'; pricing_model=NULL; input_tokens=1500; output_tokens=200; cache_read_tokens=800; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.0035'; output_cost_usd='0.006'; cache_read_cost_usd='0.0004'; cache_creation_cost_usd='0'; total_cost_usd='0.0099'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='parent'; provider_type='codex_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1783652402; data_source='codex_session'\n",
+        "request_id='codex_session:thread-v1:parent:3'; provider_id='_codex_session'; app_type='codex'; model='gpt-5.6-sol'; request_model='gpt-5.6-sol'; pricing_model=NULL; input_tokens=500; output_tokens=50; cache_read_tokens=300; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0.001'; output_cost_usd='0.0015'; cache_read_cost_usd='0.00015'; cache_creation_cost_usd='0'; total_cost_usd='0.00265'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='parent'; provider_type='codex_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1783652402; data_source='codex_session'\n",
+    );
+
+    #[test]
+    fn characterize_codex_session_writes() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            append, dump_request_log_rows, set_mtime_secs,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-characterize.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(1_000, 400, 100),
+                token_count(1_000, 400, 100), // task 边界的零 delta
+                token_count(2_500, 1_200, 300),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        assert_eq!(sync_single_codex_file(&db, &file)?, (2, 0));
+        assert_eq!(take_notify_count(), 2);
+
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (0, 0));
+        assert_eq!(take_notify_count(), 0);
+
+        append(&file, &format!("{}\n", token_count(3_000, 1_500, 350)));
+        set_mtime_secs(&file, 1_900_000_200);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(take_notify_count(), 1);
+
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, CODEX_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_codex_insert_that_writes_nothing() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count, set_mtime_secs,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        make_request_log_inserts_noop(&db)?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-noop.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(100, 50, 10),
+            ],
+        );
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        // DATA-18：imported 只统计真正写入的行（此前此处被计为 imported 而虚增）
+        assert_eq!(sync_single_codex_file(&db, &file)?, (0, 1));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&db)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_partial_trailing_event_is_retried() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{append, set_mtime_secs};
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-partial.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count(100, 50, 10),
+            ],
+        );
+        let second = token_count(200, 100, 20).to_string();
+        let (head, tail) = second.split_at(second.len() / 2);
+
+        // 同步与 CLI 写第 2 个 token_count 竞争：只写了一半、没有换行
+        append(&file, head);
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        assert_eq!(
+            get_sync_state(&db, &file.to_string_lossy())?.1,
+            3,
+            "半截行不得计入 offset"
+        );
+
+        append(&file, &format!("{tail}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        let conn = lock_conn!(db.conn);
+        let usage: (i64, i64, i64) = conn.query_row(
+            "SELECT input_tokens, cache_read_tokens, output_tokens
+             FROM proxy_request_logs
+             WHERE request_id = 'codex_session:thread-v1:parent:2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(usage, (100, 50, 10), "补全的事件 delta 必须被导入");
         Ok(())
     }
 

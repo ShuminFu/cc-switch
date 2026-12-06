@@ -11,18 +11,26 @@
 //!   → proxy_request_logs 表
 //! ```
 
-use crate::database::{lock_conn, Database};
+use crate::database::{lock_conn, session_reimport_cutoff, Database};
 use crate::error::AppError;
 use crate::opencode_config::get_opencode_db_path;
-use crate::proxy::usage::calculator::CostCalculator;
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_state, is_pruned_reimport, metadata_modified_nanos, update_sync_state,
+    SessionSyncResult,
 };
-use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
+use crate::services::session_usage_store::{
+    self, now_epoch_secs, write_session_row, SessionUsageRow,
+};
+use chrono::Local;
 use rust_decimal::Decimal;
 use std::fs;
-use std::time::SystemTime;
+use std::path::Path;
+use std::str::FromStr;
+
+/// 会话级同步状态（`session_log_sync` 中 `{db_path}:{session_id}` 条目）的
+/// `last_line_offset` 取此值、`last_modified` 为 0 时，表示该会话已同步过其已完成
+/// 消息，但因仍有未完成消息而尚未推进水位。会话条目的 offset 原本恒为 0。
+const SESSION_SEEN_MARKER: i64 = 1;
 
 /// 从 opencode message.data JSON 中提取的 token 和费用数据
 struct OpenCodeMessageData {
@@ -43,8 +51,11 @@ struct OpenCodeMessageQueryResult {
 
 /// 同步 OpenCode 使用数据
 pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError> {
-    let db_path = get_opencode_db_path();
+    sync_opencode_db(db, &get_opencode_db_path())
+}
 
+/// 从指定路径的 opencode.db 同步使用数据
+fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, AppError> {
     if !db_path.exists() {
         return Ok(SessionSyncResult {
             imported: 0,
@@ -60,7 +71,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
     // opencode 的数据库运行在 WAL 模式：新提交先落在 -wal 文件里，
     // 主库文件只有在 checkpoint 时才更新。因此必须同时考虑 -wal 的
     // mtime，否则会在 checkpoint 之前漏掉刚写入的会话。
-    let metadata = fs::metadata(&db_path)
+    let metadata = fs::metadata(db_path)
         .map_err(|e| AppError::Config(format!("无法读取 opencode.db 元数据: {e}")))?;
     let mut file_modified = metadata_modified_nanos(&metadata);
 
@@ -83,7 +94,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
 
     // 打开 opencode 的 SQLite 数据库（只读）
     let opencode_conn =
-        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| AppError::Database(format!("无法打开 opencode.db: {e}")))?;
 
     let mut result = SessionSyncResult {
@@ -96,14 +107,20 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
 
     // 查询所有会话
     let sessions = query_sessions(&opencode_conn)?;
+    let reimport_cutoff = session_reimport_cutoff(Local::now())?;
 
     for (session_id, time_updated) in &sessions {
         // 检查会话是否需要重新同步
         let sync_key = format!("{db_path_str}:{session_id}");
-        let (sess_last_modified, _) = get_sync_state(db, &sync_key)?;
+        let (sess_last_modified, sess_seen_marker) = get_sync_state(db, &sync_key)?;
         if *time_updated <= sess_last_modified {
             continue; // 会话未更新，跳过
         }
+        // 会话水位前移时（如 `opencode -s` 续写旧会话）会重查该会话全部消息；
+        // 已同步过的会话里早于剪枝 cutoff 的消息，其明细已被 rollup 删除，不能再导入。
+        // 含未完成消息的会话不推进水位，改由「已见过」标记表示已同步过（见下方）。
+        let has_prior_sync_state =
+            sess_last_modified > 0 || sess_seen_marker >= SESSION_SEEN_MARKER;
 
         let mut session_had_error = false;
 
@@ -112,7 +129,14 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
         match query_assistant_messages(&opencode_conn, session_id) {
             Ok(query_result) => {
                 session_has_incomplete_usage = query_result.has_incomplete_usage;
-                for (message_id, msg_data) in &query_result.messages {
+                let queried = query_result.messages.len();
+                let messages = filter_pruned_reimports(
+                    query_result.messages,
+                    has_prior_sync_state,
+                    reimport_cutoff,
+                );
+                result.skipped += (queried - messages.len()) as u32;
+                for (message_id, msg_data) in &messages {
                     let request_id = format!("opencode_session:{session_id}:{message_id}");
 
                     match insert_opencode_message(db, &request_id, msg_data, session_id) {
@@ -142,6 +166,18 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
         }
 
         if session_has_incomplete_usage {
+            // 未完成消息补全前不推进水位，下次仍会重查本会话。但本轮已处理了它的
+            // 全部已完成消息：首次遇到时记下「已见过」标记，使之后的重查同样受
+            // 剪枝守卫保护。否则一条永远停在未完成状态的消息（如 CLI 被强杀）会让
+            // 该会话每次都被当作首次导入，已剪枝的旧消息被反复重新导入。
+            if !has_prior_sync_state {
+                if let Err(e) = update_sync_state(db, &sync_key, 0, SESSION_SEEN_MARKER) {
+                    let msg = format!("OpenCode 会话同步状态更新失败 {session_id}: {e}");
+                    log::warn!("[OPENCODE-SYNC] {msg}");
+                    result.errors.push(msg);
+                    has_sync_errors = true;
+                }
+            }
             continue;
         }
 
@@ -169,6 +205,27 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
     }
 
     Ok(result)
+}
+
+/// 去掉「已同步会话里早于剪枝 cutoff」的消息（见 [`is_pruned_reimport`]）。
+///
+/// 只在 `timestamp_ms > 0` 时判断；缺失时间戳的消息落库时回落为当前时间，
+/// 不会落在 cutoff 之前，因此保留。
+fn filter_pruned_reimports(
+    messages: Vec<(String, OpenCodeMessageData)>,
+    has_prior_sync_state: bool,
+    cutoff: i64,
+) -> Vec<(String, OpenCodeMessageData)> {
+    if !has_prior_sync_state {
+        return messages;
+    }
+    messages
+        .into_iter()
+        .filter(|(_, msg)| {
+            msg.timestamp_ms <= 0
+                || !is_pruned_reimport(msg.timestamp_ms / 1000, has_prior_sync_state, cutoff)
+        })
+        .collect()
 }
 
 /// 查询所有会话的 (id, sync_watermark)
@@ -308,7 +365,9 @@ fn parse_message_data(value: &serde_json::Value) -> Option<OpenCodeMessageData> 
     })
 }
 
-/// 插入单条 OpenCode 消息记录到 proxy_request_logs
+/// 写入单条 OpenCode 消息记录到 proxy_request_logs，返回是否确实写入了新行。
+///
+/// 只导入已完成的消息，行一经写入不可变（[`session_usage_store::OPENCODE`]）。
 fn insert_opencode_message(
     db: &Database,
     request_id: &str,
@@ -316,125 +375,365 @@ fn insert_opencode_message(
     session_id: &str,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
     let created_at = if msg.timestamp_ms > 0 {
         msg.timestamp_ms / 1000
     } else {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
+        now_epoch_secs()
     };
-
-    // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计
-    // output 包含 reasoning tokens（按输出计费）
-    let output_with_reasoning = msg.output_tokens + msg.reasoning_tokens;
-
-    let dedup_key = DedupKey {
-        app_type: "opencode",
+    let row = SessionUsageRow {
+        request_id,
         model: &msg.model_id,
-        input_tokens: msg.input_tokens,
-        output_tokens: output_with_reasoning,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_write_tokens,
+        // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计；
+        // output 包含 reasoning tokens（按输出计费）
+        input: msg.input_tokens,
+        output: msg.output_tokens.saturating_add(msg.reasoning_tokens),
+        cache_read: msg.cache_read_tokens,
+        cache_creation: msg.cache_write_tokens,
+        session_id: Some(session_id),
         created_at,
+        cost_override: opencode_cost_override(msg.cost),
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
+    Ok(write_session_row(&conn, &session_usage_store::OPENCODE, &row)?.is_imported())
+}
+
+/// OpenCode 已算好的费用：> 0 时直接作为总价使用（它是聚合值，无法拆分到各费用列）；
+/// 为 0（如免费模型）时返回 `None`，改用 cc-switch 自带的模型定价计算。
+///
+/// 经 `f64` 的十进制文本转换，保证落库的 `total_cost_usd` 与 OpenCode 原值的
+/// 文本表示一致。
+fn opencode_cost_override(cost: f64) -> Option<Decimal> {
+    if cost > 0.0 {
+        Decimal::from_str(&cost.to_string()).ok()
+    } else {
+        None
     }
-
-    // 如果 opencode 已经提供了费用，直接使用；否则从模型定价计算
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
-        if msg.cost > 0.0 {
-            // opencode 已计算费用，直接使用
-            // 简化处理：全部放入 total_cost（opencode 的 cost 是聚合值，无法精确拆分）
-            (
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                msg.cost.to_string(),
-            )
-        } else {
-            // opencode 费用为 0（如免费模型），尝试用 cc-switch 自带的模型定价计算
-            let usage = TokenUsage {
-                input_tokens: msg.input_tokens,
-                output_tokens: output_with_reasoning,
-                cache_read_tokens: msg.cache_read_tokens,
-                cache_creation_tokens: msg.cache_write_tokens,
-                model: Some(msg.model_id.clone()),
-                message_id: None,
-            };
-
-            match find_model_pricing(&conn, &msg.model_id) {
-                Some(pricing) => {
-                    let cost = CostCalculator::calculate_for_app(
-                        "opencode",
-                        &usage,
-                        &pricing,
-                        Decimal::from(1),
-                    );
-                    (
-                        cost.input_cost.to_string(),
-                        cost.output_cost.to_string(),
-                        cost.cache_read_cost.to_string(),
-                        cost.cache_creation_cost.to_string(),
-                        cost.total_cost.to_string(),
-                    )
-                }
-                None => (
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                ),
-            }
-        };
-
-    let inserted_rows = conn.execute(
-        "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-        rusqlite::params![
-            request_id,
-            "_opencode_session",   // provider_id
-            "opencode",            // app_type
-            msg.model_id,
-            msg.model_id,          // request_model = model
-            msg.input_tokens,
-            output_with_reasoning,
-            msg.cache_read_tokens,
-            msg.cache_write_tokens,
-            input_cost,
-            output_cost,
-            cache_read_cost,
-            cache_creation_cost,
-            total_cost,
-            0i64,                  // latency_ms
-            Option::<i64>::None,   // first_token_ms
-            200i64,                // status_code
-            Option::<String>::None,// error_message
-            Some(session_id.to_string()),
-            Some("opencode_session"), // provider_type
-            1i64,                  // is_streaming
-            "1.0",                 // cost_multiplier
-            created_at,
-            "opencode_session",    // data_source
-        ],
-    )
-    .map_err(|e| AppError::Database(format!("插入 OpenCode 会话日志失败: {e}")))?;
-
-    Ok(inserted_rows > 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::session_usage::test_support::set_mtime_secs;
+    use tempfile::tempdir;
+
+    fn message_at(timestamp_ms: i64) -> OpenCodeMessageData {
+        OpenCodeMessageData {
+            input_tokens: 10,
+            output_tokens: 5,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost: 0.0,
+            model_id: "m".to_string(),
+            timestamp_ms,
+        }
+    }
+
+    #[test]
+    fn test_filter_pruned_reimports_only_with_prior_state() {
+        let cutoff = 1_000; // 秒
+        let build = || {
+            vec![
+                ("old".to_string(), message_at(999_000)),
+                ("at_cutoff".to_string(), message_at(1_000_000)),
+                ("new".to_string(), message_at(2_000_000)),
+                ("no_timestamp".to_string(), message_at(0)),
+            ]
+        };
+        let ids = |messages: Vec<(String, OpenCodeMessageData)>| -> Vec<String> {
+            messages.into_iter().map(|(id, _)| id).collect()
+        };
+
+        // 已同步过的会话：只去掉早于 cutoff 的消息，缺失时间戳的保留
+        assert_eq!(
+            ids(filter_pruned_reimports(build(), true, cutoff)),
+            vec!["at_cutoff", "new", "no_timestamp"]
+        );
+        // 首次同步的会话：完整导入历史
+        assert_eq!(
+            ids(filter_pruned_reimports(build(), false, cutoff)),
+            vec!["old", "at_cutoff", "new", "no_timestamp"]
+        );
+    }
+
+    #[test]
+    fn test_opencode_cost_override_keeps_decimal_text() {
+        assert_eq!(
+            opencode_cost_override(0.0023113).map(|d| d.to_string()),
+            Some("0.0023113".to_string())
+        );
+        assert_eq!(
+            opencode_cost_override(1.5).map(|d| d.to_string()),
+            Some("1.5".to_string())
+        );
+        assert_eq!(opencode_cost_override(0.0), None);
+        assert_eq!(opencode_cost_override(-0.5), None);
+    }
+
+    fn ms_days_ago(days: i64) -> i64 {
+        (chrono::Utc::now() - chrono::Duration::days(days)).timestamp_millis()
+    }
+
+    fn create_opencode_db(path: &Path, session_id: &str) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);
+             CREATE TABLE message (
+                 id TEXT PRIMARY KEY,
+                 session_id TEXT,
+                 time_created INTEGER,
+                 time_updated INTEGER,
+                 data TEXT
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session VALUES (?1, 0)",
+            rusqlite::params![session_id],
+        )
+        .unwrap();
+    }
+
+    fn add_opencode_message(path: &Path, session_id: &str, id: &str, created_ms: i64) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let data = serde_json::json!({
+            "role": "assistant",
+            "cost": 0.01,
+            "tokens": { "input": 1000, "output": 100, "reasoning": 0,
+                        "cache": { "read": 0, "write": 0 } },
+            "modelID": "deepseek-v4-pro",
+            "time": { "created": created_ms, "completed": created_ms + 1000 }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, session_id, created_ms, created_ms + 1000, data],
+        )
+        .unwrap();
+    }
+
+    fn request_exists(db: &Database, request_id: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = ?1)",
+            [request_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// (request_count, input_tokens, output_tokens, total_cost)
+    fn rollup_sums(db: &Database) -> Result<(i64, i64, i64, f64), AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(request_count), 0), COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0)
+             FROM usage_daily_rollups",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?)
+    }
+
+    fn add_opencode_message_data(path: &Path, session_id: &str, id: &str, data: serde_json::Value) {
+        let created_ms = data["time"]["created"].as_i64().unwrap_or(0);
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                id,
+                session_id,
+                created_ms,
+                created_ms + 1000,
+                data.to_string()
+            ],
+        )
+        .unwrap();
+    }
+
+    /// 固定 fixture：一条自带费用（cost 覆盖）、一条免费（按内置定价计算）。
+    fn add_characterization_messages(path: &Path) {
+        add_opencode_message_data(
+            path,
+            "s1",
+            "m_priced_by_opencode",
+            serde_json::json!({
+                "role": "assistant",
+                "cost": 0.0023113,
+                "tokens": { "input": 3272, "output": 383, "reasoning": 419,
+                            "cache": { "read": 52480, "write": 0 } },
+                "modelID": "deepseek-v4-pro",
+                "time": { "created": 1775390400000i64, "completed": 1775390410000i64 }
+            }),
+        );
+        add_opencode_message_data(
+            path,
+            "s1",
+            "m_priced_locally",
+            serde_json::json!({
+                "role": "assistant",
+                "cost": 0,
+                "tokens": { "input": 1000, "output": 200, "reasoning": 50,
+                            "cache": { "read": 300, "write": 40 } },
+                "modelID": "gpt-5.4",
+                "time": { "created": 1775390460000i64, "completed": 1775390470000i64 }
+            }),
+        );
+    }
+
+    /// 逐列快照：OpenCode 解析器首次导入固定 fixture 写入的行。
+    const OPENCODE_GOLDEN_ROWS: &str = concat!(
+        "request_id='opencode_session:s1:m_priced_by_opencode'; provider_id='_opencode_session'; app_type='opencode'; model='deepseek-v4-pro'; request_model='deepseek-v4-pro'; pricing_model=NULL; input_tokens=3272; output_tokens=802; cache_read_tokens=52480; cache_creation_tokens=0; input_token_semantics=0; input_cost_usd='0'; output_cost_usd='0'; cache_read_cost_usd='0'; cache_creation_cost_usd='0'; total_cost_usd='0.0023113'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='s1'; provider_type='opencode_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390400; data_source='opencode_session'\n",
+        "request_id='opencode_session:s1:m_priced_locally'; provider_id='_opencode_session'; app_type='opencode'; model='gpt-5.4'; request_model='gpt-5.4'; pricing_model=NULL; input_tokens=1000; output_tokens=250; cache_read_tokens=300; cache_creation_tokens=40; input_token_semantics=0; input_cost_usd='0.0025'; output_cost_usd='0.00375'; cache_read_cost_usd='0.000075'; cache_creation_cost_usd='0'; total_cost_usd='0.006325'; latency_ms=0; first_token_ms=NULL; duration_ms=NULL; status_code=200; error_message=NULL; session_id='s1'; provider_type='opencode_session'; is_streaming=1; cost_multiplier='1.0'; created_at=1775390460; data_source='opencode_session'\n",
+    );
+
+    #[test]
+    fn characterize_opencode_session_writes() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::dump_request_log_rows;
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        create_opencode_db(&oc_path, "s1");
+        add_characterization_messages(&oc_path);
+        set_mtime_secs(&oc_path, 1_900_000_000);
+        take_notify_count();
+
+        let result = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((result.imported, result.skipped), (2, 0));
+        // DATA-18：与其他来源一致，写入了行就通知前端（此前 OpenCode 从不通知）
+        assert_eq!(take_notify_count(), 2);
+
+        let rows = dump_request_log_rows(&db)?;
+        assert_eq!(rows, OPENCODE_GOLDEN_ROWS, "actual rows:\n{rows}");
+        Ok(())
+    }
+
+    #[test]
+    fn characterize_opencode_insert_that_writes_nothing() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            make_request_log_inserts_noop, request_log_count,
+        };
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        make_request_log_inserts_noop(&db)?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        create_opencode_db(&oc_path, "s1");
+        add_characterization_messages(&oc_path);
+        set_mtime_secs(&oc_path, 1_900_000_000);
+        take_notify_count();
+
+        // INSERT 未写入任何行时计为 skipped、不通知
+        let result = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((result.imported, result.skipped), (0, 2));
+        assert_eq!(take_notify_count(), 0);
+        assert_eq!(request_log_count(&db)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_resumed_old_opencode_session_does_not_reimport_pruned_messages() -> Result<(), AppError>
+    {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        create_opencode_db(&oc_path, "s1");
+        add_opencode_message(&oc_path, "s1", "m_old", ms_days_ago(40));
+        add_opencode_message(&oc_path, "s1", "m_recent", ms_days_ago(1));
+        set_mtime_secs(&oc_path, 1_900_000_000);
+
+        let first = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((first.imported, first.skipped), (2, 0));
+        assert!(first.errors.is_empty());
+
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let rollups_before = rollup_sums(&db)?;
+        assert!(!request_exists(&db, "opencode_session:s1:m_old")?);
+
+        // `opencode -s` 续写旧会话：会话水位前移，重查该会话的全部消息
+        add_opencode_message(&oc_path, "s1", "m_new", ms_days_ago(0));
+        set_mtime_secs(&oc_path, 1_900_000_100);
+
+        let second = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!(
+            (second.imported, second.skipped),
+            (1, 2),
+            "只导入新消息；已剪枝的旧消息与已存在的近期消息均跳过"
+        );
+        assert!(
+            !request_exists(&db, "opencode_session:s1:m_old")?,
+            "已剪枝的历史不得被重新导入"
+        );
+        assert!(request_exists(&db, "opencode_session:s1:m_new")?);
+        assert_eq!(rollup_sums(&db)?, rollups_before, "旧日 rollup 不得变化");
+        Ok(())
+    }
+
+    #[test]
+    fn test_session_with_stuck_incomplete_message_does_not_reimport_pruned_messages(
+    ) -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        let oc_key = oc_path.to_string_lossy().to_string();
+        create_opencode_db(&oc_path, "s1");
+        add_opencode_message(&oc_path, "s1", "m_old", ms_days_ago(40));
+        // 永远停在未完成状态的消息（如 CLI 被强杀）：会话水位因此始终不推进
+        let stuck_ms = ms_days_ago(1);
+        add_opencode_message_data(
+            &oc_path,
+            "s1",
+            "m_stuck",
+            serde_json::json!({
+                "role": "assistant",
+                "tokens": { "input": 10, "output": 1, "reasoning": 0,
+                            "cache": { "read": 0, "write": 0 } },
+                "modelID": "deepseek-v4-pro",
+                "time": { "created": stuck_ms }
+            }),
+        );
+        set_mtime_secs(&oc_path, 1_900_000_000);
+
+        let first = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((first.imported, first.skipped), (1, 0));
+        assert_eq!(
+            get_sync_state(&db, &format!("{oc_key}:s1"))?,
+            (0, SESSION_SEEN_MARKER),
+            "未推进水位，但记下已同步过"
+        );
+
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let rollups_before = rollup_sums(&db)?;
+
+        add_opencode_message(&oc_path, "s1", "m_new", ms_days_ago(0));
+        set_mtime_secs(&oc_path, 1_900_000_100);
+
+        let second = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((second.imported, second.skipped), (1, 1));
+        assert!(
+            !request_exists(&db, "opencode_session:s1:m_old")?,
+            "已剪枝的历史不得被重新导入"
+        );
+        assert!(request_exists(&db, "opencode_session:s1:m_new")?);
+        assert_eq!(rollup_sums(&db)?, rollups_before, "旧日 rollup 不得变化");
+        Ok(())
+    }
+
+    #[test]
+    fn test_first_import_of_old_opencode_session_imports_history() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        create_opencode_db(&oc_path, "s1");
+        add_opencode_message(&oc_path, "s1", "m_old", ms_days_ago(40));
+        set_mtime_secs(&oc_path, 1_900_000_000);
+
+        let result = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((result.imported, result.skipped), (1, 0));
+        assert!(request_exists(&db, "opencode_session:s1:m_old")?);
+        Ok(())
+    }
 
     #[test]
     fn test_parse_message_data_full() {

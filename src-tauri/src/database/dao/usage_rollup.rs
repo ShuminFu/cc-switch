@@ -8,6 +8,23 @@ use crate::services::sql_helpers::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH}
 use crate::services::usage_stats::effective_usage_log_filter;
 use chrono::{Duration, Local, TimeZone};
 
+/// How many days of `proxy_request_logs` detail rows are kept before
+/// `rollup_and_prune` folds them into `usage_daily_rollups` and deletes them.
+pub(crate) const USAGE_DETAIL_RETAIN_DAYS: i64 = 30;
+
+/// Cutoff below which a session-log message re-encountered in an already-synced
+/// file or session must not be imported again.
+///
+/// Detail rows older than this were (or will be) rolled up and pruned, so the
+/// session dedup by `request_id` no longer sees them; re-inserting them would
+/// be counted next to the rollup and then rolled up a second time. This uses
+/// exactly the prune cutoff (same retention constant, same local-midnight
+/// alignment); because the cutoff only grows with `now`, every pruned row is
+/// strictly older than the value returned at any later sync.
+pub(crate) fn session_reimport_cutoff(now: chrono::DateTime<Local>) -> Result<i64, AppError> {
+    compute_local_midnight_cutoff(now, USAGE_DETAIL_RETAIN_DAYS)
+}
+
 /// Compute the rollup/prune cutoff aligned to a local-day boundary.
 ///
 /// Anything strictly older than the returned timestamp will be aggregated into
@@ -214,6 +231,17 @@ mod tests {
         let cutoff_dt = Local.timestamp_opt(cutoff_ts, 0).single().unwrap();
         let expected = local_dt(2026, 3, 18, 0, 0, 0);
         assert_eq!(cutoff_dt, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn session_reimport_cutoff_matches_prune_cutoff() -> Result<(), AppError> {
+        let now = local_dt(2026, 4, 16, 14, 32, 17);
+        assert_eq!(
+            super::session_reimport_cutoff(now)?,
+            compute_local_midnight_cutoff(now, super::USAGE_DETAIL_RETAIN_DAYS)?
+        );
+        assert_eq!(super::USAGE_DETAIL_RETAIN_DAYS, 30);
         Ok(())
     }
 
