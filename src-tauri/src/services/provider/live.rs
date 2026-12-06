@@ -446,14 +446,18 @@ fn toml_array_union(target: &mut toml_edit::Array, source: &toml_edit::Array) {
     if to_append.is_empty() {
         return;
     }
-    // Multi-line arrays keep one item per line; inline arrays get `, item`.
+    // Multi-line arrays keep one item per line (reusing only the last item's
+    // indentation, never a comment that precedes it); inline arrays get `, item`.
     let prefix = target
         .iter()
         .last()
         .and_then(|last| last.decor().prefix())
         .and_then(|prefix| prefix.as_str())
-        .filter(|prefix| prefix.contains('\n'))
-        .map(str::to_string);
+        .and_then(|prefix| {
+            prefix
+                .rfind('\n')
+                .map(|index| format!("\n{}", &prefix[index + 1..]))
+        });
     for mut value in to_append {
         if target.is_empty() {
             value.decor_mut().clear();
@@ -2754,6 +2758,33 @@ base_url = "https://a.example/v1"
         assert_eq!(
             toml_str_array(&doc, &["sandbox_workspace_write", "writable_roots"]),
             vec!["/home/a", "/shared"]
+        );
+
+        let stripped =
+            remove_common_config_from_settings(&AppType::Codex, &applied, snippet).unwrap();
+        assert_eq!(stripped, provider, "round-trip must restore the exact text");
+    }
+
+    #[test]
+    fn codex_common_config_union_does_not_duplicate_item_comments() {
+        // The last provider item is preceded by a comment; appended snippet items
+        // reuse its indentation only, never the comment.
+        let provider = json!({
+            "auth": {},
+            "config": "[sandbox_workspace_write]\nwritable_roots = [\n    \"/home/a\",\n    # build output\n    \"/home/a/out\",\n]\n"
+        });
+        let snippet = "[sandbox_workspace_write]\nwritable_roots = [\"/shared\"]\n";
+
+        let applied = apply_common_config_to_settings(&AppType::Codex, &provider, snippet).unwrap();
+        let text = applied["config"].as_str().unwrap();
+        assert_eq!(text.matches("# build output").count(), 1, "{text}");
+        assert!(text.contains("\n    \"/shared\""), "{text}");
+        assert_eq!(
+            toml_str_array(
+                &codex_config_doc(&applied),
+                &["sandbox_workspace_write", "writable_roots"]
+            ),
+            vec!["/home/a", "/home/a/out", "/shared"]
         );
 
         let stripped =
