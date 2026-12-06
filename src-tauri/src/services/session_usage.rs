@@ -11,21 +11,16 @@
 use crate::config::get_claude_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
-use crate::services::usage_stats::{
-    decide_session_write, effective_usage_log_filter, find_model_pricing, DedupKey, SessionWrite,
+use crate::services::session_usage_store::{
+    self, parse_session_timestamp, write_session_row, SessionUsageRow,
 };
-use rust_decimal::Decimal;
+use crate::services::usage_stats::effective_usage_log_filter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-/// Claude 会话日志行的 `data_source`。
-const CLAUDE_SESSION_DATA_SOURCE: &str = "session_log";
 
 /// 同步结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -501,166 +496,27 @@ pub(crate) fn update_sync_state(
 
 /// 写入单条会话日志到 proxy_request_logs。
 ///
-/// 返回 `true` 表示新插入或把已有快照行升级为更完整的用量（均计入 imported），
-/// `false` 表示跳过（已存在相同/更完整的行、他源行，或命中 proxy 去重）。
+/// 返回 `true` 表示确实写入了行（新插入，或把已有快照行升级为更完整的用量；
+/// 均计入 imported），`false` 表示跳过（已存在相同/更完整的行、他源行、命中
+/// proxy 去重，或 INSERT 未写入任何行）。
 fn insert_session_log_entry(
     db: &Database,
     request_id: &str,
     msg: &ParsedAssistantUsage,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
-    let created_at = msg
-        .timestamp
-        .as_ref()
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
-    let dedup_key = DedupKey {
-        app_type: "claude",
+    let row = SessionUsageRow {
+        request_id,
         model: &msg.model,
-        input_tokens: msg.input_tokens,
-        output_tokens: msg.output_tokens,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_creation_tokens,
-        created_at,
+        input: msg.input_tokens,
+        output: msg.output_tokens,
+        cache_read: msg.cache_read_tokens,
+        cache_creation: msg.cache_creation_tokens,
+        session_id: msg.session_id.as_deref(),
+        created_at: parse_session_timestamp(msg.timestamp.as_deref()),
+        cost_override: None,
     };
-    let decision = decide_session_write(&conn, request_id, CLAUDE_SESSION_DATA_SOURCE, &dedup_key)?;
-    if decision == SessionWrite::Skip {
-        return Ok(false);
-    }
-
-    // 计算费用（插入与升级共用同一口径）
-    let usage = TokenUsage {
-        input_tokens: msg.input_tokens,
-        output_tokens: msg.output_tokens,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_creation_tokens,
-        model: Some(msg.model.clone()),
-        message_id: None,
-    };
-
-    let pricing = find_model_pricing_for_session(&conn, &msg.model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate(&usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
-        }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
-
-    if decision == SessionWrite::Update {
-        // 升级 message_start 快照行：只改用量与费用，保留 created_at / session_id，
-        // 让去重时间窗继续锚定在请求开始时刻。data_source 条件确保绝不改写他源行，
-        // output 条件在 SQL 层再兜底一次单调性。
-        let updated_rows = conn
-            .execute(
-                "UPDATE proxy_request_logs SET
-                    model = ?1, request_model = ?2,
-                    input_tokens = ?3, output_tokens = ?4,
-                    cache_read_tokens = ?5, cache_creation_tokens = ?6,
-                    input_cost_usd = ?7, output_cost_usd = ?8, cache_read_cost_usd = ?9,
-                    cache_creation_cost_usd = ?10, total_cost_usd = ?11
-                 WHERE request_id = ?12 AND data_source = ?13 AND output_tokens <= ?4",
-                rusqlite::params![
-                    msg.model,
-                    msg.model,
-                    msg.input_tokens,
-                    msg.output_tokens,
-                    msg.cache_read_tokens,
-                    msg.cache_creation_tokens,
-                    input_cost,
-                    output_cost,
-                    cache_read_cost,
-                    cache_creation_cost,
-                    total_cost,
-                    request_id,
-                    CLAUDE_SESSION_DATA_SOURCE,
-                ],
-            )
-            .map_err(|e| AppError::Database(format!("更新会话日志失败: {e}")))?;
-
-        if updated_rows > 0 {
-            crate::usage_events::notify_log_recorded();
-        }
-        return Ok(updated_rows > 0);
-    }
-
-    let inserted_rows = conn
-        .execute(
-            "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-            rusqlite::params![
-                request_id,
-                "_session",         // provider_id: 标记为会话来源
-                "claude",           // app_type
-                msg.model,
-                msg.model,          // request_model = model
-                msg.input_tokens,
-                msg.output_tokens,
-                msg.cache_read_tokens,
-                msg.cache_creation_tokens,
-                input_cost,
-                output_cost,
-                cache_read_cost,
-                cache_creation_cost,
-                total_cost,
-                0i64,               // latency_ms: 会话日志无此数据
-                Option::<i64>::None, // first_token_ms
-                200i64,             // status_code: 会话日志中的请求只要产生计费 token 即视为成功
-                Option::<String>::None, // error_message
-                msg.session_id,
-                Some("session_log"), // provider_type
-                1i64,               // is_streaming: Claude Code 通常使用流式
-                "1.0",              // cost_multiplier
-                created_at,
-                CLAUDE_SESSION_DATA_SOURCE, // data_source
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
-
-    // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
-    if inserted_rows > 0 {
-        crate::usage_events::notify_log_recorded();
-    }
-
-    Ok(true)
-}
-
-/// 从 model_pricing 表查找模型定价（支持模糊匹配）
-fn find_model_pricing_for_session(
-    conn: &rusqlite::Connection,
-    model_id: &str,
-) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
+    Ok(write_session_row(&conn, &session_usage_store::CLAUDE, &row)?.is_imported())
 }
 
 /// 查询数据来源分布统计
@@ -778,6 +634,10 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::{append, set_mtime_secs};
     use super::*;
+    use crate::proxy::usage::calculator::CostCalculator;
+    use crate::proxy::usage::parser::TokenUsage;
+    use crate::services::usage_stats::find_model_pricing;
+    use rust_decimal::Decimal;
     use tempfile::tempdir;
 
     const SONNET: &str = "claude-sonnet-4-5";
@@ -1018,8 +878,8 @@ mod tests {
         set_mtime_secs(&file, 1_900_000_000);
         take_notify_count();
 
-        // 现状：INSERT OR IGNORE 未写入任何行时仍返回 true，imported 被虚增
-        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        // DATA-18：imported 只统计真正写入的行（此前此处被计为 imported 而虚增）
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
         assert_eq!(take_notify_count(), 0);
         assert_eq!(request_log_count(&db)?, 0);
         Ok(())

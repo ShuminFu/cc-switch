@@ -11,22 +11,21 @@
 //!   → proxy_request_logs 表
 //! ```
 
-use crate::database::session_reimport_cutoff;
-use crate::database::{lock_conn, Database};
+use crate::database::{lock_conn, session_reimport_cutoff, Database};
 use crate::error::AppError;
 use crate::opencode_config::get_opencode_db_path;
-use crate::proxy::usage::calculator::CostCalculator;
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     get_sync_state, is_pruned_reimport, metadata_modified_nanos, update_sync_state,
     SessionSyncResult,
 };
-use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
+use crate::services::session_usage_store::{
+    self, now_epoch_secs, write_session_row, SessionUsageRow,
+};
 use chrono::Local;
 use rust_decimal::Decimal;
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
+use std::str::FromStr;
 
 /// 从 opencode message.data JSON 中提取的 token 和费用数据
 struct OpenCodeMessageData {
@@ -347,7 +346,9 @@ fn parse_message_data(value: &serde_json::Value) -> Option<OpenCodeMessageData> 
     })
 }
 
-/// 插入单条 OpenCode 消息记录到 proxy_request_logs
+/// 写入单条 OpenCode 消息记录到 proxy_request_logs，返回是否确实写入了新行。
+///
+/// 只导入已完成的消息，行一经写入不可变（[`session_usage_store::OPENCODE`]）。
 fn insert_opencode_message(
     db: &Database,
     request_id: &str,
@@ -355,120 +356,38 @@ fn insert_opencode_message(
     session_id: &str,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
     let created_at = if msg.timestamp_ms > 0 {
         msg.timestamp_ms / 1000
     } else {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
+        now_epoch_secs()
     };
-
-    // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计
-    // output 包含 reasoning tokens（按输出计费）
-    let output_with_reasoning = msg.output_tokens + msg.reasoning_tokens;
-
-    let dedup_key = DedupKey {
-        app_type: "opencode",
+    let row = SessionUsageRow {
+        request_id,
         model: &msg.model_id,
-        input_tokens: msg.input_tokens,
-        output_tokens: output_with_reasoning,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_write_tokens,
+        // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计；
+        // output 包含 reasoning tokens（按输出计费）
+        input: msg.input_tokens,
+        output: msg.output_tokens.saturating_add(msg.reasoning_tokens),
+        cache_read: msg.cache_read_tokens,
+        cache_creation: msg.cache_write_tokens,
+        session_id: Some(session_id),
         created_at,
+        cost_override: opencode_cost_override(msg.cost),
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
+    Ok(write_session_row(&conn, &session_usage_store::OPENCODE, &row)?.is_imported())
+}
+
+/// OpenCode 已算好的费用：> 0 时直接作为总价使用（它是聚合值，无法拆分到各费用列）；
+/// 为 0（如免费模型）时返回 `None`，改用 cc-switch 自带的模型定价计算。
+///
+/// 经 `f64` 的十进制文本转换，保证落库的 `total_cost_usd` 与 OpenCode 原值的
+/// 文本表示一致。
+fn opencode_cost_override(cost: f64) -> Option<Decimal> {
+    if cost > 0.0 {
+        Decimal::from_str(&cost.to_string()).ok()
+    } else {
+        None
     }
-
-    // 如果 opencode 已经提供了费用，直接使用；否则从模型定价计算
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
-        if msg.cost > 0.0 {
-            // opencode 已计算费用，直接使用
-            // 简化处理：全部放入 total_cost（opencode 的 cost 是聚合值，无法精确拆分）
-            (
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                msg.cost.to_string(),
-            )
-        } else {
-            // opencode 费用为 0（如免费模型），尝试用 cc-switch 自带的模型定价计算
-            let usage = TokenUsage {
-                input_tokens: msg.input_tokens,
-                output_tokens: output_with_reasoning,
-                cache_read_tokens: msg.cache_read_tokens,
-                cache_creation_tokens: msg.cache_write_tokens,
-                model: Some(msg.model_id.clone()),
-                message_id: None,
-            };
-
-            match find_model_pricing(&conn, &msg.model_id) {
-                Some(pricing) => {
-                    let cost = CostCalculator::calculate_for_app(
-                        "opencode",
-                        &usage,
-                        &pricing,
-                        Decimal::from(1),
-                    );
-                    (
-                        cost.input_cost.to_string(),
-                        cost.output_cost.to_string(),
-                        cost.cache_read_cost.to_string(),
-                        cost.cache_creation_cost.to_string(),
-                        cost.total_cost.to_string(),
-                    )
-                }
-                None => (
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                ),
-            }
-        };
-
-    let inserted_rows = conn.execute(
-        "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-        rusqlite::params![
-            request_id,
-            "_opencode_session",   // provider_id
-            "opencode",            // app_type
-            msg.model_id,
-            msg.model_id,          // request_model = model
-            msg.input_tokens,
-            output_with_reasoning,
-            msg.cache_read_tokens,
-            msg.cache_write_tokens,
-            input_cost,
-            output_cost,
-            cache_read_cost,
-            cache_creation_cost,
-            total_cost,
-            0i64,                  // latency_ms
-            Option::<i64>::None,   // first_token_ms
-            200i64,                // status_code
-            Option::<String>::None,// error_message
-            Some(session_id.to_string()),
-            Some("opencode_session"), // provider_type
-            1i64,                  // is_streaming
-            "1.0",                 // cost_multiplier
-            created_at,
-            "opencode_session",    // data_source
-        ],
-    )
-    .map_err(|e| AppError::Database(format!("插入 OpenCode 会话日志失败: {e}")))?;
-
-    Ok(inserted_rows > 0)
 }
 
 #[cfg(test)]
@@ -515,6 +434,20 @@ mod tests {
             ids(filter_pruned_reimports(build(), false, cutoff)),
             vec!["old", "at_cutoff", "new", "no_timestamp"]
         );
+    }
+
+    #[test]
+    fn test_opencode_cost_override_keeps_decimal_text() {
+        assert_eq!(
+            opencode_cost_override(0.0023113).map(|d| d.to_string()),
+            Some("0.0023113".to_string())
+        );
+        assert_eq!(
+            opencode_cost_override(1.5).map(|d| d.to_string()),
+            Some("1.5".to_string())
+        );
+        assert_eq!(opencode_cost_override(0.0), None);
+        assert_eq!(opencode_cost_override(-0.5), None);
     }
 
     fn ms_days_ago(days: i64) -> i64 {
@@ -648,8 +581,8 @@ mod tests {
 
         let result = sync_opencode_db(&db, &oc_path)?;
         assert_eq!((result.imported, result.skipped), (2, 0));
-        // 现状：OpenCode 写入后从不通知前端
-        assert_eq!(take_notify_count(), 0);
+        // DATA-18：与其他来源一致，写入了行就通知前端（此前 OpenCode 从不通知）
+        assert_eq!(take_notify_count(), 2);
 
         let rows = dump_request_log_rows(&db)?;
         assert_eq!(rows, OPENCODE_GOLDEN_ROWS, "actual rows:\n{rows}");
@@ -672,7 +605,7 @@ mod tests {
         set_mtime_secs(&oc_path, 1_900_000_000);
         take_notify_count();
 
-        // INSERT 未写入任何行时：已按 inserted_rows 计为 skipped
+        // INSERT 未写入任何行时计为 skipped、不通知
         let result = sync_opencode_db(&db, &oc_path)?;
         assert_eq!((result.imported, result.skipped), (0, 2));
         assert_eq!(take_notify_count(), 0);
