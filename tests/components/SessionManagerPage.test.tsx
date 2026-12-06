@@ -289,6 +289,73 @@ describe("SessionManagerPage", () => {
     expect(toastSuccessMock).toHaveBeenCalled();
   });
 
+  it("single delete failure does not reject", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const deleteSpy = vi
+      .spyOn(sessionsApi, "delete")
+      .mockRejectedValueOnce(new Error("permission denied"));
+
+    try {
+      renderPage();
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("heading", { name: "Alpha Session" }),
+        ).toBeInTheDocument(),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /删除会话/i }));
+      const dialog = screen.getByTestId("confirm-dialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: /删除会话/i }),
+      );
+
+      // The mutation's onError still reports the failure.
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
+      expect(String(toastErrorMock.mock.calls[0][0])).toContain(
+        "permission denied",
+      );
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+
+      // Let any rejection propagate to the process-level handler.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+
+      // The session is kept, since the delete failed.
+      expect(
+        screen.getByRole("heading", { name: "Alpha Session" }),
+      ).toBeInTheDocument();
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      deleteSpy.mockRestore();
+    }
+  });
+
+  it("shows an error state with retry when listing sessions fails", async () => {
+    const listSpy = vi.spyOn(sessionsApi, "list").mockRejectedValue("boom");
+
+    try {
+      renderPage();
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("boom");
+      expect(
+        screen.queryByText("sessionManager.noSessions"),
+      ).not.toBeInTheDocument();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(
+        within(alert).getByRole("button", { name: "common.retry" }),
+      );
+
+      await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
   it("restores batch delete controls when deleteMany rejects", async () => {
     const deleteManySpy = vi
       .spyOn(sessionsApi, "deleteMany")
@@ -524,6 +591,95 @@ describe("SessionManagerPage", () => {
       screen.getByRole("button", { name: /Claude Session/ }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Gamma Session")).not.toBeInTheDocument();
+  });
+
+  it("offers Hermes in the provider filter", async () => {
+    renderPage("codex");
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Alpha Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: /供应商筛选/i }),
+    );
+
+    const options = await screen.findAllByRole("option");
+    const expectedLabels = [
+      "sessionManager.providerFilterAll",
+      "Codex",
+      "Grok Build",
+      "Claude Code",
+      "OpenCode",
+      "OpenClaw",
+      "Gemini CLI",
+      "Hermes",
+    ];
+    expect(options).toHaveLength(expectedLabels.length);
+    expectedLabels.forEach((label, index) => {
+      expect(
+        within(options[index]).getByText(label, { selector: "span" }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole("option", { name: /Hermes/ })).toBeInTheDocument();
+  });
+
+  it("filters to Hermes sessions and shows the human label in the tooltip", async () => {
+    setSessionFixtures(
+      [
+        {
+          providerId: "codex",
+          sessionId: "codex-session-1",
+          title: "Alpha Session",
+          summary: "Alpha summary",
+          projectDir: "/mock/codex",
+          createdAt: 2,
+          lastActiveAt: 20,
+          sourcePath: "/mock/codex/session-1.jsonl",
+          resumeCommand: "codex resume codex-session-1",
+        },
+        {
+          providerId: "hermes",
+          sessionId: "hermes-session-1",
+          title: "Hermes Session",
+          summary: "Hermes summary",
+          projectDir: "/mock/hermes",
+          createdAt: 4,
+          lastActiveAt: 40,
+          sourcePath: "/mock/hermes/session-1.jsonl",
+        },
+      ],
+      {
+        "hermes:/mock/hermes/session-1.jsonl": [
+          { role: "user", content: "hermes", ts: 40 },
+        ],
+      },
+    );
+
+    renderPage("claude");
+
+    await waitFor(() =>
+      expect(screen.getByText("sessionManager.noSessions")).toBeInTheDocument(),
+    );
+
+    await switchProviderFilter(/Hermes/);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Hermes Session" }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("Alpha Session")).not.toBeInTheDocument();
+
+    const trigger = screen.getByRole("combobox", { name: /供应商筛选/i });
+    act(() => {
+      trigger.focus();
+    });
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Hermes");
+    expect(tooltip).not.toHaveTextContent("hermes");
   });
 
   it("supports batch deletion from grouped view", async () => {

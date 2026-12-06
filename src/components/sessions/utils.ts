@@ -109,6 +109,34 @@ export const formatRelativeTime = (
   return new Date(value).toLocaleDateString();
 };
 
+/**
+ * Providers offered by the Sessions page filter, in display order.
+ *
+ * Labels are brand names and deliberately untranslated: `getProviderLabel`
+ * maps to `apps.*` ("Claude", "Gemini"), which is not what this filter shows.
+ */
+export const SESSION_PROVIDER_FILTERS = [
+  { id: "codex", icon: "openai", label: "Codex" },
+  { id: "grokbuild", icon: "grok", label: "Grok Build" },
+  { id: "claude", icon: "claude", label: "Claude Code" },
+  { id: "opencode", icon: "opencode", label: "OpenCode" },
+  { id: "openclaw", icon: "openclaw", label: "OpenClaw" },
+  { id: "gemini", icon: "gemini", label: "Gemini CLI" },
+  { id: "hermes", icon: "hermes", label: "Hermes" },
+] as const;
+
+export type SessionProviderId = (typeof SESSION_PROVIDER_FILTERS)[number]["id"];
+
+export type ProviderFilter = "all" | SessionProviderId;
+
+export const isProviderFilter = (value: string): value is ProviderFilter =>
+  value === "all" ||
+  SESSION_PROVIDER_FILTERS.some((provider) => provider.id === value);
+
+export const getSessionProviderFilterLabel = (providerId: string) =>
+  SESSION_PROVIDER_FILTERS.find((provider) => provider.id === providerId)
+    ?.label ?? providerId;
+
 export const getProviderLabel = (
   providerId: string,
   t: (key: string) => string,
