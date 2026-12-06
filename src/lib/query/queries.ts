@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import {
   useQuery,
+  useQueryClient,
   type UseQueryResult,
   keepPreviousData,
 } from "@tanstack/react-query";
@@ -58,6 +59,7 @@ export const useProvidersQuery = (
   options?: UseProvidersQueryOptions,
 ): UseQueryResult<ProvidersQueryData> => {
   const { isProxyRunning = false } = options || {};
+  const queryClient = useQueryClient();
 
   return useQuery({
     queryKey: ["providers", appId],
@@ -66,19 +68,20 @@ export const useProvidersQuery = (
     // 这样可以自动反映后端熔断器自动禁用代理目标的变更
     refetchInterval: isProxyRunning ? 10000 : false,
     queryFn: async () => {
-      let providers: Record<string, Provider> = {};
-      let currentProviderId = "";
+      // 列表读取失败必须抛出：吞掉错误会把一次瞬时故障渲染成「空列表」，
+      // 覆盖已加载的数据，并暴露「从当前配置导入」入口（可能导入重复供应商）。
+      // 抛出后 TanStack 会按 retry 重试，refetch 失败时保留上一次的数据。
+      const providers = await providersApi.getAll(appId);
 
-      try {
-        providers = await providersApi.getAll(appId);
-      } catch (error) {
-        console.error("获取供应商列表失败:", error);
-      }
-
+      // 当前供应商 ID 仅用于高亮，尽力而为：失败时沿用缓存中的值。
+      let currentProviderId: string;
       try {
         currentProviderId = await providersApi.getCurrent(appId);
       } catch (error) {
-        console.error("获取当前供应商失败:", error);
+        console.warn("获取当前供应商失败，沿用缓存值:", error);
+        currentProviderId =
+          queryClient.getQueryData<ProvidersQueryData>(["providers", appId])
+            ?.currentProviderId ?? "";
       }
 
       return {

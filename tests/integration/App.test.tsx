@@ -1,8 +1,11 @@
 import { Suspense, type ComponentType } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { http, HttpResponse } from "msw";
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { providersApi } from "@/lib/api/providers";
+import { server } from "../msw/server";
+import { createTestQueryClient } from "../utils/testQueryClient";
 import {
   resetProviderState,
   setCurrentProviderId,
@@ -31,8 +34,14 @@ vi.mock("@/components/providers/ProviderList", () => ({
     onConfigureUsage,
     onOpenWebsite,
     onCreate,
+    loadError,
+    onRetry,
   }: any) => (
     <div>
+      {loadError ? (
+        <div data-testid="load-error">{String(loadError)}</div>
+      ) : null}
+      <button onClick={() => onRetry?.()}>retry-load</button>
       <div data-testid="provider-list">{JSON.stringify(providers)}</div>
       <div data-testid="current-provider">{currentProviderId}</div>
       <button onClick={() => onSwitch(providers[currentProviderId])}>
@@ -146,7 +155,7 @@ vi.mock("@/components/mcp/McpPanel", () => ({
 }));
 
 const renderApp = (AppComponent: ComponentType) => {
-  const client = new QueryClient();
+  const client = createTestQueryClient();
   return render(
     <QueryClientProvider client={client}>
       <Suspense fallback={<div data-testid="loading">loading</div>}>
@@ -157,6 +166,13 @@ const renderApp = (AppComponent: ComponentType) => {
 };
 
 describe("App integration with MSW", () => {
+  // The first dynamic import of App transforms the whole module graph, which
+  // can take several seconds on a loaded machine. Warm it up outside the
+  // per-test timeout so the first test is not billed for it.
+  beforeAll(async () => {
+    await import("@/App");
+  }, 60_000);
+
   beforeEach(() => {
     resetProviderState();
     toastSuccessMock.mockReset();
@@ -351,5 +367,55 @@ describe("App integration with MSW", () => {
     );
 
     liveIdsSpy.mockRestore();
+  });
+
+  it("passes load error to ProviderList when get_providers fails", async () => {
+    let getProvidersCalls = 0;
+    let failGetProviders = true;
+    server.use(
+      http.post("http://tauri.local/get_providers", async ({ request }) => {
+        getProvidersCalls += 1;
+        if (failGetProviders) {
+          return HttpResponse.text("database is locked", { status: 500 });
+        }
+        const { app } = (await request.json()) as { app: string };
+        return HttpResponse.json(
+          app === "claude"
+            ? {
+                "claude-1": {
+                  id: "claude-1",
+                  name: "Claude Recovered",
+                  settingsConfig: {},
+                  category: "custom",
+                  sortIndex: 0,
+                },
+              }
+            : {},
+        );
+      }),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("load-error").textContent).toContain(
+        "database is locked",
+      ),
+    );
+    expect(screen.getByTestId("provider-list").textContent).toBe("{}");
+
+    // Retry re-invokes get_providers and clears the error once it succeeds.
+    failGetProviders = false;
+    const callsBeforeRetry = getProvidersCalls;
+    fireEvent.click(screen.getByText("retry-load"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "Claude Recovered",
+      ),
+    );
+    expect(getProvidersCalls).toBeGreaterThan(callsBeforeRetry);
+    expect(screen.queryByTestId("load-error")).not.toBeInTheDocument();
   });
 });

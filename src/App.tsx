@@ -273,9 +273,20 @@ function App() {
   const takeoverStatus = useProxyTakeoverStatusQuery();
   const isCurrentAppTakeoverActive = takeoverStatus?.[activeApp] || false;
 
-  const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
+  const {
+    data,
+    isLoading,
+    isError: isProvidersError,
+    error: providersError,
+    refetch,
+  } = useProvidersQuery(activeApp, {
     isProxyRunning,
   });
+  // 仅在「没有任何可展示数据」时才视为加载失败：refetch 失败时 TanStack 会保留
+  // 上一次成功的数据，列表继续可见。注意出错后 placeholderData 不再生效，
+  // 因此 isError && !data 正好对应首次加载失败。
+  const providersLoadError =
+    isProvidersError && !data ? providersError : undefined;
   const providers = useMemo(() => data?.providers ?? {}, [data]);
   const currentProviderId = data?.currentProviderId ?? "";
   const isOpenClawView =
@@ -982,6 +993,8 @@ function App() {
                       currentProviderId={currentProviderId}
                       appId={activeApp}
                       isLoading={isLoading}
+                      loadError={providersLoadError}
+                      onRetry={() => void refetch()}
                       isProxyRunning={isProxyRunning}
                       isProxyTakeover={
                         isProxyRunning && isCurrentAppTakeoverActive
