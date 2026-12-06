@@ -3,7 +3,7 @@
 use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
-        chat_sse_error, extract_reasoning_field_text, split_leading_think_block,
+        chat_sse_error, extract_reasoning_field_text, is_empty_value, split_leading_think_block,
         strip_leading_think_open_tag,
     },
     transform_codex_chat::{
@@ -142,27 +142,20 @@ impl ChatToResponsesState {
             return events;
         };
 
-        if let Some(delta) = choice.get("delta") {
-            if let Some(reasoning) = chat_delta_reasoning_text(delta) {
-                events.extend(self.push_reasoning_delta(&reasoning));
-                self.append_reasoning_to_active_tools(&reasoning);
-            }
-
-            if let Some(content) = delta.get("content").and_then(|v| v.as_str()) {
-                if !content.is_empty() {
-                    events.extend(self.push_content_delta(content));
-                }
-            }
-
-            if let Some(tool_calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
-                events.extend(self.flush_inline_think_at_boundary());
-                let reasoning_for_tool_call = self.current_reasoning_text();
-                events.extend(self.finalize_reasoning());
-                for tool_call in tool_calls {
-                    events.extend(
-                        self.push_tool_call_delta(tool_call, reasoning_for_tool_call.as_deref()),
-                    );
-                }
+        // Fake-streaming relays wrap a whole chat.completion in one event whose
+        // choice carries `message` instead of `delta` (sometimes next to an empty
+        // `delta: {}`). Treat that message as the only delta; a snapshot that
+        // arrives after real deltas is ignored because emitted deltas cannot be
+        // retracted.
+        let delta = choice.get("delta").filter(|delta| !is_empty_value(delta));
+        if let Some(delta) = delta {
+            events.extend(self.push_chat_payload(delta, false));
+        } else if let Some(message) = choice
+            .get("message")
+            .filter(|message| message.is_object() && !is_empty_value(message))
+        {
+            if self.accepts_message_snapshot() {
+                events.extend(self.push_chat_payload(message, true));
             }
         }
 
@@ -171,6 +164,47 @@ impl ChatToResponsesState {
         }
 
         events
+    }
+
+    /// Applies a Chat `delta` (or a message snapshot treated as one delta).
+    /// Snapshot tool calls usually lack `index`, so their array position is used.
+    fn push_chat_payload(&mut self, payload: &Value, is_snapshot: bool) -> Vec<Bytes> {
+        let mut events = Vec::new();
+
+        if let Some(reasoning) = chat_delta_reasoning_text(payload) {
+            events.extend(self.push_reasoning_delta(&reasoning));
+            self.append_reasoning_to_active_tools(&reasoning);
+        }
+
+        if let Some(content) = payload.get("content").and_then(|v| v.as_str()) {
+            if !content.is_empty() {
+                events.extend(self.push_content_delta(content));
+            }
+        }
+
+        if let Some(tool_calls) = payload.get("tool_calls").and_then(|v| v.as_array()) {
+            events.extend(self.flush_inline_think_at_boundary());
+            let reasoning_for_tool_call = self.current_reasoning_text();
+            events.extend(self.finalize_reasoning());
+            for (position, tool_call) in tool_calls.iter().enumerate() {
+                let default_index = if is_snapshot { position } else { 0 };
+                events.extend(self.push_tool_call_delta(
+                    tool_call,
+                    default_index,
+                    reasoning_for_tool_call.as_deref(),
+                ));
+            }
+        }
+
+        events
+    }
+
+    fn accepts_message_snapshot(&self) -> bool {
+        !self.text.added
+            && !self.reasoning.added
+            && self.tools.is_empty()
+            && self.inline_think.mode == InlineThinkMode::Detecting
+            && self.inline_think.buffer.is_empty()
     }
 
     fn push_content_delta(&mut self, delta: &str) -> Vec<Bytes> {
@@ -333,8 +367,16 @@ impl ChatToResponsesState {
         (!self.reasoning.text.trim().is_empty()).then(|| self.reasoning.text.trim().to_string())
     }
 
-    fn push_tool_call_delta(&mut self, tool_call: &Value, reasoning: Option<&str>) -> Vec<Bytes> {
-        let chat_index = tool_call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    fn push_tool_call_delta(
+        &mut self,
+        tool_call: &Value,
+        default_index: usize,
+        reasoning: Option<&str>,
+    ) -> Vec<Bytes> {
+        let chat_index = tool_call
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .map_or(default_index, |index| index as usize);
         let id_delta = tool_call
             .get("id")
             .and_then(|v| v.as_str())
@@ -1298,5 +1340,87 @@ mod tests {
         );
         assert_eq!(failed["response"]["error"]["type"], "429");
         assert!(!output.contains("event: response.completed"));
+    }
+
+    #[tokio::test]
+    async fn message_shaped_chunk_produces_output_text() {
+        for chunk in [
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"full answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"message\":{\"role\":\"assistant\",\"content\":\"full answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":null,\"message\":{\"role\":\"assistant\",\"content\":\"full answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+        ] {
+            let output = collect(vec![chunk, "data: [DONE]\n\n"]).await;
+
+            assert!(output.contains("event: response.output_text.delta"));
+            assert!(output.contains("event: response.completed"));
+            assert!(output.contains("\"status\":\"completed\""));
+            assert_eq!(completed_output_text(&output), "full answer");
+        }
+    }
+
+    #[tokio::test]
+    async fn message_shaped_tool_calls_without_index_are_distinct() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.md\\\"}\"}},{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"list_dir\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .unwrap();
+        let items = completed["response"]["output"].as_array().unwrap();
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], "function_call");
+        assert_eq!(items[0]["call_id"], "call_a");
+        assert_eq!(items[0]["name"], "read_file");
+        assert_eq!(items[0]["arguments"], r#"{"path":"a.md"}"#);
+        assert_eq!(items[1]["type"], "function_call");
+        assert_eq!(items[1]["call_id"], "call_b");
+        assert_eq!(items[1]["name"], "list_dir");
+        assert_eq!(items[1]["arguments"], r#"{"path":"."}"#);
+    }
+
+    #[tokio::test]
+    async fn message_snapshot_after_deltas_is_ignored() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"par\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"full\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert!(output.contains("event: response.completed"));
+        assert!(output.contains("\"status\":\"completed\""));
+        assert_eq!(completed_output_text(&output), "par");
+        assert!(!output.contains("full"));
+    }
+
+    #[tokio::test]
+    async fn null_delta_without_message_is_noop() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":null,\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+        let added = events
+            .iter()
+            .filter(|event| event["type"] == "response.output_item.added")
+            .count();
+
+        assert_eq!(added, 1);
+        assert!(output.contains("\"status\":\"completed\""));
+        assert_eq!(completed_output_text(&output), "hi");
+
+        let truncated = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":null}]}\n\n",
+        ])
+        .await;
+        assert!(truncated.contains("event: response.failed"));
+        assert!(truncated.contains("stream_truncated"));
     }
 }
