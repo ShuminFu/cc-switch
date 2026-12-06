@@ -4,10 +4,9 @@ use std::fs;
 use serde_json::json;
 
 use cc_switch_lib::{
-    get_claude_mcp_path, get_claude_mcp_status, get_claude_settings_path,
-    import_default_config_test_hook, read_claude_mcp_config, remove_server_from_codex,
-    remove_server_from_grokbuild, update_settings, AppError, AppSettings, AppType, McpApps,
-    McpServer, McpService, MultiAppConfig,
+    get_claude_mcp_path, get_claude_settings_path, import_default_config_test_hook,
+    remove_server_from_codex, remove_server_from_grokbuild, update_settings, AppError, AppSettings,
+    AppType, McpApps, McpServer, McpService, MultiAppConfig,
 };
 
 #[path = "support.rs"]
@@ -603,7 +602,7 @@ fn import_from_all_apps_reports_broken_app_but_imports_the_rest() {
 }
 
 #[test]
-fn set_mcp_enabled_for_codex_writes_live_config() {
+fn toggle_app_for_codex_writes_live_config() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
     let home = ensure_test_home();
@@ -649,7 +648,6 @@ fn set_mcp_enabled_for_codex_writes_live_config() {
 
     let state = create_test_state_with_config(&config).expect("create test state");
 
-    // v3.7.0: 使用 toggle_app 替代 set_enabled
     McpService::toggle_app(&state, "codex-server", AppType::Codex, true)
         .expect("toggle_app should succeed");
 
@@ -1246,20 +1244,26 @@ fn custom_claude_dir_read_only_mcp_queries_do_not_create_profile() {
         "custom profile should start without a live MCP file"
     );
 
-    let status =
-        futures::executor::block_on(get_claude_mcp_status()).expect("get Claude MCP status");
     assert_eq!(
-        status.user_config_path,
-        expected_mcp_path.to_string_lossy(),
-        "status should report the custom profile MCP path"
+        get_claude_mcp_path(),
+        expected_mcp_path,
+        "custom Claude dir should resolve MCP state inside the config dir"
+    );
+
+    let state = create_test_state().expect("create test state");
+    let imported = McpService::import_from_claude(&state).expect("import from Claude");
+    assert_eq!(
+        imported, 0,
+        "missing custom profile should import nothing (not the default profile's servers)"
     );
     assert!(
-        !status.user_config_exists,
-        "status should report missing custom profile MCP file"
+        state
+            .db
+            .get_all_mcp_servers()
+            .expect("get all mcp servers")
+            .is_empty(),
+        "default profile servers must not leak into the custom profile import"
     );
-    let text =
-        futures::executor::block_on(read_claude_mcp_config()).expect("read Claude MCP config");
-    assert_eq!(text, None, "missing custom profile should read as None");
     assert!(
         !expected_mcp_path.exists(),
         "read-only MCP queries should not copy or create the custom profile"
