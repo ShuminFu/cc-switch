@@ -9,6 +9,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::app_config::AppType;
 use crate::error::AppError;
+use crate::services::profile::ProfileScope;
 use crate::store::AppState;
 
 const TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION: &str = "official_subscription";
@@ -53,7 +54,6 @@ pub struct TrayTexts {
     pub no_providers_label: &'static str,
     pub lightweight_mode: &'static str,
     pub quit: &'static str,
-    pub _auto_label: &'static str,
     pub projects_label: &'static str,
     pub no_project_label: &'static str,
 }
@@ -102,7 +102,6 @@ impl TrayTexts {
                 no_providers_label: "(no providers)",
                 lightweight_mode: "Lightweight Mode",
                 quit: "Quit",
-                _auto_label: "Auto (Failover)",
                 projects_label: "Projects",
                 no_project_label: "No project",
             },
@@ -112,7 +111,6 @@ impl TrayTexts {
                 no_providers_label: "(プロバイダーなし)",
                 lightweight_mode: "軽量モード",
                 quit: "終了",
-                _auto_label: "自動 (フェイルオーバー)",
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
             },
@@ -122,7 +120,6 @@ impl TrayTexts {
                 no_providers_label: "(無供應商)",
                 lightweight_mode: "輕量模式",
                 quit: "退出",
-                _auto_label: "自動 (故障轉移)",
                 projects_label: "專案",
                 no_project_label: "不使用專案",
             },
@@ -132,7 +129,6 @@ impl TrayTexts {
                 no_providers_label: "(无供应商)",
                 lightweight_mode: "轻量模式",
                 quit: "退出",
-                _auto_label: "自动 (故障转移)",
                 projects_label: "项目",
                 no_project_label: "不使用项目",
             },
@@ -149,8 +145,6 @@ pub struct TrayAppSection {
     pub log_name: &'static str,
 }
 
-/// Auto 菜单项后缀
-pub const AUTO_SUFFIX: &str = "auto";
 pub const TRAY_ID: &str = "cc-switch";
 
 pub const TRAY_SECTIONS: [TrayAppSection; 4] = [
@@ -378,50 +372,108 @@ fn sort_providers(
     sorted
 }
 
-/// 处理项目 Profile 托盘事件，返回是否已处理
-///
-/// 事件 id 形如 `profile_<scope>_<uuid>`（同一项目在各分组子菜单里各有一项，
-/// 应用时只作用于该分组）；`profile_none_<scope>` 表示某分组"不使用项目"
-/// （只清该分组标记，不动配置）。
-pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool {
-    let Some(suffix) = event_id.strip_prefix("profile_") else {
-        return false;
-    };
+/// 托盘菜单事件 id 的解析结果（纯数据，不含副作用）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayMenuAction {
+    /// `show_main`
+    ShowMain,
+    /// `open_website`
+    OpenWebsite,
+    /// `lightweight_mode`
+    ToggleLightweight,
+    /// `quit`
+    Quit,
+    /// `profile_none_<scope>`：该分组"不使用项目"（只清分组标记，不动配置）
+    ClearProfile(ProfileScope),
+    /// `profile_<scope>_<uuid>`：应用项目，只作用于该分组
+    ApplyProfile(ProfileScope, String),
+    /// `<section prefix><provider id>`：切换供应商
+    SwitchProvider(AppType, String),
+    /// 无法处理的事件 id（附带原因，用于保持原有日志）
+    Ignored(IgnoredTrayEvent),
+}
 
+/// 被忽略的托盘事件类别
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoredTrayEvent {
+    /// `profile_*` 中缺少 scope 与 id 之间的分隔符
+    MalformedProfile,
+    /// `profile_*` 中的 scope 未知
+    UnknownProfileScope,
+    /// 未知的事件 id
+    Unrecognized,
+}
+
+/// 将托盘菜单事件 id 解析为类型化动作。
+///
+/// 解析顺序：固定 id → `profile_` → 各分区前缀（互不为前缀）。
+/// 格式错误的 `profile_*` 解析为 `Ignored`，**不会**落入供应商解析。
+/// 供应商 id 原样保留（包括字面量 `auto` 与含下划线的 id）。
+pub fn parse_tray_menu_event(id: &str) -> TrayMenuAction {
+    match id {
+        "show_main" => return TrayMenuAction::ShowMain,
+        "open_website" => return TrayMenuAction::OpenWebsite,
+        "lightweight_mode" => return TrayMenuAction::ToggleLightweight,
+        "quit" => return TrayMenuAction::Quit,
+        _ => {}
+    }
+
+    if let Some(suffix) = id.strip_prefix("profile_") {
+        return parse_profile_event(suffix);
+    }
+
+    for section in TRAY_SECTIONS.iter() {
+        if let Some(provider_id) = id.strip_prefix(section.prefix) {
+            return TrayMenuAction::SwitchProvider(
+                section.app_type.clone(),
+                provider_id.to_string(),
+            );
+        }
+    }
+
+    TrayMenuAction::Ignored(IgnoredTrayEvent::Unrecognized)
+}
+
+/// 解析 `profile_` 之后的部分：`none_<scope>` 或 `<scope>_<uuid>`
+fn parse_profile_event(suffix: &str) -> TrayMenuAction {
     if let Some(scope_str) = suffix.strip_prefix("none_") {
-        let Ok(scope) = crate::services::profile::ProfileScope::parse(scope_str) else {
-            log::error!("未知的项目分组托盘事件: {event_id}");
-            return true;
+        return match ProfileScope::parse(scope_str) {
+            Ok(scope) => TrayMenuAction::ClearProfile(scope),
+            Err(_) => TrayMenuAction::Ignored(IgnoredTrayEvent::UnknownProfileScope),
         };
-        if let Some(app_state) = app.try_state::<AppState>() {
-            if let Err(e) = app_state.db.set_current_profile_id(scope.as_str(), None) {
-                log::error!("清除当前项目失败: {e}");
-            }
-        }
-        // 通知主窗口刷新（profileId=null 表示该分组已清除当前项目）
-        if let Err(e) = app.emit(
-            "profile-applied",
-            serde_json::json!({ "profileId": null, "scope": scope.as_str() }),
-        ) {
-            log::error!("发射 profile-applied 事件失败: {e}");
-        }
-        refresh_tray_menu(app);
-        return true;
     }
 
     // scope 是固定枚举字符串（不含下划线），uuid 只含连字符，首个下划线即分界
     let Some((scope_str, profile_id)) = suffix.split_once('_') else {
-        log::error!("无法解析项目托盘事件: {event_id}");
-        return true;
+        return TrayMenuAction::Ignored(IgnoredTrayEvent::MalformedProfile);
     };
-    let Ok(scope) = crate::services::profile::ProfileScope::parse(scope_str) else {
-        log::error!("未知的项目分组托盘事件: {event_id}");
-        return true;
-    };
+    match ProfileScope::parse(scope_str) {
+        Ok(scope) => TrayMenuAction::ApplyProfile(scope, profile_id.to_string()),
+        Err(_) => TrayMenuAction::Ignored(IgnoredTrayEvent::UnknownProfileScope),
+    }
+}
 
-    log::info!("应用项目: {profile_id}（{scope_str} 组）");
+/// 某分组"不使用项目"：只清该分组标记，不动配置
+fn clear_profile_from_tray(app: &tauri::AppHandle, scope: ProfileScope) {
+    if let Some(app_state) = app.try_state::<AppState>() {
+        if let Err(e) = app_state.db.set_current_profile_id(scope.as_str(), None) {
+            log::error!("清除当前项目失败: {e}");
+        }
+    }
+    // 通知主窗口刷新（profileId=null 表示该分组已清除当前项目）
+    if let Err(e) = app.emit(
+        "profile-applied",
+        serde_json::json!({ "profileId": null, "scope": scope.as_str() }),
+    ) {
+        log::error!("发射 profile-applied 事件失败: {e}");
+    }
+    refresh_tray_menu(app);
+}
+
+/// 应用项目（只作用于指定分组）
+fn apply_profile_from_tray(app: &tauri::AppHandle, scope: ProfileScope, profile_id: String) {
+    log::info!("应用项目: {profile_id}（{} 组）", scope.as_str());
     let app_handle = app.clone();
-    let profile_id = profile_id.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let Some(app_state) = app_handle.try_state::<AppState>() else {
             return;
@@ -464,129 +516,27 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
             }
         }
     });
-    true
 }
 
-/// 处理供应商托盘事件
-pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool {
-    for section in TRAY_SECTIONS.iter() {
-        if let Some(suffix) = event_id.strip_prefix(section.prefix) {
-            // 处理 Auto 点击
-            if suffix == AUTO_SUFFIX {
-                log::info!("切换到{} Auto模式", section.log_name);
-                let app_handle = app.clone();
-                let app_type = section.app_type.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(e) = handle_auto_click(&app_handle, &app_type) {
-                        log::error!("切换{}Auto模式失败: {e}", section.log_name);
-                    }
-                });
-                return true;
-            }
-
-            // 处理供应商点击
-            log::info!("切换到{}供应商: {suffix}", section.log_name);
-            let app_handle = app.clone();
-            let provider_id = suffix.to_string();
-            let app_type = section.app_type.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(e) = handle_provider_click(&app_handle, &app_type, &provider_id) {
-                    log::error!("切换{}供应商失败: {e}", section.log_name);
-                }
-            });
-            return true;
-        }
-    }
-    false
+/// 分区日志名（用于保持原有日志文本）
+fn section_log_name(app_type: &AppType) -> &'static str {
+    TRAY_SECTIONS
+        .iter()
+        .find(|section| section.app_type == *app_type)
+        .map(|section| section.log_name)
+        .unwrap_or("")
 }
 
-/// 处理 Auto 点击：启用 proxy 和 auto_failover
-fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), AppError> {
-    if let Some(app_state) = app.try_state::<AppState>() {
-        let app_type_str = app_type.as_str();
-
-        // 强一致语义：Auto 模式开启后立即切到队列 P1（P1→P2→...）
-        // 若队列为空，则尝试把“当前供应商”自动加入队列作为 P1，避免用户陷入无法开启的死锁。
-        let mut queue = app_state.db.get_failover_queue(app_type_str)?;
-        if queue.is_empty() {
-            let current_id =
-                crate::settings::get_effective_current_provider(&app_state.db, app_type)?;
-            let Some(current_id) = current_id else {
-                return Err(AppError::Message(
-                    "故障转移队列为空，且未设置当前供应商，无法启用 Auto 模式".to_string(),
-                ));
-            };
-            app_state
-                .db
-                .add_to_failover_queue(app_type_str, &current_id)?;
-            queue = app_state.db.get_failover_queue(app_type_str)?;
+/// 切换供应商（在阻塞线程池中执行）
+fn switch_provider_from_tray(app: &tauri::AppHandle, app_type: AppType, provider_id: String) {
+    let log_name = section_log_name(&app_type);
+    log::info!("切换到{log_name}供应商: {provider_id}");
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = handle_provider_click(&app_handle, &app_type, &provider_id) {
+            log::error!("切换{log_name}供应商失败: {e}");
         }
-
-        let p1_provider_id = queue
-            .first()
-            .map(|item| item.provider_id.clone())
-            .ok_or_else(|| AppError::Message("故障转移队列为空，无法启用 Auto 模式".to_string()))?;
-
-        // 真正启用 failover：启动代理服务 + 执行接管 + 开启 auto_failover
-        let proxy_service = &app_state.proxy_service;
-
-        // 1) 确保代理服务运行（会自动设置 proxy_enabled = true）
-        let is_running = futures::executor::block_on(proxy_service.is_running());
-        if !is_running {
-            log::info!("[Tray] Auto 模式：启动代理服务");
-            if let Err(e) = futures::executor::block_on(proxy_service.start()) {
-                log::error!("[Tray] 启动代理服务失败: {e}");
-                return Err(AppError::Message(format!("启动代理服务失败: {e}")));
-            }
-        }
-
-        // 2) 执行 Live 配置接管（确保该 app 被代理接管）
-        log::info!("[Tray] Auto 模式：对 {app_type_str} 执行接管");
-        if let Err(e) =
-            futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, true))
-        {
-            log::error!("[Tray] 执行接管失败: {e}");
-            return Err(AppError::Message(format!("执行接管失败: {e}")));
-        }
-
-        // 3) 设置 auto_failover_enabled = true
-        app_state
-            .db
-            .set_proxy_flags_sync(app_type_str, true, true)?;
-
-        // 3.1) 立即切到队列 P1（热切换：不写 Live，仅更新 DB/settings/备份）
-        if let Err(e) = futures::executor::block_on(
-            proxy_service.switch_proxy_target(app_type_str, &p1_provider_id),
-        ) {
-            log::error!("[Tray] Auto 模式切换到队列 P1 失败: {e}");
-            return Err(AppError::Message(format!(
-                "Auto 模式切换到队列 P1 失败: {e}"
-            )));
-        }
-
-        // 4) 更新托盘菜单
-        if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_menu(Some(new_menu));
-            }
-        }
-
-        // 5) 发射事件到前端
-        let event_data = serde_json::json!({
-            "appType": app_type_str,
-            "proxyEnabled": true,
-            "autoFailoverEnabled": true,
-            "providerId": p1_provider_id
-        });
-        if let Err(e) = app.emit("proxy-flags-changed", event_data.clone()) {
-            log::error!("发射 proxy-flags-changed 事件失败: {e}");
-        }
-        // 发射 provider-switched 事件（保持向后兼容，Auto 切换也算一种切换）
-        if let Err(e) = app.emit("provider-switched", event_data) {
-            log::error!("发射 provider-switched 事件失败: {e}");
-        }
-    }
-    Ok(())
+    });
 }
 
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
@@ -942,8 +892,8 @@ pub fn apply_tray_policy(app: &tauri::AppHandle, dock_visible: bool) {
 pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
     log::info!("处理托盘菜单事件: {event_id}");
 
-    match event_id {
-        "show_main" => {
+    match parse_tray_menu_event(event_id) {
+        TrayMenuAction::ShowMain => {
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "windows")]
                 {
@@ -966,12 +916,12 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
                 }
             }
         }
-        "open_website" => {
+        TrayMenuAction::OpenWebsite => {
             if let Err(e) = app.opener().open_url("https://ccswitch.io", None::<String>) {
                 log::error!("打开官方网站失败: {e}");
             }
         }
-        "lightweight_mode" => {
+        TrayMenuAction::ToggleLightweight => {
             if crate::lightweight::is_lightweight_mode() {
                 if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
                     log::error!("退出轻量模式失败: {e}");
@@ -980,17 +930,24 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
                 log::error!("进入轻量模式失败: {e}");
             }
         }
-        "quit" => {
+        TrayMenuAction::Quit => {
             log::info!("退出应用");
             app.exit(0);
         }
-        _ => {
-            if handle_profile_tray_event(app, event_id) {
-                return;
-            }
-            if handle_provider_tray_event(app, event_id) {
-                return;
-            }
+        TrayMenuAction::ClearProfile(scope) => clear_profile_from_tray(app, scope),
+        TrayMenuAction::ApplyProfile(scope, profile_id) => {
+            apply_profile_from_tray(app, scope, profile_id)
+        }
+        TrayMenuAction::SwitchProvider(app_type, provider_id) => {
+            switch_provider_from_tray(app, app_type, provider_id)
+        }
+        TrayMenuAction::Ignored(IgnoredTrayEvent::MalformedProfile) => {
+            log::error!("无法解析项目托盘事件: {event_id}");
+        }
+        TrayMenuAction::Ignored(IgnoredTrayEvent::UnknownProfileScope) => {
+            log::error!("未知的项目分组托盘事件: {event_id}");
+        }
+        TrayMenuAction::Ignored(IgnoredTrayEvent::Unrecognized) => {
             log::warn!("未处理的菜单事件: {event_id}");
         }
     }
@@ -1120,14 +1077,160 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_script_summary, format_subscription_summary, TRAY_ID, TRAY_SECTIONS};
+    use super::{
+        format_script_summary, format_subscription_summary, parse_tray_menu_event,
+        IgnoredTrayEvent, TrayMenuAction, TRAY_ID, TRAY_SECTIONS,
+    };
     use crate::app_config::AppType;
     use crate::provider::{UsageData, UsageResult};
+    use crate::services::profile::ProfileScope;
     use crate::services::subscription::{
         CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_GEMINI_FLASH,
         TIER_GEMINI_FLASH_LITE, TIER_GEMINI_PRO, TIER_MONTHLY, TIER_SEVEN_DAY, TIER_SEVEN_DAY_OPUS,
         TIER_SEVEN_DAY_SONNET, TIER_THIRTY_DAY, TIER_WEEKLY_LIMIT,
     };
+
+    #[test]
+    fn parses_static_items() {
+        assert_eq!(parse_tray_menu_event("show_main"), TrayMenuAction::ShowMain);
+        assert_eq!(
+            parse_tray_menu_event("open_website"),
+            TrayMenuAction::OpenWebsite
+        );
+        assert_eq!(
+            parse_tray_menu_event("lightweight_mode"),
+            TrayMenuAction::ToggleLightweight
+        );
+        assert_eq!(parse_tray_menu_event("quit"), TrayMenuAction::Quit);
+    }
+
+    #[test]
+    fn parses_provider_ids_with_underscores() {
+        assert_eq!(
+            parse_tray_menu_event("claude_my_id_1"),
+            TrayMenuAction::SwitchProvider(AppType::Claude, "my_id_1".to_string())
+        );
+        // uuid 风格 id 原样保留
+        assert_eq!(
+            parse_tray_menu_event("codex_3f2b1c4e-0d6a-4f8e-9b1a-2c3d4e5f6a7b"),
+            TrayMenuAction::SwitchProvider(
+                AppType::Codex,
+                "3f2b1c4e-0d6a-4f8e-9b1a-2c3d4e5f6a7b".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn parses_each_section_prefix() {
+        let expected = [
+            ("claude_", AppType::Claude),
+            ("codex_", AppType::Codex),
+            ("gemini_", AppType::Gemini),
+            ("grokbuild_", AppType::GrokBuild),
+        ];
+        assert_eq!(TRAY_SECTIONS.len(), expected.len());
+        for (prefix, app_type) in expected {
+            assert_eq!(
+                parse_tray_menu_event(&format!("{prefix}p1")),
+                TrayMenuAction::SwitchProvider(app_type, "p1".to_string()),
+                "prefix {prefix}"
+            );
+        }
+        // 每个分区前缀都被解析为对应分区（与 TRAY_SECTIONS 保持一致）
+        for section in TRAY_SECTIONS.iter() {
+            assert_eq!(
+                parse_tray_menu_event(&format!("{}x", section.prefix)),
+                TrayMenuAction::SwitchProvider(section.app_type.clone(), "x".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn parses_profile_apply_and_none() {
+        let uuid = "0b8e7c52-5f0e-4b8b-a7c1-1d2e3f4a5b6c";
+        assert_eq!(
+            parse_tray_menu_event(&format!("profile_claude_{uuid}")),
+            TrayMenuAction::ApplyProfile(ProfileScope::Claude, uuid.to_string())
+        );
+        assert_eq!(
+            parse_tray_menu_event(&format!("profile_claude-desktop_{uuid}")),
+            TrayMenuAction::ApplyProfile(ProfileScope::ClaudeDesktop, uuid.to_string())
+        );
+        assert_eq!(
+            parse_tray_menu_event(&format!("profile_codex_{uuid}")),
+            TrayMenuAction::ApplyProfile(ProfileScope::Codex, uuid.to_string())
+        );
+        assert_eq!(
+            parse_tray_menu_event("profile_none_codex"),
+            TrayMenuAction::ClearProfile(ProfileScope::Codex)
+        );
+        assert_eq!(
+            parse_tray_menu_event("profile_none_claude-desktop"),
+            TrayMenuAction::ClearProfile(ProfileScope::ClaudeDesktop)
+        );
+        // 菜单构建时的 id 与解析一一对应
+        for scope in ProfileScope::ALL {
+            assert_eq!(
+                parse_tray_menu_event(&format!("profile_none_{}", scope.as_str())),
+                TrayMenuAction::ClearProfile(scope)
+            );
+            assert_eq!(
+                parse_tray_menu_event(&format!("profile_{}_{uuid}", scope.as_str())),
+                TrayMenuAction::ApplyProfile(scope, uuid.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_profile_ids_are_ignored_not_providers() {
+        assert_eq!(
+            parse_tray_menu_event("profile_bogus_x"),
+            TrayMenuAction::Ignored(IgnoredTrayEvent::UnknownProfileScope)
+        );
+        assert_eq!(
+            parse_tray_menu_event("profile_claude"),
+            TrayMenuAction::Ignored(IgnoredTrayEvent::MalformedProfile)
+        );
+        assert_eq!(
+            parse_tray_menu_event("profile_none_bogus"),
+            TrayMenuAction::Ignored(IgnoredTrayEvent::UnknownProfileScope)
+        );
+        assert_eq!(
+            parse_tray_menu_event("profile_"),
+            TrayMenuAction::Ignored(IgnoredTrayEvent::MalformedProfile)
+        );
+        assert_eq!(
+            parse_tray_menu_event("something_else"),
+            TrayMenuAction::Ignored(IgnoredTrayEvent::Unrecognized)
+        );
+        assert_eq!(
+            parse_tray_menu_event(""),
+            TrayMenuAction::Ignored(IgnoredTrayEvent::Unrecognized)
+        );
+    }
+
+    #[test]
+    fn auto_suffix_is_a_regular_provider() {
+        assert_eq!(
+            parse_tray_menu_event("claude_auto"),
+            TrayMenuAction::SwitchProvider(AppType::Claude, "auto".to_string())
+        );
+        assert_eq!(
+            parse_tray_menu_event("codex_auto"),
+            TrayMenuAction::SwitchProvider(AppType::Codex, "auto".to_string())
+        );
+    }
+
+    #[test]
+    fn empty_placeholder_parses_as_provider() {
+        // 空分区占位项是禁用的菜单项，不会产生点击事件；解析结果与以前一致
+        for section in TRAY_SECTIONS.iter() {
+            assert_eq!(
+                parse_tray_menu_event(section.empty_id),
+                TrayMenuAction::SwitchProvider(section.app_type.clone(), "empty".to_string())
+            );
+        }
+    }
 
     #[test]
     fn tray_id_is_unique_to_app() {

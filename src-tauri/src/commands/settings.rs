@@ -285,10 +285,12 @@ pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>
 }
 
 /// 获取 app_config_dir 覆盖配置 (从 Store)
+///
+/// 返回 Store 中保存的原始字符串（不展开 `~`、不检查目录是否存在），
+/// 且不会改变本次会话生效的目录。
 #[tauri::command]
 pub async fn get_app_config_dir_override(app: AppHandle) -> Result<Option<String>, String> {
-    Ok(crate::app_store::refresh_app_config_dir_override(&app)
-        .map(|p| p.to_string_lossy().to_string()))
+    Ok(crate::app_store::read_stored_app_config_dir(&app))
 }
 
 /// 设置 app_config_dir 覆盖配置 (到 Store)
