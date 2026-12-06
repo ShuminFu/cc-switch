@@ -156,11 +156,28 @@ impl McpService {
         id: &str,
         server: &McpServer,
     ) -> Result<(), AppError> {
-        // 从所有曾启用的应用中移除
+        // Best-effort：各应用 live 文件互相独立。调用方已删除 DB 行，若在
+        // 某个应用（如坏 config.toml）处短路，排在后面的应用会残留一个再也
+        // 无法从 UI 管理、也不会被重投影清理的孤儿条目。全部尝试后再上报。
+        let mut failures: Vec<(AppType, AppError)> = Vec::new();
         for app in server.apps.enabled_apps() {
-            Self::remove_server_from_app(state, id, &app)?;
+            if let Err(err) = Self::remove_server_from_app(state, id, &app) {
+                log::warn!("从 {app:?} 移除 MCP 服务器 '{id}' 失败: {err}");
+                failures.push((app, err));
+            }
         }
-        Ok(())
+
+        if failures.len() <= 1 {
+            return failures.pop().map_or(Ok(()), |(_, err)| Err(err));
+        }
+        Err(AppError::Message(format!(
+            "部分应用移除 MCP 服务器 '{id}' 失败: {}",
+            failures
+                .iter()
+                .map(|(app, err)| format!("{}: {err}", app.as_str()))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )))
     }
 
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {

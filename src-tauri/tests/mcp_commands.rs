@@ -376,6 +376,71 @@ fn disabling_grokbuild_mcp_with_unparseable_config_errors_without_writing() {
 }
 
 #[test]
+fn deleting_mcp_server_still_cleans_other_apps_when_codex_config_is_unparseable() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let broken = "not = [valid";
+    let codex_path = seed_codex_config(home, broken);
+    // Codex 在 enabled_apps 中排在 Grok Build 之前：Codex 失败不得阻断 Grok 的清理
+    let grok_path = seed_grok_config(
+        home,
+        r#"[mcp_servers.shared]
+command = "echo"
+
+[mcp_servers.keep]
+command = "echo"
+"#,
+    );
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_mcp_server(&test_mcp_server(
+            "shared",
+            json!({ "type": "stdio", "command": "echo" }),
+            McpApps {
+                codex: true,
+                grokbuild: true,
+                ..Default::default()
+            },
+        ))
+        .expect("seed server enabled for codex and grok");
+
+    let err = McpService::delete_server(&state, "shared")
+        .expect_err("broken Codex config.toml must be reported");
+    assert!(
+        matches!(err, AppError::McpValidation(_)),
+        "single failure keeps its original error, got: {err:?}"
+    );
+
+    let grok_after = fs::read_to_string(&grok_path).expect("read grok config");
+    let grok_root: toml::Table = toml::from_str(&grok_after).expect("grok config stays valid");
+    let grok_servers = grok_root["mcp_servers"]
+        .as_table()
+        .expect("grok mcp_servers table");
+    assert!(
+        !grok_servers.contains_key("shared"),
+        "Grok entry must be removed even though Codex removal failed"
+    );
+    assert!(grok_servers.contains_key("keep"));
+    assert_eq!(
+        fs::read_to_string(&codex_path).expect("read codex config"),
+        broken,
+        "broken config.toml must be left untouched"
+    );
+    assert!(
+        !state
+            .db
+            .get_all_mcp_servers()
+            .expect("get all mcp servers")
+            .contains_key("shared"),
+        "DB row is deleted"
+    );
+}
+
+#[test]
 fn removing_absent_mcp_server_leaves_codex_and_grok_configs_untouched() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
