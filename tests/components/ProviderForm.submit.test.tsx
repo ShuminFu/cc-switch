@@ -1,0 +1,372 @@
+import { screen } from "@testing-library/react";
+import { parse as parseToml } from "smol-toml";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
+import { providerPresets } from "@/config/claudeProviderPresets";
+import { setLiveProviderIds } from "../msw/state";
+import {
+  byId,
+  changeValue,
+  clickSubmit,
+  confirmSoftIssues,
+  failOnUnhandledRequests,
+  getSubmittedPayload,
+  nameInput,
+  renderProviderForm,
+} from "./helpers/renderProviderForm";
+
+vi.mock("@/components/JsonEditor", () => import("./helpers/jsonEditorMock"));
+
+vi.mock("sonner", () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
+}));
+
+failOnUnhandledRequests();
+
+// ProviderForm keys Claude presets by their index among the visible ones.
+const claudePresetId = (name: string) => {
+  const index = providerPresets
+    .filter((preset) => !preset.hidden)
+    .findIndex((preset) => preset.name === name);
+  return `claude-${index}`;
+};
+
+describe("ProviderForm submit payloads", () => {
+  describe("claude", () => {
+    it("custom: writes the key and base URL into env and applies the common config", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "claude",
+      });
+      await waitForReady();
+
+      changeValue(nameInput(container), "  My Relay  ");
+      changeValue(byId(container, "apiKey"), "sk-claude");
+      changeValue(byId(container, "baseUrl"), "https://relay.example.com");
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(payload.name).toBe("My Relay");
+      expect(payload.presetId).toBeUndefined();
+      expect(settings).toEqual({
+        env: {
+          ANTHROPIC_AUTH_TOKEN: "sk-claude",
+          ANTHROPIC_BASE_URL: "https://relay.example.com",
+        },
+        includeCoAuthoredBy: false,
+      });
+      expect(payload.meta).toEqual({
+        commonConfigEnabled: true,
+        endpointAutoSelect: true,
+        apiFormat: "anthropic",
+      });
+    });
+
+    it("partner preset: records the preset and its auth field", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "claude",
+      });
+      await waitForReady();
+
+      await user.click(screen.getByRole("button", { name: /PatewayAI/ }));
+      changeValue(byId(container, "apiKey"), "sk-pateway");
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(payload).toMatchObject({
+        name: "PatewayAI",
+        websiteUrl: "https://pateway.ai",
+        icon: "pateway",
+        presetId: claudePresetId("PatewayAI"),
+        presetCategory: "third_party",
+        isPartner: true,
+      });
+      expect(settings.env).toEqual({
+        ANTHROPIC_BASE_URL: "https://api.pateway.ai",
+        ANTHROPIC_API_KEY: "sk-pateway",
+      });
+      // TODO(FEP-01): the preset's isPartner / partnerPromotionKey only reach
+      // meta when custom endpoints were added; the top-level isPartner above is
+      // dropped by AddProviderDialog.
+      expect(payload.meta).toEqual({
+        commonConfigEnabled: true,
+        endpointAutoSelect: true,
+        apiFormat: "anthropic",
+        apiKeyField: "ANTHROPIC_API_KEY",
+      });
+    });
+
+    it("edit: keeps existing meta keys the form does not manage", async () => {
+      const existingMeta = {
+        custom_endpoints: {
+          "https://old.example.com": {
+            url: "https://old.example.com",
+            addedAt: 1,
+          },
+        },
+        isPartner: true,
+        partnerPromotionKey: "patewayai",
+        promptCacheKey: "cache-key",
+        commonConfigEnabled: false,
+        endpointAutoSelect: false,
+        costMultiplier: "1.5",
+      };
+      const settingsConfig = {
+        env: {
+          ANTHROPIC_AUTH_TOKEN: "sk-old",
+          ANTHROPIC_BASE_URL: "https://old.example.com",
+        },
+      };
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "claude",
+        providerId: "claude-existing",
+        initialData: {
+          name: "Existing",
+          websiteUrl: "https://old.example.com",
+          settingsConfig,
+          category: "third_party",
+          meta: existingMeta,
+        },
+      });
+      await waitForReady();
+
+      changeValue(nameInput(container), "Renamed");
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(payload.name).toBe("Renamed");
+      expect(payload.presetId).toBeUndefined();
+      expect(settings).toEqual(settingsConfig);
+      expect(payload.meta).toEqual({
+        ...existingMeta,
+        apiFormat: "anthropic",
+      });
+    });
+  });
+
+  describe("codex", () => {
+    it("custom: writes the key into auth and keeps wire_api = responses", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "codex",
+      });
+      await waitForReady();
+
+      changeValue(nameInput(container), "Codex Relay");
+      changeValue(byId(container, "codexApiKey"), "sk-codex");
+      changeValue(
+        byId(container, "codexBaseUrl"),
+        "https://codex.example.com/v1",
+      );
+      changeValue(byId(container, "codexDefaultModel"), "gpt-test");
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(Object.keys(settings).sort()).toEqual(["auth", "config"]);
+      expect(settings.auth).toEqual({ OPENAI_API_KEY: "sk-codex" });
+      expect(parseToml(settings.config)).toEqual({
+        model_provider: "custom",
+        model: "gpt-test",
+        model_reasoning_effort: "high",
+        disable_response_storage: true,
+        model_providers: {
+          custom: {
+            name: "custom",
+            base_url: "https://codex.example.com/v1",
+            wire_api: "responses",
+            requires_openai_auth: true,
+          },
+        },
+      });
+      expect(payload.meta).toEqual({
+        commonConfigEnabled: true,
+        endpointAutoSelect: true,
+        apiFormat: "openai_responses",
+      });
+    });
+
+    it("invalid auth JSON: saves the stale default settingsConfig", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "codex",
+      });
+      await waitForReady();
+
+      changeValue(nameInput(container), "Broken Codex");
+      changeValue(
+        byId(container, "codexBaseUrl"),
+        "https://codex.example.com/v1",
+      );
+      changeValue(
+        screen.getByPlaceholderText("codexConfig.authJsonPlaceholder"),
+        "{ not json",
+      );
+      await clickSubmit(user);
+      await confirmSoftIssues(user);
+
+      const { settings } = await getSubmittedPayload(onSubmit);
+      // TODO(FEP-02): the save should be blocked with an error toast instead of
+      // silently persisting the add-mode default and dropping the TOML edits.
+      expect(settings).toEqual({ auth: {}, config: "" });
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("gemini", () => {
+    it("custom: writes the key and base URL into env", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "gemini",
+      });
+      await waitForReady();
+
+      changeValue(nameInput(container), "Gemini Relay");
+      changeValue(byId(container, "apiKey"), "gm-key");
+      changeValue(byId(container, "baseUrl"), "https://gemini.example.com/");
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(settings).toEqual({
+        env: {
+          GEMINI_API_KEY: "gm-key",
+          GOOGLE_GEMINI_BASE_URL: "https://gemini.example.com",
+        },
+        config: {},
+      });
+      expect(payload.meta).toEqual({
+        commonConfigEnabled: false,
+        endpointAutoSelect: true,
+      });
+    });
+
+    it("Google Official preset: records the preset", async () => {
+      const { user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "gemini",
+      });
+      await waitForReady();
+
+      await user.click(screen.getByRole("button", { name: /Google Official/ }));
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(payload).toMatchObject({
+        name: "Google Official",
+        presetId: "gemini-0",
+        presetCategory: "official",
+      });
+      expect(payload.isPartner).toBeUndefined();
+      expect(settings).toEqual({ env: {}, config: {} });
+      // TODO(FEP-01): partnerPromotionKey "google-official" is what the backend
+      // uses to detect Google OAuth; it is not persisted for this preset.
+      expect(payload.meta).toEqual({
+        commonConfigEnabled: false,
+        endpointAutoSelect: true,
+      });
+    });
+  });
+
+  describe("additive apps", () => {
+    it("opencode: submits the typed provider key", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "opencode",
+      });
+      await waitForReady();
+
+      changeValue(byId(container, "opencode-key"), "my-relay");
+      changeValue(nameInput(container), "My Relay");
+      changeValue(byId(container, "apiKey"), "sk-oc");
+      changeValue(
+        byId(container, "opencode-baseurl"),
+        "https://oc.example.com/v1/",
+      );
+      await clickSubmit(user);
+      // No models configured -> soft issue.
+      await confirmSoftIssues(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(payload.providerKey).toBe("my-relay");
+      expect(settings).toEqual({
+        npm: "@ai-sdk/openai-compatible",
+        options: {
+          baseURL: "https://oc.example.com/v1",
+          apiKey: "sk-oc",
+          setCacheKey: true,
+        },
+        models: {},
+      });
+      expect(payload.meta).toEqual({ endpointAutoSelect: true });
+    });
+
+    it("openclaw: submits the typed provider key", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "openclaw",
+      });
+      await waitForReady();
+
+      changeValue(byId(container, "openclaw-key"), "claw-relay");
+      changeValue(nameInput(container), "Claw Relay");
+      changeValue(byId(container, "apiKey"), "sk-claw");
+      changeValue(
+        byId(container, "openclaw-baseurl"),
+        "https://claw.example.com/v1",
+      );
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(payload.providerKey).toBe("claw-relay");
+      expect(settings).toEqual({
+        baseUrl: "https://claw.example.com/v1",
+        apiKey: "sk-claw",
+        api: "openai-completions",
+        models: [],
+      });
+      expect(payload.meta).toEqual({ endpointAutoSelect: true });
+    });
+
+    it("hermes: submits the typed provider key", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "hermes",
+      });
+      await waitForReady();
+
+      changeValue(byId(container, "hermes-key"), "hermes-relay");
+      changeValue(nameInput(container), "Hermes Relay");
+      changeValue(byId(container, "apiKey"), "sk-hermes");
+      changeValue(
+        byId(container, "hermes-baseurl"),
+        "https://hermes.example.com/v1",
+      );
+      await clickSubmit(user);
+
+      const { payload, settings } = await getSubmittedPayload(onSubmit);
+      expect(payload.providerKey).toBe("hermes-relay");
+      expect(settings).toMatchObject({
+        base_url: "https://hermes.example.com/v1",
+        api_key: "sk-hermes",
+      });
+      expect(payload.meta).toEqual({ endpointAutoSelect: true });
+    });
+
+    it("rejects a provider key that already exists in the live config", async () => {
+      setLiveProviderIds("openclaw", ["taken-key"]);
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "openclaw",
+      });
+      await waitForReady();
+
+      changeValue(byId(container, "openclaw-key"), "taken-key");
+      changeValue(nameInput(container), "Duplicate");
+      changeValue(byId(container, "apiKey"), "sk-dup");
+      changeValue(
+        byId(container, "openclaw-baseurl"),
+        "https://dup.example.com",
+      );
+      await clickSubmit(user);
+
+      expect(toast.error).toHaveBeenCalledWith("openclaw.providerKeyDuplicate");
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+});
