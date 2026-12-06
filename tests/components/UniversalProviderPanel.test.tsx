@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UniversalProvider } from "@/types";
 
 const apiMocks = vi.hoisted(() => ({
@@ -24,7 +24,11 @@ vi.mock("sonner", () => ({
 }));
 
 // Stable `t` so callbacks that depend on it do not change on every render.
-const translate = vi.hoisted(() => (key: string) => key);
+// The interpolated `error` is appended so tests can check what the toast says.
+const translate = vi.hoisted(
+  () => (key: string, options?: { error?: string }) =>
+    options?.error === undefined ? key : `${key}: ${options.error}`,
+);
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: translate }),
@@ -96,6 +100,10 @@ describe("UniversalProviderPanel", () => {
     apiMocks.getAll.mockResolvedValue({ [provider.id]: provider });
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("reloads the list and warns when save succeeds but sync fails", async () => {
     apiMocks.upsert.mockResolvedValue(true);
     apiMocks.sync.mockRejectedValue(new Error("sync boom"));
@@ -107,7 +115,7 @@ describe("UniversalProviderPanel", () => {
 
     await waitFor(() => expect(toastMocks.warning).toHaveBeenCalledTimes(1));
     expect(toastMocks.warning).toHaveBeenCalledWith(
-      "universalProvider.savedButSyncFailed",
+      "universalProvider.savedButSyncFailed: sync boom",
     );
     expect(toastMocks.error).not.toHaveBeenCalled();
     expect(apiMocks.upsert).toHaveBeenCalledWith(provider);
@@ -116,8 +124,14 @@ describe("UniversalProviderPanel", () => {
   });
 
   it("reloads the list and warns when a duplicate is saved but sync fails", async () => {
-    apiMocks.upsert.mockResolvedValue(true);
-    apiMocks.sync.mockRejectedValue(new Error("sync boom"));
+    apiMocks.upsert.mockImplementation(async (saved: UniversalProvider) => {
+      apiMocks.getAll.mockResolvedValue({
+        [provider.id]: provider,
+        [saved.id]: saved,
+      });
+      return true;
+    });
+    apiMocks.sync.mockRejectedValue("sync boom");
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     render(<UniversalProviderPanel />);
@@ -125,10 +139,27 @@ describe("UniversalProviderPanel", () => {
 
     await waitFor(() => expect(toastMocks.warning).toHaveBeenCalledTimes(1));
     expect(toastMocks.warning).toHaveBeenCalledWith(
-      "universalProvider.savedButSyncFailed",
+      "universalProvider.savedButSyncFailed: sync boom",
     );
     expect(toastMocks.error).not.toHaveBeenCalled();
-    await waitFor(() => expect(apiMocks.getAll).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Relay copy")).toBeInTheDocument();
+    expect(apiMocks.getAll).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to a generic reason when the sync error has no message", async () => {
+    apiMocks.upsert.mockResolvedValue(true);
+    apiMocks.sync.mockRejectedValue({});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    render(<UniversalProviderPanel />);
+    fireEvent.click(await screen.findByText("edit-u1"));
+    fireEvent.click(screen.getByText("form-save-and-sync"));
+
+    await waitFor(() =>
+      expect(toastMocks.warning).toHaveBeenCalledWith(
+        "universalProvider.savedButSyncFailed: common.unknown",
+      ),
+    );
   });
 
   it("reports a save error without syncing when upsert fails", async () => {

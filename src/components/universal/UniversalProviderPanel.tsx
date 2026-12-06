@@ -60,7 +60,7 @@ export function UniversalProviderPanel() {
       setEditingProvider(null);
       toast.warning(
         t("universalProvider.savedButSyncFailed", {
-          error: extractErrorMessage(error),
+          error: extractErrorMessage(error) || t("common.unknown"),
           defaultValue: "统一供应商已保存，但同步到应用失败：{{error}}",
         }),
       );
