@@ -273,12 +273,25 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut latest_finish_reason: Option<String> = None;
         let mut blocked_text: Option<String> = None;
         let mut upstream_done = false;
+
+        // Append an EOF sentinel so a final SSE event without its trailing
+        // blank line (common behind buffering reverse proxies) is still
+        // parsed; dropping it would lose the finishReason and turn a complete
+        // stream into a reported truncation.
+        let stream = stream
+            .map(|result| (result, false))
+            .chain(futures::stream::once(async {
+                (Ok::<Bytes, E>(Bytes::new()), true)
+            }));
         tokio::pin!(stream);
 
-        while let Some(chunk) = stream.next().await {
+        while let Some((chunk, is_eof)) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
                     append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    if is_eof && !buffer.trim().is_empty() {
+                        buffer.push_str("\n\n");
+                    }
 
                     while let Some(block) = take_sse_block(&mut buffer) {
                         if block.trim().is_empty() {
@@ -724,6 +737,22 @@ mod tests {
         assert!(!output.contains("\"stop_reason\":\"end_turn\""));
         assert!(output.contains("event: message_stop"));
         assert!(!output.contains("event: error"));
+    }
+
+    #[test]
+    fn final_event_without_trailing_blank_line_is_processed() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"rf\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}]}\n\n",
+            "data: {\"responseId\":\"rf\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Hello world\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":2,\"totalTokenCount\":6}}",
+        ]);
+
+        assert!(output.contains("\"text\":\" world\""), "{output}");
+        assert!(!output.contains("event: error"), "{output}");
+        let deltas = event_payloads(&output, "message_delta");
+        assert_eq!(deltas.len(), 1, "{output}");
+        assert_eq!(deltas[0]["delta"]["stop_reason"], "end_turn");
+        assert_eq!(deltas[0]["usage"]["output_tokens"], 2);
+        assert!(output.contains("event: message_stop"));
     }
 
     #[test]
