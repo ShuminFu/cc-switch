@@ -205,6 +205,7 @@ const ToolsPanel: React.FC = () => {
                 variant="ghost"
                 size="icon"
                 className="flex-shrink-0 h-9 w-9 text-muted-foreground hover:text-destructive"
+                aria-label={t("common.remove")}
                 onClick={() => removeListItem(setAllowList, index)}
               >
                 <Trash2 className="w-4 h-4" />
@@ -244,6 +245,7 @@ const ToolsPanel: React.FC = () => {
                 variant="ghost"
                 size="icon"
                 className="flex-shrink-0 h-9 w-9 text-muted-foreground hover:text-destructive"
+                aria-label={t("common.remove")}
                 onClick={() => removeListItem(setDenyList, index)}
               >
                 <Trash2 className="w-4 h-4" />

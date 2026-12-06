@@ -833,6 +833,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         variant="ghost"
                         size="icon"
                         className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
+                        aria-label={t("common.clear")}
                         onClick={() => {
                           setIsSearchOpen(false);
                           setSearch("");
@@ -1007,6 +1008,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7"
+                              aria-label={t("sessionManager.searchSessions")}
                               onClick={() => {
                                 setIsSearchOpen(true);
                                 setTimeout(
@@ -1096,6 +1098,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7"
+                              aria-label={t("common.refresh")}
                               onClick={() => void refetch()}
                             >
                               <RefreshCw className="size-3.5" />
@@ -1573,6 +1576,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7 shrink-0"
+                              aria-label={t("sessionManager.copyResumeCommand")}
                               onClick={() =>
                                 void handleCopy(
                                   selectedSession.resumeCommand!,

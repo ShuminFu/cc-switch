@@ -78,27 +78,13 @@ const renderPage = (appId = "codex") => {
 };
 
 const openSearch = () => {
-  const searchButton = Array.from(screen.getAllByRole("button")).find(
-    (button) => button.querySelector(".lucide-search"),
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionManager.searchSessions" }),
   );
-
-  if (!searchButton) {
-    throw new Error("Search button not found");
-  }
-
-  fireEvent.click(searchButton);
 };
 
 const closeSearch = () => {
-  const closeButton = Array.from(screen.getAllByRole("button")).find((button) =>
-    button.querySelector(".lucide-x"),
-  );
-
-  if (!closeButton) {
-    throw new Error("Search close button not found");
-  }
-
-  fireEvent.click(closeButton);
+  fireEvent.click(screen.getByRole("button", { name: "common.clear" }));
 };
 
 const openViewModeMenu = async () => {
@@ -591,6 +577,33 @@ describe("SessionManagerPage", () => {
       screen.getByRole("button", { name: /Claude Session/ }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Gamma Session")).not.toBeInTheDocument();
+  });
+
+  it("gives icon-only controls accessible names", async () => {
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Alpha Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    expect(
+      screen.getByRole("button", { name: "sessionManager.searchSessions" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "common.refresh" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "sessionManager.copyResumeCommand",
+      }),
+    ).toBeInTheDocument();
+
+    openSearch();
+    expect(
+      screen.getByRole("button", { name: "common.clear" }),
+    ).toBeInTheDocument();
   });
 
   it("offers Hermes in the provider filter", async () => {

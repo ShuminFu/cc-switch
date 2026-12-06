@@ -329,6 +329,7 @@ export function BackupListSection({
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6 shrink-0"
+                        aria-label={t("common.confirm")}
                         onClick={handleConfirmRename}
                         disabled={isRenaming || !editValue.trim()}
                       >
@@ -338,6 +339,7 @@ export function BackupListSection({
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6 shrink-0"
+                        aria-label={t("common.cancel")}
                         onClick={handleCancelRename}
                         disabled={isRenaming}
                       >

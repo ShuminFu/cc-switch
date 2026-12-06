@@ -438,6 +438,10 @@ requires_openai_auth = true`;
                 variant="ghost"
                 size="icon"
                 className="absolute right-0 top-0 h-full px-3"
+                aria-label={
+                  showApiKey ? t("common.hideSecret") : t("common.showSecret")
+                }
+                aria-pressed={showApiKey}
                 onClick={() => setShowApiKey(!showApiKey)}
               >
                 {showApiKey ? (

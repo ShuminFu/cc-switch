@@ -327,6 +327,30 @@ describe("RequestLogTable", () => {
     expect(title).toBe(`${"x".repeat(120)}…`);
   });
 
+  it("pagination buttons have accessible names", () => {
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        appType="all"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    const previous = screen.getByRole("button", { name: "usage.previousPage" });
+    const next = screen.getByRole("button", { name: "usage.nextPage" });
+    expect(previous).toBeDisabled();
+    expect(next).not.toBeDisabled();
+
+    fireEvent.click(next);
+    expect(useRequestLogsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1 }),
+    );
+    expect(
+      screen.getByRole("button", { name: "usage.previousPage" }),
+    ).not.toBeDisabled();
+  });
+
   it("resets pagination when the dashboard app filter changes", async () => {
     const range: UsageRangeSelection = { preset: "today" };
     const { rerender } = render(
