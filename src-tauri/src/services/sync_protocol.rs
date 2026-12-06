@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::Future;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,23 @@ pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
+
+// ─── Sync lock ───────────────────────────────────────────────
+
+/// Process-wide lock shared by every transport: WebDAV and S3 restores both
+/// rewrite the same database and skills SSOT, so their operations must not overlap.
+pub(crate) fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+pub(crate) async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
+where
+    Fut: Future<Output = Result<T, AppError>>,
+{
+    let _guard = sync_mutex().lock().await;
+    operation.await
+}
 
 // ─── Error helpers ───────────────────────────────────────────
 
@@ -446,6 +465,17 @@ mod tests {
         a2.insert("db.sql".to_string(), artifact("hash-b", 1));
 
         assert_ne!(compute_snapshot_id(&a1), compute_snapshot_id(&a2));
+    }
+
+    #[test]
+    fn sync_lock_is_shared_across_transports() {
+        let webdav = crate::services::webdav_sync::sync_mutex();
+        let s3 = crate::services::s3_sync::sync_mutex();
+        assert!(
+            std::ptr::eq(webdav, s3),
+            "WebDAV and S3 must serialize on the same sync lock"
+        );
+        assert!(std::ptr::eq(webdav, sync_mutex()));
     }
 
     #[test]
