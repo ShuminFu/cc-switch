@@ -2547,6 +2547,10 @@
       },
       "invalidPort": "連接埠無效，請輸入 1024-65535 之間的數字",
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
+      "exposeWarningTitle": "將路由服務暴露到網路？",
+      "exposeWarningMessage": "監聽 {{address}} 後，網路中的其他裝置也能存取本機路由服務。其 Claude Code、Codex 和 Gemini 路由無需身分驗證即可接受請求，任何能存取該位址的人都可以使用你設定的供應商憑證和 API Key。\n\n請僅在可信任的網路中繼續。",
+      "exposeWarningConfirm": "仍要監聽",
+      "exposeWarningBanner": "路由服務目前設定為監聽 {{address}}，其他裝置可以存取。其 Claude Code、Codex 和 Gemini 路由無需身分驗證即可接受請求，任何能存取該位址的人都可以使用你設定的供應商憑證。除非需要區域網路存取，否則請使用 127.0.0.1。",
       "configSaved": "路由設定已儲存",
       "configSaveFailed": "儲存設定失敗",
       "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效"
