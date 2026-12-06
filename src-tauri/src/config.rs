@@ -494,6 +494,17 @@ fn final_file_mode(mode: FileMode, existing: Option<u32>) -> Option<u32> {
     }
 }
 
+/// Whether a failed `sync_all` means "this file system cannot flush" rather
+/// than a real I/O error (`ENOTSUP`/`EOPNOTSUPP`/`ENOSYS` map to
+/// `Unsupported`, `EINVAL` to `InvalidInput`; Windows `ERROR_INVALID_FUNCTION`
+/// maps to `Unsupported`).
+fn is_sync_unsupported(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+    )
+}
+
 fn write_via_temp_file(
     target: &Path,
     data: &[u8],
@@ -535,15 +546,40 @@ fn write_via_temp_file(
     let io_err = |e: std::io::Error| AtomicWriteError::Other(AppError::io(&tmp_path, e));
     tmp.as_file_mut().write_all(data).map_err(io_err)?;
     if opts.durable {
-        tmp.as_file().sync_all().map_err(io_err)?;
+        if let Err(err) = tmp.as_file().sync_all() {
+            // Some file systems (SMB/NFS volumes, FUSE mounts; `F_FULLFSYNC` on
+            // macOS network or external volumes) do not implement the flush at
+            // all. Durability is best effort there: still replace atomically
+            // instead of failing every config write.
+            if !is_sync_unsupported(&err) {
+                return Err(io_err(err));
+            }
+            log::warn!(
+                "文件系统不支持 fsync，跳过持久化同步: {} ({err})",
+                target.display()
+            );
+        }
     }
 
     #[cfg(unix)]
     if let Some(mode) = final_file_mode(opts.mode, existing_mode) {
         use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
+        if let Err(err) = tmp
+            .as_file()
             .set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(io_err)?;
+        {
+            // Keeping an existing file's mode is best effort, as it always was
+            // (file systems without unix permissions reject chmod). An explicit
+            // `NewFile`/`Force` mode is a security requirement and must apply.
+            if opts.mode != FileMode::Default {
+                return Err(io_err(err));
+            }
+            log::warn!(
+                "无法保留原文件权限 {:o}: {} ({err})",
+                mode,
+                target.display()
+            );
+        }
     }
 
     tmp.persist(target).map_err(|e| {
@@ -1026,6 +1062,27 @@ mod tests {
             Some(0o600)
         );
         assert_eq!(final_file_mode(FileMode::Force(0o600), None), Some(0o600));
+    }
+
+    #[test]
+    fn sync_unsupported_is_tolerated_but_real_io_errors_are_not() {
+        use std::io::{Error, ErrorKind};
+
+        assert!(is_sync_unsupported(&Error::from(ErrorKind::Unsupported)));
+        assert!(is_sync_unsupported(&Error::from(ErrorKind::InvalidInput)));
+        assert!(!is_sync_unsupported(&Error::other("EIO")));
+        assert!(!is_sync_unsupported(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
+        #[cfg(target_os = "linux")]
+        {
+            // EOPNOTSUPP (95), ENOSYS (38, FUSE without fsync), EINVAL (22).
+            for errno in [95, 38, 22] {
+                assert!(is_sync_unsupported(&Error::from_raw_os_error(errno)));
+            }
+            // EIO (5) is a real failure.
+            assert!(!is_sync_unsupported(&Error::from_raw_os_error(5)));
+        }
     }
 }
 
