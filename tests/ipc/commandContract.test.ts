@@ -179,6 +179,32 @@ const toCamelCase = (name: string) =>
     .replace(/_+([A-Za-z0-9])/g, (_, c: string) => c.toUpperCase())
     .replace(/^[A-Z]/, (c) => c.toLowerCase());
 
+/** Tauri's `rename_all = "snake_case"` renaming (heck `to_snake_case`). */
+const toSnakeCase = (name: string) =>
+  name
+    .replace(/^_+/, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/_+/g, "_")
+    .toLowerCase();
+
+/** Drops TS comments, keeping string and template literals intact. */
+function stripTsComments(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const end = skipNonCode(text, i, "ts");
+    if (end === -1) {
+      out += text[i];
+      i += 1;
+      continue;
+    }
+    // skipNonCode only stops on a comment (starts with "/") or a literal.
+    out += text[i] === "/" ? " " : text.slice(i, end);
+    i = end;
+  }
+  return out;
+}
+
 const stripRustComments = (text: string) =>
   text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
 
@@ -259,7 +285,7 @@ function parseRustCommands(): {
         const type = match[2].replace(/\s+/g, " ").trim();
         if (INJECTED_PARAM_TYPE.test(type)) continue;
         params.push({
-          key: keepSnakeCase ? match[1] : toCamelCase(match[1]),
+          key: keepSnakeCase ? toSnakeCase(match[1]) : toCamelCase(match[1]),
           optional: /^(?:(?:std::)?option::)?Option\s*</.test(type),
         });
       }
@@ -281,16 +307,24 @@ function isInLineComment(text: string, index: number): boolean {
   return /^\s*\*/.test(prefix) || /(^|[^:])\/\//.test(prefix);
 }
 
-/** Top-level keys of the object literal `{...}`; null on a spread or computed key. */
-function objectLiteralKeys(literal: string): string[] | null {
+/**
+ * Top-level keys of the object literal `{...}`. `keys` is null when they
+ * cannot be checked: on a spread (by design), or on a member the parser
+ * cannot read (computed key, getter, ...), which `unreadable` then holds.
+ */
+function objectLiteralKeys(literal: string): {
+  keys: string[] | null;
+  unreadable?: string;
+} {
   const keys: string[] = [];
-  for (const member of splitTopLevel(literal.slice(1, -1), "ts")) {
-    if (member.startsWith("...")) return null;
+  const body = stripTsComments(literal.slice(1, -1));
+  for (const member of splitTopLevel(body, "ts")) {
+    if (member.startsWith("...")) return { keys: null };
     const match = /^(["']?)([A-Za-z_$][\w$]*)\1\s*(?::|\(|$)/.exec(member);
-    if (!match) return null;
+    if (!match) return { keys: null, unreadable: member };
     keys.push(match[2]);
   }
-  return keys;
+  return { keys };
 }
 
 const skipSpace = (text: string, i: number) => {
@@ -298,9 +332,14 @@ const skipSpace = (text: string, i: number) => {
   return i;
 };
 
-function parseInvokeCalls(): { calls: InvokeCall[]; dynamic: Location[] } {
+function parseInvokeCalls(): {
+  calls: InvokeCall[];
+  dynamic: Location[];
+  unreadable: Unparseable[];
+} {
   const calls: InvokeCall[] = [];
   const dynamic: Location[] = [];
+  const unreadable: Unparseable[] = [];
   const files = listFiles(SRC_DIR, [".ts", ".tsx"]).filter(
     (file) => !/\.(test|spec)\.tsx?$/.test(file),
   );
@@ -343,14 +382,22 @@ function parseInvokeCalls(): { calls: InvokeCall[]; dynamic: Location[] } {
           const after = end === -1 ? "" : text.slice(skipSpace(text, end));
           // `{...})` and `{...} as T` are literal payloads; `cond ? {...} : x` is not.
           if (/^(?:\)|,|as\b|satisfies\b)/.test(after)) {
-            keys = objectLiteralKeys(text.slice(j, end));
+            const literal = objectLiteralKeys(text.slice(j, end));
+            keys = literal.keys;
+            if (literal.unreadable !== undefined) {
+              unreadable.push({
+                ...location,
+                name: name[2],
+                reason: `payload member "${literal.unreadable}"`,
+              });
+            }
           }
         }
       }
       calls.push({ ...location, command: name[2], keys });
     }
   }
-  return { calls, dynamic };
+  return { calls, dynamic, unreadable };
 }
 
 function parseMswHandlers(): MswHandler[] {
@@ -374,7 +421,7 @@ function parseMswHandlers(): MswHandler[] {
 
 const registered = parseRegisteredCommands();
 const { signatures, unparseable } = parseRustCommands();
-const { calls, dynamic } = parseInvokeCalls();
+const { calls, dynamic, unreadable: unreadablePayloads } = parseInvokeCalls();
 const mswHandlers = parseMswHandlers();
 
 describe("frontend <-> backend IPC command contract", () => {
@@ -396,6 +443,10 @@ describe("frontend <-> backend IPC command contract", () => {
         .filter((name) => !signatures.has(name))
         .map((name) => `no #[tauri::command] signature found for ${name}`),
       ...dynamic.map((d) => `invoke() with a non-literal command at ${loc(d)}`),
+      ...unreadablePayloads.map(
+        (u) =>
+          `invoke("${u.name}") payload keys not checked (${loc(u)}): ${u.reason}`,
+      ),
     ];
     if (blindSpots.length > 0) console.info(blindSpots.join("\n"));
   });
