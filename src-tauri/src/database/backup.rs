@@ -2,13 +2,13 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
-use super::{lock_conn, Database};
+use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use chrono::{Local, Utc};
 use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -296,6 +296,16 @@ impl Database {
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
+        self.backup_database_file_protecting(&[])
+    }
+
+    /// Same as [`Self::backup_database_file`], but the backup rotation that runs
+    /// afterwards never deletes any of the `protect` paths (they still count
+    /// toward the retain limit).
+    pub(crate) fn backup_database_file_protecting(
+        &self,
+        protect: &[&Path],
+    ) -> Result<Option<PathBuf>, AppError> {
         let db_path = get_app_config_dir().join("cc-switch.db");
         if !db_path.exists() {
             return Ok(None);
@@ -329,12 +339,19 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
 
-        Self::cleanup_db_backups(&backup_dir)?;
+        // The backup just written is never rotated away, even if its mtime ties
+        // with an older file on a filesystem with coarse timestamps.
+        let mut protected: Vec<&Path> = protect.to_vec();
+        protected.push(backup_path.as_path());
+        Self::cleanup_db_backups(&backup_dir, &protected)?;
         Ok(Some(backup_path))
     }
 
     /// 清理旧的数据库备份，保留最新的 N 个
-    fn cleanup_db_backups(dir: &Path) -> Result<(), AppError> {
+    ///
+    /// `protect` 中的路径仍计入总数，但永远不会被删除；因此目录可能短暂保留
+    /// retain+1 个文件，下一次轮转会再次修剪。
+    fn cleanup_db_backups(dir: &Path, protect: &[&Path]) -> Result<(), AppError> {
         let retain = crate::settings::effective_backup_retain_count();
         let entries = match fs::read_dir(dir) {
             Ok(iter) => iter
@@ -359,11 +376,31 @@ impl Database {
         sorted.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
 
         for entry in sorted.into_iter().take(remove_count) {
+            let path = entry.path();
+            if Self::is_protected_backup_path(&path, protect) {
+                log::info!(
+                    "保留受保护的数据库备份，不参与本次轮转删除: {}",
+                    path.display()
+                );
+                continue;
+            }
             if let Err(err) = fs::remove_file(entry.path()) {
                 log::warn!("删除旧数据库备份失败 {}: {}", entry.path().display(), err);
             }
         }
         Ok(())
+    }
+
+    fn is_protected_backup_path(path: &Path, protect: &[&Path]) -> bool {
+        protect.iter().any(|protected| {
+            if *protected == path {
+                return true;
+            }
+            match (fs::canonicalize(protected), fs::canonicalize(path)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            }
+        })
     }
 
     /// 基础状态校验
@@ -570,32 +607,112 @@ impl Database {
             )));
         }
 
-        // Step 1: Create safety backup of current database
-        let safety_backup = self.backup_database_file()?;
+        // Step 1: Stage the backup in memory, validate it and bring it up to the
+        // current schema. Nothing here touches the live database, so any failure
+        // leaves it intact.
+        let staged = Self::stage_backup_for_restore(&backup_path)?;
+
+        // Step 2: Create a safety backup of the current database. The rotation it
+        // triggers must never delete the file the user is restoring from.
+        let safety_backup = self.backup_database_file_protecting(&[backup_path.as_path()])?;
         let safety_id = safety_backup
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
 
-        // Step 2: Open the backup file and restore it to the main database
-        let source_conn =
-            Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
-
+        // Step 3: Copy the already-migrated staged copy over the main database.
+        // No schema work runs after this point, so there is no failure window.
         {
             let mut main_conn = lock_conn!(self.conn);
-            let backup = Backup::new(&source_conn, &mut main_conn)
+            let backup = Backup::new(&staged, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             backup
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
 
-        // Step 3: Run schema migrations (backup may be from an older version)
-        self.create_tables()?;
-        self.apply_schema_migrations()?;
-        self.ensure_model_pricing_seeded()?;
-
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
         Ok(safety_id)
+    }
+
+    /// Open a backup file read-only, copy it into an in-memory database,
+    /// validate it and run table creation, migrations and pricing seeding on the
+    /// staged copy. The returned connection is ready to be copied over the live
+    /// database.
+    fn stage_backup_for_restore(backup_path: &Path) -> Result<Connection, AppError> {
+        let invalid_source = || {
+            AppError::localized(
+                "backup.restore.invalid_source",
+                "所选文件不是有效的 CC Switch 数据库备份。",
+                "The selected file is not a valid CC Switch database backup.",
+            )
+        };
+
+        // READ_ONLY without CREATE: a missing file is an error and is never created.
+        let source_conn = Connection::open_with_flags(
+            backup_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| AppError::Database(format!("打开备份文件失败: {e}")))?;
+
+        let mut staged =
+            Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
+        {
+            let backup = Backup::new(&source_conn, &mut staged).map_err(|e| {
+                log::warn!("读取备份文件失败 {}: {e}", backup_path.display());
+                invalid_source()
+            })?;
+            backup.step(-1).map_err(|e| {
+                log::warn!("读取备份文件失败 {}: {e}", backup_path.display());
+                invalid_source()
+            })?;
+        }
+        drop(source_conn);
+
+        let quick_check: String = staged
+            .query_row("PRAGMA quick_check;", [], |row| row.get(0))
+            .map_err(|e| {
+                log::warn!("备份文件完整性检查失败 {}: {e}", backup_path.display());
+                invalid_source()
+            })?;
+        if !quick_check.eq_ignore_ascii_case("ok") {
+            log::warn!(
+                "备份文件完整性检查未通过 {}: {quick_check}",
+                backup_path.display()
+            );
+            return Err(invalid_source());
+        }
+
+        let version = Self::get_user_version(&staged).map_err(|e| {
+            log::warn!("读取备份 user_version 失败 {}: {e}", backup_path.display());
+            invalid_source()
+        })?;
+        if version > SCHEMA_VERSION {
+            return Err(AppError::localized(
+                "backup.restore.too_new",
+                format!(
+                    "该备份来自更新版本的 CC Switch（数据库版本 {version}，当前仅支持 {SCHEMA_VERSION}），请升级应用后再恢复。"
+                ),
+                format!(
+                    "This backup was created by a newer version of CC Switch (database version {version}, this app supports up to {SCHEMA_VERSION}). Please update the app before restoring it."
+                ),
+            ));
+        }
+
+        if !Self::table_exists(&staged, "providers")? {
+            return Err(invalid_source());
+        }
+
+        // Match the live connection, which runs migrations with foreign keys on.
+        staged
+            .execute("PRAGMA foreign_keys = ON;", [])
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // Backup may be from an older version: migrate the staged copy, never the live DB.
+        Self::create_tables_on_conn(&staged)?;
+        Self::apply_schema_migrations_on_conn(&staged)?;
+        Self::ensure_model_pricing_seeded_on_conn(&staged)?;
+
+        Ok(staged)
     }
 
     /// Rename a backup file. Returns the new filename.
@@ -690,9 +807,378 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::Database;
+    use crate::database::SCHEMA_VERSION;
     use crate::error::AppError;
-    use crate::settings::{update_settings, AppSettings};
+    use crate::settings::{get_settings, update_settings, AppSettings};
+    use rusqlite::Connection;
     use serial_test::serial;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    /// Isolates a test in a fresh `CC_SWITCH_TEST_HOME` that contains an empty
+    /// `.cc-switch/cc-switch.db` (so `backup_database_file` proceeds; it snapshots
+    /// the in-memory connection, not that file) and sets `backup_retain_count = 1`.
+    /// Restores the previous home and settings on drop. Use with `#[serial]`.
+    struct BackupTestHome {
+        dir: tempfile::TempDir,
+        old_test_home: Option<OsString>,
+        old_settings: AppSettings,
+    }
+
+    impl BackupTestHome {
+        fn new() -> Self {
+            let old_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+            let old_settings = get_settings();
+            let dir = tempfile::tempdir().expect("create test home");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+            let config_dir = dir.path().join(".cc-switch");
+            std::fs::create_dir_all(&config_dir).expect("create config dir");
+            std::fs::File::create(config_dir.join("cc-switch.db")).expect("create db file");
+
+            update_settings(AppSettings {
+                backup_retain_count: Some(1),
+                ..old_settings.clone()
+            })
+            .expect("set backup_retain_count");
+
+            Self {
+                dir,
+                old_test_home,
+                old_settings,
+            }
+        }
+
+        fn backups_dir(&self) -> PathBuf {
+            self.dir.path().join(".cc-switch").join("backups")
+        }
+
+        fn backup_files(&self) -> Vec<String> {
+            let mut names = match std::fs::read_dir(self.backups_dir()) {
+                Ok(entries) => entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect::<Vec<_>>(),
+                Err(_) => Vec::new(),
+            };
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for BackupTestHome {
+        fn drop(&mut self) {
+            // Restore settings while the test home is still active so the settings
+            // file write lands in the temp dir.
+            let _ = update_settings(self.old_settings.clone());
+            match self.old_test_home.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn insert_provider(db: &Database, id: &str) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES (?1, 'claude', ?1, '{}', '{}')",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    fn provider_ids(db: &Database) -> Result<Vec<String>, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let mut stmt = conn.prepare("SELECT id FROM providers ORDER BY id")?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
+    fn live_user_version(db: &Database) -> Result<i32, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        Database::get_user_version(&conn)
+    }
+
+    fn file_name(path: &Path) -> String {
+        path.file_name()
+            .expect("backup file name")
+            .to_string_lossy()
+            .to_string()
+    }
+
+    /// Asserts that a failed restore left the live DB and the backups dir untouched.
+    fn assert_restore_rejected(
+        env: &BackupTestHome,
+        db: &Database,
+        filename: &str,
+    ) -> Result<(), AppError> {
+        let ids_before = provider_ids(db)?;
+        let version_before = live_user_version(db)?;
+        let files_before = env.backup_files();
+
+        let result = db.restore_from_backup(filename);
+        assert!(result.is_err(), "restoring {filename} should fail");
+
+        assert_eq!(
+            provider_ids(db)?,
+            ids_before,
+            "main DB rows must be unchanged"
+        );
+        assert_eq!(
+            live_user_version(db)?,
+            version_before,
+            "main DB user_version must be unchanged"
+        );
+        assert_eq!(
+            env.backup_files(),
+            files_before,
+            "a rejected restore must not create or delete backup files"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_oldest_backup_at_retention_limit_preserves_data() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "keep-me")?;
+
+        let backup_a = db.backup_database_file()?.expect("backup A created");
+        // Force A to be strictly older than the safety backup; otherwise both share
+        // a 1-second mtime and rotation may pick the safety backup instead.
+        std::fs::File::options()
+            .write(true)
+            .open(&backup_a)
+            .expect("open backup A")
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .expect("set backup A mtime");
+
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers WHERE id = 'keep-me'", [])?;
+        }
+        assert!(provider_ids(&db)?.is_empty());
+
+        let safety_id = db.restore_from_backup(&file_name(&backup_a))?;
+
+        assert!(!safety_id.is_empty(), "safety backup id should be returned");
+        assert_eq!(provider_ids(&db)?, vec!["keep-me".to_string()]);
+        assert!(
+            backup_a.exists(),
+            "the restored backup must not be rotated away"
+        );
+        assert!(
+            env.backups_dir().join(format!("{safety_id}.db")).exists(),
+            "the safety backup must exist"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_backup_from_newer_schema() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        db.apply_schema_migrations()?;
+        insert_provider(&db, "live")?;
+
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+        let future = env.backups_dir().join("future.db");
+        {
+            let conn = Connection::open(&future)?;
+            conn.execute_batch(&format!(
+                "CREATE TABLE providers (id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL, PRIMARY KEY (id, app_type));
+                 INSERT INTO providers VALUES ('future', 'claude', 'Future', '{{}}');
+                 PRAGMA user_version = {};",
+                SCHEMA_VERSION + 1
+            ))?;
+        }
+
+        assert_restore_rejected(&env, &db, "future.db")?;
+        let err = db.restore_from_backup("future.db").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "backup.restore.too_new",
+                    ..
+                }
+            ),
+            "unexpected error: {err}"
+        );
+        assert_eq!(live_user_version(&db)?, SCHEMA_VERSION);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_non_sqlite_file() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "live")?;
+
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+        // Deterministic pseudo-random bytes (xorshift) that are not an SQLite file.
+        let mut state: u32 = 0x9E37_79B9;
+        let garbage = (0..8192)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state & 0xFF) as u8
+            })
+            .collect::<Vec<u8>>();
+        std::fs::write(env.backups_dir().join("x.db"), garbage).expect("write garbage");
+
+        assert_restore_rejected(&env, &db, "x.db")
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_empty_file() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "live")?;
+
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+        std::fs::File::create(env.backups_dir().join("empty.db")).expect("create empty file");
+
+        assert_restore_rejected(&env, &db, "empty.db")
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_db_without_providers_table() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "live")?;
+
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+        {
+            let conn = Connection::open(env.backups_dir().join("other.db"))?;
+            conn.execute_batch(
+                "CREATE TABLE unrelated (x INTEGER); INSERT INTO unrelated VALUES (1);",
+            )?;
+        }
+
+        assert_restore_rejected(&env, &db, "other.db")?;
+        let err = db.restore_from_backup("other.db").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "backup.restore.invalid_source",
+                    ..
+                }
+            ),
+            "unexpected error: {err}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_missing_file_does_not_create_it() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "live")?;
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+
+        assert_restore_rejected(&env, &db, "missing.db")?;
+        assert!(!env.backups_dir().join("missing.db").exists());
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_roundtrip_returns_safety_id_and_current_schema() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        // `Database::memory()` does not run migrations, so this backup is at an
+        // older schema version and must be migrated on the staged copy.
+        let db = Database::memory()?;
+        insert_provider(&db, "from-backup")?;
+        let backup = db.backup_database_file()?.expect("backup created");
+        assert!(live_user_version(&db)? < SCHEMA_VERSION);
+
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+        }
+        insert_provider(&db, "after-backup")?;
+
+        let safety_id = db.restore_from_backup(&file_name(&backup))?;
+
+        assert!(!safety_id.is_empty());
+        assert!(env.backups_dir().join(format!("{safety_id}.db")).exists());
+        assert_eq!(provider_ids(&db)?, vec!["from-backup".to_string()]);
+        assert_eq!(live_user_version(&db)?, SCHEMA_VERSION);
+        let pricing_rows: i64 = {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.query_row("SELECT COUNT(*) FROM model_pricing", [], |row| row.get(0))?
+        };
+        assert!(pricing_rows > 0, "restored DB should have seeded pricing");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn backup_rotation_never_deletes_the_backup_just_written() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+        // An existing backup whose mtime is in the future (clock skew) sorts as the
+        // newest, which would make the fresh backup the rotation candidate.
+        let skewed = env.backups_dir().join("skewed.db");
+        std::fs::write(&skewed, b"").expect("write skewed backup");
+        std::fs::File::options()
+            .write(true)
+            .open(&skewed)
+            .expect("open skewed backup")
+            .set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .expect("set skewed mtime");
+
+        let fresh = db.backup_database_file()?.expect("backup created");
+
+        assert!(
+            fresh.exists(),
+            "the backup just written must survive rotation"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn cleanup_db_backups_never_deletes_protected_paths() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let dir = env.backups_dir();
+        std::fs::create_dir_all(&dir).expect("create backups dir");
+        let now = SystemTime::now();
+        let mut paths = Vec::new();
+        for (idx, name) in ["a.db", "b.db", "c.db"].iter().enumerate() {
+            let path = dir.join(name);
+            std::fs::write(&path, b"").expect("write backup");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open backup")
+                .set_modified(now - Duration::from_secs(3600 * (3 - idx as u64)))
+                .expect("set mtime");
+            paths.push(path);
+        }
+
+        // retain = 1: the two oldest (a, b) are candidates; a is protected.
+        Database::cleanup_db_backups(&dir, &[paths[0].as_path()])?;
+
+        assert!(paths[0].exists(), "protected backup must survive");
+        assert!(!paths[1].exists(), "unprotected old backup is rotated");
+        assert!(paths[2].exists(), "newest backup is kept");
+        Ok(())
+    }
 
     #[test]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
