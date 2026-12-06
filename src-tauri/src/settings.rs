@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use crate::app_config::AppType;
+use crate::config::{atomic_write_with_options, AtomicWriteOptions, FileMode};
 use crate::error::AppError;
 use crate::services::skill::{SkillStorageLocation, SyncMethod};
 
@@ -640,63 +641,235 @@ impl AppSettings {
         let Some(path) = Self::settings_path() else {
             return Self::default();
         };
-        if let Ok(content) = fs::read_to_string(&path) {
-            match serde_json::from_str::<AppSettings>(&content) {
-                Ok(mut settings) => {
-                    settings.normalize_paths();
-                    settings
-                }
-                Err(err) => {
+        Self::load_from_path(&path)
+    }
+
+    /// Load settings from `path`, tolerating damaged content.
+    ///
+    /// - missing/unreadable file → defaults;
+    /// - empty or whitespace-only file → defaults, no backup;
+    /// - top-level keys that fail to parse are dropped (the rest is kept) and
+    ///   the original file is preserved as `<name>.invalid-<ts>`;
+    /// - syntax errors / non-object roots → `<name>.corrupt-<ts>` + defaults.
+    ///
+    /// Dropped values are never logged: they may hold credentials.
+    fn load_from_path(path: &Path) -> Self {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
                     log::warn!(
-                        "解析设置文件失败，将使用默认设置。路径: {}, 错误: {}",
+                        "读取设置文件失败，将使用默认设置。路径: {}, 错误: {}",
                         path.display(),
                         err
                     );
-                    Self::default()
                 }
+                return Self::default();
             }
-        } else {
-            Self::default()
+        };
+
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(err) => {
+                let backup = backup_unparseable_settings_file(path, err.as_bytes(), "corrupt");
+                log::error!(
+                    "设置文件不是有效的 UTF-8，将使用默认设置。路径: {}, 备份: {}",
+                    path.display(),
+                    describe_backup(&backup)
+                );
+                return Self::default();
+            }
+        };
+
+        if content.trim().is_empty() {
+            log::warn!("设置文件为空，将使用默认设置。路径: {}", path.display());
+            return Self::default();
+        }
+
+        match parse_settings_lenient(&content) {
+            Ok((mut settings, dropped)) => {
+                if !dropped.is_empty() {
+                    let backup =
+                        backup_unparseable_settings_file(path, content.as_bytes(), "invalid");
+                    log::warn!(
+                        "设置文件中以下字段无法解析，已忽略并保留其余设置: {:?}。路径: {}, 原文件备份: {}",
+                        dropped,
+                        path.display(),
+                        describe_backup(&backup)
+                    );
+                }
+                settings.normalize_paths();
+                settings
+            }
+            Err(err) => {
+                let backup = backup_unparseable_settings_file(path, content.as_bytes(), "corrupt");
+                // Only the error category and position: serde messages may quote values.
+                log::error!(
+                    "解析设置文件失败，将使用默认设置。路径: {}, 错误: {:?} (line {}, column {}), 原文件备份: {}",
+                    path.display(),
+                    err.classify(),
+                    err.line(),
+                    err.column(),
+                    describe_backup(&backup)
+                );
+                Self::default()
+            }
         }
     }
 }
 
+/// Parse settings, dropping only the top-level keys that fail to deserialize.
+///
+/// Returns the settings and the names of the dropped keys. Fails on a JSON
+/// syntax error or when the root is not an object. Every `AppSettings` field
+/// has a serde default, so each key can be checked on its own (O(k)).
+fn parse_settings_lenient(content: &str) -> Result<(AppSettings, Vec<String>), serde_json::Error> {
+    let strict_err = match serde_json::from_str::<AppSettings>(content) {
+        Ok(settings) => return Ok((settings, Vec::new())),
+        Err(err) => err,
+    };
+
+    let value: serde_json::Value = serde_json::from_str(content)?;
+    let serde_json::Value::Object(map) = value else {
+        return Err(strict_err);
+    };
+
+    let mut kept = serde_json::Map::new();
+    let mut dropped = Vec::new();
+    for (key, value) in map {
+        let mut single = serde_json::Map::new();
+        single.insert(key.clone(), value);
+        if serde_json::from_value::<AppSettings>(serde_json::Value::Object(single.clone())).is_ok()
+        {
+            kept.extend(single);
+        } else {
+            dropped.push(key);
+        }
+    }
+
+    let settings = serde_json::from_value::<AppSettings>(serde_json::Value::Object(kept))?;
+    Ok((settings, dropped))
+}
+
+fn describe_backup(backup: &Option<PathBuf>) -> String {
+    backup
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<备份失败>".to_string())
+}
+
+/// Preserve the bytes of a settings file that could not be fully parsed as
+/// `<name>.<kind>-<YYYYmmdd_HHMMSS>` next to it (mode 0600, never overwriting
+/// an existing file). When an earlier `<name>.{invalid,corrupt}-*` backup has
+/// identical bytes, no new copy is made and that backup is returned.
+fn backup_unparseable_settings_file(path: &Path, bytes: &[u8], kind: &str) -> Option<PathBuf> {
+    let file_name = path.file_name()?.to_string_lossy().to_string();
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+
+    if let Some(existing) = find_identical_settings_backup(&dir, &file_name, bytes) {
+        return Some(existing);
+    }
+
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    for attempt in 0..100u32 {
+        let candidate = if attempt == 0 {
+            dir.join(format!("{file_name}.{kind}-{ts}"))
+        } else {
+            dir.join(format!("{file_name}.{kind}-{ts}-{attempt}"))
+        };
+        match create_owner_only_file(&candidate) {
+            Ok(mut file) => {
+                use std::io::Write;
+                if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+                    log::warn!("写入设置备份失败 {}: {err}", candidate.display());
+                    drop(file);
+                    let _ = fs::remove_file(&candidate);
+                    return None;
+                }
+                return Some(candidate);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                log::warn!("创建设置备份失败 {}: {err}", candidate.display());
+                return None;
+            }
+        }
+    }
+    log::warn!(
+        "创建设置备份失败: {} 的备份文件名均已被占用",
+        path.display()
+    );
+    None
+}
+
+fn find_identical_settings_backup(dir: &Path, file_name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let prefixes = [
+        format!("{file_name}.invalid-"),
+        format!("{file_name}.corrupt-"),
+    ];
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            prefixes
+                .iter()
+                .any(|prefix| name.starts_with(prefix.as_str()))
+        })
+        .filter(|entry| {
+            entry
+                .metadata()
+                .map(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+                .unwrap_or(false)
+        })
+        .map(|entry| entry.path())
+        .find(|candidate| fs::read(candidate).is_ok_and(|existing| existing == bytes))
+}
+
+/// Create a new file (failing if it exists) readable only by the owner.
+fn create_owner_only_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The umask can only narrow the mode; make it exactly 0600.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
-    let mut normalized = settings.clone();
-    normalized.normalize_paths();
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));
     };
+    save_settings_to_path(&path, settings)
+}
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
+/// Atomically write `settings` (normalized) to `path` with mode 0600.
+fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<(), AppError> {
+    let mut normalized = settings.clone();
+    normalized.normalize_paths();
 
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
-    #[cfg(unix)]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| AppError::io(&path, e))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| AppError::io(&path, e))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(&path, json).map_err(|e| AppError::io(&path, e))?;
-    }
-
-    Ok(())
+    atomic_write_with_options(
+        path,
+        json.as_bytes(),
+        AtomicWriteOptions {
+            mode: FileMode::Force(0o600),
+            durable: true,
+        },
+    )
 }
 
 static SETTINGS_STORE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
@@ -1177,5 +1350,208 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    fn backups_in(dir: &Path, kind: &str) -> Vec<PathBuf> {
+        let prefix = format!("settings.json.{kind}-");
+        let mut found: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|entry| entry.path())
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn temp_files_in(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp") || name.contains(".tmp."))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn lenient_parse_drops_only_invalid_field() {
+        let content = serde_json::json!({
+            "skillSyncMethod": "hardlink",
+            "currentProviderClaude": "a",
+            "showInTray": false
+        })
+        .to_string();
+
+        let (settings, dropped) = parse_settings_lenient(&content).expect("lenient parse");
+
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("a"));
+        assert!(!settings.show_in_tray);
+        assert_eq!(settings.skill_sync_method, SyncMethod::default());
+        assert_eq!(dropped, vec!["skillSyncMethod".to_string()]);
+    }
+
+    #[test]
+    fn lenient_parse_keeps_everything_when_valid() {
+        let content = r#"{"currentProviderCodex":"x","language":"ja"}"#;
+        let (settings, dropped) = parse_settings_lenient(content).expect("parse");
+        assert_eq!(settings.current_provider_codex.as_deref(), Some("x"));
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn lenient_parse_rejects_syntax_error() {
+        assert!(parse_settings_lenient(r#"{"currentProviderClaude": "a",,}"#).is_err());
+        assert!(parse_settings_lenient(r#"{"currentProviderClaude": "a""#).is_err());
+        // A non-object root is rejected as well.
+        assert!(parse_settings_lenient("[1, 2]").is_err());
+        assert!(parse_settings_lenient("\"text\"").is_err());
+    }
+
+    #[test]
+    fn load_backs_up_file_with_dropped_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let content = serde_json::to_string_pretty(&serde_json::json!({
+            "skillStorageLocation": "somewhere_new",
+            "currentProviderClaude": "a",
+            "currentProviderCodex": "b",
+            "webdavSync": {
+                "enabled": true,
+                "baseUrl": "https://dav.example.com",
+                "username": "user",
+                "password": "secret"
+            }
+        }))
+        .unwrap();
+        fs::write(&path, &content).unwrap();
+
+        let settings = AppSettings::load_from_path(&path);
+
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("a"));
+        assert_eq!(settings.current_provider_codex.as_deref(), Some("b"));
+        let webdav = settings.webdav_sync.expect("webdav settings kept");
+        assert_eq!(webdav.base_url, "https://dav.example.com");
+        assert_eq!(webdav.password, "secret");
+        assert_eq!(
+            settings.skill_storage_location,
+            SkillStorageLocation::default()
+        );
+
+        let backups = backups_in(dir.path(), "invalid");
+        assert_eq!(backups.len(), 1, "exactly one backup: {backups:?}");
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
+        assert!(backups_in(dir.path(), "corrupt").is_empty());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&backups[0]), 0o600);
+        // The original file itself is left untouched by loading.
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+
+    #[test]
+    fn load_backs_up_corrupt_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let content = r#"{"currentProviderClaude": "a", "webdavSync": {"password": "#;
+        fs::write(&path, content).unwrap();
+
+        let first = AppSettings::load_from_path(&path);
+        let second = AppSettings::load_from_path(&path);
+
+        assert!(first.current_provider_claude.is_none());
+        assert!(second.current_provider_claude.is_none());
+        let backups = backups_in(dir.path(), "corrupt");
+        assert_eq!(backups.len(), 1, "only one backup: {backups:?}");
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
+        #[cfg(unix)]
+        assert_eq!(mode_of(&backups[0]), 0o600);
+
+        // A different broken content gets its own backup, never overwriting the first.
+        fs::write(&path, "{ broken").unwrap();
+        AppSettings::load_from_path(&path);
+        let backups = backups_in(dir.path(), "corrupt");
+        assert_eq!(backups.len(), 2, "{backups:?}");
+        assert!(backups
+            .iter()
+            .any(|p| fs::read_to_string(p).unwrap() == content));
+    }
+
+    #[test]
+    fn load_empty_file_makes_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        for content in ["", "  \n\t"] {
+            fs::write(&path, content).unwrap();
+            let settings = AppSettings::load_from_path(&path);
+            assert!(settings.show_in_tray, "defaults expected");
+        }
+
+        assert!(backups_in(dir.path(), "corrupt").is_empty());
+        assert!(backups_in(dir.path(), "invalid").is_empty());
+    }
+
+    #[test]
+    fn load_missing_file_returns_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = AppSettings::load_from_path(&dir.path().join("settings.json"));
+        assert!(settings.show_in_tray);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn load_normalizes_paths_on_lenient_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"skillSyncMethod": "hardlink", "codexConfigDir": "  /tmp/codex  ", "language": "xx"}"#,
+        )
+        .unwrap();
+
+        let settings = AppSettings::load_from_path(&path);
+
+        assert_eq!(settings.codex_config_dir.as_deref(), Some("/tmp/codex"));
+        assert!(settings.language.is_none());
+    }
+
+    #[test]
+    fn save_settings_is_atomic_and_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = AppSettings {
+            current_provider_claude: Some("a".to_string()),
+            ..AppSettings::default()
+        };
+
+        // New file.
+        save_settings_to_path(&path, &settings).unwrap();
+        let loaded = AppSettings::load_from_path(&path);
+        assert_eq!(loaded.current_provider_claude.as_deref(), Some("a"));
+        assert!(temp_files_in(dir.path()).is_empty());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path), 0o600);
+
+        // Pre-existing, more permissive file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let updated = AppSettings {
+            current_provider_claude: Some("b".to_string()),
+            ..AppSettings::default()
+        };
+        save_settings_to_path(&path, &updated).unwrap();
+        let loaded = AppSettings::load_from_path(&path);
+        assert_eq!(loaded.current_provider_claude.as_deref(), Some("b"));
+        assert!(temp_files_in(dir.path()).is_empty());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path), 0o600);
     }
 }

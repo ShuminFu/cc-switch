@@ -324,7 +324,6 @@ pub enum FileMode {
     #[allow(dead_code)] // API for credential-bearing writers (owner-only new files)
     NewFile(u32),
     /// Always exactly this mode, for new and existing files.
-    #[allow(dead_code)] // API for owner-only files (settings, secrets, backups)
     Force(u32),
 }
 
