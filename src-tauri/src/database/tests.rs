@@ -919,3 +919,143 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
 }
+
+fn insert_provider_with_raw_meta(
+    db: &Database,
+    app_type: &str,
+    id: &str,
+    category: Option<&str>,
+    meta: &str,
+) {
+    let conn = db.conn.lock().expect("lock conn");
+    conn.execute(
+        "INSERT INTO providers (id, app_type, name, settings_config, category, meta, is_current)
+         VALUES (?1, ?2, ?3, '{}', ?4, ?5, 1)",
+        params![id, app_type, format!("Provider {id}"), category, meta],
+    )
+    .expect("insert provider with raw meta");
+}
+
+fn raw_provider_meta(db: &Database, app_type: &str, id: &str) -> String {
+    let conn = db.conn.lock().expect("lock conn");
+    conn.query_row(
+        "SELECT meta FROM providers WHERE id = ?1 AND app_type = ?2",
+        params![id, app_type],
+        |row| row.get(0),
+    )
+    .expect("read raw meta")
+}
+
+#[test]
+fn save_and_load_provider_preserves_unknown_meta() {
+    let db = Database::memory().expect("create memory db");
+    let raw_meta = json!({
+        "commonConfigEnabled": true,
+        "costMultiplier": "1.5",
+        "futureFlag": { "nested": [1, 2] },
+        "claudeDesktopMode": "hybrid"
+    });
+    insert_provider_with_raw_meta(&db, "claude", "p1", None, &raw_meta.to_string());
+
+    // list path → save → reload
+    let providers = db.get_all_providers("claude").expect("list providers");
+    let provider = providers.get("p1").expect("provider p1").clone();
+    let meta = provider.meta.as_ref().expect("meta");
+    assert_eq!(
+        meta.common_config_enabled,
+        Some(true),
+        "known fields survive"
+    );
+    assert_eq!(meta.cost_multiplier.as_deref(), Some("1.5"));
+    db.save_provider("claude", &provider)
+        .expect("save provider");
+
+    let stored: serde_json::Value =
+        serde_json::from_str(&raw_provider_meta(&db, "claude", "p1")).expect("stored meta json");
+    assert_eq!(
+        stored, raw_meta,
+        "unknown keys and variants must round-trip"
+    );
+
+    // single-row path
+    let reloaded = db
+        .get_provider_by_id("p1", "claude")
+        .expect("get provider")
+        .expect("provider exists");
+    let meta = reloaded.meta.expect("meta");
+    assert_eq!(meta.extra["futureFlag"], json!({ "nested": [1, 2] }));
+    assert_eq!(meta.extra["claudeDesktopMode"], json!("hybrid"));
+    assert_eq!(meta.cost_multiplier.as_deref(), Some("1.5"));
+}
+
+#[test]
+fn save_provider_never_emits_duplicate_meta_keys() {
+    let db = Database::memory().expect("create memory db");
+    insert_provider_with_raw_meta(
+        &db,
+        "claude",
+        "p1",
+        None,
+        &json!({ "claudeDesktopMode": "hybrid", "costMultiplier": "2" }).to_string(),
+    );
+
+    let mut provider = db
+        .get_provider_by_id("p1", "claude")
+        .expect("get provider")
+        .expect("provider exists");
+    let meta = provider.meta.as_mut().expect("meta");
+    meta.claude_desktop_mode = Some(crate::provider::ClaudeDesktopMode::Direct);
+    // Also shadow a key directly, as a caller might.
+    meta.extra
+        .insert("costMultiplier".to_string(), json!("stale"));
+    meta.cost_multiplier = Some("3".to_string());
+    db.save_provider("claude", &provider)
+        .expect("save provider");
+
+    let stored = raw_provider_meta(&db, "claude", "p1");
+    assert_eq!(
+        stored.matches("\"claudeDesktopMode\"").count(),
+        1,
+        "{stored}"
+    );
+    assert_eq!(stored.matches("\"costMultiplier\"").count(), 1, "{stored}");
+    let value: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(value["claudeDesktopMode"], json!("direct"));
+    assert_eq!(value["costMultiplier"], json!("3"));
+
+    // Reloads through the typed fast path without falling back to defaults.
+    let strict: crate::provider::ProviderMeta =
+        serde_json::from_str(&stored).expect("stored meta parses strictly");
+    assert_eq!(
+        strict.claude_desktop_mode,
+        Some(crate::provider::ClaudeDesktopMode::Direct)
+    );
+    let reloaded = db
+        .get_provider_by_id("p1", "claude")
+        .unwrap()
+        .unwrap()
+        .meta
+        .unwrap();
+    assert_eq!(reloaded.cost_multiplier.as_deref(), Some("3"));
+    assert!(reloaded.extra.is_empty());
+}
+
+#[test]
+fn get_current_omo_provider_tolerates_unknown_meta_variant() {
+    let db = Database::memory().expect("create memory db");
+    insert_provider_with_raw_meta(
+        &db,
+        "opencode",
+        "omo-1",
+        Some("omo"),
+        &json!({ "claudeDesktopMode": "hybrid", "liveConfigManaged": true }).to_string(),
+    );
+
+    let provider = db
+        .get_current_omo_provider("opencode", "omo")
+        .expect("unknown variants must not break OMO lookup")
+        .expect("current OMO provider");
+    let meta = provider.meta.expect("meta");
+    assert_eq!(meta.live_config_managed, Some(true));
+    assert_eq!(meta.extra["claudeDesktopMode"], json!("hybrid"));
+}

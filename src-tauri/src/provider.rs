@@ -28,7 +28,15 @@ pub struct Provider {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     /// 供应商元数据（不写入 live 配置，仅存于 ~/.cc-switch/config.json）
-    #[serde(skip_serializing_if = "Option::is_none")]
+    ///
+    /// Parsed leniently (`ProviderMeta::from_value_lenient`): meta written by a newer
+    /// build (unknown keys or enum variants) is kept verbatim instead of failing the
+    /// whole provider, so it can round-trip through the UI and back to the DB.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_provider_meta_lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub meta: Option<ProviderMeta>,
     /// 图标名称（如 "openai", "anthropic"）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -520,6 +528,138 @@ pub struct ProviderMeta {
     /// 用于多账号支持，关联到特定的 GitHub 账号
     #[serde(rename = "githubAccountId", skip_serializing_if = "Option::is_none")]
     pub github_account_id: Option<String>,
+    /// 本版本不认识的元数据字段（较新版本写入的新键，或无法解析的值，例如未知的枚举变体），
+    /// 原样保留并在保存时写回，避免通过 WebDAV/S3 同步在设备之间互相抹掉。
+    ///
+    /// Must stay the **last** field. Keys that a typed field also emits are pruned
+    /// before saving (`prune_shadowed_extra`), so the typed value always wins and the
+    /// stored JSON never contains a key twice.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// `custom_endpoints` lives in its own table; an unparseable copy is dropped, never kept in `extra`.
+const PROVIDER_META_CUSTOM_ENDPOINTS_KEY: &str = "custom_endpoints";
+
+impl ProviderMeta {
+    /// Parse stored meta JSON without ever failing.
+    ///
+    /// Empty/whitespace input yields `Default`. Otherwise see `from_value_lenient`.
+    pub fn from_json_lenient(s: &str) -> ProviderMeta {
+        if s.trim().is_empty() {
+            return ProviderMeta::default();
+        }
+        match serde_json::from_str::<Value>(s) {
+            Ok(value) => ProviderMeta::from_value_lenient(value),
+            Err(err) => {
+                log::warn!("Provider meta is not valid JSON, falling back to defaults: {err}");
+                ProviderMeta::default()
+            }
+        }
+    }
+
+    /// Parse a meta value without ever failing.
+    ///
+    /// The typed parse is tried first. If it fails (e.g. an enum variant or a field
+    /// shape written by a newer build), each top-level key is checked on its own:
+    /// keys that parse are kept typed, keys that do not are kept **verbatim** in
+    /// `extra` (except `custom_endpoints`, which lives in its own table). Unknown keys
+    /// always end up in `extra`. A non-object value yields `Default`.
+    pub fn from_value_lenient(value: Value) -> ProviderMeta {
+        match &value {
+            Value::Object(_) => {}
+            Value::Null => return ProviderMeta::default(),
+            other => {
+                log::warn!(
+                    "Provider meta is not a JSON object ({}), falling back to defaults",
+                    json_type_name(other)
+                );
+                return ProviderMeta::default();
+            }
+        }
+
+        let typed_err = match ProviderMeta::deserialize(&value) {
+            Ok(mut meta) => {
+                meta.prune_shadowed_extra();
+                return meta;
+            }
+            Err(err) => err,
+        };
+        let Value::Object(map) = value else {
+            return ProviderMeta::default();
+        };
+
+        // Every field is optional or defaulted, so each key can be checked on its own.
+        let mut typed = serde_json::Map::new();
+        let mut unparsed = serde_json::Map::new();
+        let mut unparsed_keys = Vec::new();
+        for (key, value) in map {
+            let single = Value::Object(serde_json::Map::from_iter([(key.clone(), value.clone())]));
+            if ProviderMeta::deserialize(&single).is_ok() {
+                typed.insert(key, value);
+            } else {
+                unparsed_keys.push(key.clone());
+                if key != PROVIDER_META_CUSTOM_ENDPOINTS_KEY {
+                    unparsed.insert(key, value);
+                }
+            }
+        }
+
+        log::warn!(
+            "Provider meta has values this version cannot parse ({typed_err}); keeping keys {unparsed_keys:?} verbatim"
+        );
+
+        let mut meta = ProviderMeta::deserialize(&Value::Object(typed)).unwrap_or_else(|err| {
+            log::warn!("Provider meta fallback parse failed, using defaults: {err}");
+            ProviderMeta::default()
+        });
+        meta.extra.extend(unparsed);
+        meta.prune_shadowed_extra();
+        meta
+    }
+
+    /// Remove from `extra` every key that a typed field also serializes, so the typed
+    /// value wins and the serialized JSON never repeats a key (serde-derived parsing
+    /// would then fail with "duplicate field").
+    pub fn prune_shadowed_extra(&mut self) {
+        if self.extra.is_empty() {
+            return;
+        }
+        let extra = std::mem::take(&mut self.extra);
+        match serde_json::to_value(&*self) {
+            Ok(Value::Object(typed)) => {
+                self.extra = extra
+                    .into_iter()
+                    .filter(|(key, _)| !typed.contains_key(key))
+                    .collect();
+            }
+            _ => self.extra = extra,
+        }
+    }
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn deserialize_provider_meta_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Option<ProviderMeta>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| match value {
+        Value::Null => None,
+        value => Some(ProviderMeta::from_value_lenient(value)),
+    }))
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。
@@ -980,8 +1120,9 @@ pub struct OpenCodeModelLimit {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClaudeModelConfig, CodexModelConfig, GeminiModelConfig, LocalProxyRequestOverrides,
-        OpenCodeProviderConfig, Provider, ProviderManager, ProviderMeta, UniversalProvider,
+        ClaudeDesktopMode, ClaudeModelConfig, CodexModelConfig, GeminiModelConfig,
+        LocalProxyRequestOverrides, OpenCodeProviderConfig, Provider, ProviderManager,
+        ProviderMeta, UniversalProvider,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -1327,6 +1468,184 @@ mod tests {
                 .and_then(|item| item.as_str()),
             Some("gemini-custom")
         );
+    }
+
+    #[test]
+    fn provider_meta_roundtrips_unknown_keys() {
+        let raw = json!({
+            "commonConfigEnabled": true,
+            "costMultiplier": "1.5",
+            "futureFlag": { "nested": [1, 2, 3] },
+            "futureScalar": "x"
+        });
+        let meta = ProviderMeta::from_json_lenient(&raw.to_string());
+        assert_eq!(meta.common_config_enabled, Some(true));
+        assert_eq!(meta.cost_multiplier.as_deref(), Some("1.5"));
+        assert_eq!(meta.extra.len(), 2);
+        assert_eq!(meta.extra["futureFlag"], json!({ "nested": [1, 2, 3] }));
+
+        let back = serde_json::to_value(&meta).expect("serialize meta");
+        assert_eq!(back, raw, "unknown keys must be written back unchanged");
+
+        // Existing meta without unknown keys serializes identically (no new keys).
+        let plain = json!({ "commonConfigEnabled": false, "apiFormat": "anthropic" });
+        let meta = ProviderMeta::from_json_lenient(&plain.to_string());
+        assert!(meta.extra.is_empty());
+        assert_eq!(serde_json::to_value(&meta).unwrap(), plain);
+        assert_eq!(
+            serde_json::to_string(&ProviderMeta::default()).unwrap(),
+            "{}"
+        );
+
+        // Empty / non-object input falls back to defaults.
+        assert!(ProviderMeta::from_json_lenient("  ").extra.is_empty());
+        assert!(ProviderMeta::from_json_lenient("[1]").extra.is_empty());
+        assert!(ProviderMeta::from_json_lenient("{not json")
+            .extra
+            .is_empty());
+    }
+
+    #[test]
+    fn provider_meta_lenient_keeps_fields_on_unknown_enum_variant() {
+        let raw = json!({
+            "claudeDesktopMode": "hybrid",
+            "authBinding": { "source": "future_source", "authProvider": "x" },
+            "usage_script": { "enabled": true },
+            "custom_endpoints": "not-a-map",
+            "commonConfigEnabled": true,
+            "liveConfigManaged": false,
+            "apiFormat": "openai_chat",
+            "costMultiplier": "2",
+            "maxOutputTokens": 64000,
+            "usage_script_ok": 1
+        });
+        assert!(
+            serde_json::from_value::<ProviderMeta>(raw.clone()).is_err(),
+            "the strict parse fails on the unknown variant"
+        );
+
+        let meta = ProviderMeta::from_json_lenient(&raw.to_string());
+        assert_eq!(meta.common_config_enabled, Some(true));
+        assert_eq!(meta.live_config_managed, Some(false));
+        assert_eq!(meta.api_format.as_deref(), Some("openai_chat"));
+        assert_eq!(meta.cost_multiplier.as_deref(), Some("2"));
+        assert_eq!(meta.max_output_tokens, Some(64000));
+        assert!(meta.claude_desktop_mode.is_none());
+        assert!(meta.auth_binding.is_none());
+        assert!(meta.usage_script.is_none());
+        assert_eq!(meta.extra["claudeDesktopMode"], json!("hybrid"));
+        assert_eq!(
+            meta.extra["authBinding"],
+            json!({ "source": "future_source", "authProvider": "x" })
+        );
+        assert_eq!(meta.extra["usage_script"], json!({ "enabled": true }));
+        assert_eq!(meta.extra["usage_script_ok"], json!(1));
+        assert!(
+            !meta.extra.contains_key("custom_endpoints"),
+            "custom_endpoints lives in its own table and is never kept in extra"
+        );
+
+        // The raw values are re-serialized as they were.
+        let back = serde_json::to_value(&meta).unwrap();
+        assert_eq!(back["claudeDesktopMode"], json!("hybrid"));
+        assert_eq!(back["costMultiplier"], json!("2"));
+
+        // Once code sets the typed field, the typed value wins and appears once.
+        let mut meta = meta;
+        meta.claude_desktop_mode = Some(ClaudeDesktopMode::Direct);
+        meta.prune_shadowed_extra();
+        let stored = serde_json::to_string(&meta).unwrap();
+        assert_eq!(
+            stored.matches("\"claudeDesktopMode\"").count(),
+            1,
+            "{stored}"
+        );
+        let reloaded = ProviderMeta::from_json_lenient(&stored);
+        assert_eq!(
+            reloaded.claude_desktop_mode,
+            Some(ClaudeDesktopMode::Direct)
+        );
+        assert_eq!(reloaded.cost_multiplier.as_deref(), Some("2"));
+        assert_eq!(reloaded.common_config_enabled, Some(true));
+        assert_eq!(
+            reloaded.extra["authBinding"]["source"],
+            json!("future_source")
+        );
+    }
+
+    #[test]
+    fn provider_meta_prune_removes_shadowed_extra_key() {
+        let mut meta = ProviderMeta {
+            cost_multiplier: Some("3".to_string()),
+            ..ProviderMeta::default()
+        };
+        meta.extra.insert("costMultiplier".to_string(), json!(99));
+        meta.extra
+            .insert("claudeDesktopMode".to_string(), json!("hybrid"));
+        meta.extra.insert("futureKey".to_string(), json!(true));
+
+        meta.prune_shadowed_extra();
+        assert!(!meta.extra.contains_key("costMultiplier"));
+        // Not shadowed: the typed field is unset, so the raw value is kept.
+        assert_eq!(meta.extra["claudeDesktopMode"], json!("hybrid"));
+        assert_eq!(meta.extra["futureKey"], json!(true));
+
+        let stored = serde_json::to_string(&meta).unwrap();
+        assert_eq!(stored.matches("costMultiplier").count(), 1);
+        let reparsed = ProviderMeta::from_json_lenient(&stored);
+        assert_eq!(reparsed.cost_multiplier.as_deref(), Some("3"));
+        assert_eq!(reparsed.extra["claudeDesktopMode"], json!("hybrid"));
+    }
+
+    #[test]
+    fn provider_meta_u64_parses_with_extra() {
+        let meta: ProviderMeta = serde_json::from_value(json!({
+            "maxOutputTokens": 128000,
+            "usage_script": {
+                "enabled": true,
+                "language": "javascript",
+                "code": "return {}",
+                "timeout": 10,
+                "autoQueryInterval": 5
+            },
+            "futureKey": { "a": 1 }
+        }))
+        .expect("typed parse with an unknown key");
+        assert_eq!(meta.max_output_tokens, Some(128000));
+        let script = meta.usage_script.as_ref().expect("usage script");
+        assert_eq!(script.timeout, Some(10));
+        assert_eq!(script.auto_query_interval, Some(5));
+        assert_eq!(meta.extra["futureKey"], json!({ "a": 1 }));
+
+        let lenient = ProviderMeta::from_json_lenient(
+            &json!({ "maxOutputTokens": 4096, "claudeDesktopMode": "hybrid" }).to_string(),
+        );
+        assert_eq!(lenient.max_output_tokens, Some(4096));
+    }
+
+    #[test]
+    fn provider_deserializes_meta_with_unknown_variant_leniently() {
+        // The edit form sends back the meta it received (including preserved raw values).
+        let provider: Provider = serde_json::from_value(json!({
+            "id": "p1",
+            "name": "P1",
+            "settingsConfig": {},
+            "meta": { "claudeDesktopMode": "hybrid", "costMultiplier": "2" }
+        }))
+        .expect("provider with a newer meta must still deserialize");
+        let meta = provider.meta.expect("meta");
+        assert_eq!(meta.cost_multiplier.as_deref(), Some("2"));
+        assert_eq!(meta.extra["claudeDesktopMode"], json!("hybrid"));
+
+        let provider: Provider = serde_json::from_value(json!({
+            "id": "p2", "name": "P2", "settingsConfig": {}, "meta": null
+        }))
+        .unwrap();
+        assert!(provider.meta.is_none());
+        let provider: Provider =
+            serde_json::from_value(json!({ "id": "p3", "name": "P3", "settingsConfig": {} }))
+                .unwrap();
+        assert!(provider.meta.is_none());
     }
 
     #[test]
