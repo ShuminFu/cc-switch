@@ -1,9 +1,9 @@
 use crate::config::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 获取 Gemini 配置目录路径（支持设置覆盖）
 pub fn get_gemini_dir() -> PathBuf {
@@ -270,11 +270,83 @@ pub fn get_gemini_settings_path() -> PathBuf {
     get_gemini_dir().join("settings.json")
 }
 
+/// 解析用户的 Gemini settings.json，绝不在解析失败时把整个文件当作 `{}` 覆盖
+///
+/// Gemini CLI 加载 settings.json 时会剥离注释，因此先按严格 JSON 解析，
+/// 失败后回退到 JSON5（容忍注释与尾逗号）。JSON5 能解析时先把原文件
+/// 复制为 `settings.json.bak-<时间戳>`，因为重写后注释会丢失。
+/// 两者都无法解析、或根节点不是对象时返回错误，调用方不得写入。
+fn parse_gemini_settings(path: &Path, content: &str) -> Result<Map<String, Value>, AppError> {
+    if content.trim().is_empty() {
+        return Ok(Map::new());
+    }
+
+    let value = match serde_json::from_str::<Value>(content) {
+        Ok(value) => value,
+        Err(json_err) => match json5::from_str::<Value>(content) {
+            Ok(value) if value.is_object() => {
+                let backup = backup_gemini_settings(path)?;
+                log::warn!(
+                    "Gemini settings.json 不是严格 JSON（{json_err}），已按 JSON5 解析；\
+                     重写后注释将丢失，原文件已备份到 {}",
+                    backup.display()
+                );
+                value
+            }
+            Ok(value) => value,
+            Err(json5_err) => {
+                return Err(invalid_gemini_settings(path, &json5_err.to_string()));
+            }
+        },
+    };
+
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(invalid_gemini_settings(path, "root is not a JSON object")),
+    }
+}
+
+fn invalid_gemini_settings(path: &Path, detail: &str) -> AppError {
+    AppError::localized(
+        "gemini.settings.invalid",
+        format!(
+            "Gemini settings.json 无法解析或根节点不是 JSON 对象，已跳过写入以免覆盖你的配置：{}\n{detail}",
+            path.display()
+        ),
+        format!(
+            "Gemini settings.json is not a valid JSON object; it was left untouched to avoid overwriting your settings: {}\n{detail}",
+            path.display()
+        ),
+    )
+}
+
+/// 将原始 settings.json 复制到同目录的 `settings.json.bak-<YYYYmmddHHMMSS>`（冲突时追加 `-N`）
+fn backup_gemini_settings(path: &Path) -> Result<PathBuf, AppError> {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "settings.json".to_string());
+    let base = format!(
+        "{file_name}.bak-{}",
+        chrono::Local::now().format("%Y%m%d%H%M%S")
+    );
+
+    let mut backup = path.with_file_name(&base);
+    let mut counter = 1;
+    while backup.exists() {
+        backup = path.with_file_name(format!("{base}-{counter}"));
+        counter += 1;
+    }
+
+    fs::copy(path, &backup).map_err(|e| AppError::io(&backup, e))?;
+    Ok(backup)
+}
+
 /// 更新 Gemini 目录 settings.json 中的 security.auth.selectedType 字段
 ///
 /// 此函数会：
-/// 1. 读取现有的 settings.json（如果存在）
-/// 2. 只更新 `security.auth.selectedType` 字段，保留其他所有字段
+/// 1. 读取现有的 settings.json（如果存在；无法解析时报错且不写入）
+/// 2. 只更新 `security.auth.selectedType` 字段，保留其他所有字段及其顺序
 /// 3. 原子性写入文件
 ///
 /// # 参数
@@ -282,44 +354,36 @@ pub fn get_gemini_settings_path() -> PathBuf {
 fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
     let settings_path = get_gemini_settings_path();
 
-    // 确保目录存在
-    if let Some(parent) = settings_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-
-    // 读取现有的 settings.json（如果存在）
-    let mut settings_content = if settings_path.exists() {
+    let mut settings = if settings_path.exists() {
         let content =
             fs::read_to_string(&settings_path).map_err(|e| AppError::io(&settings_path, e))?;
-        serde_json::from_str::<Value>(&content).unwrap_or_else(|_| serde_json::json!({}))
+        parse_gemini_settings(&settings_path, &content)?
     } else {
-        serde_json::json!({})
+        Map::new()
     };
 
     // 只更新 security.auth.selectedType 字段
-    if let Some(obj) = settings_content.as_object_mut() {
-        let security = obj
-            .entry("security")
+    let security = settings
+        .entry("security")
+        .or_insert_with(|| serde_json::json!({}));
+
+    if let Some(security_obj) = security.as_object_mut() {
+        let auth = security_obj
+            .entry("auth")
             .or_insert_with(|| serde_json::json!({}));
 
-        if let Some(security_obj) = security.as_object_mut() {
-            let auth = security_obj
-                .entry("auth")
-                .or_insert_with(|| serde_json::json!({}));
-
-            if let Some(auth_obj) = auth.as_object_mut() {
-                auth_obj.insert(
-                    "selectedType".to_string(),
-                    Value::String(selected_type.to_string()),
-                );
-            }
+        if let Some(auth_obj) = auth.as_object_mut() {
+            auth_obj.insert(
+                "selectedType".to_string(),
+                Value::String(selected_type.to_string()),
+            );
         }
     }
 
-    // 写入文件
-    crate::config::write_json_file(&settings_path, &settings_content)?;
-
-    Ok(())
+    // 保持用户原有的键顺序（serde_json 启用了 preserve_order），不做字母排序
+    let json = serde_json::to_string_pretty(&Value::Object(settings))
+        .map_err(|e| AppError::JsonSerialize { source: e })?;
+    crate::config::write_text_file(&settings_path, &json)
 }
 
 /// 为 Packycode Gemini 供应商写入 settings.json
@@ -670,5 +734,215 @@ KEY_WITH-DASH=value";
         });
 
         assert!(validate_gemini_settings(&settings).is_err());
+    }
+
+    /// 将 CC_SWITCH_TEST_HOME 指向临时目录，并从该目录重新加载（默认）设置
+    struct GeminiTestHome {
+        dir: tempfile::TempDir,
+        original: Option<std::ffi::OsString>,
+    }
+
+    impl GeminiTestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let original = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            crate::settings::reload_settings().expect("reload settings");
+            Self { dir, original }
+        }
+
+        fn settings_path(&self) -> PathBuf {
+            let path = self.dir.path().join(".gemini").join("settings.json");
+            assert_eq!(get_gemini_settings_path(), path);
+            path
+        }
+
+        fn write_settings(&self, content: &str) -> PathBuf {
+            let path = self.settings_path();
+            fs::create_dir_all(path.parent().unwrap()).expect("create .gemini dir");
+            fs::write(&path, content).expect("write settings.json");
+            path
+        }
+
+        fn backups(&self) -> Vec<PathBuf> {
+            let mut backups: Vec<PathBuf> = fs::read_dir(self.dir.path().join(".gemini"))
+                .expect("read .gemini dir")
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("settings.json.bak-"))
+                })
+                .collect();
+            backups.sort();
+            backups
+        }
+    }
+
+    impl Drop for GeminiTestHome {
+        fn drop(&mut self) {
+            match self.original.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn object_keys(value: &Value) -> Vec<&str> {
+        value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_selected_type_creates_missing_settings_file() {
+        let home = GeminiTestHome::new();
+        let path = home.settings_path();
+
+        write_packycode_settings().expect("write packycode settings");
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read settings")).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({ "security": { "auth": { "selectedType": "gemini-api-key" } } })
+        );
+        assert!(home.backups().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_selected_type_treats_blank_file_as_empty_object() {
+        let home = GeminiTestHome::new();
+        let path = home.write_settings("  \n");
+
+        write_google_oauth_settings().expect("write oauth settings");
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read settings")).unwrap();
+        assert_eq!(
+            written["security"]["auth"]["selectedType"],
+            "oauth-personal"
+        );
+        assert!(home.backups().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_selected_type_accepts_json5_and_backs_up_original() {
+        let home = GeminiTestHome::new();
+        let original = r#"// managed by me
+{
+  "theme": "x",
+  /* servers */
+  "mcpServers": { "srv": { "command": "npx", "args": ["-y", "pkg"] } },
+  "retries": 3,
+}
+"#;
+        let path = home.write_settings(original);
+
+        write_packycode_settings().expect("json5 settings should be updated");
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read settings")).unwrap();
+        assert_eq!(written["theme"], "x");
+        assert_eq!(
+            written["mcpServers"],
+            serde_json::json!({ "srv": { "command": "npx", "args": ["-y", "pkg"] } })
+        );
+        assert_eq!(written["retries"], serde_json::json!(3));
+        assert_eq!(
+            written["security"]["auth"]["selectedType"],
+            "gemini-api-key"
+        );
+        assert_eq!(
+            object_keys(&written),
+            vec!["theme", "mcpServers", "retries", "security"]
+        );
+
+        let backups = home.backups();
+        assert_eq!(backups.len(), 1, "expected exactly one backup: {backups:?}");
+        assert_eq!(
+            fs::read(&backups[0]).expect("read backup"),
+            original.as_bytes()
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_selected_type_rejects_unparseable_settings_without_writing() {
+        for original in ["this is { not json", "[1]", "\"just a string\""] {
+            let home = GeminiTestHome::new();
+            let path = home.write_settings(original);
+
+            let err = write_packycode_settings().expect_err("invalid settings must error");
+            assert!(
+                matches!(
+                    err,
+                    AppError::Localized {
+                        key: "gemini.settings.invalid",
+                        ..
+                    }
+                ),
+                "unexpected error for {original:?}: {err:?}"
+            );
+            assert!(err.to_string().contains("settings.json"));
+            assert_eq!(fs::read(&path).expect("read settings"), original.as_bytes());
+            assert!(home.backups().is_empty());
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_selected_type_preserves_key_order() {
+        let home = GeminiTestHome::new();
+        let path = home.write_settings(
+            r#"{
+  "zeta": 1,
+  "alpha": { "b": 1, "a": 2 },
+  "security": { "other": true, "auth": { "z": 1, "selectedType": "old" } },
+  "beta": []
+}"#,
+        );
+
+        write_packycode_settings().expect("write packycode settings");
+
+        let content = fs::read_to_string(&path).expect("read settings");
+        let written: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(
+            object_keys(&written),
+            vec!["zeta", "alpha", "security", "beta"]
+        );
+        assert_eq!(object_keys(&written["alpha"]), vec!["b", "a"]);
+        assert_eq!(object_keys(&written["security"]), vec!["other", "auth"]);
+        assert_eq!(
+            object_keys(&written["security"]["auth"]),
+            vec!["z", "selectedType"]
+        );
+        assert_eq!(
+            written["security"]["auth"]["selectedType"],
+            "gemini-api-key"
+        );
+        assert!(home.backups().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn backup_gemini_settings_never_overwrites_existing_backup() {
+        let home = GeminiTestHome::new();
+        let path = home.write_settings("{ // c\n}");
+
+        let first = backup_gemini_settings(&path).expect("first backup");
+        let second = backup_gemini_settings(&path).expect("second backup");
+
+        assert_ne!(first, second);
+        assert_eq!(home.backups().len(), 2);
+        for backup in [first, second] {
+            assert_eq!(fs::read(&backup).expect("read backup"), b"{ // c\n}");
+        }
     }
 }
