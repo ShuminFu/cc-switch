@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -19,7 +19,6 @@ import type {
   ProviderMeta,
   ClaudeApiFormat,
   CodexApiFormat,
-  CodexCatalogModel,
   CodexChatReasoning,
   PromptCacheRoutingMode,
   ClaudeApiKeyField,
@@ -63,8 +62,6 @@ import {
   codexApiFormatFromWireApi,
   extractCodexWireApi,
   setCodexWireApi,
-  extractCodexModelName,
-  setCodexModelName as setCodexModelNameInConfig,
 } from "@/utils/providerConfigUtils";
 import { isNonNegativeDecimalString } from "@/types/usage";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
@@ -119,6 +116,13 @@ import {
   normalizePricingSource,
 } from "./helpers/opencodeFormUtils";
 import { HERMES_DEFAULT_CONFIG } from "./hooks/useHermesFormState";
+import {
+  buildCodexSettingsConfig,
+  buildGeminiSettingsConfig,
+  normalizeCodexCatalogModelsForSave,
+  type AppSettingsConfigError,
+  type BuildSettingsConfigResult,
+} from "./helpers/buildAppSettingsConfig";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
@@ -134,49 +138,8 @@ type PresetEntry = {
     | HermesProviderPreset;
 };
 
-export const normalizeCodexCatalogModelsForSave = (
-  models: CodexCatalogModel[],
-): CodexCatalogModel[] => {
-  const seen = new Set<string>();
-  const normalized: CodexCatalogModel[] = [];
-
-  for (const item of models) {
-    const model = item.model.trim();
-    if (!model || seen.has(model)) continue;
-    seen.add(model);
-
-    const displayName = item.displayName?.trim();
-    const rawContextWindow = String(item.contextWindow ?? "").replace(
-      /[^\d]/g,
-      "",
-    );
-    const contextWindow = rawContextWindow
-      ? Number.parseInt(rawContextWindow, 10)
-      : undefined;
-
-    const inputModalities = item.inputModalities?.filter(
-      (m) => typeof m === "string" && m.trim(),
-    );
-
-    const baseInstructions = item.baseInstructions?.trim();
-
-    normalized.push({
-      model,
-      ...(displayName ? { displayName } : {}),
-      ...(contextWindow && contextWindow > 0 ? { contextWindow } : {}),
-      // Native Responses profile overrides (ignored by the chat/proxy profile).
-      ...(typeof item.supportsParallelToolCalls === "boolean"
-        ? { supportsParallelToolCalls: item.supportsParallelToolCalls }
-        : {}),
-      ...(inputModalities && inputModalities.length > 0
-        ? { inputModalities }
-        : {}),
-      ...(baseInstructions ? { baseInstructions } : {}),
-    });
-  }
-
-  return normalized;
-};
+// Re-exported for existing importers (moved to the pure helper module).
+export { normalizeCodexCatalogModelsForSave };
 
 const normalizeCodexChatReasoningForSave = (
   value?: CodexChatReasoning,
@@ -414,6 +377,18 @@ function ProviderFormFull({
     [form],
   );
 
+  // `form.setValue` (used by the JSON editor) does not re-render this component
+  // unless the field is watched, so subscribe explicitly: display-derived
+  // values (API key / base URL / model inputs, editor value) follow JSON edits.
+  const watchedSettingsConfig =
+    useWatch({ control: form.control, name: "settingsConfig" }) ?? "";
+  // Handlers that rebuild the config must read the live value at call time,
+  // never a render snapshot, or they would revert edits made in the editor.
+  const getSettingsConfig = useCallback(
+    () => form.getValues("settingsConfig"),
+    [form],
+  );
+
   const [localApiKeyField, setLocalApiKeyField] = useState<ClaudeApiKeyField>(
     () => {
       if (appId !== "claude") return "ANTHROPIC_AUTH_TOKEN";
@@ -446,7 +421,8 @@ function ProviderFormFull({
     handleApiKeyChange,
     showApiKey: shouldShowApiKey,
   } = useApiKeyState({
-    initialConfig: form.getValues("settingsConfig"),
+    initialConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     selectedPresetId,
     category,
@@ -457,7 +433,8 @@ function ProviderFormFull({
   const { baseUrl, handleClaudeBaseUrlChange } = useBaseUrlState({
     appType: appId,
     category,
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     codexConfig: "",
     onSettingsConfigChange: handleSettingsConfigChange,
     onCodexConfigChange: () => {},
@@ -476,7 +453,8 @@ function ProviderFormFull({
     subagentModel,
     handleModelChange,
   } = useModelState({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -713,7 +691,8 @@ function ProviderFormFull({
   } = useTemplateValues({
     selectedPresetId: appId === "claude" ? selectedPresetId : null,
     presetEntries: appId === "claude" ? presetEntries : [],
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -726,7 +705,8 @@ function ProviderFormFull({
     isExtracting: isClaudeExtracting,
     handleExtract: handleClaudeExtract,
   } = useCommonConfigSnippet({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     initialData: appId === "claude" ? initialData : undefined,
     initialEnabled:
@@ -995,6 +975,42 @@ function ProviderFormFull({
   const shouldApplyLocalProxyRequestOverrides =
     (appId === "claude" || appId === "codex") && category !== "official";
 
+  // Codex / Gemini keep their editors in hook state, so the saved
+  // settingsConfig is always rebuilt from them (null for other apps).
+  const buildEditorSettingsConfig =
+    (): BuildSettingsConfigResult<AppSettingsConfigError> | null => {
+      if (appId === "codex") {
+        return buildCodexSettingsConfig({
+          codexAuth,
+          codexConfig,
+          category,
+          catalogModels: codexCatalogModels,
+        });
+      }
+      if (appId === "gemini") {
+        return buildGeminiSettingsConfig({
+          env: envStringToObj(geminiEnv),
+          geminiConfig,
+        });
+      }
+      return null;
+    };
+
+  const showSettingsConfigBuildError = (error: AppSettingsConfigError) => {
+    switch (error) {
+      case "authInvalid":
+        toast.error(t("providerForm.authJsonError"));
+        return;
+      case "authNotObject":
+        toast.error(t("providerForm.authJsonRequired"));
+        return;
+      case "configInvalid":
+      case "configNotObject":
+        toast.error(t("providerForm.geminiConfigInvalid"));
+        return;
+    }
+  };
+
   const handleSubmit = async (values: ProviderFormData) => {
     const overridesResult = shouldApplyLocalProxyRequestOverrides
       ? buildLocalProxyRequestOverrides(
@@ -1245,6 +1261,13 @@ function ProviderFormFull({
       }
     }
 
+    // Codex auth.json / Gemini config JSON：B 类（格式错了保存下去数据就坏了）
+    const editorSettingsConfig = buildEditorSettingsConfig();
+    if (editorSettingsConfig && !editorSettingsConfig.ok) {
+      showSettingsConfigBuildError(editorSettingsConfig.error);
+      return;
+    }
+
     if (issues.length > 0) {
       // 弹确认框让用户决定是否仍要保存
       setSoftIssues(issues);
@@ -1281,59 +1304,15 @@ function ProviderFormFull({
 
     let settingsConfig: string;
 
-    if (appId === "codex") {
-      try {
-        const authJson = JSON.parse(codexAuth);
-        let normalizedCodexConfig =
-          category !== "official" && (codexConfig ?? "").trim()
-            ? setCodexWireApi(codexConfig ?? "", "responses")
-            : (codexConfig ?? "");
-        // 模型映射与「路由接管」解耦：对所有非官方供应商，填了就持久化
-        //（Chat 生成兼容路由、原生 Responses 生成 model-catalogs.json），
-        // 留空归一化为 [] 即不写。后端只看 modelCatalog.models 是否非空。
-        const normalizedCatalogModels =
-          category !== "official"
-            ? normalizeCodexCatalogModelsForSave(codexCatalogModels)
-            : [];
-        // The default-model field writes the top-level `model` into the TOML
-        // as the user types; only when it was left empty fall back to the
-        // first catalog row so "fill mapping only" keeps its old behavior.
-        if (
-          normalizedCatalogModels.length > 0 &&
-          !extractCodexModelName(normalizedCodexConfig)
-        ) {
-          normalizedCodexConfig = setCodexModelNameInConfig(
-            normalizedCodexConfig,
-            normalizedCatalogModels[0].model,
-          );
-        }
-        const configObj = {
-          auth: authJson,
-          config: normalizedCodexConfig,
-        } as {
-          auth: unknown;
-          config: string;
-          modelCatalog?: { models: CodexCatalogModel[] };
-        };
-        if (normalizedCatalogModels.length > 0) {
-          configObj.modelCatalog = { models: normalizedCatalogModels };
-        }
-        settingsConfig = JSON.stringify(configObj);
-      } catch (err) {
-        settingsConfig = values.settingsConfig.trim();
+    // Codex / Gemini: rebuilt from the editors (never from the form value,
+    // which is not synced from them). Invalid input aborts the save.
+    const editorSettingsConfig = buildEditorSettingsConfig();
+    if (editorSettingsConfig) {
+      if (!editorSettingsConfig.ok) {
+        showSettingsConfigBuildError(editorSettingsConfig.error);
+        return;
       }
-    } else if (appId === "gemini") {
-      try {
-        const envObj = envStringToObj(geminiEnv);
-        const configObj = geminiConfig.trim() ? JSON.parse(geminiConfig) : {};
-        const combined = {
-          env: envObj,
-          config: configObj,
-        };
-        settingsConfig = JSON.stringify(combined);
-      } catch (err) {
-        settingsConfig = values.settingsConfig.trim();
-      }
+      settingsConfig = editorSettingsConfig.value;
     } else if (
       appId === "opencode" &&
       (category === "omo" || category === "omo-slim")
@@ -2090,8 +2069,8 @@ function ProviderFormFull({
               providerId={providerId}
               shouldShowApiKey={
                 (category !== "cloud_provider" ||
-                  hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
-                shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
+                  hasApiKeyField(watchedSettingsConfig, "claude")) &&
+                shouldShowApiKey(watchedSettingsConfig, isEditMode)
               }
               apiKey={apiKey}
               onApiKeyChange={handleApiKeyChange}
@@ -2220,7 +2199,7 @@ function ProviderFormFull({
             <GeminiFormFields
               providerId={providerId}
               shouldShowApiKey={shouldShowApiKey(
-                form.getValues("settingsConfig"),
+                watchedSettingsConfig,
                 isEditMode,
               )}
               apiKey={geminiApiKey}
@@ -2463,8 +2442,8 @@ function ProviderFormFull({
           ) : (
             <>
               <CommonConfigEditor
-                value={form.getValues("settingsConfig")}
-                onChange={(value) => form.setValue("settingsConfig", value)}
+                value={watchedSettingsConfig}
+                onChange={handleSettingsConfigChange}
                 useCommonConfig={useCommonConfig}
                 onCommonConfigToggle={handleCommonConfigToggle}
                 commonConfigSnippet={commonConfigSnippet}

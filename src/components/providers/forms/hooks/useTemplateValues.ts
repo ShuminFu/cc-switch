@@ -20,6 +20,12 @@ interface UseTemplateValuesProps {
   presetEntries: PresetEntry[];
   settingsConfig: string;
   onConfigChange: (config: string) => void;
+  /**
+   * Returns the live settingsConfig at call time. When provided, template
+   * value changes are applied on top of this value instead of the (possibly
+   * stale) `settingsConfig` render snapshot.
+   */
+  getSettingsConfig?: () => string;
 }
 
 /**
@@ -168,6 +174,7 @@ export function useTemplateValues({
   presetEntries,
   settingsConfig,
   onConfigChange,
+  getSettingsConfig,
 }: UseTemplateValuesProps) {
   const [templateValues, setTemplateValues] = useState<TemplateValueMap>({});
 
@@ -224,6 +231,9 @@ export function useTemplateValues({
         return;
       }
 
+      // 在调用时读取最新配置，避免覆盖 JSON 编辑器中尚未触发重渲染的修改
+      const currentConfig = getSettingsConfig?.() ?? settingsConfig;
+
       setTemplateValues((prev) => {
         const prevEntry = prev[key];
         const nextEntry: TemplateValueConfig = {
@@ -240,7 +250,7 @@ export function useTemplateValues({
         try {
           const configString = applyTemplateValuesToConfigString(
             selectedPreset.settingsConfig,
-            settingsConfig,
+            currentConfig,
             nextValues,
           );
           onConfigChange(configString);
@@ -251,7 +261,7 @@ export function useTemplateValues({
         return nextValues;
       });
     },
-    [selectedPreset, settingsConfig, onConfigChange],
+    [selectedPreset, settingsConfig, getSettingsConfig, onConfigChange],
   );
 
   // 验证所有模板值是否已填写
