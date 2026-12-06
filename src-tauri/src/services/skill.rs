@@ -111,6 +111,88 @@ pub struct SkillRepo {
     pub enabled: bool,
 }
 
+/// GitHub owner/repo 名称允许的最大长度
+const MAX_REPO_SEGMENT_LEN: usize = 100;
+/// 分支名允许的最大字节数（与 git 的 refname 上限保持一致）
+const MAX_REPO_BRANCH_LEN: usize = 255;
+
+impl SkillRepo {
+    /// 校验仓库标识，避免把 `#`、`?`、`..` 等字符拼进 GitHub 下载 URL。
+    ///
+    /// - `owner` / `name`：`^[A-Za-z0-9._-]{1,100}$`，且不能是 `.` 或 `..`
+    ///   （允许前导 `.`/`_`，GitHub 上存在 `.github` 这类仓库）；
+    /// - `branch`：允许为空或 `HEAD`（下载时视为默认分支），否则需满足 git refname 的常见约束。
+    pub fn validate(&self) -> Result<()> {
+        Self::validate_segment("owner", &self.owner)?;
+        Self::validate_segment("name", &self.name)?;
+        Self::validate_branch(&self.branch)
+    }
+
+    fn validate_segment(field: &str, value: &str) -> Result<()> {
+        let valid_chars = value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if value.is_empty()
+            || value.len() > MAX_REPO_SEGMENT_LEN
+            || !valid_chars
+            || value == "."
+            || value == ".."
+        {
+            return Err(anyhow!("Invalid skill repository {field}: {value:?}"));
+        }
+        Ok(())
+    }
+
+    fn validate_branch(branch: &str) -> Result<()> {
+        if branch.is_empty() || branch.eq_ignore_ascii_case("HEAD") {
+            return Ok(());
+        }
+
+        let has_forbidden_char = branch.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '#' | '%')
+        });
+        if branch.len() > MAX_REPO_BRANCH_LEN
+            || has_forbidden_char
+            || branch.contains("..")
+            || branch.contains("@{")
+            || branch.contains("//")
+            || branch.starts_with('-')
+            || branch.starts_with('/')
+            || branch.ends_with('/')
+            || branch.ends_with('.')
+            || branch.ends_with(".lock")
+        {
+            return Err(anyhow!("Invalid skill repository branch: {branch:?}"));
+        }
+        Ok(())
+    }
+}
+
+/// 校验数据库中的 skill `directory` 是否为安全的单段目录名。
+///
+/// `skills` 表可能被 WebDAV/S3 同步下载或 SQL 导入覆盖，`directory` 会被拼接到
+/// SSOT / 应用 skills 目录后执行复制、移动、递归删除，因此必须在使用前校验：
+/// - trim 后非空；
+/// - 不含 `/`、`\`、`\0`（跨平台显式检查，因为数据会在不同系统间同步）；
+/// - 在当前平台上恰好是一个 `Component::Normal`（拒绝 `.`、`..`、前缀与根）。
+///
+/// 与 `sanitize_install_name` 不同，这里允许前导 `.`，以兼容已有的隐藏目录名记录。
+pub(crate) fn ensure_safe_skill_dir(directory: &str) -> Result<()> {
+    let invalid = || anyhow!("Invalid skill directory name: {directory:?}");
+
+    if directory.trim().is_empty() || directory.contains(['/', '\\', '\0']) {
+        return Err(invalid());
+    }
+
+    let mut components = Path::new(directory).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(name)), None) if name == std::ffi::OsStr::new(directory) => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
 /// 技能安装状态（旧版兼容）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillState {
@@ -785,6 +867,9 @@ impl SkillService {
             .get_installed_skill(id)?
             .ok_or_else(|| anyhow!("Skill not found: {id}"))?;
 
+        // 必须在备份之前校验：否则穿越路径的目标会先被复制进 skill-backups/
+        ensure_safe_skill_dir(&skill.directory)?;
+
         let backup_path =
             Self::create_uninstall_backup(&skill)?.map(|path| path.to_string_lossy().to_string());
 
@@ -986,6 +1071,7 @@ impl SkillService {
         let skill = db
             .get_installed_skill(skill_id)?
             .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+        ensure_safe_skill_dir(&skill.directory)?;
 
         let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
             (Some(o), Some(n)) => (
@@ -1175,6 +1261,11 @@ impl SkillService {
         };
 
         for skill in skills.values() {
+            if let Err(e) = ensure_safe_skill_dir(&skill.directory) {
+                log::warn!("跳过迁移非法 skill 记录 {}: {e}", skill.id);
+                result.errors.push(format!("{}: {e}", skill.directory));
+                continue;
+            }
             let src = old_dir.join(&skill.directory);
             let dst = new_dir.join(&skill.directory);
 
@@ -1280,6 +1371,7 @@ impl SkillService {
     ) -> Result<InstalledSkill> {
         let backup_path = Self::backup_path_for_id(backup_id)?;
         let metadata = Self::read_backup_metadata(&backup_path)?;
+        ensure_safe_skill_dir(&metadata.skill.directory)?;
         let backup_skill_dir = backup_path.join("skill");
         if !backup_skill_dir.join("SKILL.md").exists() {
             return Err(anyhow!(
@@ -1352,6 +1444,7 @@ impl SkillService {
         let mut skill = db
             .get_installed_skill(id)?
             .ok_or_else(|| anyhow!("Skill not found: {id}"))?;
+        ensure_safe_skill_dir(&skill.directory)?;
 
         // 更新状态
         skill.apps.set_enabled_for(app, enabled);
@@ -1577,6 +1670,7 @@ impl SkillService {
     /// - Symlink: 仅使用 symlink
     /// - Copy: 仅使用文件复制
     pub fn sync_to_app_dir(directory: &str, app: &AppType) -> Result<()> {
+        ensure_safe_skill_dir(directory)?;
         if matches!(app, AppType::ClaudeDesktop) {
             return Ok(());
         }
@@ -1749,6 +1843,7 @@ impl SkillService {
 
     /// 从应用目录删除 Skill（支持 symlink 和真实目录）
     pub fn remove_from_app(directory: &str, app: &AppType) -> Result<()> {
+        ensure_safe_skill_dir(directory)?;
         if matches!(app, AppType::ClaudeDesktop) {
             return Ok(());
         }
@@ -1803,9 +1898,15 @@ impl SkillService {
         }
 
         for skill in skills.values() {
-            if skill.apps.is_enabled_for(app) {
-                Self::sync_to_app_dir(&skill.directory, app)?;
+            if !skill.apps.is_enabled_for(app) {
+                continue;
             }
+            // 非法目录名（来自同步/导入的数据库内容）只跳过该行，不中断其余 skill 的同步
+            if let Err(e) = ensure_safe_skill_dir(&skill.directory) {
+                log::warn!("跳过同步非法 skill 记录 {}: {e}", skill.id);
+                continue;
+            }
+            Self::sync_to_app_dir(&skill.directory, app)?;
         }
 
         Ok(())
@@ -2766,6 +2867,7 @@ impl SkillService {
 
     /// 添加仓库
     pub fn add_repo(&self, store: &mut SkillStore, repo: SkillRepo) -> Result<()> {
+        repo.validate()?;
         if let Some(pos) = store
             .repos
             .iter()
@@ -2915,6 +3017,14 @@ fn save_repos_from_lock(
                     branch: info.branch.clone().unwrap_or_else(|| "HEAD".to_string()),
                     enabled: true,
                 };
+                if let Err(e) = skill_repo.validate() {
+                    log::warn!(
+                        "跳过 agents lock 文件中的非法仓库 {}/{}: {e}",
+                        info.owner,
+                        info.repo
+                    );
+                    continue;
+                }
                 if let Err(e) = db.save_skill_repo(&skill_repo) {
                     log::warn!("保存 skill 仓库 {}/{} 失败: {}", info.owner, info.repo, e);
                 } else {
@@ -3090,6 +3200,93 @@ mod tests {
             "skills dir must live under the overridden test home, got {}",
             dir.display()
         );
+    }
+
+    #[test]
+    fn ensure_safe_skill_dir_rejects_traversal_and_separators() {
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../x",
+            "a/b",
+            "a\\b",
+            "/abs",
+            "a\0b",
+            "x/..",
+            "../../victim",
+        ] {
+            let err = ensure_safe_skill_dir(bad).expect_err(&format!("{bad:?} must be rejected"));
+            assert!(
+                err.to_string().contains(&format!("{bad:?}")),
+                "error should name the offending value: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_safe_skill_dir_accepts_normal_and_dot_names() {
+        for good in ["my-skill", ".hidden-skill", "技能", "skill.v2", "My Skill"] {
+            ensure_safe_skill_dir(good).unwrap_or_else(|e| panic!("{good:?} rejected: {e}"));
+        }
+    }
+
+    #[test]
+    fn skill_repo_validate_rules() {
+        let repo = |owner: &str, name: &str, branch: &str| SkillRepo {
+            owner: owner.to_string(),
+            name: name.to_string(),
+            branch: branch.to_string(),
+            enabled: true,
+        };
+
+        // 合法
+        for (owner, name, branch) in [
+            ("anthropics", "skills", "main"),
+            ("owner", ".github", "main"),
+            ("_org", "foo_bar.baz", "feature/x"),
+            ("o", "n", "HEAD"),
+            ("o", "n", ""),
+            ("o", "n", "release-1.2"),
+        ] {
+            repo(owner, name, branch)
+                .validate()
+                .unwrap_or_else(|e| panic!("{owner}/{name}@{branch} rejected: {e}"));
+        }
+
+        // 非法 owner / name
+        for (owner, name) in [
+            ("a#b", "n"),
+            ("o", ".."),
+            ("o", "."),
+            ("", "n"),
+            ("o", ""),
+            ("o", "a?b"),
+            ("o", "a/b"),
+            ("o w", "n"),
+            ("o", "名字"),
+        ] {
+            assert!(
+                repo(owner, name, "main").validate().is_err(),
+                "{owner:?}/{name:?} should be rejected"
+            );
+        }
+        assert!(repo(&"a".repeat(101), "n", "main").validate().is_err());
+        assert!(repo(&"a".repeat(100), "n", "main").validate().is_ok());
+
+        // 非法 branch
+        for branch in [
+            "x?y", "-x", "a..b", "a.lock", "a b", "a~1", "a^", "a:b", "a*", "a[b", "a\\b", "a#b",
+            "a%20", "a@{1}", "a//b", "/a", "a/", "a.", "a\tb",
+        ] {
+            assert!(
+                repo("o", "n", branch).validate().is_err(),
+                "branch {branch:?} should be rejected"
+            );
+        }
+        assert!(repo("o", "n", &"b".repeat(256)).validate().is_err());
+        assert!(repo("o", "n", &"b".repeat(255)).validate().is_ok());
     }
 
     #[test]

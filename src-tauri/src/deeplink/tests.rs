@@ -906,3 +906,55 @@ fn test_infer_homepage_from_endpoint_without_homepage() {
         Some("https://cubence.com".to_string())
     );
 }
+
+// =============================================================================
+// Skill Tests
+// =============================================================================
+
+#[test]
+#[serial_test::serial]
+fn deeplink_skill_import_rejects_invalid_repo() {
+    use super::skill::import_skill_from_deeplink;
+
+    let _test_home = TestHomeGuard::new();
+    let db = Arc::new(Database::memory().expect("create memory db"));
+    let state = AppState::new(db.clone());
+    let before = state.db.get_skill_repos().expect("list repos").len();
+
+    // `%23` decodes to `#`, which would otherwise be formatted into the GitHub archive URL.
+    let url = "ccswitch://v1/import?resource=skill&repo=a/b%23x";
+    let request = parse_deeplink_url(url).expect("parser only checks the owner/name shape");
+    assert_eq!(request.repo.as_deref(), Some("a/b#x"));
+
+    let err = import_skill_from_deeplink(&state, request).expect_err("invalid repo name");
+    assert!(
+        matches!(err, crate::error::AppError::InvalidInput(_)),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        state.db.get_skill_repos().expect("list repos").len(),
+        before,
+        "no skill_repos row may be written"
+    );
+    assert!(!state
+        .db
+        .get_skill_repos()
+        .expect("list repos")
+        .iter()
+        .any(|r| r.owner == "a"));
+
+    // Branch validation applies too.
+    let request = parse_deeplink_url("ccswitch://v1/import?resource=skill&repo=a/b&branch=x%3Fy")
+        .expect("parse");
+    assert!(import_skill_from_deeplink(&state, request).is_err());
+
+    // A well-formed repo is still accepted.
+    let request = parse_deeplink_url(
+        "ccswitch://v1/import?resource=skill&repo=owner/.github&branch=feature/x",
+    )
+    .expect("parse");
+    assert_eq!(
+        import_skill_from_deeplink(&state, request).expect("valid repo"),
+        "owner/.github"
+    );
+}

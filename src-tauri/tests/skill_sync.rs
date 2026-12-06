@@ -425,3 +425,136 @@ fn migration_snapshot_overrides_multi_source_directory_inference() {
         "migration should no longer infer OpenCode enablement from a duplicate directory alone"
     );
 }
+
+fn traversal_skill_row(id: &str) -> InstalledSkill {
+    InstalledSkill {
+        id: id.to_string(),
+        name: "Victim".to_string(),
+        description: None,
+        directory: "../../victim".to_string(),
+        repo_owner: None,
+        repo_name: None,
+        repo_branch: None,
+        readme_url: None,
+        apps: SkillApps {
+            claude: true,
+            ..Default::default()
+        },
+        installed_at: 0,
+        content_hash: None,
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn uninstall_rejects_traversal_directory_and_keeps_outside_dir() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    // `<home>/.cc-switch/skills/../../victim` 和 `<home>/.claude/skills/../../victim`
+    // 都指向 `<home>/victim`，即 skills 根目录之外的目录。
+    let victim = home.join("victim");
+    let _ = fs::remove_dir_all(&victim);
+    fs::create_dir_all(&victim).expect("create victim dir");
+    fs::write(victim.join("file.txt"), "keep me").expect("write victim file");
+    fs::write(victim.join("SKILL.md"), "---\nname: Victim\n---\n").expect("write victim SKILL.md");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&traversal_skill_row("local:victim"))
+        .expect("save traversal row");
+
+    let err = SkillService::uninstall(&state.db, "local:victim")
+        .expect_err("uninstall must reject a traversal directory");
+    assert!(
+        err.to_string().contains("../../victim"),
+        "error should name the offending directory: {err}"
+    );
+
+    let err = SkillService::toggle_app(&state.db, "local:victim", &AppType::Claude, false)
+        .expect_err("toggle off must reject a traversal directory");
+    assert!(err.to_string().contains("../../victim"), "{err}");
+    let err = SkillService::toggle_app(&state.db, "local:victim", &AppType::Codex, true)
+        .expect_err("toggle on must reject a traversal directory");
+    assert!(err.to_string().contains("../../victim"), "{err}");
+
+    assert_eq!(
+        fs::read_to_string(victim.join("file.txt")).expect("victim file must survive"),
+        "keep me"
+    );
+    let backups = home.join(".cc-switch").join("skill-backups");
+    let backup_count = fs::read_dir(&backups)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(
+        backup_count, 0,
+        "no backup of the outside dir may be created"
+    );
+    assert!(
+        !fs::symlink_metadata(&victim)
+            .expect("victim metadata")
+            .file_type()
+            .is_symlink(),
+        "the outside dir must not be replaced by a link"
+    );
+    assert!(
+        state
+            .db
+            .get_installed_skill("local:victim")
+            .expect("query row")
+            .is_some(),
+        "the rejected row must stay in the DB so the user can inspect it"
+    );
+
+    let _ = fs::remove_dir_all(&victim);
+}
+
+#[test]
+fn sync_to_app_skips_invalid_directory_rows() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let ssot_dir = home.join(".cc-switch").join("skills");
+    write_skill(&ssot_dir.join("good-skill"), "Good");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&traversal_skill_row("local:victim"))
+        .expect("save traversal row");
+    state
+        .db
+        .save_skill(&InstalledSkill {
+            id: "local:good-skill".to_string(),
+            name: "Good".to_string(),
+            description: None,
+            directory: "good-skill".to_string(),
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        })
+        .expect("save good row");
+
+    SkillService::sync_to_app(&state.db, &AppType::Claude)
+        .expect("an invalid row must not abort the whole sync");
+
+    assert!(
+        home.join(".claude")
+            .join("skills")
+            .join("good-skill")
+            .join("SKILL.md")
+            .exists(),
+        "valid rows must still be synced"
+    );
+}
