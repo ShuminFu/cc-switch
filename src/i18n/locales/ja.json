@@ -1086,6 +1086,7 @@
     "configJsonError": "Config JSON の形式が正しくありません。構文を確認してください",
     "authJsonRequired": "auth.json は JSON オブジェクトで入力してください",
     "authJsonError": "auth.json の形式が正しくありません。JSON を確認してください",
+    "geminiConfigInvalid": "Gemini の設定は有効な JSON オブジェクトである必要があります",
     "fillAuthJson": "auth.json の設定を入力してください",
     "fillApiKey": "OPENAI_API_KEY を入力してください",
     "visitWebsite": "{{url}} を開く",

@@ -1086,6 +1086,7 @@
     "configJsonError": "配置JSON格式错误，请检查语法",
     "authJsonRequired": "auth.json 必须是 JSON 对象",
     "authJsonError": "auth.json 格式错误，请检查JSON语法",
+    "geminiConfigInvalid": "Gemini 配置必须是有效的 JSON 对象",
     "fillAuthJson": "请填写 auth.json 配置",
     "fillApiKey": "请填写 OPENAI_API_KEY",
     "visitWebsite": "访问 {{url}}",

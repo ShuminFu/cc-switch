@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderForm } from "@/components/providers/forms/ProviderForm";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { server } from "../msw/server";
+import { setSettings } from "../msw/state";
 
 const TAURI_ENDPOINT = "http://tauri.local";
 
@@ -111,6 +112,8 @@ const submittedEnv = async (onSubmit: ReturnType<typeof vi.fn>) => {
 
 describe("ProviderForm (claude) live settingsConfig", () => {
   beforeEach(() => {
+    // Skip the one-time common-config notice dialog
+    setSettings({ commonConfigConfirmed: true });
     server.use(
       http.post(`${TAURI_ENDPOINT}/get_common_config_snippet`, () =>
         HttpResponse.json(null),

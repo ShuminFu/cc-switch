@@ -1086,6 +1086,7 @@
     "configJsonError": "Config JSON format error, please check syntax",
     "authJsonRequired": "auth.json must be a JSON object",
     "authJsonError": "auth.json format error, please check JSON syntax",
+    "geminiConfigInvalid": "Gemini config must be a valid JSON object",
     "fillAuthJson": "Please fill in auth.json configuration",
     "fillApiKey": "Please fill in OPENAI_API_KEY",
     "visitWebsite": "Visit {{url}}",
