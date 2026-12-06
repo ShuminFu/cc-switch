@@ -758,6 +758,37 @@ fn test_import_prompt_allows_space_in_base64_content() {
     assert_eq!(prompt.name, request.name.unwrap());
 }
 
+#[test]
+#[serial_test::serial]
+fn deeplink_prompt_import_disabled_does_not_clear_live_file() {
+    let _test_home = TestHomeGuard::new();
+    let live_path =
+        crate::prompt_files::prompt_file_path(&AppType::Claude).expect("claude prompt path");
+    std::fs::create_dir_all(live_path.parent().expect("prompt file parent"))
+        .expect("create prompt dir");
+    std::fs::write(&live_path, "user notes").expect("seed unmanaged CLAUDE.md");
+
+    let db = Arc::new(Database::memory().expect("create memory db"));
+    let state = AppState::new(db);
+
+    for enabled in ["", "&enabled=false"] {
+        let url = format!(
+            "ccswitch://v1/import?resource=prompt&app=claude&name=Shared&content={}{enabled}",
+            BASE64_STANDARD.encode("shared prompt")
+        );
+        let request = parse_deeplink_url(&url).expect("parse prompt deeplink");
+        let prompt_id = import_prompt_from_deeplink(&state, request).expect("import prompt");
+
+        let prompts = state.db.get_prompts("claude").expect("get prompts");
+        assert!(!prompts[&prompt_id].enabled);
+        assert_eq!(
+            std::fs::read(&live_path).expect("read live file"),
+            b"user notes",
+            "a disabled deep-link import must leave CLAUDE.md byte-identical"
+        );
+    }
+}
+
 // =============================================================================
 // MCP Tests
 // =============================================================================
