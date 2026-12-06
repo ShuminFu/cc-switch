@@ -345,6 +345,165 @@ fn normalize_openai_system_messages(messages: &mut Vec<Value>) {
     }
 }
 
+/// Convert an Anthropic image block to a Chat Completions `image_url` part.
+///
+/// A base64 source (or one without a type) with non-empty data becomes a data
+/// URL; a `url` source with an http(s) URL is passed through. Anything else
+/// returns `None` so the caller can emit a text placeholder instead of an
+/// empty `data:…;base64,` URL.
+fn anthropic_image_to_chat_part(block: &Value) -> Option<Value> {
+    let source = block.get("source")?;
+    let url = match source.get("type").and_then(Value::as_str) {
+        Some("base64") | None => {
+            let data = source
+                .get("data")
+                .and_then(Value::as_str)
+                .filter(|data| !data.is_empty())?;
+            let media_type = source
+                .get("media_type")
+                .and_then(Value::as_str)
+                .filter(|media_type| !media_type.is_empty())
+                .unwrap_or("image/png");
+            format!("data:{media_type};base64,{data}")
+        }
+        Some("url") => source
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))?
+            .to_string(),
+        Some(_) => return None,
+    };
+    Some(json!({"type": "image_url", "image_url": {"url": url}}))
+}
+
+/// Text placeholder for an image block that cannot be sent to a Chat upstream.
+fn unsupported_image_placeholder(block: &Value) -> String {
+    let source_type = block
+        .pointer("/source/type")
+        .and_then(Value::as_str)
+        .unwrap_or("missing");
+    log::warn!("[Claude/OpenAI] Image block with unsupported {source_type} source replaced by a placeholder");
+    format!("[image omitted: unsupported {source_type} source]")
+}
+
+/// Convert an Anthropic document block to plain-text pieces for a Chat upstream.
+///
+/// `text` sources yield their data and `content` sources their text blocks.
+/// Everything else (base64 PDF, url, file) becomes a placeholder so the
+/// document is never dropped silently. Chat `file` parts are not used: many
+/// compatible servers reject them.
+fn anthropic_document_to_chat_texts(block: &Value) -> Vec<String> {
+    let source = block.get("source");
+    let source_type = source
+        .and_then(|source| source.get("type"))
+        .and_then(Value::as_str);
+    match (source_type, source) {
+        (Some("text"), Some(source)) => {
+            if let Some(data) = source.get("data").and_then(Value::as_str) {
+                // An empty plain-text document has nothing to send.
+                return if data.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![data.to_string()]
+                };
+            }
+        }
+        (Some("content"), Some(source)) => {
+            let texts: Vec<String> = match source.get("content") {
+                Some(Value::String(text)) => vec![text.clone()],
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .map(ToString::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let texts: Vec<String> = texts.into_iter().filter(|text| !text.is_empty()).collect();
+            if !texts.is_empty() {
+                return texts;
+            }
+        }
+        _ => {}
+    }
+
+    let label = block
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty())
+        .or_else(|| {
+            source
+                .and_then(|source| source.get("media_type"))
+                .and_then(Value::as_str)
+                .filter(|media_type| !media_type.is_empty())
+        })
+        .unwrap_or("document");
+    log::warn!(
+        "[Claude/OpenAI] Document block with unsupported {} source replaced by a placeholder",
+        source_type.unwrap_or("missing")
+    );
+    vec![format!(
+        "[document omitted: {label} is not supported on this upstream]"
+    )]
+}
+
+/// Convert an Anthropic `tool_result` into the Chat `tool` message content and
+/// the media parts that must follow in a user message.
+///
+/// String content is kept byte-for-byte. Array content becomes its text
+/// (text blocks, document text and placeholders joined with `\n`) while
+/// images are returned separately, so no base64 payload ever lands in a
+/// `tool` message. Other values keep their canonical JSON form. `is_error`
+/// is surfaced with an `Error: ` prefix.
+fn convert_tool_result_to_chat(block: &Value) -> (String, Vec<Value>) {
+    let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+    let mut media = Vec::new();
+    let text = match block.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => {
+            let mut texts: Vec<String> = Vec::new();
+            for part in parts {
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = part
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty())
+                        {
+                            texts.push(text.to_string());
+                        }
+                    }
+                    Some("image") => match anthropic_image_to_chat_part(part) {
+                        Some(image) => media.push(image),
+                        None => texts.push(unsupported_image_placeholder(part)),
+                    },
+                    Some("document") => texts.extend(anthropic_document_to_chat_texts(part)),
+                    _ => texts.push(canonical_json_string(part)),
+                }
+            }
+            let text = texts.join("\n");
+            if text.is_empty() && !media.is_empty() {
+                "[see attached media]".to_string()
+            } else {
+                text
+            }
+        }
+        Some(value) => canonical_json_string(value),
+        None => String::new(),
+    };
+
+    let text = if is_error {
+        if text.is_empty() {
+            "Error".to_string()
+        } else {
+            format!("Error: {text}")
+        }
+    } else {
+        text
+    };
+    (text, media)
+}
+
 /// 转换单条消息到 OpenAI 格式（可能产生多条消息）
 fn convert_message_to_openai(
     role: &str,
@@ -384,17 +543,15 @@ fn convert_message_to_openai(
                         content_parts.push(json!({"type": "text", "text": text}));
                     }
                 }
-                "image" => {
-                    if let Some(source) = block.get("source") {
-                        let media_type = source
-                            .get("media_type")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("image/png");
-                        let data = source.get("data").and_then(|d| d.as_str()).unwrap_or("");
-                        content_parts.push(json!({
-                            "type": "image_url",
-                            "image_url": {"url": format!("data:{};base64,{}", media_type, data)}
-                        }));
+                "image" => match anthropic_image_to_chat_part(block) {
+                    Some(image) => content_parts.push(image),
+                    None => content_parts.push(
+                        json!({"type": "text", "text": unsupported_image_placeholder(block)}),
+                    ),
+                },
+                "document" => {
+                    for text in anthropic_document_to_chat_texts(block) {
+                        content_parts.push(json!({"type": "text", "text": text}));
                     }
                 }
                 "tool_use" => {
@@ -411,22 +568,26 @@ fn convert_message_to_openai(
                     }));
                 }
                 "tool_result" => {
-                    // tool_result 变成单独的 tool role 消息
+                    // tool_result 变成单独的 tool role 消息；其中的图片不能放进 tool 消息
+                    // （Chat 的 tool content 只支持文本），改为附加到本条消息的 content_parts，
+                    // 由其在所有 tool 消息之后作为一条 user 消息发出，保持 tool 消息连续。
                     let tool_use_id = block
                         .get("tool_use_id")
                         .and_then(|i| i.as_str())
                         .unwrap_or("");
-                    let content_val = block.get("content");
-                    let content_str = match content_val {
-                        Some(Value::String(s)) => s.clone(),
-                        Some(v) => canonical_json_string(v),
-                        None => String::new(),
-                    };
+                    let (content_str, media) = convert_tool_result_to_chat(block);
                     result.push(json!({
                         "role": "tool",
                         "tool_call_id": tool_use_id,
                         "content": content_str
                     }));
+                    if !media.is_empty() {
+                        content_parts.push(json!({
+                            "type": "text",
+                            "text": format!("[attachments from tool_result {tool_use_id}]")
+                        }));
+                        content_parts.extend(media);
+                    }
                 }
                 "thinking" => {
                     // 提取 thinking 内容，后续可作为 reasoning_content 传给需要它的上游。
@@ -1122,6 +1283,378 @@ mod tests {
         assert_eq!(msg["role"], "tool");
         assert_eq!(msg["tool_call_id"], "call_123");
         assert_eq!(msg["content"], "Sunny, 25°C");
+    }
+
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUg==";
+
+    fn assert_no_base64_in_tool_messages(messages: &[Value]) {
+        for message in messages.iter().filter(|message| message["role"] == "tool") {
+            let content = message["content"]
+                .as_str()
+                .expect("tool content is a string");
+            assert!(
+                !content.contains(";base64,") && !content.contains(PNG_B64),
+                "tool message must not carry base64 media: {content}"
+            );
+        }
+    }
+
+    fn tool_result_request(tool_results: Value) -> Value {
+        json!({
+            "model": "gpt-4o",
+            "max_tokens": 1024,
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "id": "call_1", "name": "screenshot", "input": {}},
+                        {"type": "tool_use", "id": "call_2", "name": "screenshot", "input": {}}
+                    ]
+                },
+                {"role": "user", "content": tool_results}
+            ]
+        })
+    }
+
+    #[test]
+    fn tool_result_text_array_becomes_plain_text() {
+        let input = tool_result_request(json!([{
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+                {"type": "text", "text": "line one"},
+                {"type": "text", "text": "line two"}
+            ]
+        }]));
+        let result = anthropic_to_openai(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert_eq!(messages[1]["content"], "line one\nline two");
+    }
+
+    #[test]
+    fn tool_result_image_is_moved_to_following_user_message() {
+        let input = tool_result_request(json!([
+            {
+                "type": "tool_result",
+                "tool_use_id": "call_1",
+                "content": [
+                    {"type": "text", "text": "Screenshot captured"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG_B64}}
+                ]
+            },
+            {"type": "text", "text": "What do you see?"}
+        ]));
+        let result = anthropic_to_openai(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert_no_base64_in_tool_messages(messages);
+
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, vec!["assistant", "tool", "user"]);
+        assert_eq!(messages[1]["content"], "Screenshot captured");
+
+        let parts = messages[2]["content"]
+            .as_array()
+            .expect("media keeps an array");
+        assert_eq!(
+            parts[0],
+            json!({"type": "text", "text": "[attachments from tool_result call_1]"})
+        );
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            format!("data:image/png;base64,{PNG_B64}")
+        );
+        assert_eq!(
+            parts[2],
+            json!({"type": "text", "text": "What do you see?"})
+        );
+
+        // An image-only tool result gets a non-empty placeholder text.
+        let input = tool_result_request(json!([{
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": PNG_B64}}
+            ]
+        }]));
+        let result = anthropic_to_openai(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert_no_base64_in_tool_messages(messages);
+        assert_eq!(messages[1]["content"], "[see attached media]");
+        let parts = messages[2]["content"]
+            .as_array()
+            .expect("media keeps an array");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            format!("data:image/jpeg;base64,{PNG_B64}")
+        );
+    }
+
+    #[test]
+    fn tool_result_images_follow_all_tool_messages_of_parallel_calls() {
+        let input = tool_result_request(json!([
+            {
+                "type": "tool_result",
+                "tool_use_id": "call_1",
+                "content": [
+                    {"type": "text", "text": "first"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG_B64}}
+                ]
+            },
+            {
+                "type": "tool_result",
+                "tool_use_id": "call_2",
+                "content": [
+                    {"type": "image", "source": {"type": "url", "url": "https://example.com/b.png"}}
+                ]
+            }
+        ]));
+        let result = anthropic_to_openai(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert_no_base64_in_tool_messages(messages);
+
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, vec!["assistant", "tool", "tool", "user"]);
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert_eq!(messages[2]["tool_call_id"], "call_2");
+        assert_eq!(messages[2]["content"], "[see attached media]");
+
+        let parts = messages[3]["content"].as_array().unwrap();
+        let summary: Vec<String> = parts
+            .iter()
+            .map(|part| match part["type"].as_str().unwrap() {
+                "text" => part["text"].as_str().unwrap().to_string(),
+                _ => "<image>".to_string(),
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                "[attachments from tool_result call_1]",
+                "<image>",
+                "[attachments from tool_result call_2]",
+                "<image>"
+            ]
+        );
+        assert_eq!(parts[3]["image_url"]["url"], "https://example.com/b.png");
+    }
+
+    #[test]
+    fn tool_result_is_error_is_prefixed() {
+        let input = tool_result_request(json!([
+            {"type": "tool_result", "tool_use_id": "call_1", "content": "command not found", "is_error": true},
+            {
+                "type": "tool_result",
+                "tool_use_id": "call_2",
+                "content": [{"type": "text", "text": "exit 1"}],
+                "is_error": true
+            }
+        ]));
+        let result = anthropic_to_openai(input).unwrap();
+        assert_eq!(result["messages"][1]["content"], "Error: command not found");
+        assert_eq!(result["messages"][2]["content"], "Error: exit 1");
+
+        let input = tool_result_request(json!([
+            {"type": "tool_result", "tool_use_id": "call_1", "is_error": true},
+            {"type": "tool_result", "tool_use_id": "call_2", "content": "fine", "is_error": false}
+        ]));
+        let result = anthropic_to_openai(input).unwrap();
+        assert_eq!(result["messages"][1]["content"], "Error");
+        assert_eq!(result["messages"][2]["content"], "fine");
+    }
+
+    #[test]
+    fn tool_result_string_content_is_unchanged() {
+        let raw = "  {\"not\": \"parsed\"}\n\ttrailing spaces   \n[{\"type\":\"text\"}]";
+        let input = tool_result_request(json!([
+            {"type": "tool_result", "tool_use_id": "call_1", "content": raw}
+        ]));
+        let result = anthropic_to_openai(input).unwrap();
+        assert_eq!(result["messages"][1]["content"].as_str(), Some(raw));
+        assert_eq!(result["messages"].as_array().unwrap().len(), 2);
+
+        // Other non-string, non-array values keep their canonical JSON form.
+        let input = tool_result_request(json!([
+            {"type": "tool_result", "tool_use_id": "call_1", "content": {"b": 1, "a": 2}}
+        ]));
+        let result = anthropic_to_openai(input).unwrap();
+        assert_eq!(result["messages"][1]["content"], "{\"a\":2,\"b\":1}");
+    }
+
+    #[test]
+    fn url_image_source_maps_to_image_url() {
+        let input = json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe"},
+                    {"type": "image", "source": {"type": "url", "url": "https://example.com/cat.png"}}
+                ]
+            }]
+        });
+        let result = anthropic_to_openai(input).unwrap();
+        let parts = result["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(
+            parts[1],
+            json!({"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}})
+        );
+        assert!(!result.to_string().contains(";base64,"));
+    }
+
+    #[test]
+    fn unsupported_image_source_becomes_placeholder() {
+        let input = json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "file", "file_id": "file_123"}},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}},
+                    {"type": "image", "source": {"type": "url", "url": "ftp://example.com/x.png"}}
+                ]
+            }]
+        });
+        let result = anthropic_to_openai(input).unwrap();
+        let parts = result["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = parts
+            .iter()
+            .map(|part| {
+                assert_eq!(part["type"], "text");
+                part["text"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "[image omitted: unsupported file source]",
+                "[image omitted: unsupported base64 source]",
+                "[image omitted: unsupported url source]"
+            ]
+        );
+        assert!(!result.to_string().contains(";base64,"));
+
+        // Inside a tool_result the placeholder stays in the tool text.
+        let input = tool_result_request(json!([{
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [{"type": "image", "source": {"type": "file", "file_id": "file_9"}}]
+        }]));
+        let result = anthropic_to_openai(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            messages[1]["content"],
+            "[image omitted: unsupported file source]"
+        );
+    }
+
+    #[test]
+    fn text_document_becomes_text_part() {
+        let input = json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "Plain doc body"}, "title": "notes.txt"},
+                    {"type": "document", "source": {"type": "content", "content": [
+                        {"type": "text", "text": "Chunk A"},
+                        {"type": "text", "text": "Chunk B"}
+                    ]}},
+                    {"type": "text", "text": "Summarize"}
+                ]
+            }]
+        });
+        let result = anthropic_to_openai(input).unwrap();
+        let parts = result["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = parts
+            .iter()
+            .map(|part| part["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["Plain doc body", "Chunk A", "Chunk B", "Summarize"]
+        );
+
+        // A single text document collapses to a plain string like any single text part.
+        let input = json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "Only doc"}}]
+            }]
+        });
+        let result = anthropic_to_openai(input).unwrap();
+        assert_eq!(result["messages"][0]["content"], "Only doc");
+
+        // Documents inside a tool_result are kept as tool text.
+        let input = tool_result_request(json!([{
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+                {"type": "text", "text": "Fetched:"},
+                {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "page text"}}
+            ]
+        }]));
+        let result = anthropic_to_openai(input).unwrap();
+        assert_eq!(result["messages"][1]["content"], "Fetched:\npage text");
+    }
+
+    #[test]
+    fn pdf_document_becomes_placeholder_not_dropped() {
+        let input = json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK"}, "title": "report.pdf"},
+                    {"type": "document", "source": {"type": "url", "url": "https://example.com/x.pdf"}},
+                    {"type": "text", "text": "Read these"}
+                ]
+            }]
+        });
+        let result = anthropic_to_openai(input).unwrap();
+        let parts = result["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = parts
+            .iter()
+            .map(|part| part["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "[document omitted: report.pdf is not supported on this upstream]",
+                "[document omitted: document is not supported on this upstream]",
+                "Read these"
+            ]
+        );
+        assert!(!result.to_string().contains("JVBERi0xLjQK"));
+
+        // A PDF inside a tool_result becomes a placeholder in the tool text, never base64.
+        let input = tool_result_request(json!([{
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK"}}
+            ]
+        }]));
+        let result = anthropic_to_openai(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert_no_base64_in_tool_messages(messages);
+        assert_eq!(
+            messages[1]["content"],
+            "[document omitted: application/pdf is not supported on this upstream]"
+        );
+        assert!(!result.to_string().contains("JVBERi0xLjQK"));
     }
 
     #[test]
