@@ -39,7 +39,36 @@ pub async fn execute_usage_script(
     user_id: Option<&str>,
     template_type: Option<&str>,
 ) -> Result<Value, AppError> {
-    let limits = ScriptLimits::for_timeout(timeout_secs);
+    // 使用全局 HTTP 客户端（已包含代理配置）
+    let client = crate::proxy::http_client::get();
+    execute_usage_script_with(
+        &client,
+        &ScriptLimits::for_timeout(timeout_secs),
+        script_code,
+        api_key,
+        base_url,
+        timeout_secs,
+        access_token,
+        user_id,
+        template_type,
+    )
+    .await
+}
+
+/// 以指定 HTTP 客户端和资源上限执行用量查询脚本
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_usage_script_with(
+    client: &reqwest::Client,
+    limits: &ScriptLimits,
+    script_code: &str,
+    api_key: &str,
+    base_url: &str,
+    timeout_secs: u64,
+    access_token: Option<&str>,
+    user_id: Option<&str>,
+    template_type: Option<&str>,
+) -> Result<Value, AppError> {
+    let limits = *limits;
 
     // 检测是否为自定义模板模式
     // 优先使用前端传递的 template_type
@@ -75,7 +104,7 @@ pub async fn execute_usage_script(
 
     // 6. 发送 HTTP 请求
     let response_data =
-        send_http_request(&request, timeout_secs, limits.max_response_bytes).await?;
+        send_http_request(client, &request, timeout_secs, limits.max_response_bytes).await?;
 
     // 7. 在阻塞线程池中执行 extractor
     let result: Value =
@@ -348,12 +377,11 @@ struct RequestConfig {
 
 /// 发送 HTTP 请求
 async fn send_http_request(
+    client: &reqwest::Client,
     config: &RequestConfig,
     timeout_secs: u64,
     max_response_bytes: usize,
 ) -> Result<String, AppError> {
-    // 使用全局 HTTP 客户端（已包含代理配置）
-    let client = crate::proxy::http_client::get();
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
     let request_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
 
@@ -946,5 +974,271 @@ mod tests {
         )
         .expect_err("unbounded recursion must throw");
         assert_eq!(localized_key(err), "usage_script.config_parse_failed");
+    }
+}
+
+/// 针对本地回环 HTTP 服务器的端到端测试。
+///
+/// 使用 `no_proxy()` 的独立客户端，不依赖全局 HTTP 客户端，也不受环境中
+/// HTTP(S)_PROXY 的影响。
+#[cfg(test)]
+mod e2e {
+    use super::*;
+    use axum::body::{Body, Bytes};
+    use axum::extract::State;
+    use axum::http::{header::AUTHORIZATION, HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use serde_json::json;
+    use std::convert::Infallible;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    const API_KEY: &str = "sk-e2e-test";
+    const BIG_BODY_BYTES: usize = 3 * 1024 * 1024;
+    const SCRIPT_TEMPLATE: &str = "({
+        request: {
+            url: '__URL__',
+            method: 'GET',
+            headers: { Authorization: 'Bearer {{apiKey}}' }
+        },
+        extractor: __EXTRACTOR__
+    })";
+    const USAGE_EXTRACTOR: &str = "function (r) {
+        return { remaining: r.balance, unit: 'USD', planName: r.plan, isValid: true };
+    }";
+    const IDENTITY_EXTRACTOR: &str = "function (r) { return r; }";
+
+    #[derive(Clone, Default)]
+    struct ServerState {
+        hits: Arc<AtomicUsize>,
+        authorization: Arc<Mutex<Option<String>>>,
+    }
+
+    struct TestServer {
+        port: u16,
+        state: ServerState,
+    }
+
+    impl TestServer {
+        async fn start() -> Self {
+            let state = ServerState::default();
+            let app = Router::new()
+                .route("/ok", get(ok))
+                .route("/err", get(server_error))
+                .route("/text", get(text))
+                .route("/big", get(big))
+                .route("/big-chunked", get(big_chunked))
+                .with_state(state.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback listener");
+            let port = listener.local_addr().expect("local addr").port();
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.expect("serve test app");
+            });
+            Self { port, state }
+        }
+
+        fn base_url(&self) -> String {
+            format!("http://127.0.0.1:{}", self.port)
+        }
+
+        /// 一个与测试服务器不同的回环端口（不会被连接）
+        fn other_port(&self) -> u16 {
+            self.port.checked_add(1).unwrap_or(self.port - 1)
+        }
+
+        fn hits(&self) -> usize {
+            self.state.hits.load(Ordering::SeqCst)
+        }
+
+        fn authorization(&self) -> Option<String> {
+            self.state
+                .authorization
+                .lock()
+                .expect("authorization lock")
+                .clone()
+        }
+    }
+
+    async fn ok(State(state): State<ServerState>, headers: HeaderMap) -> Json<Value> {
+        state.hits.fetch_add(1, Ordering::SeqCst);
+        *state.authorization.lock().expect("authorization lock") = headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        Json(json!({ "balance": 12.5, "plan": "pro" }))
+    }
+
+    async fn server_error(State(state): State<ServerState>) -> (StatusCode, String) {
+        state.hits.fetch_add(1, Ordering::SeqCst);
+        (StatusCode::INTERNAL_SERVER_ERROR, "e".repeat(300))
+    }
+
+    async fn text(State(state): State<ServerState>) -> &'static str {
+        state.hits.fetch_add(1, Ordering::SeqCst);
+        "not json"
+    }
+
+    async fn big(State(state): State<ServerState>) -> String {
+        state.hits.fetch_add(1, Ordering::SeqCst);
+        "a".repeat(BIG_BODY_BYTES)
+    }
+
+    /// 不带 content-length 的分块响应，覆盖读取循环中的上限检查
+    async fn big_chunked(State(state): State<ServerState>) -> Body {
+        state.hits.fetch_add(1, Ordering::SeqCst);
+        let chunk = Bytes::from(vec![b'a'; 64 * 1024]);
+        let chunks =
+            (0..BIG_BODY_BYTES / chunk.len()).map(move |_| Ok::<_, Infallible>(chunk.clone()));
+        Body::from_stream(futures::stream::iter(chunks))
+    }
+
+    fn usage_script(url: &str, extractor: &str) -> String {
+        SCRIPT_TEMPLATE
+            .replace("__URL__", url)
+            .replace("__EXTRACTOR__", extractor)
+    }
+
+    async fn run(
+        script: &str,
+        base_url: &str,
+        template_type: Option<&str>,
+    ) -> Result<Value, AppError> {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build loopback client");
+        execute_usage_script_with(
+            &client,
+            &ScriptLimits::for_timeout(5),
+            script,
+            API_KEY,
+            base_url,
+            5,
+            None,
+            None,
+            template_type,
+        )
+        .await
+    }
+
+    fn expect_key(result: Result<Value, AppError>) -> &'static str {
+        match result {
+            Err(AppError::Localized { key, .. }) => key,
+            other => panic!("expected a localized error, got: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn success_extracts_usage_and_substitutes_api_key() {
+        let server = TestServer::start().await;
+        let script = usage_script("{{baseUrl}}/ok", USAGE_EXTRACTOR);
+
+        let result = run(&script, &server.base_url(), Some("general"))
+            .await
+            .expect("usage query must succeed");
+
+        assert_eq!(
+            result,
+            json!({ "remaining": 12.5, "unit": "USD", "planName": "pro", "isValid": true })
+        );
+        assert_eq!(
+            server.authorization().as_deref(),
+            Some("Bearer sk-e2e-test")
+        );
+        assert_eq!(server.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn http_error_reports_truncated_preview() {
+        let server = TestServer::start().await;
+        let script = usage_script("{{baseUrl}}/err", IDENTITY_EXTRACTOR);
+
+        match run(&script, &server.base_url(), Some("general")).await {
+            Err(AppError::Localized { key, en, .. }) => {
+                assert_eq!(key, "usage_script.http_error");
+                let expected_tail = format!(" : {}...", "e".repeat(200));
+                assert!(en.starts_with("HTTP 500"), "message: {en}");
+                assert!(en.ends_with(&expected_tail), "message: {en}");
+            }
+            other => panic!("expected http_error, got: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn non_json_body_is_a_parse_error() {
+        let server = TestServer::start().await;
+        let script = usage_script("{{baseUrl}}/text", IDENTITY_EXTRACTOR);
+
+        let result = run(&script, &server.base_url(), Some("general")).await;
+
+        assert_eq!(expect_key(result), "usage_script.response_parse_failed");
+    }
+
+    #[tokio::test]
+    async fn invalid_extractor_results_are_rejected() {
+        let server = TestServer::start().await;
+
+        let wrong_type = usage_script(
+            "{{baseUrl}}/ok",
+            "function (r) { return { remaining: 'x' }; }",
+        );
+        let result = run(&wrong_type, &server.base_url(), Some("general")).await;
+        assert_eq!(expect_key(result), "usage_script.remaining_type_error");
+
+        let empty = usage_script("{{baseUrl}}/ok", "function (r) { return []; }");
+        let result = run(&empty, &server.base_url(), Some("general")).await;
+        assert_eq!(expect_key(result), "usage_script.empty_array");
+    }
+
+    #[tokio::test]
+    async fn cross_origin_requests_are_rejected_before_sending() {
+        let server = TestServer::start().await;
+
+        let other_host = usage_script(
+            &format!("http://localhost:{}/ok", server.port),
+            USAGE_EXTRACTOR,
+        );
+        let result = run(&other_host, &server.base_url(), Some("general")).await;
+        assert_eq!(expect_key(result), "usage_script.request_host_mismatch");
+        assert_eq!(server.hits(), 0);
+
+        // 请求指向真实服务器，base_url 使用另一个端口：命中数为 0 证明请求未发出
+        let same_host = usage_script(&format!("{}/ok", server.base_url()), USAGE_EXTRACTOR);
+        let other_port_base = format!("http://127.0.0.1:{}", server.other_port());
+        let result = run(&same_host, &other_port_base, Some("general")).await;
+        assert_eq!(expect_key(result), "usage_script.request_port_mismatch");
+        assert_eq!(server.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn custom_template_allows_other_loopback_port() {
+        let server = TestServer::start().await;
+        let script = usage_script(&format!("{}/ok", server.base_url()), USAGE_EXTRACTOR);
+        let other_port_base = format!("http://127.0.0.1:{}", server.other_port());
+
+        let result = run(&script, &other_port_base, Some("custom"))
+            .await
+            .expect("custom template may call another loopback port");
+
+        assert_eq!(result["remaining"], json!(12.5));
+        assert_eq!(server.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_rejected() {
+        let server = TestServer::start().await;
+
+        let with_length = usage_script("{{baseUrl}}/big", IDENTITY_EXTRACTOR);
+        let result = run(&with_length, &server.base_url(), Some("general")).await;
+        assert_eq!(expect_key(result), "usage_script.response_too_large");
+
+        let chunked = usage_script("{{baseUrl}}/big-chunked", IDENTITY_EXTRACTOR);
+        let result = run(&chunked, &server.base_url(), Some("general")).await;
+        assert_eq!(expect_key(result), "usage_script.response_too_large");
+
+        assert_eq!(server.hits(), 2);
     }
 }
