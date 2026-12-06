@@ -26,6 +26,12 @@ pub fn get_app_config_dir_override() -> Option<PathBuf> {
     override_cache().read().ok()?.clone()
 }
 
+/// Test-only: set the cached app_config_dir override directly.
+#[cfg(test)]
+pub(crate) fn set_app_config_dir_override_for_test(value: Option<PathBuf>) {
+    update_cached_override(value);
+}
+
 fn read_override_from_store(app: &tauri::AppHandle) -> Option<PathBuf> {
     let store = match app.store_builder("app_paths.json").build() {
         Ok(store) => store,

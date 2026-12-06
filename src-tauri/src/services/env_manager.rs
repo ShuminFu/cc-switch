@@ -241,7 +241,9 @@ fn append_line(content: &str, line: &str) -> String {
 /// Create backup file before deletion
 fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
     let backup_dir = get_backup_dir();
-    fs::create_dir_all(&backup_dir).map_err(|e| format!("创建备份目录失败: {e}"))?;
+    // Env backups hold the removed keys' values: owner-only dir and files.
+    crate::config::create_private_dir_all(&backup_dir)
+        .map_err(|e| format!("创建备份目录失败: {e}"))?;
 
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string();
     let (backup_file, mut file) = create_unique_backup_file(&backup_dir, &timestamp)?;
@@ -269,7 +271,8 @@ fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
 }
 
 /// Create `env-backup-<timestamp>.json` (or `..._N.json` on collision) with
-/// `create_new`, so two backups never overwrite each other.
+/// `create_new`, so two backups never overwrite each other. On unix the file
+/// is created owner-only (`0600`).
 fn create_unique_backup_file(dir: &Path, timestamp: &str) -> Result<(PathBuf, fs::File), String> {
     const MAX_ATTEMPTS: usize = 1000;
     for attempt in 0..MAX_ATTEMPTS {
@@ -279,11 +282,14 @@ fn create_unique_backup_file(dir: &Path, timestamp: &str) -> Result<(PathBuf, fs
             format!("{BACKUP_PREFIX}{timestamp}_{attempt}{BACKUP_SUFFIX}")
         };
         let path = dir.join(name);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("创建备份文件失败: {e}")),
@@ -876,6 +882,29 @@ mod tests {
             assert!(Path::new(&a.backup_path).exists());
             assert!(Path::new(&b.backup_path).exists());
             assert_eq!(dir_entries(&dir).len(), 4);
+        }
+
+        #[test]
+        #[serial]
+        fn env_backup_is_owner_only() {
+            use std::os::unix::fs::PermissionsExt;
+            let _home = TestHome::new();
+            let dir = get_backup_dir();
+            // A backups dir left behind with a permissive mode is tightened.
+            fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let info = create_backup(&[file_conflict(
+                "ANTHROPIC_API_KEY",
+                "sk-secret",
+                "/home/u/.zshrc:1",
+                Some("export ANTHROPIC_API_KEY=sk-secret"),
+            )])
+            .unwrap();
+
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(Path::new(&info.backup_path)), 0o600);
+            assert_eq!(mode(&dir), 0o700);
         }
     }
 }
