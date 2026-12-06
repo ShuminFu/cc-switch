@@ -1170,7 +1170,24 @@
     "fetchModelsEndpointNotFound": "利用可能なモデル一覧エンドポイントが見つかりません。Base URL を確認するか、プロバイダーが該当 API を公開しているかご確認ください",
     "fetchModelsTimeout": "リクエストがタイムアウトしました。ネットワーク接続を確認してください",
     "codexAuthInvalid": "auth.json は有効な JSON オブジェクトである必要があります。修正してから保存してください",
-    "geminiConfigInvalid": "config.json は有効な JSON オブジェクトである必要があります。修正してから保存してください"
+    "geminiConfigInvalid": "config.json は有効な JSON オブジェクトである必要があります。修正してから保存してください",
+    "validation": {
+      "invalidUrl": "有効な URL を入力してください",
+      "configRequired": "設定内容を入力してください",
+      "jsonInvalid": "設定 JSON の形式が正しくありません",
+      "jsonInvalidAtPosition": "JSON 形式エラー: {{detail}}（位置: {{position}}）",
+      "jsonInvalidAtLine": "JSON 形式エラー: {{line}} 行 {{column}} 列",
+      "jsonInvalidDetail": "JSON 形式エラー: {{detail}}",
+      "mustBeObject": "{{field}}は JSON オブジェクトである必要があります",
+      "jsonSyntax": "{{field}}の JSON 形式が正しくありません。構文を確認してください",
+      "commonConfigParseFailed": "設定 JSON を解析できないため、共通設定を適用できません",
+      "fieldConfig": "設定",
+      "fieldCommonSnippet": "共通設定スニペット",
+      "fieldExtractedConfig": "抽出した設定",
+      "authMustBeObject": "Auth JSON はオブジェクトである必要があります",
+      "configMustBeObject": "設定は JSON オブジェクトである必要があります",
+      "invalidJsonFormat": "JSON の形式が無効です"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",

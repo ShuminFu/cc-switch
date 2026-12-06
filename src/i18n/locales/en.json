@@ -1170,7 +1170,24 @@
     "fetchModelsEndpointNotFound": "No reachable models endpoint found. Please check the Base URL or confirm whether the provider exposes this API.",
     "fetchModelsTimeout": "Request timed out, please check network connection",
     "codexAuthInvalid": "auth.json must be a valid JSON object. Fix it before saving.",
-    "geminiConfigInvalid": "config.json must be a valid JSON object. Fix it before saving."
+    "geminiConfigInvalid": "config.json must be a valid JSON object. Fix it before saving.",
+    "validation": {
+      "invalidUrl": "Please enter a valid URL",
+      "configRequired": "Please fill in the configuration",
+      "jsonInvalid": "Invalid configuration JSON",
+      "jsonInvalidAtPosition": "Invalid JSON: {{detail}} (position {{position}})",
+      "jsonInvalidAtLine": "Invalid JSON: line {{line}}, column {{column}}",
+      "jsonInvalidDetail": "Invalid JSON: {{detail}}",
+      "mustBeObject": "{{field}} must be a JSON object",
+      "jsonSyntax": "{{field}} contains invalid JSON. Please check the syntax",
+      "commonConfigParseFailed": "Failed to parse the configuration JSON, so the common config cannot be applied",
+      "fieldConfig": "Configuration",
+      "fieldCommonSnippet": "Common config snippet",
+      "fieldExtractedConfig": "Extracted configuration",
+      "authMustBeObject": "Auth JSON must be an object",
+      "configMustBeObject": "Config must be a JSON object",
+      "invalidJsonFormat": "Invalid JSON format"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",

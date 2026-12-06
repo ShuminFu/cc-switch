@@ -1170,7 +1170,24 @@
     "fetchModelsEndpointNotFound": "未找到可用的模型列表端点，请检查 Base URL 或确认供应商是否开放该接口",
     "fetchModelsTimeout": "请求超时，请检查网络连接",
     "codexAuthInvalid": "auth.json 必须是有效的 JSON 对象，请修正后再保存",
-    "geminiConfigInvalid": "config.json 必须是有效的 JSON 对象，请修正后再保存"
+    "geminiConfigInvalid": "config.json 必须是有效的 JSON 对象，请修正后再保存",
+    "validation": {
+      "invalidUrl": "请输入有效的网址",
+      "configRequired": "请填写配置内容",
+      "jsonInvalid": "配置 JSON 格式错误",
+      "jsonInvalidAtPosition": "JSON 格式错误：{{detail}}（位置：{{position}}）",
+      "jsonInvalidAtLine": "JSON 格式错误：第 {{line}} 行，第 {{column}} 列",
+      "jsonInvalidDetail": "JSON 格式错误：{{detail}}",
+      "mustBeObject": "{{field}}必须是 JSON 对象",
+      "jsonSyntax": "{{field}}JSON格式错误，请检查语法",
+      "commonConfigParseFailed": "配置 JSON 解析失败，无法应用通用配置",
+      "fieldConfig": "配置",
+      "fieldCommonSnippet": "通用配置片段",
+      "fieldExtractedConfig": "提取的配置",
+      "authMustBeObject": "Auth JSON 必须是对象",
+      "configMustBeObject": "配置必须是 JSON 对象",
+      "invalidJsonFormat": "JSON 格式无效"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 认证",

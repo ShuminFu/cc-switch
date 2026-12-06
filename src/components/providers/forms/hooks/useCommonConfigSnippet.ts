@@ -212,6 +212,7 @@ export function useCommonConfigSnippet({
         getSettingsConfig?.() ?? settingsConfig,
         commonConfigSnippet,
         checked,
+        t,
       );
 
       if (snippetError) {
@@ -230,7 +231,7 @@ export function useCommonConfigSnippet({
         isUpdatingFromCommonConfig.current = false;
       }, 0);
     },
-    [settingsConfig, getSettingsConfig, commonConfigSnippet, onConfigChange],
+    [settingsConfig, getSettingsConfig, commonConfigSnippet, onConfigChange, t],
   );
 
   // 处理通用配置片段变化
@@ -265,7 +266,11 @@ export function useCommonConfigSnippet({
       }
 
       // 验证JSON格式
-      const validationError = validateJsonConfig(value, "通用配置片段");
+      const validationError = validateJsonConfig(
+        value,
+        t("providerForm.validation.fieldCommonSnippet"),
+        t,
+      );
       if (validationError) {
         setCommonConfigError(validationError);
       } else {
@@ -287,6 +292,7 @@ export function useCommonConfigSnippet({
           currentConfig,
           previousSnippet,
           false,
+          t,
         );
         if (removeResult.error) {
           setCommonConfigError(removeResult.error);
@@ -296,6 +302,7 @@ export function useCommonConfigSnippet({
           removeResult.updatedConfig,
           value,
           true,
+          t,
         );
 
         if (addResult.error) {
@@ -318,6 +325,7 @@ export function useCommonConfigSnippet({
       getSettingsConfig,
       useCommonConfig,
       onConfigChange,
+      t,
     ],
   );
 
@@ -350,7 +358,11 @@ export function useCommonConfigSnippet({
       }
 
       // 验证 JSON 格式
-      const validationError = validateJsonConfig(extracted, "提取的配置");
+      const validationError = validateJsonConfig(
+        extracted,
+        t("providerForm.validation.fieldExtractedConfig"),
+        t,
+      );
       if (validationError) {
         setCommonConfigError(validationError);
         return;
