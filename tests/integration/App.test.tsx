@@ -157,8 +157,10 @@ vi.mock("@/components/mcp/McpPanel", () => ({
     ),
 }));
 
-const renderApp = (AppComponent: ComponentType) => {
-  const client = new QueryClient();
+const renderApp = (
+  AppComponent: ComponentType,
+  client: QueryClient = new QueryClient(),
+) => {
   return render(
     <QueryClientProvider client={client}>
       <Suspense fallback={<div data-testid="loading">loading</div>}>
@@ -481,5 +483,86 @@ describe("App integration with MSW", () => {
     );
     expect(deleteCalls).toBe(1);
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  const createNoRetryClient = () =>
+    new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  it("shows an error panel with retry when the provider list fails to load", async () => {
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_providers`, () =>
+        HttpResponse.text("db locked", { status: 500 }),
+      ),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App, createNoRetryClient());
+
+    expect(await screen.findByText("provider.loadFailed")).toBeInTheDocument();
+    expect(screen.getByText("db locked")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-list")).toBeNull();
+
+    server.resetHandlers();
+    fireEvent.click(screen.getByText("common.retry"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+    expect(screen.queryByText("provider.loadFailed")).toBeNull();
+  });
+
+  it("keeps showing loaded providers when a background refetch fails", async () => {
+    const client = createNoRetryClient();
+    const { default: App } = await import("@/App");
+    renderApp(App, client);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    let failedCalls = 0;
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_providers`, () => {
+        failedCalls += 1;
+        return HttpResponse.text("db locked", { status: 500 });
+      }),
+    );
+
+    emitTauriEvent("provider-switched", { appType: "claude" });
+
+    await waitFor(() => expect(failedCalls).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(client.getQueryState(["providers", "claude"])?.status).toBe(
+        "error",
+      ),
+    );
+
+    expect(screen.getByTestId("provider-list").textContent).toContain(
+      "claude-1",
+    );
+    expect(screen.queryByText("provider.loadFailed")).toBeNull();
+  });
+
+  it("still renders the provider list when the current provider lookup fails", async () => {
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_current_provider`, () =>
+        HttpResponse.text("no current", { status: 500 }),
+      ),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App, createNoRetryClient());
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+    expect(screen.getByTestId("current-provider").textContent).toBe("");
+    expect(screen.queryByText("provider.loadFailed")).toBeNull();
   });
 });
