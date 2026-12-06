@@ -3119,6 +3119,44 @@ impl ProxyService {
             .map_err(|e| format!("获取代理配置失败: {e}"))
     }
 
+    /// 更新全局代理配置（监听地址、端口、日志开关）
+    ///
+    /// `proxy_enabled` 由 [`Self::start`] / [`Self::stop`] 维护，前端传入的值可能来自过期缓存，
+    /// 因此始终保留数据库中的当前值。若代理正在运行，仅热应用日志开关；监听地址/端口
+    /// 只持久化，在下次启动时生效（前端仅在代理停止时允许修改它们）。
+    pub async fn update_global_config(&self, mut config: GlobalProxyConfig) -> Result<(), String> {
+        let previous = self
+            .db
+            .get_global_proxy_config()
+            .await
+            .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
+        config.proxy_enabled = previous.proxy_enabled;
+
+        self.db
+            .update_global_proxy_config(config.clone())
+            .await
+            .map_err(|e| format!("保存全局代理配置失败: {e}"))?;
+
+        if let Some(server) = self.server.read().await.as_ref() {
+            let mut runtime = server.runtime_config().await;
+            if runtime.enable_logging != config.enable_logging {
+                runtime.enable_logging = config.enable_logging;
+                server.apply_runtime_config(&runtime).await;
+                log::info!("已实时应用请求日志开关: {}", config.enable_logging);
+            }
+        }
+
+        Ok(())
+    }
+
+    #[cfg(test)]
+    async fn running_runtime_config_for_test(&self) -> Option<ProxyConfig> {
+        match self.server.read().await.as_ref() {
+            Some(server) => Some(server.runtime_config().await),
+            None => None,
+        }
+    }
+
     /// 更新代理配置
     pub async fn update_config(&self, config: &ProxyConfig) -> Result<(), String> {
         // 记录旧配置用于判定是否需要重启
@@ -3956,6 +3994,205 @@ mod tests {
         }
 
         service.stop().await.expect("stop proxy");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn global_logging_toggle_applies_to_running_server() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        service.start().await.expect("start proxy");
+        let before = service
+            .running_runtime_config_for_test()
+            .await
+            .expect("running server runtime config");
+        assert!(before.enable_logging, "request logging is on by default");
+
+        let current = db
+            .get_global_proxy_config()
+            .await
+            .expect("read global config");
+        service
+            .update_global_config(GlobalProxyConfig {
+                enable_logging: false,
+                listen_address: "0.0.0.0".to_string(),
+                listen_port: 54321,
+                ..current
+            })
+            .await
+            .expect("update global config");
+
+        let runtime = service
+            .running_runtime_config_for_test()
+            .await
+            .expect("server should keep running");
+        assert!(
+            !runtime.enable_logging,
+            "logging toggle must reach the running server without a restart"
+        );
+        assert_eq!(runtime.listen_address, before.listen_address);
+        assert_eq!(runtime.listen_port, before.listen_port);
+
+        let stored = db
+            .get_global_proxy_config()
+            .await
+            .expect("read stored global config");
+        assert!(!stored.enable_logging);
+        assert_eq!(stored.listen_address, "0.0.0.0");
+        assert_eq!(stored.listen_port, 54321);
+
+        service.stop().await.expect("stop proxy");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn global_config_preserves_runtime_proxy_enabled() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        service.start().await.expect("start proxy");
+        let running = db
+            .get_global_proxy_config()
+            .await
+            .expect("read global config while running");
+        assert!(running.proxy_enabled);
+
+        service
+            .update_global_config(GlobalProxyConfig {
+                proxy_enabled: false,
+                ..running
+            })
+            .await
+            .expect("update global config while running");
+        assert!(
+            db.get_global_proxy_config()
+                .await
+                .expect("read global config")
+                .proxy_enabled,
+            "a stale proxy_enabled=false must not overwrite the running state"
+        );
+
+        service.stop().await.expect("stop proxy");
+        let stopped = db
+            .get_global_proxy_config()
+            .await
+            .expect("read global config while stopped");
+        assert!(!stopped.proxy_enabled);
+
+        service
+            .update_global_config(GlobalProxyConfig {
+                proxy_enabled: true,
+                ..stopped
+            })
+            .await
+            .expect("update global config while stopped");
+        assert!(
+            !db.get_global_proxy_config()
+                .await
+                .expect("read global config")
+                .proxy_enabled,
+            "a stale proxy_enabled=true must not mark a stopped proxy as running"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn global_config_persists_address_while_stopped() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+
+        service
+            .update_global_config(GlobalProxyConfig {
+                proxy_enabled: false,
+                listen_address: "0.0.0.0".to_string(),
+                listen_port: 23456,
+                enable_logging: false,
+            })
+            .await
+            .expect("update global config while stopped");
+
+        let stored = db
+            .get_global_proxy_config()
+            .await
+            .expect("read stored global config");
+        assert_eq!(stored.listen_address, "0.0.0.0");
+        assert_eq!(stored.listen_port, 23456);
+        assert!(!stored.enable_logging);
+        assert!(!stored.proxy_enabled);
+        for app_type in TUNED_APPS {
+            assert_eq!(
+                stored_listen_port(&db, app_type),
+                23456,
+                "{app_type} row should mirror the global listen port"
+            );
+        }
+        assert!(service.running_runtime_config_for_test().await.is_none());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn enabling_failover_does_not_resurrect_takeover_disabled_during_p1_switch() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = crate::store::AppState::new(db.clone());
+        let provider = Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "provider-key",
+                    "ANTHROPIC_BASE_URL": "https://api.example.com"
+                }
+            }),
+            None,
+        );
+        db.save_provider("claude", &provider)
+            .expect("save provider");
+        db.set_current_provider("claude", "p1")
+            .expect("set db current provider");
+        db.set_proxy_flags_sync("claude", true, false)
+            .expect("mark claude as taken over");
+
+        let switch_guard = state.proxy_service.lock_switch_for_app("claude").await;
+        let enable_failover =
+            crate::commands::set_auto_failover_enabled_internal(&state, "claude", true);
+        let disable_takeover = async {
+            // `enable_failover` has passed its takeover check and is parked on the switch lock.
+            tokio::task::yield_now().await;
+            db.set_proxy_flags_sync("claude", false, false)
+                .expect("disable takeover while the P1 switch waits");
+            drop(switch_guard);
+        };
+        let (result, ()) = tokio::join!(enable_failover, disable_takeover);
+        assert_eq!(
+            result.expect("enable failover"),
+            Some("p1".to_string()),
+            "failover should switch to the auto-added P1"
+        );
+
+        let config = db
+            .get_proxy_config_for_app("claude")
+            .await
+            .expect("read claude proxy config");
+        assert!(
+            !config.enabled,
+            "a takeover disabled while the P1 switch waited must not be resurrected"
+        );
+        assert!(config.auto_failover_enabled);
     }
 
     #[test]

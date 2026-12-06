@@ -100,16 +100,14 @@ pub async fn get_global_proxy_config(
 
 /// 更新全局代理配置
 ///
-/// 更新统一的全局配置字段，会同时更新三行（claude/codex/gemini）
+/// 持久化监听地址、端口与日志开关（镜像写所有应用行）；`proxy_enabled` 由代理启停维护，
+/// 不接受前端覆盖。代理运行中时日志开关会立即生效。
 #[tauri::command]
 pub async fn update_global_proxy_config(
     state: tauri::State<'_, AppState>,
     config: GlobalProxyConfig,
 ) -> Result<(), String> {
-    let db = &state.db;
-    db.update_global_proxy_config(config)
-        .await
-        .map_err(|e| e.to_string())
+    state.proxy_service.update_global_config(config).await
 }
 
 /// 获取指定应用的代理配置
@@ -126,26 +124,43 @@ pub async fn get_proxy_config_for_app(
         .map_err(|e| e.to_string())
 }
 
-/// 更新指定应用的代理配置
-///
-/// 更新应用级配置（enabled、auto_failover、超时、熔断器等）
-#[tauri::command]
-pub async fn update_proxy_config_for_app(
-    state: tauri::State<'_, AppState>,
+async fn update_proxy_config_for_app_internal(
+    state: &AppState,
     config: AppProxyConfig,
 ) -> Result<(), String> {
-    let db = &state.db;
-    let app_type = config.app_type.clone();
     let circuit_config = CircuitBreakerConfig::from(&config);
 
-    db.update_proxy_config_for_app(config)
+    state
+        .db
+        .update_proxy_tuning_for_app(&config)
         .await
         .map_err(|e| e.to_string())?;
 
     state
         .proxy_service
-        .update_circuit_breaker_config_for_app(&app_type, circuit_config)
+        .update_circuit_breaker_config_for_app(&config.app_type, circuit_config)
         .await
+}
+
+#[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
+pub async fn update_proxy_config_for_app_test_hook(
+    state: &AppState,
+    config: AppProxyConfig,
+) -> Result<(), String> {
+    update_proxy_config_for_app_internal(state, config).await
+}
+
+/// 更新指定应用的代理配置
+///
+/// 仅更新应用级调优字段（重试、超时、熔断器）。`enabled` 与 `auto_failover_enabled`
+/// 分别由 `set_proxy_takeover_for_app` 与 `set_auto_failover_enabled` 维护，这里忽略传入值，
+/// 避免前端用过期缓存覆盖它们。
+#[tauri::command]
+pub async fn update_proxy_config_for_app(
+    state: tauri::State<'_, AppState>,
+    config: AppProxyConfig,
+) -> Result<(), String> {
+    update_proxy_config_for_app_internal(&state, config).await
 }
 
 async fn get_default_cost_multiplier_internal(
