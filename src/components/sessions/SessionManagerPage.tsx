@@ -1,4 +1,5 @@
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -29,6 +30,7 @@ import {
   List,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ChevronsDownUp,
 } from "lucide-react";
 import {
@@ -64,12 +66,15 @@ import {
 } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { isMac } from "@/lib/platform";
+import { isTextEditableTarget } from "@/utils/domUtils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
   extractCodexPromptPreview,
+  FIND_IN_CONVERSATION_MIN_QUERY_LENGTH,
+  findMessageMatches,
   formatSessionMessagePreview,
   formatSessionTitle,
   formatTimestamp,
@@ -97,6 +102,8 @@ type SessionListViewMode = "flat" | "grouped";
 
 /** Flat lists longer than this are virtualized; shorter ones render as-is. */
 const SESSION_LIST_VIRTUALIZE_THRESHOLD = 200;
+
+const NO_FIND_MATCHES: number[] = [];
 
 type GroupSelectionState = {
   checked: boolean | "indeterminate";
@@ -210,6 +217,12 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   );
   const [tocDialogOpen, setTocDialogOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  // Find in conversation (Mod+F) for the selected session.
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCursor, setFindCursor] = useState(0);
+  const [findFocusRequest, setFindFocusRequest] = useState(0);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
   );
@@ -436,6 +449,111 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         };
       });
   }, [isCodexSession, messages]);
+
+  // Matching runs against a deferred copy of the query so typing stays
+  // responsive in long conversations. The active match is derived from the
+  // cursor, so it stays highlighted until the bar closes or the session
+  // changes (unlike the TOC highlight, which clears itself after 2 s).
+  const deferredFindQuery = useDeferredValue(findQuery);
+  const findNeedle = deferredFindQuery.trim();
+  const findMatches = useMemo(() => {
+    if (!findOpen) return NO_FIND_MATCHES;
+    const matches = findMessageMatches(messages, findNeedle);
+    // Keep "no matches" referentially stable so the effect below only runs
+    // when there is actually a new set of matches to jump to.
+    return matches.length > 0 ? matches : NO_FIND_MATCHES;
+  }, [findOpen, messages, findNeedle]);
+  const findQueryActive =
+    findOpen && findNeedle.length >= FIND_IN_CONVERSATION_MIN_QUERY_LENGTH;
+  const findCurrent =
+    findMatches.length === 0
+      ? -1
+      : Math.min(findCursor, findMatches.length - 1);
+  const findActiveIndex = findCurrent >= 0 ? findMatches[findCurrent] : null;
+
+  useEffect(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindCursor(0);
+  }, [selectedKey]);
+
+  // A new match set (new query or new messages) starts at its first match.
+  useEffect(() => {
+    setFindCursor(0);
+    if (findMatches.length > 0) {
+      virtualizer.scrollToIndex(findMatches[0], { align: "center" });
+    }
+  }, [findMatches, virtualizer]);
+
+  useEffect(() => {
+    if (findFocusRequest === 0) return;
+    const input = findInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [findFocusRequest]);
+
+  const openFind = useCallback(() => {
+    setFindOpen(true);
+    setFindFocusRequest((current) => current + 1);
+  }, []);
+
+  const closeFind = () => {
+    setFindOpen(false);
+    // Move focus out of the bar before it unmounts.
+    scrollContainerRef.current?.focus({ preventScroll: true });
+  };
+
+  const stepFind = (delta: 1 | -1) => {
+    const total = findMatches.length;
+    if (total === 0) return;
+    const next = (findCurrent + delta + total) % total;
+    setFindCursor(next);
+    virtualizer.scrollToIndex(findMatches[next], { align: "center" });
+  };
+
+  // Handled on the bar itself (not on window): React's root listener runs
+  // before App's window-level Escape handler, which skips defaultPrevented
+  // events and so does not navigate away from the page.
+  const handleFindKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeFind();
+      return;
+    }
+    if (event.key === "Enter" && event.target === findInputRef.current) {
+      event.preventDefault();
+      stepFind(event.shiftKey ? -1 : 1);
+    }
+  };
+
+  const hasSelectedSession = selectedSession !== null;
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.key.toLowerCase() !== "f") return;
+      // Leave Mod+F alone while typing elsewhere (same rule as ProviderList).
+      if (
+        isTextEditableTarget(event.target) &&
+        event.target !== findInputRef.current
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (hasSelectedSession) {
+        openFind();
+      } else {
+        setIsSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 0);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [hasSelectedSession, openFind]);
 
   const scrollToMessage = (index: number) => {
     virtualizer.scrollToIndex(index, { align: "center", behavior: "smooth" });
@@ -1701,11 +1819,98 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <Badge variant="secondary" className="text-xs">
                               {messages.length}
                             </Badge>
+                            {!findOpen && (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="ml-auto size-7"
+                                    aria-label={t("sessionManager.find.open")}
+                                    onClick={openFind}
+                                  >
+                                    <Search className="size-3.5" />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  {`${t("sessionManager.find.open")} (${
+                                    isMac() ? "⌘F" : "Ctrl+F"
+                                  })`}
+                                </TooltipContent>
+                              </Tooltip>
+                            )}
                           </div>
+                          {findOpen && (
+                            <div
+                              role="search"
+                              aria-label={t("sessionManager.find.open")}
+                              className="mt-2 flex items-center gap-1"
+                              onKeyDown={handleFindKeyDown}
+                            >
+                              <div className="relative flex-1 min-w-0">
+                                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+                                <Input
+                                  ref={findInputRef}
+                                  value={findQuery}
+                                  onChange={(event) =>
+                                    setFindQuery(event.target.value)
+                                  }
+                                  placeholder={t(
+                                    "sessionManager.find.placeholder",
+                                  )}
+                                  aria-label={t(
+                                    "sessionManager.find.placeholder",
+                                  )}
+                                  className="h-8 pl-8 text-sm"
+                                />
+                              </div>
+                              <span
+                                className="shrink-0 min-w-[3rem] text-center text-xs tabular-nums text-muted-foreground"
+                                aria-live="polite"
+                                data-testid="session-find-count"
+                              >
+                                {t("sessionManager.find.count", {
+                                  defaultValue: "{{current}}/{{total}}",
+                                  current: findCurrent + 1,
+                                  total: findMatches.length,
+                                })}
+                              </span>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 shrink-0"
+                                aria-label={t("sessionManager.find.prev")}
+                                disabled={findMatches.length === 0}
+                                onClick={() => stepFind(-1)}
+                              >
+                                <ChevronUp className="size-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 shrink-0"
+                                aria-label={t("sessionManager.find.next")}
+                                disabled={findMatches.length === 0}
+                                onClick={() => stepFind(1)}
+                              >
+                                <ChevronDown className="size-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 shrink-0"
+                                aria-label={t("sessionManager.find.close")}
+                                onClick={closeFind}
+                              >
+                                <X className="size-3.5" />
+                              </Button>
+                            </div>
+                          )}
                         </div>
                         <div
                           ref={scrollContainerRef}
-                          className="flex-1 overflow-y-auto px-4 pb-4 min-w-0"
+                          tabIndex={-1}
+                          className="flex-1 overflow-y-auto px-4 pb-4 min-w-0 focus:outline-none"
                         >
                           {isLoadingMessages ? (
                             <div className="flex items-center justify-center py-12">
@@ -1743,9 +1948,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                     <SessionMessageItem
                                       message={messages[virtualRow.index]}
                                       isActive={
-                                        activeMessageIndex === virtualRow.index
+                                        activeMessageIndex ===
+                                          virtualRow.index ||
+                                        findActiveIndex === virtualRow.index
                                       }
-                                      searchQuery={search}
+                                      searchQuery={
+                                        findQueryActive ? findNeedle : search
+                                      }
                                       onCopy={handleMessageCopy}
                                     />
                                   </div>

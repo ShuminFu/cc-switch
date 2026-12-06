@@ -978,6 +978,14 @@
     "copyMessage": "Copy Message",
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
+    "find": {
+      "open": "Find in conversation",
+      "placeholder": "Find text",
+      "prev": "Previous match",
+      "next": "Next match",
+      "close": "Close find bar",
+      "count": "{{current}}/{{total}}"
+    },
     "expandContent": "Expand full content",
     "collapseContent": "Collapse"
   },

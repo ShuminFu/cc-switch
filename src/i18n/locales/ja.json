@@ -978,6 +978,14 @@
     "copyMessage": "メッセージをコピー",
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
+    "find": {
+      "open": "会話内を検索",
+      "placeholder": "検索テキスト",
+      "prev": "前の一致",
+      "next": "次の一致",
+      "close": "検索バーを閉じる",
+      "count": "{{current}}/{{total}}"
+    },
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ"
   },

@@ -949,6 +949,14 @@
     "copyMessage": "複製訊息",
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
+    "find": {
+      "open": "在對話中尋找",
+      "placeholder": "尋找內容",
+      "prev": "上一個符合項目",
+      "next": "下一個符合項目",
+      "close": "關閉尋找列",
+      "count": "{{current}}/{{total}}"
+    },
     "expandContent": "展開完整內容",
     "collapseContent": "收起"
   },

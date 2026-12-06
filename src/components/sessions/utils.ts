@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { createElement } from "react";
-import { SessionMeta } from "@/types";
+import type { SessionMessage, SessionMeta } from "@/types";
 
 const CODEX_IDE_CONTEXT_PREFIX = "# Context from my IDE setup:";
 const CODEX_REQUEST_MARKER = "my request for codex";
@@ -256,6 +256,29 @@ export const formatSessionMessagePreview = (
   return (
     content.slice(0, maxLength) + (content.length > maxLength ? "..." : "")
   );
+};
+
+/** Minimum trimmed query length for find-in-conversation to match anything. */
+export const FIND_IN_CONVERSATION_MIN_QUERY_LENGTH = 2;
+
+/**
+ * Indices of the messages whose content contains `query` (case-insensitive,
+ * trimmed). Queries shorter than two characters match nothing.
+ */
+export const findMessageMatches = (
+  messages: SessionMessage[],
+  query: string,
+): number[] => {
+  const needle = query.trim().toLowerCase();
+  if (needle.length < FIND_IN_CONVERSATION_MIN_QUERY_LENGTH) return [];
+
+  const matches: number[] = [];
+  messages.forEach((message, index) => {
+    if (message.content.toLowerCase().includes(needle)) {
+      matches.push(index);
+    }
+  });
+  return matches;
 };
 
 export const highlightText = (text: string, query: string): ReactNode => {

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -156,6 +157,34 @@ const mockLayoutHeights = () =>
     .mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute("data-radix-scroll-area-viewport") ? 600 : 60;
     });
+
+const FIND_SESSION: SessionMeta = {
+  providerId: "codex",
+  sessionId: "find-session",
+  title: "Find Session",
+  summary: "Find summary",
+  projectDir: "/mock/find",
+  createdAt: 1,
+  lastActiveAt: 100,
+  sourcePath: "/mock/find/session.jsonl",
+  resumeCommand: "codex resume find-session",
+};
+
+const setFindFixtures = (messages: SessionMessage[]) =>
+  setSessionFixtures([FIND_SESSION], {
+    "codex:/mock/find/session.jsonl": messages,
+  });
+
+const pressModF = (target: Element = document.body) => {
+  const event = createEvent.keyDown(target, { key: "f", ctrlKey: true });
+  fireEvent(target, event);
+  return event;
+};
+
+const getFindInput = () =>
+  screen.getByRole("textbox", { name: "sessionManager.find.placeholder" });
+
+const getFindCount = () => screen.getByTestId("session-find-count");
 
 describe("SessionManagerPage", () => {
   beforeEach(() => {
@@ -687,6 +716,210 @@ describe("SessionManagerPage", () => {
     } finally {
       heightSpy.mockRestore();
     }
+  });
+
+  it("find in conversation counts and cycles matches", async () => {
+    setFindFixtures([
+      { role: "user", content: "Where is the Needle?", ts: 1 },
+      { role: "assistant", content: "Not here.", ts: 2 },
+      { role: "user", content: "found another NEEDLE", ts: 3 },
+    ]);
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Find Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    const event = pressModF();
+    expect(event.defaultPrevented).toBe(true);
+
+    const input = getFindInput();
+    await waitFor(() => expect(input).toHaveFocus());
+
+    fireEvent.change(input, { target: { value: "needle" } });
+    await waitFor(() => expect(getFindCount()).toHaveTextContent("1/2"));
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(getFindCount()).toHaveTextContent("2/2");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(getFindCount()).toHaveTextContent("1/2");
+
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(getFindCount()).toHaveTextContent("2/2");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionManager.find.next" }),
+    );
+    expect(getFindCount()).toHaveTextContent("1/2");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionManager.find.prev" }),
+    );
+    expect(getFindCount()).toHaveTextContent("2/2");
+  });
+
+  it("shows 0/0 and disables navigation when nothing matches", async () => {
+    setFindFixtures([{ role: "user", content: "hello world", ts: 1 }]);
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Find Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionManager.find.open" }),
+    );
+    const input = getFindInput();
+    await waitFor(() => expect(input).toHaveFocus());
+
+    expect(getFindCount()).toHaveTextContent("0/0");
+
+    // A single character is below the minimum query length.
+    fireEvent.change(input, { target: { value: "h" } });
+    await waitFor(() => expect(getFindCount()).toHaveTextContent("0/0"));
+
+    fireEvent.change(input, { target: { value: "missing" } });
+    await waitFor(() => expect(getFindCount()).toHaveTextContent("0/0"));
+    expect(
+      screen.getByRole("button", { name: "sessionManager.find.prev" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "sessionManager.find.next" }),
+    ).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: "WORLD" } });
+    await waitFor(() => expect(getFindCount()).toHaveTextContent("1/1"));
+    expect(
+      screen.getByRole("button", { name: "sessionManager.find.next" }),
+    ).not.toBeDisabled();
+  });
+
+  it("expands and highlights the current match inside a collapsed long message", async () => {
+    const longContent = `${"lorem ipsum ".repeat(200)}the hidden needle${" dolor".repeat(200)}`;
+    expect(longContent.length).toBeGreaterThan(3000);
+    setFindFixtures([{ role: "assistant", content: longContent, ts: 1 }]);
+    const heightSpy = mockLayoutHeights();
+
+    try {
+      renderPage();
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /展开完整内容/ }),
+        ).toBeInTheDocument(),
+      );
+      expect(screen.queryByText(/hidden needle/)).not.toBeInTheDocument();
+
+      pressModF();
+      fireEvent.change(getFindInput(), { target: { value: "needle" } });
+
+      await waitFor(() => expect(getFindCount()).toHaveTextContent("1/1"));
+      const mark = await screen.findByText("needle", { selector: "mark" });
+      expect(
+        screen.queryByRole("button", { name: /展开完整内容/ }),
+      ).not.toBeInTheDocument();
+      // The current match stays marked as active.
+      expect(mark.closest(".rounded-lg.border")).toHaveClass("ring-2");
+    } finally {
+      heightSpy.mockRestore();
+    }
+  });
+
+  it("Escape on a find-bar button is consumed", async () => {
+    setFindFixtures([{ role: "user", content: "needle", ts: 1 }]);
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Find Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    pressModF();
+    fireEvent.change(getFindInput(), { target: { value: "needle" } });
+    await waitFor(() => expect(getFindCount()).toHaveTextContent("1/1"));
+
+    const nextButton = screen.getByRole("button", {
+      name: "sessionManager.find.next",
+    });
+    const event = createEvent.keyDown(nextButton, { key: "Escape" });
+    fireEvent(nextButton, event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "sessionManager.find.open" }),
+    ).toBeInTheDocument();
+  });
+
+  it("Escape on the find input is consumed", async () => {
+    setFindFixtures([{ role: "user", content: "needle", ts: 1 }]);
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Find Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    pressModF();
+    const input = getFindInput();
+    const event = createEvent.keyDown(input, { key: "Escape" });
+    fireEvent(input, event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+  });
+
+  it("Mod+F without a selected session opens list search", async () => {
+    setSessionFixtures([], {});
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(screen.getByText("sessionManager.noSessions")).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByPlaceholderText("sessionManager.searchPlaceholder"),
+    ).not.toBeInTheDocument();
+
+    const event = pressModF();
+
+    expect(event.defaultPrevented).toBe(true);
+    const listSearch = await screen.findByPlaceholderText(
+      "sessionManager.searchPlaceholder",
+    );
+    await waitFor(() => expect(listSearch).toHaveFocus());
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+  });
+
+  it("Mod+F typed in another text field is left alone", async () => {
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Alpha Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    openSearch();
+    const listSearch = screen.getByPlaceholderText(
+      "sessionManager.searchPlaceholder",
+    );
+
+    const event = pressModF(listSearch);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
   });
 
   it("offers Hermes in the provider filter", async () => {
