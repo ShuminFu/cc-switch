@@ -23,21 +23,27 @@ static AUTO_BACKUP_NAME: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
+///
+/// `session_log_sync` holds this device's transcript cursors (file path -> mtime/offset);
+/// another device must never adopt them.
 const SYNC_SKIP_TABLES: &[&str] = &[
     "proxy_request_logs",
     "stream_check_logs",
     "provider_health",
     "proxy_live_backup",
     "usage_daily_rollups",
+    "session_log_sync",
 ];
 
-/// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
+/// Tables whose local rows survive a WebDAV import: they are copied from the live
+/// database into the staged import while the main connection is locked for the swap.
 /// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
 const SYNC_PRESERVE_TABLES: &[&str] = &[
     "proxy_request_logs",
     "stream_check_logs",
     "proxy_live_backup",
     "usage_daily_rollups",
+    "session_log_sync",
 ];
 
 /// A database backup entry for the UI
@@ -92,8 +98,8 @@ impl Database {
         self.import_sql_string_inner(sql_raw, &[])
     }
 
-    /// Import SQL generated for sync, then restore local-only tables from the
-    /// current device snapshot before replacing the main database.
+    /// Import SQL generated for sync, keeping this device's local-only tables
+    /// (logs, rollups, session cursors) when replacing the main database.
     pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
         self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES)
     }
@@ -103,34 +109,33 @@ impl Database {
         sql_raw: &str,
         preserve_tables: &[&str],
     ) -> Result<String, AppError> {
-        let sql_content = sql_raw.trim_start_matches('\u{feff}');
-        Self::validate_cc_switch_sql_export(sql_content)?;
-
-        let local_snapshot = if preserve_tables.is_empty() {
-            None
-        } else {
-            Some(self.snapshot_to_memory()?)
-        };
-
         // 在临时数据库执行导入并完成校验，确保失败既不会污染主库，也不会产生/轮换备份
-        let (_staging_file, staging) = Self::new_staging_db()?;
-        staging
-            .execute_batch(sql_content)
-            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
-        Self::finalize_staging(&staging, true)?;
-        if let Some(local_snapshot) = local_snapshot.as_ref() {
-            Self::restore_tables(local_snapshot, &staging, preserve_tables)?;
-        }
+        let (_staging_file, staging) = Self::stage_sql_import(sql_raw)?;
 
         // 校验通过后才备份现有数据库，再原子替换主库
         let backup_path = self.backup_database_file()?;
-        self.swap_in_staging(&staging)?;
+        self.swap_in_staging(&staging, preserve_tables)?;
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
 
         Ok(backup_id)
+    }
+
+    /// 在暂存数据库中执行 CC Switch SQL 导出并完成校验/迁移，返回待替换主库的暂存库。
+    ///
+    /// 返回的临时文件句柄必须与连接一起存活，否则文件会被提前删除。
+    fn stage_sql_import(sql_raw: &str) -> Result<(NamedTempFile, Connection), AppError> {
+        let sql_content = sql_raw.trim_start_matches('\u{feff}');
+        Self::validate_cc_switch_sql_export(sql_content)?;
+
+        let (staging_file, staging) = Self::new_staging_db()?;
+        staging
+            .execute_batch(sql_content)
+            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        Self::finalize_staging(&staging, true)?;
+        Ok((staging_file, staging))
     }
 
     /// 创建内存快照以避免长时间持有数据库锁
@@ -219,9 +224,15 @@ impl Database {
         )
     }
 
-    /// 用已校验的暂存数据库整体替换主库内容
-    fn swap_in_staging(&self, staging: &Connection) -> Result<(), AppError> {
+    /// 用已校验的暂存数据库整体替换主库内容。
+    ///
+    /// `preserve` 中的表在同一次持锁期间先从主库复制到暂存库，
+    /// 因此暂存期间代理/会话同步写入主库的行不会在替换时丢失。
+    fn swap_in_staging(&self, staging: &Connection, preserve: &[&str]) -> Result<(), AppError> {
         let mut main_conn = lock_conn!(self.conn);
+        if !preserve.is_empty() {
+            Self::copy_preserved_tables(&main_conn, staging, preserve)?;
+        }
         let backup =
             Backup::new(staging, &mut main_conn).map_err(|e| AppError::Database(e.to_string()))?;
         backup
@@ -243,60 +254,71 @@ impl Database {
         ))
     }
 
-    fn restore_tables(
-        source_conn: &Connection,
-        target_conn: &Connection,
+    /// 在 `target` 的单个事务内用 `source` 的行整体替换 `tables` 中各表的数据。
+    ///
+    /// 任一侧缺少的表会被跳过；只复制两侧都存在的列（按 `source` 的列顺序），
+    /// 因此目标表多出或重排的列不会影响复制。
+    fn copy_preserved_tables(
+        source: &Connection,
+        target: &Connection,
         tables: &[&str],
     ) -> Result<(), AppError> {
+        let tx = target
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("开启事务失败: {e}")))?;
+
         for table in tables {
-            if !Self::table_exists(source_conn, table)? || !Self::table_exists(target_conn, table)?
-            {
+            if !Self::table_exists(source, table)? || !Self::table_exists(&tx, table)? {
                 continue;
             }
 
-            let columns = Self::get_table_columns(source_conn, table)?;
+            let target_columns = Self::get_table_columns(&tx, table)?;
+            let columns: Vec<String> = Self::get_table_columns(source, table)?
+                .into_iter()
+                .filter(|column| target_columns.contains(column))
+                .collect();
             if columns.is_empty() {
                 continue;
             }
 
-            target_conn
-                .execute(&format!("DELETE FROM \"{table}\""), [])
+            tx.execute(&format!("DELETE FROM \"{table}\""), [])
                 .map_err(|e| AppError::Database(format!("清空表 {table} 失败: {e}")))?;
 
-            let placeholders = (1..=columns.len())
-                .map(|idx| format!("?{idx}"))
-                .collect::<Vec<_>>()
-                .join(", ");
             let cols = columns
                 .iter()
                 .map(|column| format!("\"{column}\""))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let insert_sql = format!("INSERT INTO \"{table}\" ({cols}) VALUES ({placeholders})");
+            let placeholders = (1..=columns.len())
+                .map(|idx| format!("?{idx}"))
+                .collect::<Vec<_>>()
+                .join(", ");
 
-            let mut stmt = source_conn
-                .prepare(&format!("SELECT * FROM \"{table}\""))
+            let mut insert = tx
+                .prepare(&format!(
+                    "INSERT INTO \"{table}\" ({cols}) VALUES ({placeholders})"
+                ))
+                .map_err(|e| AppError::Database(format!("准备写入表 {table} 失败: {e}")))?;
+            let mut select = source
+                .prepare(&format!("SELECT {cols} FROM \"{table}\""))
                 .map_err(|e| AppError::Database(format!("读取表 {table} 失败: {e}")))?;
-            let mut rows = stmt
+            let mut rows = select
                 .query([])
                 .map_err(|e| AppError::Database(format!("查询表 {table} 数据失败: {e}")))?;
 
             while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
-                let mut values = Vec::with_capacity(columns.len());
-                for idx in 0..columns.len() {
-                    values.push(
-                        row.get::<_, rusqlite::types::Value>(idx)
-                            .map_err(|e| AppError::Database(e.to_string()))?,
-                    );
-                }
-
-                target_conn
-                    .execute(&insert_sql, rusqlite::params_from_iter(values.iter()))
+                let values = (0..columns.len())
+                    .map(|idx| row.get::<_, rusqlite::types::Value>(idx))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                insert
+                    .execute(rusqlite::params_from_iter(values.iter()))
                     .map_err(|e| AppError::Database(format!("恢复表 {table} 数据失败: {e}")))?;
             }
         }
 
-        Ok(())
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交保留表数据失败: {e}")))
     }
 
     /// Periodic backup: create a new backup if the latest one is older than the configured interval
@@ -673,7 +695,7 @@ impl Database {
             .unwrap_or_default();
 
         // Step 4: Replace the main database with the validated copy
-        self.swap_in_staging(&staging)?;
+        self.swap_in_staging(&staging, &[])?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
         Ok(safety_id)
@@ -770,7 +792,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, CC_SWITCH_SQL_EXPORT_HEADER, SCHEMA_VERSION};
+    use super::{Database, CC_SWITCH_SQL_EXPORT_HEADER, SCHEMA_VERSION, SYNC_PRESERVE_TABLES};
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
     use rusqlite::backup::Backup;
@@ -780,6 +802,8 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     /// Isolated `CC_SWITCH_TEST_HOME` with a placeholder `cc-switch.db` (so
@@ -900,6 +924,193 @@ mod tests {
     }
 
     const DAY: Duration = Duration::from_secs(86400);
+
+    type SessionCursor = (String, i64, i64, i64);
+
+    fn insert_session_cursor(
+        db: &Database,
+        file_path: &str,
+        last_modified: i64,
+        last_line_offset: i64,
+    ) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+             VALUES (?1, ?2, ?3, 1000)",
+            rusqlite::params![file_path, last_modified, last_line_offset],
+        )?;
+        Ok(())
+    }
+
+    fn session_cursors(db: &Database) -> Result<Vec<SessionCursor>, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let mut stmt = conn.prepare(
+            "SELECT file_path, last_modified, last_line_offset, last_synced_at
+             FROM session_log_sync ORDER BY file_path",
+        )?;
+        let cursors = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(cursors)
+    }
+
+    fn insert_request_log(db: &Database, request_id: &str) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, total_cost_usd,
+                latency_ms, status_code, created_at
+            ) VALUES (?1, 'local-provider', 'claude', 'claude-3', 100, 50, '0.01', 120, 200, 1000)",
+            [request_id],
+        )?;
+        Ok(())
+    }
+
+    fn request_log_ids(db: &Database) -> Result<Vec<String>, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let mut stmt =
+            conn.prepare("SELECT request_id FROM proxy_request_logs ORDER BY request_id")?;
+        let ids = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(ids)
+    }
+
+    #[test]
+    fn sync_export_skips_session_log_sync() -> Result<(), AppError> {
+        let db = db_with_providers(&["local-provider"])?;
+        insert_session_cursor(&db, "/home/u/.claude/projects/a.jsonl", 111, 7)?;
+
+        let sync_dump = db.export_sql_string_for_sync()?;
+        assert!(
+            !sync_dump.contains("INSERT INTO \"session_log_sync\""),
+            "device-local session cursors must not be uploaded"
+        );
+        assert!(
+            db.export_sql_string()?
+                .contains("INSERT INTO \"session_log_sync\""),
+            "a full export still contains the cursors"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sync_import_preserves_session_log_sync() -> Result<(), AppError> {
+        let _home = TestHome::new(10);
+        // Older exporters still shipped their cursors; simulate one by appending rows
+        // that collide with and differ from the local cursors.
+        let remote_sql = format!(
+            "{}INSERT INTO \"session_log_sync\" (\"file_path\", \"last_modified\", \"last_line_offset\", \"last_synced_at\") \
+             VALUES ('/home/u/.claude/projects/a.jsonl', 999, 42, 2000);\n\
+             INSERT INTO \"session_log_sync\" (\"file_path\", \"last_modified\", \"last_line_offset\", \"last_synced_at\") \
+             VALUES ('/home/remote/.codex/sessions/r.jsonl', 555, 5, 2000);\n",
+            db_with_providers(&["remote-provider"])?.export_sql_string_for_sync()?
+        );
+
+        let local = db_with_providers(&["local-provider"])?;
+        insert_session_cursor(&local, "/home/u/.claude/projects/a.jsonl", 111, 7)?;
+        insert_session_cursor(&local, "/home/u/.codex/sessions/b.jsonl", 222, 9)?;
+        let before = session_cursors(&local)?;
+
+        local.import_sql_string_for_sync(&remote_sql)?;
+
+        assert_eq!(provider_ids(&local)?, vec!["remote-provider".to_string()]);
+        assert_eq!(session_cursors(&local)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_import_keeps_rows_written_during_staging() -> Result<(), AppError> {
+        let remote_sql = db_with_providers(&["remote-provider"])?.export_sql_string_for_sync()?;
+        let local = db_with_providers(&["local-provider"])?;
+        insert_request_log(&local, "req-before-import")?;
+
+        let (_staging_file, staging) = Database::stage_sql_import(&remote_sql)?;
+        insert_request_log(&local, "req-during-staging")?;
+        insert_session_cursor(&local, "/home/u/.claude/projects/late.jsonl", 333, 3)?;
+        local.swap_in_staging(&staging, SYNC_PRESERVE_TABLES)?;
+
+        assert_eq!(provider_ids(&local)?, vec!["remote-provider".to_string()]);
+        assert_eq!(
+            request_log_ids(&local)?,
+            vec![
+                "req-before-import".to_string(),
+                "req-during-staging".to_string()
+            ]
+        );
+        assert_eq!(session_cursors(&local)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn copy_preserved_tables_single_transaction() -> Result<(), AppError> {
+        let source = Connection::open_in_memory()?;
+        source.execute_batch(
+            "CREATE TABLE alpha (id INTEGER PRIMARY KEY, name TEXT NOT NULL, legacy TEXT);
+             CREATE TABLE beta (key TEXT PRIMARY KEY, value INTEGER);
+             CREATE TABLE gamma (x INTEGER, y BLOB);",
+        )?;
+        for i in 0..100i64 {
+            source.execute(
+                "INSERT INTO alpha (id, name, legacy) VALUES (?1, ?2, 'old')",
+                rusqlite::params![i, format!("name-{i}")],
+            )?;
+            source.execute(
+                "INSERT INTO beta (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("k{i}"), i * 2],
+            )?;
+            source.execute(
+                "INSERT INTO gamma (x, y) VALUES (?1, ?2)",
+                rusqlite::params![i, vec![i as u8; 4]],
+            )?;
+        }
+
+        // `alpha` is reordered, gains `note` and lacks `legacy` on the target side.
+        let target = Connection::open_in_memory()?;
+        target.execute_batch(
+            "CREATE TABLE alpha (note TEXT NOT NULL DEFAULT 'n/a', name TEXT NOT NULL, id INTEGER PRIMARY KEY);
+             CREATE TABLE beta (key TEXT PRIMARY KEY, value INTEGER);
+             CREATE TABLE gamma (x INTEGER, y BLOB);
+             INSERT INTO beta (key, value) VALUES ('stale', -1);",
+        )?;
+        let commits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&commits);
+        target.commit_hook(Some(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+
+        Database::copy_preserved_tables(&source, &target, &["alpha", "beta", "gamma", "missing"])?;
+        target.commit_hook(None::<fn() -> bool>);
+
+        assert_eq!(commits.load(Ordering::SeqCst), 1, "exactly one commit");
+        for table in ["alpha", "beta", "gamma"] {
+            let count: i64 =
+                target.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(count, 100, "{table} should hold the source rows");
+        }
+        let stale: i64 =
+            target.query_row("SELECT COUNT(*) FROM beta WHERE key = 'stale'", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(stale, 0, "target rows are replaced");
+        let (name, note): (String, String) =
+            target.query_row("SELECT name, note FROM alpha WHERE id = 42", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        assert_eq!(name, "name-42");
+        assert_eq!(note, "n/a");
+        let blob: Vec<u8> =
+            target.query_row("SELECT y FROM gamma WHERE x = 7", [], |row| row.get(0))?;
+        assert_eq!(blob, vec![7u8; 4]);
+        Ok(())
+    }
 
     #[test]
     #[serial]
