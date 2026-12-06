@@ -686,7 +686,6 @@ fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
     schema
 }
 
-/// OpenAI 响应 → Anthropic 响应
 /// Map an OpenAI Chat Completions `usage` object to Anthropic usage.
 ///
 /// OpenAI `prompt_tokens` includes cached tokens while Anthropic `input_tokens`
@@ -730,6 +729,7 @@ pub(crate) fn openai_usage_to_anthropic(usage: &Value) -> Value {
     usage_json
 }
 
+/// OpenAI 响应 → Anthropic 响应
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let choices = body
         .get("choices")
@@ -2016,7 +2016,7 @@ mod tests {
     fn test_openai_to_anthropic_reads_reasoning_details() {
         let input = json!({
             "id": "gen-2",
-            "model": "anthropic/claude-sonnet-4",
+            "model": "vendor/reasoning-model",
             "choices": [{
                 "index": 0,
                 "message": {
