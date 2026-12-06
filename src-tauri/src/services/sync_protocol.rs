@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::Future;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -98,6 +100,35 @@ impl RemoteLayout {
             Self::Legacy => "legacy",
         }
     }
+}
+
+// ─── Sync lock ───────────────────────────────────────────────
+
+/// The single sync lock shared by every transport (WebDAV and S3).
+///
+/// A download restores the skills SSOT by moving it away and copying the new
+/// tree in; an upload on *any* transport running in that window would zip an
+/// empty or partial SSOT and publish it. One process-wide lock therefore
+/// serializes all sync operations across transports.
+///
+/// Only the outermost entry points take this lock: the Tauri sync commands and
+/// the auto-sync workers. Service functions (`upload`, `download`,
+/// `upload_auto`, ...) must never take it themselves: the tokio mutex is not
+/// re-entrant, so a nested acquisition would deadlock.
+pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Run `operation` while holding the shared [`sync_mutex`].
+///
+/// See [`sync_mutex`] for who may call this (entry points only, never nested).
+pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
+where
+    Fut: Future<Output = Result<T, AppError>>,
+{
+    let _guard = sync_mutex().lock().await;
+    operation.await
 }
 
 // ─── Blocking work ───────────────────────────────────────────
@@ -446,6 +477,52 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn sync_mutex_is_shared_across_transports() {
+        let webdav = crate::services::webdav_sync::sync_mutex();
+        let s3 = crate::services::s3_sync::sync_mutex();
+        assert!(
+            std::ptr::eq(webdav, s3),
+            "WebDAV and S3 must share one sync lock"
+        );
+        assert!(std::ptr::eq(webdav, sync_mutex()));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn shared_lock_serializes_webdav_and_s3_operations() {
+        let guard = crate::services::webdav_sync::sync_mutex().lock().await;
+        let completed = Arc::new(AtomicBool::new(false));
+        let completed_bg = Arc::clone(&completed);
+
+        let s3_operation = tokio::spawn(async move {
+            crate::services::s3_sync::run_with_sync_lock(async move {
+                completed_bg.store(true, Ordering::SeqCst);
+                Ok::<(), AppError>(())
+            })
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !completed.load(Ordering::SeqCst),
+            "S3 operation must wait while the WebDAV lock is held"
+        );
+
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), s3_operation)
+            .await
+            .expect("S3 operation should complete after the lock is released")
+            .expect("S3 operation task should not panic")
+            .expect("S3 operation should succeed");
+
+        assert!(completed.load(Ordering::SeqCst));
+    }
 
     fn artifact(sha256: &str, size: u64) -> ArtifactMeta {
         ArtifactMeta {

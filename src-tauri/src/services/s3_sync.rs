@@ -4,8 +4,7 @@
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use chrono::Utc;
 use serde_json::Value;
@@ -25,18 +24,8 @@ use super::sync_protocol::{
 
 // ─── Sync lock ───────────────────────────────────────────────
 
-pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
-where
-    Fut: Future<Output = Result<T, AppError>>,
-{
-    let _guard = sync_mutex().lock().await;
-    operation.await
-}
+// One lock shared with every other transport; see `sync_protocol::sync_mutex`.
+pub use super::sync_protocol::{run_with_sync_lock, sync_mutex};
 
 // ─── Public API ──────────────────────────────────────────────
 
@@ -292,6 +281,10 @@ mod tests {
         assert!(
             std::ptr::eq(m1, m2),
             "sync_mutex must return the same instance"
+        );
+        assert!(
+            std::ptr::eq(m1, crate::services::webdav_sync::sync_mutex()),
+            "S3 must share the sync lock with WebDAV"
         );
     }
 

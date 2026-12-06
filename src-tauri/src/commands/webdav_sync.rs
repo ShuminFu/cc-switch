@@ -56,9 +56,10 @@ fn resolve_password_for_request(
     incoming
 }
 
+/// The sync lock is shared by all transports (see `sync_protocol::sync_mutex`).
 #[cfg(test)]
 fn webdav_sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    webdav_sync_service::sync_mutex()
+    crate::services::sync_protocol::sync_mutex()
 }
 
 async fn run_with_webdav_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
