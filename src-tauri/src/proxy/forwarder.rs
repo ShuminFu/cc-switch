@@ -50,7 +50,7 @@ const VALIDATE_BODY_MAX_BYTES: usize = 64 * 1024 * 1024;
 const TRUNCATED_BODY_MARKER: &str = "…[truncated]";
 
 /// `read_body_bounded` 的读取结果
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum BodyReadOutcome {
     /// 读到了 body 结尾
     Complete,
@@ -58,18 +58,26 @@ enum BodyReadOutcome {
     Truncated,
     /// 在截止时间前未读完，返回已读到的部分
     TimedOut,
+    /// 读取中途出错（连接中断、reqwest 整请求超时在 body 阶段触发等），
+    /// 返回出错前已读到的部分与错误描述
+    Failed(String),
 }
 
 /// 在单一截止时间和字节上限内读取响应体。
 ///
-/// - 超过 `max_bytes`：返回前 `max_bytes` 字节与 `Truncated`；
-/// - 到达 `deadline`：返回已读到的字节与 `TimedOut`；
-/// - 读取出错：返回 `ProxyError::ForwardFailed`。
+/// 总是返回已读到的字节（最多 `max_bytes`）与读取结果：
+/// - 读到结尾：`Complete`；
+/// - 超过 `max_bytes`：前 `max_bytes` 字节与 `Truncated`；
+/// - 到达 `deadline`：已读到的字节与 `TimedOut`；
+/// - 读取出错：出错前已读到的字节与 `Failed`。
+///
+/// 由调用方决定各结果的语义：错误响应体保留已读部分并仍按状态码返回，
+/// 2xx 语义校验则把非 `Complete` 映射为可重试错误。
 async fn read_body_bounded(
     response: ProxyResponse,
     deadline: std::time::Duration,
     max_bytes: usize,
-) -> Result<(Bytes, BodyReadOutcome), ProxyError> {
+) -> (Bytes, BodyReadOutcome) {
     let deadline_at = tokio::time::Instant::now() + deadline;
     let mut stream = Box::pin(response.bytes_stream());
     let mut body = bytes::BytesMut::new();
@@ -77,17 +85,17 @@ async fn read_body_bounded(
     loop {
         let next = match tokio::time::timeout_at(deadline_at, stream.next()).await {
             Ok(next) => next,
-            Err(_) => return Ok((body.freeze(), BodyReadOutcome::TimedOut)),
+            Err(_) => return (body.freeze(), BodyReadOutcome::TimedOut),
         };
-        let Some(chunk) = next else {
-            return Ok((body.freeze(), BodyReadOutcome::Complete));
+        let chunk = match next {
+            None => return (body.freeze(), BodyReadOutcome::Complete),
+            Some(Ok(chunk)) => chunk,
+            Some(Err(e)) => return (body.freeze(), BodyReadOutcome::Failed(e.to_string())),
         };
-        let chunk = chunk
-            .map_err(|e| ProxyError::ForwardFailed(format!("Failed to read response body: {e}")))?;
         let remaining = max_bytes.saturating_sub(body.len());
         if chunk.len() > remaining {
             body.extend_from_slice(&chunk[..remaining]);
-            return Ok((body.freeze(), BodyReadOutcome::Truncated));
+            return (body.freeze(), BodyReadOutcome::Truncated);
         }
         body.extend_from_slice(&chunk);
     }
@@ -2126,11 +2134,12 @@ impl RequestForwarder {
             // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
             //
             // 错误体在单一截止时间（请求超时）与 1 MiB 上限内读取：上游发完错误响应头
-            // 后卡住或返回超大 body 时，保留已读部分并加截断标记，仍以已知状态码返回
+            // 后卡住、返回超大 body 或 body 读取中途出错（如 reqwest 非流式请求的整请求
+            // 超时在 body 阶段触发）时，保留已读部分并加截断标记，仍以已知状态码返回
             // UpstreamError，保证按状态码分类的故障转移语义不变。
             let encoding = get_content_encoding(response.headers());
             let (raw, outcome) =
-                read_body_bounded(response, timeout, UPSTREAM_ERROR_BODY_MAX_BYTES).await?;
+                read_body_bounded(response, timeout, UPSTREAM_ERROR_BODY_MAX_BYTES).await;
             if outcome != BodyReadOutcome::Complete {
                 log::warn!(
                     "[{tag}] 上游错误响应体未完整读取 (status={status_code}, outcome={outcome:?}, read={} bytes)",
@@ -2202,7 +2211,7 @@ impl RequestForwarder {
     /// 两者都会回到 retry loop 尝试下一家 provider。
     async fn read_validate_body(&self, response: ProxyResponse) -> Result<Bytes, ProxyError> {
         let deadline = self.request_timeout();
-        let (raw, outcome) = read_body_bounded(response, deadline, VALIDATE_BODY_MAX_BYTES).await?;
+        let (raw, outcome) = read_body_bounded(response, deadline, VALIDATE_BODY_MAX_BYTES).await;
         match outcome {
             BodyReadOutcome::Complete => Ok(raw),
             BodyReadOutcome::TimedOut => Err(ProxyError::Timeout(format!(
@@ -2212,6 +2221,9 @@ impl RequestForwarder {
             BodyReadOutcome::Truncated => Err(ProxyError::ForwardFailed(
                 "response body exceeds limit".to_string(),
             )),
+            BodyReadOutcome::Failed(e) => Err(ProxyError::ForwardFailed(format!(
+                "Failed to read response body: {e}"
+            ))),
         }
     }
 
@@ -4114,6 +4126,51 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    /// reqwest 分支（非 Claude 原生 provider）：非流式请求的整请求超时会在 body 阶段
+    /// 触发并让 body 流报错；错误响应仍应以真实状态码返回 UpstreamError（4xx 不应被
+    /// 误判为可重试的 ForwardFailed），并保留已读到的部分。
+    #[tokio::test]
+    async fn reqwest_error_body_stall_keeps_upstream_status() {
+        let url = spawn_stalling_upstream(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 100\r\n\r\n{\"error\":".to_vec(),
+        )
+        .await;
+        let fwd = test_forwarder(Duration::from_millis(300), Duration::from_secs(30));
+        let provider = Provider::with_id(
+            "codex-1".to_string(),
+            "Codex 1".to_string(),
+            json!({ "base_url": url, "env": { "OPENAI_API_KEY": "sk-test" } }),
+            None,
+        );
+
+        let started = std::time::Instant::now();
+        let err = match fwd
+            .forward_with_retry(
+                &AppType::Codex,
+                http::Method::POST,
+                "/v1/responses",
+                json!({ "model": "gpt-test", "input": "hi" }),
+                HeaderMap::new(),
+                Extensions::new(),
+                vec![provider],
+            )
+            .await
+        {
+            Ok(_) => panic!("request to the mock upstream should fail"),
+            Err(err) => err.error,
+        };
+
+        match err {
+            ProxyError::UpstreamError { status, body } => {
+                assert_eq!(status, 400);
+                let body = body.expect("partial error body should be kept");
+                assert!(body.ends_with(TRUNCATED_BODY_MARKER), "body={body:?}");
+            }
+            other => panic!("expected UpstreamError, got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
     #[tokio::test]
     async fn error_body_is_size_capped() {
         let body_len = 2 * 1024 * 1024;
@@ -4161,7 +4218,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_body_bounded_reports_complete_truncated_and_timed_out() {
+    async fn read_body_bounded_reports_every_outcome() {
         let complete = ProxyResponse::streamed(
             StatusCode::OK,
             HeaderMap::new(),
@@ -4170,9 +4227,7 @@ mod tests {
                 Ok(Bytes::from_static(b"cd")),
             ]),
         );
-        let (body, outcome) = read_body_bounded(complete, Duration::from_secs(1), 4)
-            .await
-            .unwrap();
+        let (body, outcome) = read_body_bounded(complete, Duration::from_secs(1), 4).await;
         assert_eq!(body, Bytes::from_static(b"abcd"));
         assert_eq!(outcome, BodyReadOutcome::Complete);
 
@@ -4184,9 +4239,7 @@ mod tests {
                 Ok(Bytes::from_static(b"def")),
             ]),
         );
-        let (body, outcome) = read_body_bounded(oversized, Duration::from_secs(1), 4)
-            .await
-            .unwrap();
+        let (body, outcome) = read_body_bounded(oversized, Duration::from_secs(1), 4).await;
         assert_eq!(body, Bytes::from_static(b"abcd"));
         assert_eq!(outcome, BodyReadOutcome::Truncated);
 
@@ -4196,11 +4249,25 @@ mod tests {
             futures::stream::once(async { Ok::<Bytes, std::io::Error>(Bytes::from_static(b"ab")) })
                 .chain(futures::stream::pending()),
         );
-        let (body, outcome) = read_body_bounded(stalled, Duration::from_millis(50), 4)
-            .await
-            .unwrap();
+        let (body, outcome) = read_body_bounded(stalled, Duration::from_millis(50), 4).await;
         assert_eq!(body, Bytes::from_static(b"ab"));
         assert_eq!(outcome, BodyReadOutcome::TimedOut);
+
+        // 读取中途出错：保留出错前已读到的部分，而不是丢弃整个 body
+        let interrupted = ProxyResponse::streamed(
+            StatusCode::OK,
+            HeaderMap::new(),
+            futures::stream::iter(vec![
+                Ok::<Bytes, std::io::Error>(Bytes::from_static(b"ab")),
+                Err(std::io::Error::other("connection reset")),
+            ]),
+        );
+        let (body, outcome) = read_body_bounded(interrupted, Duration::from_secs(1), 4).await;
+        assert_eq!(body, Bytes::from_static(b"ab"));
+        assert_eq!(
+            outcome,
+            BodyReadOutcome::Failed("connection reset".to_string())
+        );
     }
 
     #[test]
