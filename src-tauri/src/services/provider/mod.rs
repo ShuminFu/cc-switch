@@ -1636,6 +1636,188 @@ requires_openai_auth = true
             .expect("stop proxy service");
     }
 
+    fn universal_with_models(
+        gemini_model: &str,
+        codex_model: &str,
+        codex_effort: &str,
+    ) -> UniversalProvider {
+        let mut universal = UniversalProvider::new(
+            "u1".into(),
+            "Universal".into(),
+            "custom".into(),
+            "https://universal.example.com".into(),
+            "key-u".into(),
+        );
+        universal.apps.gemini = true;
+        universal.apps.codex = true;
+        universal.models.gemini = Some(crate::provider::GeminiModelConfig {
+            model: Some(gemini_model.into()),
+        });
+        universal.models.codex = Some(crate::provider::CodexModelConfig {
+            model: Some(codex_model.into()),
+            reasoning_effort: Some(codex_effort.into()),
+        });
+        universal
+    }
+
+    /// Saves and syncs `universal`, then returns its child provider for `app_type`.
+    fn upsert_and_sync_universal_child(
+        state: &AppState,
+        universal: UniversalProvider,
+        app_type: &AppType,
+    ) -> Provider {
+        let id = universal.id.clone();
+        ProviderService::upsert_universal(state, universal).expect("upsert universal");
+        ProviderService::sync_universal_to_apps(state, &id).expect("sync universal to apps");
+        state
+            .db
+            .get_provider_by_id(&universal_child_id(app_type, &id), app_type.as_str())
+            .expect("read universal child")
+            .expect("universal child exists")
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn universal_sync_refreshes_taken_over_gemini_live_model() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = AppState::new(Arc::new(Database::memory().expect("init db")));
+        let child = upsert_and_sync_universal_child(
+            &state,
+            universal_with_models("old-model", "gpt-old", "low"),
+            &AppType::Gemini,
+        );
+        let port = start_takeover_with_current_provider(
+            &state,
+            AppType::Gemini,
+            &child,
+            &json!({ "env": child.settings_config["env"] }),
+        )
+        .await;
+        state
+            .proxy_service
+            .sync_gemini_live_from_provider_while_proxy_active(&child)
+            .await
+            .expect("seed taken-over Gemini .env");
+        assert!(state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&AppType::Gemini));
+
+        upsert_and_sync_universal_child(
+            &state,
+            universal_with_models("new-model", "gpt-old", "low"),
+            &AppType::Gemini,
+        );
+
+        let env = crate::gemini_config::read_gemini_env().expect("read Gemini .env");
+        assert_eq!(
+            env.get("GEMINI_MODEL").map(String::as_str),
+            Some("new-model"),
+            "the edited universal model must reach the taken-over live .env"
+        );
+        assert_eq!(
+            env.get("GEMINI_API_KEY").map(String::as_str),
+            Some("PROXY_MANAGED")
+        );
+        let proxy_url = format!("http://127.0.0.1:{port}");
+        assert_eq!(
+            env.get("GOOGLE_GEMINI_BASE_URL").map(String::as_str),
+            Some(proxy_url.as_str())
+        );
+        assert!(
+            !crate::gemini_config::get_gemini_settings_path().exists(),
+            "Gemini settings.json must not be written while refreshing takeover live"
+        );
+
+        let backup = state
+            .db
+            .get_live_backup("gemini")
+            .await
+            .expect("get live backup")
+            .expect("backup exists");
+        let backup: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
+        assert_eq!(backup["env"]["GEMINI_MODEL"], json!("new-model"));
+        assert_eq!(backup["env"]["GEMINI_API_KEY"], json!("key-u"));
+
+        state
+            .proxy_service
+            .stop()
+            .await
+            .expect("stop proxy service");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn universal_sync_refreshes_taken_over_codex_live_model() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = AppState::new(Arc::new(Database::memory().expect("init db")));
+        let child = upsert_and_sync_universal_child(
+            &state,
+            universal_with_models("gemini-2.5-pro", "gpt-old", "low"),
+            &AppType::Codex,
+        );
+        let port = start_takeover_with_current_provider(
+            &state,
+            AppType::Codex,
+            &child,
+            &child.settings_config,
+        )
+        .await;
+        state
+            .proxy_service
+            .sync_codex_live_from_provider_while_proxy_active(&child)
+            .await
+            .expect("seed taken-over Codex live config");
+        assert!(state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&AppType::Codex));
+
+        upsert_and_sync_universal_child(
+            &state,
+            universal_with_models("gemini-2.5-pro", "gpt-new", "high"),
+            &AppType::Codex,
+        );
+
+        let live_config = fs::read_to_string(crate::codex_config::get_codex_config_path())
+            .expect("read Codex config.toml");
+        let live: toml_edit::DocumentMut = live_config.parse().expect("parse Codex config.toml");
+        assert_eq!(live["model"].as_str(), Some("gpt-new"), "{live_config}");
+        assert_eq!(
+            live["model_reasoning_effort"].as_str(),
+            Some("high"),
+            "{live_config}"
+        );
+        assert!(
+            live_config.contains(&format!("http://127.0.0.1:{port}/v1")),
+            "proxy base_url must stay in the taken-over live config: {live_config}"
+        );
+        assert!(
+            !live_config.contains("universal.example.com"),
+            "the real endpoint must stay in the backup only: {live_config}"
+        );
+
+        let backup = state
+            .db
+            .get_live_backup("codex")
+            .await
+            .expect("get live backup")
+            .expect("backup exists");
+        let backup: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
+        assert!(backup["config"]
+            .as_str()
+            .expect("backup config.toml")
+            .contains("model = \"gpt-new\""));
+
+        state
+            .proxy_service
+            .stop()
+            .await
+            .expect("stop proxy service");
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
     #[serial]
@@ -2724,52 +2906,12 @@ impl ProviderService {
                     .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
                 }
 
-                if futures::executor::block_on(state.proxy_service.is_running()) {
-                    if matches!(app_type, AppType::Claude) {
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_claude_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| {
-                            AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
-                        })?;
-                    } else if live_taken_over && matches!(app_type, AppType::Codex) {
-                        // Codex model mappings are projected into a generated
-                        // model_catalog_json file. Refresh takeover-owned Live
-                        // immediately so adding/removing mappings cannot leave
-                        // the previous catalog pointer and capabilities active.
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_codex_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
-                    } else if live_taken_over && matches!(app_type, AppType::GrokBuild) {
-                        // Grok Build live keeps the provider's [model.X] table
-                        // (model, context window); only endpoint and key are
-                        // proxy-owned, so edits must reach the taken-over file.
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_grok_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| {
-                            AppError::Message(format!("同步 Grok Build Live 配置失败: {e}"))
-                        })?;
-                    } else if live_taken_over && matches!(app_type, AppType::Gemini) {
-                        // The proxy forwards Gemini's model from the request
-                        // URI, so GEMINI_MODEL edits must reach the live .env.
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_gemini_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| {
-                            AppError::Message(format!("同步 Gemini Live 配置失败: {e}"))
-                        })?;
-                    }
-                }
+                Self::refresh_taken_over_live_if_proxy_running(
+                    state,
+                    &app_type,
+                    &provider,
+                    live_taken_over,
+                )?;
             } else {
                 write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
                 drop(switch_guard);
@@ -3216,6 +3358,37 @@ impl ProviderService {
         sync_current_to_live(state)
     }
 
+    /// While the proxy server is running, re-project `provider` into the
+    /// takeover-owned live config (see
+    /// `ProxyService::sync_live_from_provider_while_proxy_active`).
+    ///
+    /// Does not take the per-app switch lock; callers hold it.
+    fn refresh_taken_over_live_if_proxy_running(
+        state: &AppState,
+        app_type: &AppType,
+        provider: &Provider,
+        live_taken_over: bool,
+    ) -> Result<(), AppError> {
+        if !futures::executor::block_on(state.proxy_service.is_running()) {
+            return Ok(());
+        }
+        futures::executor::block_on(
+            state
+                .proxy_service
+                .sync_live_from_provider_while_proxy_active(app_type, provider, live_taken_over),
+        )
+        .map_err(|e| {
+            let app_label = match app_type {
+                AppType::Claude => "Claude",
+                AppType::Codex => "Codex",
+                AppType::GrokBuild => "Grok Build",
+                AppType::Gemini => "Gemini",
+                other => other.as_str(),
+            };
+            AppError::Message(format!("同步 {app_label} Live 配置失败: {e}"))
+        })
+    }
+
     /// Re-project the app's current provider into live config (or into the
     /// restore backup while takeover owns live).
     ///
@@ -3244,7 +3417,10 @@ impl ProviderService {
 
         // See the save path above: backup/placeholders are the ownership signal
         // here, not just proxy_config.enabled.
-        if state.proxy_service.live_owned_by_takeover(&app_type) {
+        let live_taken_over = state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&app_type);
+        if live_taken_over || state.proxy_service.has_live_backup(&app_type) {
             if matches!(app_type, AppType::ClaudeDesktop) {
                 write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
                 return Ok(());
@@ -3256,6 +3432,14 @@ impl ProviderService {
                     .update_live_backup_from_provider_inner(app_type.as_str(), provider),
             )
             .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+            // Same as saving the current provider: values the proxy does not remap
+            // (e.g. the model) must also reach the taken-over live config.
+            Self::refresh_taken_over_live_if_proxy_running(
+                state,
+                &app_type,
+                provider,
+                live_taken_over,
+            )?;
             return Ok(());
         }
 
