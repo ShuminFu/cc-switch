@@ -2136,6 +2136,189 @@ fn switch_gemini_validates_before_any_write() {
     );
 }
 
+fn sync_test_codex_provider() -> Provider {
+    Provider::with_id(
+        "codex-sync".to_string(),
+        "Codex Sync".to_string(),
+        json!({
+            "auth": {"OPENAI_API_KEY": "sync-key"},
+            "config": "model_provider = \"syncprov\"\nmodel = \"gpt-5\"\n\n[model_providers.syncprov]\nname = \"syncprov\"\nbase_url = \"https://sync.example/v1\"\nwire_api = \"responses\"\n"
+        }),
+        None,
+    )
+}
+
+fn sync_test_opencode_provider(id: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("OpenCode {id}"),
+        json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": {"baseURL": "https://oc.example/v1", "apiKey": "oc-key"},
+            "models": {"m1": {"name": "M1"}}
+        }),
+        None,
+    )
+}
+
+fn opencode_live_providers(home: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+    let path = home.join(".config").join("opencode").join("opencode.json");
+    let raw =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let value: serde_json::Value = serde_json::from_str(&raw).expect("parse opencode.json");
+    value["provider"].as_object().cloned().unwrap_or_default()
+}
+
+#[test]
+fn sync_current_to_live_continues_after_failing_app() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    // Gemini (synced before Codex/OpenCode): non-empty env without GEMINI_API_KEY fails
+    // strict validation. The name keeps it from being detected as Google Official.
+    state
+        .db
+        .save_provider(
+            AppType::Gemini.as_str(),
+            &Provider::with_id(
+                "gemini-broken".to_string(),
+                "Broken Gemini".to_string(),
+                json!({"env": {"GOOGLE_GEMINI_BASE_URL": "https://x"}, "config": {}}),
+                None,
+            ),
+        )
+        .expect("save gemini provider");
+    state
+        .db
+        .set_current_provider(AppType::Gemini.as_str(), "gemini-broken")
+        .expect("set current gemini provider");
+    state
+        .db
+        .save_provider(AppType::Codex.as_str(), &sync_test_codex_provider())
+        .expect("save codex provider");
+    state
+        .db
+        .set_current_provider(AppType::Codex.as_str(), "codex-sync")
+        .expect("set current codex provider");
+    state
+        .db
+        .save_provider(
+            AppType::OpenCode.as_str(),
+            &sync_test_opencode_provider("oc-ok"),
+        )
+        .expect("save opencode provider");
+
+    let err = ProviderService::sync_current_to_live(&state)
+        .expect_err("the failing Gemini provider must be reported");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("gemini"),
+        "error should name gemini, got: {msg}"
+    );
+    assert!(!msg.contains("codex"), "codex should not fail, got: {msg}");
+
+    let codex_config = std::fs::read_to_string(home.join(".codex").join("config.toml"))
+        .expect("Codex config.toml should still be written");
+    assert!(
+        codex_config.contains("https://sync.example/v1"),
+        "got: {codex_config}"
+    );
+    assert!(
+        opencode_live_providers(home).contains_key("oc-ok"),
+        "OpenCode provider should still be written"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sync_current_to_live_ignores_claude_desktop_on_unsupported_platform() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    // A DB restored from macOS/Windows with a current Claude Desktop provider.
+    state
+        .db
+        .save_provider(
+            AppType::ClaudeDesktop.as_str(),
+            &Provider::with_id(
+                "desktop-1".to_string(),
+                "Desktop".to_string(),
+                json!({"env": {"ANTHROPIC_AUTH_TOKEN": "dk", "ANTHROPIC_BASE_URL": "https://desktop.test"}}),
+                None,
+            ),
+        )
+        .expect("save desktop provider");
+    state
+        .db
+        .set_current_provider(AppType::ClaudeDesktop.as_str(), "desktop-1")
+        .expect("set current desktop provider");
+    state
+        .db
+        .save_provider(AppType::Codex.as_str(), &sync_test_codex_provider())
+        .expect("save codex provider");
+    state
+        .db
+        .set_current_provider(AppType::Codex.as_str(), "codex-sync")
+        .expect("set current codex provider");
+
+    ProviderService::sync_current_to_live(&state)
+        .expect("an unsupported Claude Desktop provider must not fail the sync");
+
+    assert!(
+        home.join(".codex").join("config.toml").exists(),
+        "later apps are still synced"
+    );
+}
+
+#[test]
+fn sync_current_to_live_reports_additive_provider_failures() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    // Neither `npm` nor `options`: cannot be written to opencode.json.
+    state
+        .db
+        .save_provider(
+            AppType::OpenCode.as_str(),
+            &Provider::with_id(
+                "oc-broken".to_string(),
+                "Broken".to_string(),
+                json!({"models": {}}),
+                None,
+            ),
+        )
+        .expect("save broken opencode provider");
+    state
+        .db
+        .save_provider(
+            AppType::OpenCode.as_str(),
+            &sync_test_opencode_provider("oc-ok"),
+        )
+        .expect("save valid opencode provider");
+
+    let err = ProviderService::sync_current_to_live(&state)
+        .expect_err("additive provider failures must be reported");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("opencode/oc-broken"),
+        "error should name the failing provider, got: {msg}"
+    );
+    let live = opencode_live_providers(home);
+    assert!(live.contains_key("oc-ok"), "valid provider is still synced");
+    assert!(!live.contains_key("oc-broken"));
+
+    // The per-app sync keeps its previous behavior: a failing additive provider is
+    // logged, not returned.
+    ProviderService::sync_current_provider_for_app(&state, AppType::OpenCode)
+        .expect("per-app additive sync stays best-effort");
+}
+
 #[test]
 fn provider_service_switch_claude_updates_live_and_state() {
     let _guard = lock_test_mutex();

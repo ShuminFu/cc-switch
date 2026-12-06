@@ -9,9 +9,12 @@ use crate::store::AppState;
 
 pub(crate) fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
     let app_state = AppState::new(db);
-    ProviderService::sync_current_to_live(&app_state)?;
-    settings::reload_settings()?;
-    Ok(())
+    // The live sync is best-effort and may report partial failures; the restored
+    // settings must be reloaded regardless, then the sync result is returned.
+    let sync_result = ProviderService::sync_current_to_live(&app_state);
+    let reload_result = settings::reload_settings();
+    sync_result?;
+    reload_result
 }
 
 fn post_sync_warning<E: std::fmt::Display>(err: E) -> String {

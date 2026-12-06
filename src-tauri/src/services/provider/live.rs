@@ -1307,9 +1307,17 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
 ///
 /// Writes all providers from the database to the live configuration file.
 /// Used for OpenCode and other additive mode applications.
-fn sync_all_providers_to_live(state: &AppState, app_type: &AppType) -> Result<(), AppError> {
+///
+/// Best-effort per provider: a provider that fails to write is logged and
+/// skipped. Returns the failures as `"{id}: {err}"`; `Err` is returned only when
+/// the providers cannot be loaded from the database.
+fn sync_all_providers_to_live(
+    state: &AppState,
+    app_type: &AppType,
+) -> Result<Vec<String>, AppError> {
     let providers = state.db.get_all_providers(app_type.as_str())?;
     let mut synced_count = 0usize;
+    let mut failures = Vec::new();
 
     for provider in providers.values() {
         if provider
@@ -1327,13 +1335,14 @@ fn sync_all_providers_to_live(state: &AppState, app_type: &AppType) -> Result<()
                 app_type,
                 provider.id
             );
+            failures.push(format!("{}: {e}", provider.id));
             continue;
         }
         synced_count += 1;
     }
 
     log::info!("Synced {synced_count} {app_type:?} providers to live config");
-    Ok(())
+    Ok(failures)
 }
 
 pub(crate) fn sync_current_provider_for_app_to_live(
@@ -1341,7 +1350,8 @@ pub(crate) fn sync_current_provider_for_app_to_live(
     app_type: &AppType,
 ) -> Result<(), AppError> {
     if app_type.is_additive_mode() {
-        sync_all_providers_to_live(state, app_type)?;
+        // Per-provider failures are already logged; keep this path non-fatal.
+        let _failures = sync_all_providers_to_live(state, app_type)?;
     } else {
         let current_id = match crate::settings::get_effective_current_provider(&state.db, app_type)?
         {
@@ -1367,6 +1377,16 @@ fn sync_current_provider_for_app_respecting_takeover(
     state: &AppState,
     app_type: &AppType,
 ) -> Result<(), AppError> {
+    // Claude Desktop 3P profiles only exist on macOS/Windows. A DB restored from
+    // one of those (or a profile synced from another device) must not make the
+    // sync fail on other platforms; this covers the direct and takeover branches.
+    if matches!(app_type, AppType::ClaudeDesktop)
+        && !crate::claude_desktop_config::is_supported_platform()
+    {
+        log::debug!("Skipping Claude Desktop live sync: unsupported platform");
+        return Ok(());
+    }
+
     let current_id = match crate::settings::get_effective_current_provider(&state.db, app_type)? {
         Some(id) => id,
         None => return Ok(()),
@@ -1412,17 +1432,33 @@ fn sync_current_provider_for_app_respecting_takeover(
 /// 这确保了配置导入后无效 ID 会自动 fallback 到数据库。
 ///
 /// For additive mode apps (OpenCode), all providers are synced instead of just the current one.
+///
+/// Best-effort per app (like `McpService::sync_all_enabled`): one broken app does not
+/// skip the later apps, MCP or skills. All failures (per app, per additive provider and
+/// MCP) are aggregated into a single error after everything has run.
 pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
-    // Sync providers based on mode
+    let mut failures: Vec<String> = Vec::new();
+
+    // Sync providers based on mode. Additive mode syncs ALL providers; switch mode
+    // syncs only the current provider (during proxy takeover the restore backup is
+    // updated instead of rewriting the taken-over live file).
     for app_type in AppType::all() {
         if app_type.is_additive_mode() {
-            // Additive mode: sync ALL providers
-            sync_all_providers_to_live(state, &app_type)?;
-        } else {
-            // Switch mode: sync only current provider. During proxy takeover,
-            // update the restore backup instead of rewriting the taken-over
-            // live file.
-            sync_current_provider_for_app_respecting_takeover(state, &app_type)?;
+            match sync_all_providers_to_live(state, &app_type) {
+                Ok(provider_failures) => failures.extend(
+                    provider_failures
+                        .into_iter()
+                        .map(|failure| format!("{}/{failure}", app_type.as_str())),
+                ),
+                Err(err) => {
+                    log::warn!("同步 {app_type:?} 供应商到 live 失败: {err}");
+                    failures.push(format!("{}: {err}", app_type.as_str()));
+                }
+            }
+        } else if let Err(err) = sync_current_provider_for_app_respecting_takeover(state, &app_type)
+        {
+            log::warn!("同步 {app_type:?} 当前供应商到 live 失败: {err}");
+            failures.push(format!("{}: {err}", app_type.as_str()));
         }
     }
 
@@ -1439,7 +1475,18 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
         }
     }
 
-    mcp_result
+    if let Err(err) = mcp_result {
+        failures.push(format!("mcp: {err}"));
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Message(format!(
+            "部分应用 live 同步失败: {}",
+            failures.join("; ")
+        )))
+    }
 }
 
 /// Read current live settings for an app type
