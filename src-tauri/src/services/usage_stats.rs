@@ -5,9 +5,7 @@
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::ModelPricing;
-use crate::services::sql_helpers::{
-    fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL,
-};
+use crate::services::sql_helpers::{billable_input_tokens, fresh_input_sql};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -1783,23 +1781,18 @@ impl Database {
         let million = rust_decimal::Decimal::from(1_000_000u64);
 
         // 与 CostCalculator::calculate_for_app 保持一致的计算逻辑：
-        // 1. 历史 Codex/Gemini 行只包含 cache read；新 total 行还包含 cache write。
+        // 1. cache-inclusive 应用（Codex/Gemini/Grok Build）按行的 input_token_semantics
+        //    扣除缓存：历史行只含 cache read，新 total 行还含 cache write。
         // 2. Claude/Anthropic 的 input_tokens 已经是 fresh input，不能再次扣减
         // 3. 各项成本是基础成本（不含倍率），倍率只作用于最终总价
-        let cache_inclusive_app = matches!(log.app_type.as_str(), "codex" | "gemini");
-        let billable_input_tokens =
-            if !cache_inclusive_app || log.input_token_semantics == INPUT_TOKEN_SEMANTICS_FRESH {
-                log.input_tokens as u64
-            } else if log.input_token_semantics == INPUT_TOKEN_SEMANTICS_TOTAL {
-                (log.input_tokens as u64)
-                    .saturating_sub(log.cache_read_tokens as u64)
-                    .saturating_sub(log.cache_creation_tokens as u64)
-            } else {
-                // v12 and earlier: input included cache reads but excluded cache writes.
-                (log.input_tokens as u64).saturating_sub(log.cache_read_tokens as u64)
-            };
-        let input_cost =
-            rust_decimal::Decimal::from(billable_input_tokens) * pricing.input / million;
+        let billable_input = billable_input_tokens(
+            &log.app_type,
+            log.input_token_semantics,
+            log.input_tokens as u64,
+            log.cache_read_tokens as u64,
+            log.cache_creation_tokens as u64,
+        );
+        let input_cost = rust_decimal::Decimal::from(billable_input) * pricing.input / million;
         let output_cost =
             rust_decimal::Decimal::from(log.output_tokens as u64) * pricing.output / million;
         let cache_read_cost = rust_decimal::Decimal::from(log.cache_read_tokens as u64)
@@ -1812,11 +1805,13 @@ impl Database {
         let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
         let total_cost = base_total * multiplier;
 
-        log.input_cost_usd = format!("{input_cost:.6}");
-        log.output_cost_usd = format!("{output_cost:.6}");
-        log.cache_read_cost_usd = format!("{cache_read_cost:.6}");
-        log.cache_creation_cost_usd = format!("{cache_creation_cost:.6}");
-        log.total_cost_usd = format!("{total_cost:.6}");
+        // 与 UsageLogger::log_request 一样保留完整精度：若四舍五入到 6 位，
+        // 低于 $0.0000005 的请求会被写成 0，永远留在待回填集合里被反复 UPDATE。
+        log.input_cost_usd = input_cost.to_string();
+        log.output_cost_usd = output_cost.to_string();
+        log.cache_read_cost_usd = cache_read_cost.to_string();
+        log.cache_creation_cost_usd = cache_creation_cost.to_string();
+        log.total_cost_usd = total_cost.to_string();
 
         conn.execute(
             "UPDATE proxy_request_logs
@@ -2244,6 +2239,17 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_TOTAL;
+
+    /// 回填按完整 Decimal 精度落库，按数值而非字符串格式比较成本。
+    #[track_caller]
+    fn assert_cost_eq(actual: &str, expected: &str) {
+        let actual_value =
+            rust_decimal::Decimal::from_str(actual).expect("stored cost should be a decimal");
+        let expected_value =
+            rust_decimal::Decimal::from_str(expected).expect("expected cost should be a decimal");
+        assert_eq!(actual_value, expected_value, "cost {actual} != {expected}");
+    }
 
     fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
         match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {
@@ -2468,9 +2474,9 @@ mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert_eq!(input_cost, "5.000000");
-        assert_eq!(output_cost, "30.000000");
-        assert_eq!(total_cost, "35.000000");
+        assert_cost_eq(&input_cost, "5");
+        assert_cost_eq(&output_cost, "30");
+        assert_cost_eq(&total_cost, "35");
 
         Ok(())
     }
@@ -2535,13 +2541,11 @@ mod tests {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(
-            rows,
-            vec![
-                ("legacy-cache-semantics".to_string(), "1.000000".to_string()),
-                ("total-cache-semantics".to_string(), "1.000000".to_string()),
-            ]
-        );
+        let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["legacy-cache-semantics", "total-cache-semantics"]);
+        for (_, input_cost) in &rows {
+            assert_cost_eq(input_cost, "1");
+        }
 
         Ok(())
     }
@@ -2584,8 +2588,8 @@ mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        assert_eq!(input_cost, "5.000000");
-        assert_eq!(total_cost, "7.500000");
+        assert_cost_eq(&input_cost, "5");
+        assert_cost_eq(&total_cost, "7.5");
 
         Ok(())
     }
@@ -2621,7 +2625,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "5.000000");
+        assert_cost_eq(&total_cost, "5");
 
         Ok(())
     }
@@ -2682,7 +2686,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "0.600000");
+        assert_cost_eq(&total_cost, "0.6");
 
         Ok(())
     }
@@ -2738,7 +2742,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "0.600000");
+        assert_cost_eq(&total_cost, "0.6");
 
         Ok(())
     }
@@ -2793,7 +2797,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "0.600000");
+        assert_cost_eq(&total_cost, "0.6");
 
         Ok(())
     }
@@ -2830,9 +2834,115 @@ mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert_eq!(input_cost, "0.000100");
-        assert_eq!(cache_read_cost, "0.000020");
-        assert_eq!(total_cost, "0.000120");
+        assert_cost_eq(&input_cost, "0.0001");
+        assert_cost_eq(&cache_read_cost, "0.00002");
+        assert_cost_eq(&total_cost, "0.00012");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_backfill_grokbuild_total_semantics_subtracts_cache() -> Result<(), AppError> {
+        let db = Database::memory()?;
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing (
+                    model_id, display_name, input_cost_per_million, output_cost_per_million,
+                    cache_read_cost_per_million, cache_creation_cost_per_million
+                ) VALUES ('grok-backfill-test', 'Grok Backfill Test', '2', '10', '0.5', '2.5')",
+                [],
+            )?;
+            // Grok Build 与 Codex 同为 OpenAI Responses 语义：input 已包含 cache read + write。
+            insert_usage_log(
+                &conn,
+                "grokbuild-total-semantics",
+                "grokbuild",
+                "p1",
+                "grok-backfill-test",
+                "proxy",
+                1000,
+                1000,
+                0,
+                300,
+                200,
+                200,
+                "0",
+            )?;
+            conn.execute(
+                "UPDATE proxy_request_logs
+                 SET input_token_semantics = ?1
+                 WHERE request_id = 'grokbuild-total-semantics'",
+                [INPUT_TOKEN_SEMANTICS_TOTAL],
+            )?;
+        }
+
+        assert_eq!(db.backfill_missing_usage_costs()?, 1);
+
+        let conn = lock_conn!(db.conn);
+        let (input_cost, cache_read_cost, cache_creation_cost, total_cost): (
+            String,
+            String,
+            String,
+            String,
+        ) = conn.query_row(
+            "SELECT input_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd
+             FROM proxy_request_logs WHERE request_id = 'grokbuild-total-semantics'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        // 500 fresh input tokens × $2/M, not 1000.
+        assert_cost_eq(&input_cost, "0.001");
+        assert_cost_eq(&cache_read_cost, "0.00015");
+        assert_cost_eq(&cache_creation_cost, "0.0005");
+        assert_cost_eq(&total_cost, "0.00165");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_backfill_tiny_cost_not_rounded_to_zero() -> Result<(), AppError> {
+        let db = Database::memory()?;
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('tiny-price-model', 'Tiny Price Model', '0.25', '0')",
+                [],
+            )?;
+            insert_usage_log(
+                &conn,
+                "tiny-cost-row",
+                "claude",
+                "p1",
+                "tiny-price-model",
+                "proxy",
+                1000,
+                1,
+                0,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+
+        assert_eq!(db.backfill_missing_usage_costs()?, 1);
+
+        {
+            let conn = lock_conn!(db.conn);
+            let total_cost: String = conn.query_row(
+                "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'tiny-cost-row'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_cost_eq(&total_cost, "0.00000025");
+        }
+
+        // 已有非零成本的行不再是回填候选，不会被反复 UPDATE。
+        assert_eq!(db.backfill_missing_usage_costs()?, 0);
 
         Ok(())
     }

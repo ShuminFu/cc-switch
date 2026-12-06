@@ -3,6 +3,7 @@
 //! 使用高精度 Decimal 类型避免浮点数精度问题
 
 use super::parser::TokenUsage;
+use crate::services::sql_helpers::is_cache_inclusive_app_type;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
@@ -59,7 +60,7 @@ impl CostCalculator {
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
     ) -> CostBreakdown {
-        let input_includes_cache_read = matches!(app_type, "codex" | "gemini" | "grokbuild");
+        let input_includes_cache_read = is_cache_inclusive_app_type(app_type);
         Self::calculate_with_cache_semantics(
             usage,
             pricing,
