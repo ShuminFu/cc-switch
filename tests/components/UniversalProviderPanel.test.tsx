@@ -173,6 +173,7 @@ describe("UniversalProviderPanel", () => {
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
         "universalProvider.saveAndSyncError",
+        { description: "db boom" },
       ),
     );
     expect(apiMocks.sync).not.toHaveBeenCalled();
