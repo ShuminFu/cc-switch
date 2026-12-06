@@ -231,6 +231,8 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
         // Live 备份，无法恢复被接管的 Live 配置。因此必须趁旧实例的事件循环
         // 仍存活，在这里同步完成恢复（保留代理状态，新实例启动时自动重新接管）。
         crate::cleanup_before_exit(&app).await;
+        // app.restart() 会把 argv 原样转发给新进程，避免重放冷启动深链接
+        crate::mark_argv_deeplink_consumed_for_restart();
         app.restart();
     });
     Ok(true)
