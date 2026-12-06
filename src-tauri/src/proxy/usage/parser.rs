@@ -27,6 +27,21 @@ fn openai_cache_write_tokens(usage: &Value) -> u32 {
         .unwrap_or(0) as u32
 }
 
+/// Responses API 流的终止事件类型，均可在 `response.usage` 中携带计费用量
+const CODEX_TERMINAL_EVENTS: [&str; 3] = [
+    "response.completed",
+    "response.incomplete",
+    "response.failed",
+];
+
+/// 若事件是 Responses API 终止事件，返回其 `type`
+pub(crate) fn codex_terminal_event_type(event: &Value) -> Option<&str> {
+    event
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|event_type| CODEX_TERMINAL_EVENTS.contains(event_type))
+}
+
 /// Session 日志 request_id 前缀，与 `session_usage.rs` 中的格式保持一致
 pub const SESSION_REQUEST_ID_PREFIX: &str = "session:";
 
@@ -360,19 +375,31 @@ impl TokenUsage {
     }
 
     /// 智能 Codex 流式响应解析 - 自动检测 OpenAI 或 Codex 格式
+    ///
+    /// Responses API 流以 `response.completed` / `response.incomplete` /
+    /// `response.failed` 之一结束，三者都可能携带计费的 `response.usage`。
+    /// 只要流中出现过终止事件，就视为 Responses 流，不再回退到 OpenAI Chat 解析。
     pub fn from_codex_stream_events_auto(events: &[Value]) -> Option<Self> {
         log::debug!("[Codex] 智能解析流式事件，共 {} 个事件", events.len());
 
-        // 先尝试 Codex Responses API 格式 (response.completed 事件)
-        for event in events {
-            if let Some(event_type) = event.get("type").and_then(|v| v.as_str()) {
-                if event_type == "response.completed" {
-                    if let Some(response) = event.get("response") {
-                        log::debug!("[Codex] 找到 response.completed 事件");
-                        return Self::from_codex_response_auto(response);
-                    }
-                }
+        let mut saw_terminal_event = false;
+        for event in events.iter().rev() {
+            let Some(event_type) = codex_terminal_event_type(event) else {
+                continue;
+            };
+            saw_terminal_event = true;
+            if let Some(response) = event
+                .get("response")
+                .filter(|response| response.get("usage").is_some_and(Value::is_object))
+            {
+                log::debug!("[Codex] 找到 {event_type} 事件");
+                return Self::from_codex_response_auto(response);
             }
+        }
+
+        if saw_terminal_event {
+            log::debug!("[Codex] Responses 终止事件不含 usage");
+            return None;
         }
 
         // 回退到 OpenAI Chat Completions 格式 (最后一个 chunk 包含 usage)
@@ -1162,5 +1189,94 @@ mod tests {
         assert_eq!(usage.input_tokens, 100);
         assert_eq!(usage.output_tokens, 50);
         assert_eq!(usage.model, Some("gpt-4o".to_string()));
+    }
+
+    fn codex_terminal_event(event_type: &str, usage: Value) -> Value {
+        json!({
+            "type": event_type,
+            "response": {
+                "model": "gpt-5",
+                "usage": usage
+            }
+        })
+    }
+
+    fn codex_terminal_usage() -> Value {
+        json!({
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "input_tokens_details": {
+                "cached_tokens": 20
+            }
+        })
+    }
+
+    fn assert_codex_terminal_usage(usage: &TokenUsage) {
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.output_tokens, 50);
+        assert_eq!(usage.cache_read_tokens, 20);
+        assert_eq!(usage.cache_creation_tokens, 0);
+        assert_eq!(usage.model, Some("gpt-5".to_string()));
+    }
+
+    #[test]
+    fn test_codex_stream_events_auto_incomplete_with_usage() {
+        let completed = TokenUsage::from_codex_stream_events_auto(&[codex_terminal_event(
+            "response.completed",
+            codex_terminal_usage(),
+        )])
+        .unwrap();
+        let incomplete = TokenUsage::from_codex_stream_events_auto(&[codex_terminal_event(
+            "response.incomplete",
+            codex_terminal_usage(),
+        )])
+        .unwrap();
+
+        assert_codex_terminal_usage(&completed);
+        assert_codex_terminal_usage(&incomplete);
+    }
+
+    #[test]
+    fn test_codex_stream_events_auto_failed_with_usage() {
+        let usage = TokenUsage::from_codex_stream_events_auto(&[codex_terminal_event(
+            "response.failed",
+            codex_terminal_usage(),
+        )])
+        .unwrap();
+
+        assert_codex_terminal_usage(&usage);
+    }
+
+    #[test]
+    fn test_codex_stream_events_auto_failed_with_null_usage() {
+        let events = vec![codex_terminal_event("response.failed", Value::Null)];
+
+        assert!(TokenUsage::from_codex_stream_events_auto(&events).is_none());
+    }
+
+    #[test]
+    fn test_codex_stream_events_auto_mixed_stream_ending_incomplete() {
+        let events = vec![
+            json!({
+                "type": "response.created",
+                "response": {
+                    "id": "resp_123",
+                    "model": "gpt-5",
+                    "usage": null
+                }
+            }),
+            json!({
+                "type": "response.output_text.delta",
+                "delta": "Hello"
+            }),
+            json!({
+                "type": "response.output_text.delta",
+                "delta": " world"
+            }),
+            codex_terminal_event("response.incomplete", codex_terminal_usage()),
+        ];
+
+        let usage = TokenUsage::from_codex_stream_events_auto(&events).unwrap();
+        assert_codex_terminal_usage(&usage);
     }
 }
