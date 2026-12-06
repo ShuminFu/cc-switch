@@ -66,7 +66,9 @@ pub use services::{
 pub use settings::{update_settings, AppSettings};
 pub use store::AppState;
 use tauri_plugin_deep_link::DeepLinkExt;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
@@ -318,10 +320,12 @@ pub fn run() {
         .setup(|app| {
             let _ = rustls::crypto::ring::default_provider().install_default();
 
-            // 冻结本次会话的 app_config_dir（日志/数据库等后续路径都基于它，重启前不再改变）
-            app_store::init_session_app_config_dir(app_store::resolve_stored_app_config_dir(
-                app.handle(),
-            ));
+            // 确定并冻结本次会话的 app_config_dir（崩溃日志/日志/数据库等后续路径都基于它，
+            // 重启前不再改变）。必须先于 panic_hook 与日志初始化：若配置的目录暂不可用
+            // （外接盘/网络盘未挂载等），由用户选择重试 / 本次使用默认目录 / 退出，
+            // 避免静默在默认目录新建数据库。日志尚未就绪，判定结果稍后记录。
+            let startup_config_dir = resolve_startup_app_config_dir(app.handle());
+            app_store::init_session_app_config_dir(startup_config_dir.session_value());
             panic_hook::init_app_config_dir(crate::config::get_app_config_dir());
             #[cfg(target_os = "windows")]
             set_windows_app_user_model_id(app.handle());
@@ -373,6 +377,9 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            // 日志系统就绪后，补记启动时 app_config_dir 的判定结果
+            startup_config_dir.log();
 
             // 注入 AppHandle 给 usage_events，让无 AppHandle 持有的写日志路径
             // 也能向前端推送 `usage-log-recorded`。
@@ -2009,6 +2016,154 @@ fn show_database_init_error_dialog(
 }
 
 // ============================================================
+// 启动时数据目录不可用对话框
+// ============================================================
+
+/// 配置的数据目录不存在时，用户在对话框中的选择
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissingDirChoice {
+    /// 重新检查目录（如刚挂载好外接盘）
+    Retry,
+    /// 本次会话使用默认目录，不修改已保存的配置
+    UseDefault,
+    /// 退出程序
+    Exit,
+}
+
+/// 将三按钮对话框的结果映射为用户选择。
+///
+/// 不同平台对自定义按钮的返回值不同（Linux 上会被插件映射为 `Custom(label)`，
+/// 其它平台可能返回 `Yes`/`No`/`Cancel`），这里两种形式都接受；
+/// Esc / 关闭窗口等其它结果一律视为退出。
+fn map_missing_dir_dialog_result(
+    res: &MessageDialogResult,
+    retry: &str,
+    use_default: &str,
+) -> MissingDirChoice {
+    match res {
+        MessageDialogResult::Yes | MessageDialogResult::Ok => MissingDirChoice::Retry,
+        MessageDialogResult::Custom(label) if label == retry => MissingDirChoice::Retry,
+        MessageDialogResult::No => MissingDirChoice::UseDefault,
+        MessageDialogResult::Custom(label) if label == use_default => MissingDirChoice::UseDefault,
+        _ => MissingDirChoice::Exit,
+    }
+}
+
+/// 显示“配置的数据目录不存在”对话框（重试 / 本次使用默认目录 / 退出）
+fn show_missing_config_dir_dialog(
+    app: &tauri::AppHandle,
+    missing: &std::path::Path,
+) -> MissingDirChoice {
+    let zh = is_chinese_locale();
+    // 会话值尚未初始化，此处得到的是默认目录
+    let default_dir = crate::config::get_app_config_dir();
+
+    let title = if zh {
+        "数据目录不可用"
+    } else {
+        "Data Directory Unavailable"
+    };
+
+    let message = if zh {
+        format!(
+            "设置中指定的 CC Switch 数据目录不存在或无法访问：\n{missing}\n\n\
+            如果它位于外接硬盘或网络驱动器上，请连接/挂载后点击「重试」。\n\n\
+            点击「本次使用默认目录」将使用默认目录启动：\n{default}\n\
+            本次会话中的修改不会写入上述数据目录，设置中保存的目录保持不变。\n\n\
+            点击「退出」关闭程序",
+            missing = missing.display(),
+            default = default_dir.display()
+        )
+    } else {
+        format!(
+            "The CC Switch data directory configured in Settings does not exist or is not accessible:\n{missing}\n\n\
+            If it is on an external or network drive, connect/mount it and click 'Retry'.\n\n\
+            Click 'Use Default This Session' to start with the default directory:\n{default}\n\
+            Changes made in this session will not be written to the configured directory; the saved setting is kept.\n\n\
+            Click 'Exit' to close the program",
+            missing = missing.display(),
+            default = default_dir.display()
+        )
+    };
+
+    let retry_text = if zh { "重试" } else { "Retry" };
+    let use_default_text = if zh {
+        "本次使用默认目录"
+    } else {
+        "Use Default This Session"
+    };
+    let exit_text = if zh { "退出" } else { "Exit" };
+
+    let result = app
+        .dialog()
+        .message(&message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            retry_text.to_string(),
+            use_default_text.to_string(),
+            exit_text.to_string(),
+        ))
+        .blocking_show_with_result();
+
+    map_missing_dir_dialog_result(&result, retry_text, use_default_text)
+}
+
+/// 启动时 app_config_dir 的判定结果。在日志系统初始化之前得出，初始化之后再记录。
+#[derive(Debug)]
+enum StartupConfigDir {
+    /// 未配置覆盖目录
+    Default,
+    /// 使用 Store 中配置且存在的目录
+    Override(std::path::PathBuf),
+    /// 配置的目录不存在，用户选择本次会话使用默认目录
+    MissingUsedDefault(std::path::PathBuf),
+}
+
+impl StartupConfigDir {
+    fn session_value(&self) -> Option<std::path::PathBuf> {
+        match self {
+            Self::Override(path) => Some(path.clone()),
+            Self::Default | Self::MissingUsedDefault(_) => None,
+        }
+    }
+
+    fn log(&self) {
+        match self {
+            Self::Default => {}
+            Self::Override(path) => log::info!("使用 Store 中的 app_config_dir: {path:?}"),
+            Self::MissingUsedDefault(path) => log::warn!(
+                "Store 中配置的 app_config_dir 不存在: {path:?}\n\
+                 用户选择本次会话使用默认路径（已保存的配置保持不变）。"
+            ),
+        }
+    }
+}
+
+/// 读取 Store 中的 app_config_dir 覆盖配置；目录不存在时询问用户如何处理。
+/// 用户选择退出时直接结束进程（此时尚未创建日志、崩溃日志目录或数据库）。
+fn resolve_startup_app_config_dir(app: &tauri::AppHandle) -> StartupConfigDir {
+    loop {
+        match app_store::lookup_stored_app_config_dir(app) {
+            app_store::OverrideLookup::NotConfigured => return StartupConfigDir::Default,
+            app_store::OverrideLookup::Available(path) => return StartupConfigDir::Override(path),
+            app_store::OverrideLookup::Missing(path) => {
+                match show_missing_config_dir_dialog(app, &path) {
+                    MissingDirChoice::Retry => continue,
+                    MissingDirChoice::UseDefault => {
+                        return StartupConfigDir::MissingUsedDefault(path)
+                    }
+                    MissingDirChoice::Exit => {
+                        eprintln!("配置的数据目录不存在，用户选择退出程序: {}", path.display());
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================
 // 退出请求分类
 // ============================================================
 
@@ -2084,8 +2239,88 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_exit_request, enabled_proxy_apps_on_startup, ExitRequestAction};
+    use super::{
+        classify_exit_request, enabled_proxy_apps_on_startup, map_missing_dir_dialog_result,
+        ExitRequestAction, MissingDirChoice,
+    };
     use crate::database::Database;
+    use tauri_plugin_dialog::MessageDialogResult;
+
+    const RETRY: &str = "Retry";
+    const USE_DEFAULT: &str = "Use Default This Session";
+
+    #[test]
+    fn map_result_yes_is_retry() {
+        assert_eq!(
+            map_missing_dir_dialog_result(&MessageDialogResult::Yes, RETRY, USE_DEFAULT),
+            MissingDirChoice::Retry
+        );
+        assert_eq!(
+            map_missing_dir_dialog_result(&MessageDialogResult::Ok, RETRY, USE_DEFAULT),
+            MissingDirChoice::Retry
+        );
+    }
+
+    #[test]
+    fn map_result_no_is_use_default() {
+        assert_eq!(
+            map_missing_dir_dialog_result(&MessageDialogResult::No, RETRY, USE_DEFAULT),
+            MissingDirChoice::UseDefault
+        );
+    }
+
+    #[test]
+    fn map_result_cancel_is_exit() {
+        assert_eq!(
+            map_missing_dir_dialog_result(&MessageDialogResult::Cancel, RETRY, USE_DEFAULT),
+            MissingDirChoice::Exit
+        );
+    }
+
+    #[test]
+    fn map_result_custom_labels() {
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom(RETRY.to_string()),
+                RETRY,
+                USE_DEFAULT
+            ),
+            MissingDirChoice::Retry
+        );
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom(USE_DEFAULT.to_string()),
+                RETRY,
+                USE_DEFAULT
+            ),
+            MissingDirChoice::UseDefault
+        );
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom("Exit".to_string()),
+                RETRY,
+                USE_DEFAULT
+            ),
+            MissingDirChoice::Exit
+        );
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom(String::new()),
+                RETRY,
+                USE_DEFAULT
+            ),
+            MissingDirChoice::Exit
+        );
+        // 中文标签同样按文本匹配
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom("本次使用默认目录".to_string()),
+                "重试",
+                "本次使用默认目录"
+            ),
+            MissingDirChoice::UseDefault
+        );
+    }
 
     #[test]
     fn no_code_keeps_app_alive_in_tray() {

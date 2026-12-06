@@ -87,22 +87,34 @@ pub fn read_stored_app_config_dir(app: &tauri::AppHandle) -> Option<String> {
     stored_dir_string(store.get(STORE_KEY_APP_CONFIG_DIR).as_ref())
 }
 
-/// 解析 Store 中的 app_config_dir 为可用路径：展开 `~` 并检查目录是否存在。
-/// 不存在时记录警告并返回 `None`（使用默认路径）。
-pub fn resolve_stored_app_config_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
-    let raw = read_stored_app_config_dir(app)?;
-    let path = resolve_path(&raw);
+/// 启动时对 Store 中 app_config_dir 覆盖配置的判定结果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverrideLookup {
+    /// 未配置（或为空串/类型不正确），使用默认目录
+    NotConfigured,
+    /// 已配置且目录存在
+    Available(PathBuf),
+    /// 已配置但目录不存在（如外接盘/网络盘尚未挂载）
+    Missing(PathBuf),
+}
 
-    if !path.exists() {
-        log::warn!(
-            "Store 中配置的 app_config_dir 不存在: {path:?}\n\
-             将使用默认路径。"
-        );
-        return None;
+/// 纯函数：根据 Store 中的原始字符串与存在性检查判定覆盖配置的状态（`~` 会被展开）。
+fn classify_override(stored: Option<&str>, exists: impl Fn(&Path) -> bool) -> OverrideLookup {
+    let Some(raw) = stored.map(str::trim).filter(|s| !s.is_empty()) else {
+        return OverrideLookup::NotConfigured;
+    };
+
+    let path = resolve_path(raw);
+    if exists(&path) {
+        OverrideLookup::Available(path)
+    } else {
+        OverrideLookup::Missing(path)
     }
+}
 
-    log::info!("使用 Store 中的 app_config_dir: {path:?}");
-    Some(path)
+/// 读取并判定 Store 中的 app_config_dir 覆盖配置（展开 `~` 并检查目录是否存在）。
+pub fn lookup_stored_app_config_dir(app: &tauri::AppHandle) -> OverrideLookup {
+    classify_override(read_stored_app_config_dir(app).as_deref(), |p| p.exists())
 }
 
 /// 写入 app_config_dir 到 Tauri Store
@@ -217,6 +229,66 @@ mod tests {
             stored_dir_string(Some(&json!(missing))),
             Some(missing.to_string())
         );
+    }
+
+    #[test]
+    fn classify_not_configured_for_none_or_blank() {
+        let never_called = |_: &Path| -> bool { panic!("exists must not be called") };
+        assert_eq!(
+            classify_override(None, never_called),
+            OverrideLookup::NotConfigured
+        );
+        assert_eq!(
+            classify_override(Some(""), never_called),
+            OverrideLookup::NotConfigured
+        );
+        assert_eq!(
+            classify_override(Some("  \t "), never_called),
+            OverrideLookup::NotConfigured
+        );
+    }
+
+    #[test]
+    fn classify_missing_for_nonexistent_path() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().to_path_buf();
+        drop(dir);
+        assert!(!path.exists());
+
+        let raw = path.to_string_lossy().to_string();
+        assert_eq!(
+            classify_override(Some(&raw), |p| p.exists()),
+            OverrideLookup::Missing(path)
+        );
+    }
+
+    #[test]
+    fn classify_available_for_existing_dir() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let raw = format!("  {}  ", dir.path().display());
+        assert_eq!(
+            classify_override(Some(&raw), |p| p.exists()),
+            OverrideLookup::Available(dir.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn classify_expands_tilde() {
+        let asked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let result = classify_override(Some("~/cc-data"), |p| {
+            asked.borrow_mut().push(p.to_path_buf());
+            false
+        });
+
+        let asked = asked.into_inner();
+        assert_eq!(asked.len(), 1, "exists is checked exactly once");
+        let checked = &asked[0];
+        assert!(
+            !checked.to_string_lossy().starts_with('~'),
+            "tilde must be expanded before the existence check: {checked:?}"
+        );
+        assert!(checked.ends_with("cc-data"));
+        assert_eq!(result, OverrideLookup::Missing(checked.clone()));
     }
 
     #[test]
