@@ -827,23 +827,16 @@ pub fn run() {
             {
                 #[cfg(target_os = "linux")]
                 {
-                    // Use Tauri's path API to get correct path (includes app identifier)
-                    // tauri-plugin-deep-link writes to: ~/.local/share/com.ccswitch.desktop/applications/cc-switch-handler.desktop
-                    // Only register if .desktop file doesn't exist to avoid overwriting user customizations
-                    let should_register = app
-                        .path()
-                        .data_dir()
-                        .map(|d| !d.join("applications/cc-switch-handler.desktop").exists())
-                        .unwrap_or(true);
-
-                    if should_register {
-                        if let Err(e) = app.deep_link().register_all() {
-                            log::error!("✗ Failed to register deep link schemes: {}", e);
-                        } else {
-                            log::info!("✓ Deep link schemes registered (Linux)");
-                        }
-                    } else {
-                        log::info!("⊘ Deep link handler already exists, skipping registration");
+                    // tauri-plugin-deep-link 写入 `data_dir()/applications/<bin>-handler.desktop`
+                    // （例如 ~/.local/share/applications/cc-switch-handler.desktop，路径不含应用标识符）。
+                    // 文件缺失，或 Exec/MimeType 已过期（例如手动下载了新版本的 AppImage、旧文件被移动/删除）
+                    // 时重新注册；注册会同步调用 update-desktop-database / xdg-mime，放到后台线程执行。
+                    let app_handle = app.handle().clone();
+                    if let Err(e) = std::thread::Builder::new()
+                        .name("deeplink-linux-register".into())
+                        .spawn(move || deeplink::ensure_linux_handler_registered(&app_handle))
+                    {
+                        log::error!("✗ Failed to spawn deep link registration thread: {e}");
                     }
                 }
 
