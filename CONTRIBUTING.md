@@ -20,7 +20,7 @@ There are many ways to contribute:
 
 ### Prerequisites
 
-- Node.js 18+ and pnpm 8+
+- Node.js 20.19+ or 22.12+ and pnpm 10+ (pinned via `packageManager`; run `corepack enable`)
 - Rust 1.85+ and Cargo
 - [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
@@ -148,7 +148,7 @@ CC Switch supports three languages. When modifying user-facing text:
 
 ### 前提条件
 
-- Node.js 18+ 和 pnpm 8+
+- Node.js 20.19+ 或 22.12+ 和 pnpm 10+（由 `packageManager` 固定版本，执行 `corepack enable`）
 - Rust 1.85+ 和 Cargo
 - [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)
 

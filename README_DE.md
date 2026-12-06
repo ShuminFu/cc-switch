@@ -439,8 +439,8 @@ Laden Sie den neuesten Linux-Build von der Seite [Releases](../../releases) heru
 
 ### Umgebungsanforderungen
 
-- Node.js 18+
-- pnpm 8+
+- Node.js 20.19+ oder 22.12+ (CI verwendet die Version aus `.node-version`)
+- pnpm 10+ (über `packageManager` festgelegt; `corepack enable` aktiviert es)
 - Rust 1.85+
 - Tauri CLI 2.8+
 

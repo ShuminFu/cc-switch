@@ -439,8 +439,8 @@ Download the latest Linux build from the [Releases](../../releases) page:
 
 ### Environment Requirements
 
-- Node.js 18+
-- pnpm 8+
+- Node.js 20.19+ or 22.12+ (CI uses the version in `.node-version`)
+- pnpm 10+ (pinned via `packageManager`; `corepack enable` picks it up)
 - Rust 1.85+
 - Tauri CLI 2.8+
 

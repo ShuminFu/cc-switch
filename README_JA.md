@@ -439,8 +439,8 @@ paru -S cc-switch-bin
 
 ### 開発環境
 
-- Node.js 18+
-- pnpm 8+
+- Node.js 20.19+ または 22.12+（CI は `.node-version` のバージョンを使用）
+- pnpm 10+（`packageManager` で固定。`corepack enable` で有効化）
 - Rust 1.85+
 - Tauri CLI 2.8+
 

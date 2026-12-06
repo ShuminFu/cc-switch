@@ -442,8 +442,8 @@ paru -S cc-switch-bin
 
 ### 环境要求
 
-- Node.js 18+
-- pnpm 8+
+- Node.js 20.19+ 或 22.12+（CI 使用 `.node-version` 中的版本）
+- pnpm 10+（由 `packageManager` 固定版本，执行 `corepack enable` 即可）
 - Rust 1.85+
 - Tauri CLI 2.8+
 
