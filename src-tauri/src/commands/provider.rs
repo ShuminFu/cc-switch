@@ -846,12 +846,13 @@ pub fn sync_universal_provider(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let result =
-        ProviderService::sync_universal_to_apps(state.inner(), &id).map_err(|e| e.to_string())?;
+    let result = ProviderService::sync_universal_to_apps(state.inner(), &id);
 
+    // Child providers may already be saved when only the live refresh failed, so the
+    // provider lists must be refreshed either way.
     emit_universal_provider_synced(&app, "sync", &id);
 
-    Ok(result)
+    result.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

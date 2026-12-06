@@ -4366,22 +4366,18 @@ impl ProviderService {
 
     /// 删除统一供应商
     ///
-    /// 已启用应用的子供应商随之删除；若其中任一子供应商正被使用，则拒绝并且不做任何改动。
+    /// 已存在的子供应商随之删除（包括应用已被禁用、但因同步被拒绝或未同步而残留的子供应商，
+    /// 避免留下孤儿）；若其中任一子供应商正被使用，则拒绝并且不做任何改动。
     pub fn delete_universal(state: &AppState, id: &str) -> Result<bool, AppError> {
-        let provider = state.db.get_universal_provider(id)?;
-
-        let children: Vec<(AppType, String)> = provider
-            .as_ref()
-            .map(|p| {
-                UNIVERSAL_CHILD_APPS
-                    .iter()
-                    .filter(|(_, build)| build(p).is_some())
-                    .map(|(app, _)| (app.clone(), universal_child_id(app, id)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (app, child_id) in &children {
-            Self::ensure_universal_child_not_current(state, app, child_id)?;
+        let mut children: Vec<(AppType, String)> = Vec::new();
+        if state.db.get_universal_provider(id)?.is_some() {
+            for (app, _) in &UNIVERSAL_CHILD_APPS {
+                let child_id = universal_child_id(app, id);
+                if state.db.provider_exists(app.as_str(), &child_id)? {
+                    Self::ensure_universal_child_not_current(state, app, &child_id)?;
+                    children.push((app.clone(), child_id));
+                }
+            }
         }
 
         state.db.delete_universal_provider(id)?;
@@ -4411,7 +4407,7 @@ impl ProviderService {
 
         // Children of now-disabled apps are deleted below: refuse before any write if one is in use.
         for (app, child_id, child) in &children {
-            if child.is_none() {
+            if child.is_none() && state.db.provider_exists(app.as_str(), child_id)? {
                 Self::ensure_universal_child_not_current(state, app, child_id)?;
             }
         }

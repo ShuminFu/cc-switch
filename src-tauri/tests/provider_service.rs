@@ -3367,3 +3367,54 @@ fn universal_sync_disabling_app_refuses_when_child_is_current() {
         "a refused sync must not write any child"
     );
 }
+
+#[test]
+fn delete_universal_removes_child_left_by_refused_disable() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    let other = Provider::with_id(
+        "other".to_string(),
+        "Other".to_string(),
+        json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "token-other" } }),
+        None,
+    );
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &other)
+        .expect("save other provider");
+    upsert_and_sync_universal(&state, universal_test_provider("key"))
+        .expect("initial universal sync");
+    ProviderService::switch(&state, AppType::Claude, "universal-claude-u1")
+        .expect("switch claude to universal child");
+
+    // The universal row is saved with Claude disabled, but the sync is refused, so the
+    // Claude child survives although its app is no longer enabled.
+    let mut edited = universal_test_provider("key");
+    edited.apps.claude = false;
+    assert_child_in_use(
+        upsert_and_sync_universal(&state, edited)
+            .expect_err("disabling the app of an in-use child must fail"),
+    );
+
+    let err = ProviderService::delete_universal(&state, "u1")
+        .expect_err("the leftover child is still current");
+    assert_child_in_use(err);
+
+    ProviderService::switch(&state, AppType::Claude, "other").expect("switch claude away");
+    ProviderService::delete_universal(&state, "u1").expect("delete universal provider");
+
+    for app in [AppType::Claude, AppType::Codex] {
+        let child_id = format!("universal-{}-u1", app.as_str());
+        assert!(
+            state
+                .db
+                .get_provider_by_id(&child_id, app.as_str())
+                .expect("read child")
+                .is_none(),
+            "{child_id} must not be left orphaned"
+        );
+    }
+}
