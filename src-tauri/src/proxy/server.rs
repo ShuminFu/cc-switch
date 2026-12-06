@@ -364,8 +364,10 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
-            // 提高默认请求体大小限制（避免 413 Payload Too Large）
-            .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+            // 提高默认请求体大小限制（避免 413 Payload Too Large）。
+            // 注意：该层只作用于 Bytes/Json 等提取器；handler 读取原始请求体时由
+            // handlers::read_body_limited 以同一上限强制执行。
+            .layer(DefaultBodyLimit::max(handlers::MAX_REQUEST_BODY_BYTES))
             .with_state(self.state.clone())
     }
 

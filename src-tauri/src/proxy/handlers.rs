@@ -46,7 +46,6 @@ use crate::app_config::AppType;
 use crate::database::PRICING_SOURCE_REQUEST;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
 
 // ============================================================================
@@ -153,6 +152,36 @@ pub async fn handle_claude_desktop_models(
     Ok(Json(response))
 }
 
+/// 本地代理接受的最大请求体（字节）。`server.rs` 的 `DefaultBodyLimit` 也使用该值，
+/// 但那一层只对 `Bytes`/`Json` 等提取器生效；各 handler 直接拿原始 `Request`，
+/// 因此必须通过 [`read_body_limited`] 自行限制。
+pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 200 * 1024 * 1024;
+
+/// 读取请求体，最多 `limit` 字节。
+///
+/// 超限时立即返回 [`ProxyError::PayloadTooLarge`]（413），不会先把整个请求体缓冲进内存；
+/// 其他读取错误（客户端中途断开等）视为客户端请求问题，返回 `InvalidRequest`（400）。
+async fn read_body_limited(body: axum::body::Body, limit: usize) -> Result<Bytes, ProxyError> {
+    axum::body::to_bytes(body, limit).await.map_err(|e| {
+        let inner = e.into_inner();
+        if inner
+            .downcast_ref::<http_body_util::LengthLimitError>()
+            .is_some()
+        {
+            ProxyError::PayloadTooLarge
+        } else {
+            ProxyError::InvalidRequest(format!("Failed to read request body: {inner}"))
+        }
+    })
+}
+
+/// 把请求体解析为 JSON；格式错误属于客户端请求问题，返回 `InvalidRequest`（400）
+/// 而不是 500，避免客户端反复重试一个永远不会成功的请求。
+fn parse_json_body(bytes: &[u8]) -> Result<Value, ProxyError> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))
+}
+
 async fn handle_messages_for_app(
     state: ProxyState,
     request: axum::extract::Request,
@@ -166,13 +195,8 @@ async fn handle_messages_for_app(
     let uri = parts.uri;
     let headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = read_body_limited(body, MAX_REQUEST_BODY_BYTES).await?;
+    let body: Value = parse_json_body(&body_bytes)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -698,14 +722,9 @@ pub async fn handle_chat_completions(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
+    let body_bytes = read_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = parse_json_body(&body_bytes)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, AppType::Codex, "Codex", "codex").await?;
@@ -788,14 +807,9 @@ async fn handle_responses_for_app(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
+    let body_bytes = read_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = parse_json_body(&body_bytes)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -903,14 +917,9 @@ async fn handle_responses_compact_for_app(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
+    let body_bytes = read_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = parse_json_body(&body_bytes)?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -1688,6 +1697,7 @@ fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
         ProxyError::ConfigError(_) => "cc_switch_config_error",
         ProxyError::TransformError(_) => "cc_switch_transform_error",
         ProxyError::InvalidRequest(_) => "cc_switch_invalid_request",
+        ProxyError::PayloadTooLarge => "cc_switch_payload_too_large",
         ProxyError::AuthError(_) => "cc_switch_auth_error",
         ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
         ProxyError::DatabaseError(_) => "cc_switch_database_error",
@@ -1729,18 +1739,13 @@ pub async fn handle_gemini(
     let method = parts.method.clone();
     let headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
+    let body_bytes = read_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
     let body: Value = if body_bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+        parse_json_body(&body_bytes)?
     };
 
     // Gemini 的模型名称在 URI 中
@@ -2438,10 +2443,85 @@ async fn log_usage(
 mod tests {
     use super::{
         body_looks_like_sse, body_snippet, chat_sse_to_response_value, codex_proxy_error_json,
-        responses_sse_to_response_value, should_use_claude_transform_streaming, transform,
-        upstream_body_parse_error,
+        parse_json_body, read_body_limited, responses_sse_to_response_value,
+        should_use_claude_transform_streaming, transform, upstream_body_parse_error,
     };
     use crate::proxy::ProxyError;
+
+    #[tokio::test]
+    async fn read_body_limited_rejects_over_limit() {
+        let body = axum::body::Body::from(vec![b' '; 1025]);
+        let result = read_body_limited(body, 1024).await;
+        assert!(
+            matches!(result, Err(ProxyError::PayloadTooLarge)),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_body_limited_ok() {
+        let body = axum::body::Body::from(vec![b' '; 1024]);
+        let bytes = read_body_limited(body, 1024).await.unwrap();
+        assert_eq!(bytes.len(), 1024);
+
+        // Gemini GET 等无请求体的请求：空 body 仍然可读
+        let bytes = read_body_limited(axum::body::Body::empty(), 1024)
+            .await
+            .unwrap();
+        assert!(bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_body_limited_stops_reading_an_endless_body() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // 一个永不结束的请求体：如果整体缓冲，这个测试会挂住/耗尽内存。
+        let polled = Arc::new(AtomicUsize::new(0));
+        let counter = polled.clone();
+        let stream = futures::stream::repeat_with(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(bytes::Bytes::from(vec![0u8; 512]))
+        });
+        let body = axum::body::Body::from_stream(stream);
+
+        let result = read_body_limited(body, 4096).await;
+        assert!(
+            matches!(result, Err(ProxyError::PayloadTooLarge)),
+            "{result:?}"
+        );
+        assert!(polled.load(Ordering::SeqCst) <= 4096 / 512 + 1);
+    }
+
+    #[tokio::test]
+    async fn read_body_limited_maps_read_errors_to_invalid_request() {
+        let stream = futures::stream::iter(vec![
+            Ok(bytes::Bytes::from_static(b"{")),
+            Err(std::io::Error::other("client went away")),
+        ]);
+        let body = axum::body::Body::from_stream(stream);
+        let result = read_body_limited(body, 1024).await;
+        assert!(
+            matches!(result, Err(ProxyError::InvalidRequest(ref msg)) if msg.contains("client went away")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn parse_json_body_invalid_is_invalid_request() {
+        let result = parse_json_body(b"{not json");
+        assert!(
+            matches!(result, Err(ProxyError::InvalidRequest(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            crate::proxy::error_mapper::map_proxy_error_to_status(&result.unwrap_err()),
+            400
+        );
+
+        let value = parse_json_body(br#"{"model":"m"}"#).unwrap();
+        assert_eq!(value["model"], "m");
+    }
 
     #[test]
     fn body_looks_like_sse_detects_unlabeled_sse_prefixes() {
