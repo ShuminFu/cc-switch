@@ -2,6 +2,7 @@ import { Suspense, type ComponentType } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { http, HttpResponse } from "msw";
 import { providersApi } from "@/lib/api/providers";
 import {
   resetProviderState,
@@ -9,7 +10,10 @@ import {
   setLiveProviderIds,
   setProviders,
 } from "../msw/state";
+import { server } from "../msw/server";
 import { emitTauriEvent } from "../msw/tauriMocks";
+
+const TAURI_ENDPOINT = "http://tauri.local";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -27,6 +31,8 @@ vi.mock("@/components/providers/ProviderList", () => ({
     currentProviderId,
     onSwitch,
     onEdit,
+    onDelete,
+    onRemoveFromConfig,
     onDuplicate,
     onConfigureUsage,
     onOpenWebsite,
@@ -39,6 +45,12 @@ vi.mock("@/components/providers/ProviderList", () => ({
         switch
       </button>
       <button onClick={() => onEdit(providers[currentProviderId])}>edit</button>
+      <button onClick={() => onDelete(providers[currentProviderId])}>
+        delete
+      </button>
+      <button onClick={() => onRemoveFromConfig?.(Object.values(providers)[0])}>
+        remove-from-config
+      </button>
       <button onClick={() => onDuplicate(providers[currentProviderId])}>
         duplicate
       </button>
@@ -351,5 +363,123 @@ describe("App integration with MSW", () => {
     );
 
     liveIdsSpy.mockRestore();
+  });
+
+  it("closes the confirm dialog and toasts once when delete fails", async () => {
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/delete_provider`, () =>
+        HttpResponse.text("boom", { status: 500 }),
+      ),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.click(screen.getByText("delete"));
+    expect(screen.getByTestId("confirm-dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("confirm-delete"));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-dialog")).toBeNull(),
+    );
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining("boom"),
+    );
+    expect(screen.getByTestId("provider-list").textContent).toContain(
+      "claude-1",
+    );
+  });
+
+  it("closes the confirm dialog and shows an error when remove from config fails", async () => {
+    setProviders("openclaw", {
+      "oc-1": {
+        id: "oc-1",
+        name: "OpenClaw One",
+        settingsConfig: {
+          baseUrl: "https://api.example.com",
+          apiKey: "test-key",
+          api: "openai-completions",
+          models: [],
+        },
+        category: "custom",
+        sortIndex: 0,
+        createdAt: Date.now(),
+      },
+    });
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    fireEvent.click(screen.getByText("switch-openclaw"));
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain("oc-1"),
+    );
+
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/remove_provider_from_live_config`, () =>
+        HttpResponse.text("locked", { status: 500 }),
+      ),
+    );
+
+    fireEvent.click(screen.getByText("remove-from-config"));
+    expect(screen.getByTestId("confirm-dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("confirm-delete"));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-dialog")).toBeNull(),
+    );
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining("locked"),
+    );
+    expect(toastSuccessMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("已从配置移除"),
+      expect.anything(),
+    );
+  });
+
+  it("issues a single backend call when confirm is clicked repeatedly", async () => {
+    let deleteCalls = 0;
+    let releaseDelete: () => void = () => {};
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/delete_provider`, async () => {
+        deleteCalls += 1;
+        await deleteGate;
+        return HttpResponse.json(true);
+      }),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.click(screen.getByText("delete"));
+    fireEvent.click(screen.getByText("confirm-delete"));
+    fireEvent.click(screen.getByText("confirm-delete"));
+    fireEvent.click(screen.getByText("confirm-delete"));
+
+    await waitFor(() => expect(deleteCalls).toBe(1));
+    releaseDelete();
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-dialog")).toBeNull(),
+    );
+    expect(deleteCalls).toBe(1);
+    expect(toastErrorMock).not.toHaveBeenCalled();
   });
 });

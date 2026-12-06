@@ -241,6 +241,8 @@ function App() {
     provider: Provider;
     action: "remove" | "delete";
   } | null>(null);
+  // Guards against repeated confirm clicks while the backend call is pending
+  const confirmInFlightRef = useRef(false);
   const [envConflicts, setEnvConflicts] = useState<EnvConflict[]>([]);
   const [showEnvBanner, setShowEnvBanner] = useState(false);
 
@@ -654,40 +656,55 @@ function App() {
   };
 
   const handleConfirmAction = async () => {
-    if (!confirmAction) return;
+    if (!confirmAction || confirmInFlightRef.current) return;
     const { provider, action } = confirmAction;
+    confirmInFlightRef.current = true;
 
-    if (action === "remove") {
-      // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
-      // Does NOT delete from database - provider remains in the list
-      await providersApi.removeFromLiveConfig(provider.id, activeApp);
-      // Invalidate queries to refresh the isInConfig state
-      if (activeApp === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
-        });
-      } else if (activeApp === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      } else if (activeApp === "hermes") {
-        await queryClient.invalidateQueries({
-          queryKey: hermesKeys.liveProviderIds,
-        });
+    try {
+      if (action === "remove") {
+        // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
+        // Does NOT delete from database - provider remains in the list
+        await providersApi.removeFromLiveConfig(provider.id, activeApp);
+        // Invalidate queries to refresh the isInConfig state
+        if (activeApp === "opencode") {
+          await queryClient.invalidateQueries({
+            queryKey: ["opencodeLiveProviderIds"],
+          });
+        } else if (activeApp === "openclaw") {
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.liveProviderIds,
+          });
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.health,
+          });
+        } else if (activeApp === "hermes") {
+          await queryClient.invalidateQueries({
+            queryKey: hermesKeys.liveProviderIds,
+          });
+        }
+        toast.success(
+          t("notifications.removeFromConfigSuccess", {
+            defaultValue: "已从配置移除",
+          }),
+          { closeButton: true },
+        );
+      } else {
+        await deleteProvider(provider.id);
       }
-      toast.success(
-        t("notifications.removeFromConfigSuccess", {
-          defaultValue: "已从配置移除",
-        }),
-        { closeButton: true },
-      );
-    } else {
-      await deleteProvider(provider.id);
+    } catch (error) {
+      // Delete failures are already reported by useDeleteProviderMutation.onError
+      if (action === "remove") {
+        toast.error(
+          t("notifications.removeFromConfigFailed", {
+            error: extractErrorMessage(error) || t("common.unknown"),
+            defaultValue: "从配置移除失败：{{error}}",
+          }),
+        );
+      }
+    } finally {
+      confirmInFlightRef.current = false;
+      setConfirmAction(null);
     }
-    setConfirmAction(null);
   };
 
   const generateUniqueProviderCopyKey = (
