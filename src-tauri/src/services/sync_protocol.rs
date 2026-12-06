@@ -106,10 +106,21 @@ impl RemoteLayout {
 
 /// The single sync lock shared by every transport (WebDAV and S3).
 ///
-/// A download restores the skills SSOT by moving it away and copying the new
-/// tree in; an upload on *any* transport running in that window would zip an
-/// empty or partial SSOT and publish it. One process-wide lock therefore
-/// serializes all sync operations across transports.
+/// A download swaps the skills SSOT by rename: it unzips the archive into a
+/// sibling `.<name>.incoming-<nonce>` directory, moves the unmanaged and hidden
+/// entries of the old SSOT over into it, renames the old SSOT to
+/// `<name>.bak-<nonce>` and renames the staging directory into place. The SQL
+/// import follows; if it fails, the bak is renamed back. No full copy of the
+/// skills tree is made at any point. While the swap is in progress the SSOT is
+/// partial or missing (and `get_ssot_dir` would recreate it empty, since it
+/// never recovers a backup owned by this process), so an upload on *any*
+/// transport running in that window would zip an empty or partial SSOT and
+/// publish it.
+/// One process-wide lock therefore serializes all sync operations across
+/// transports.
+///
+/// The lock does not cover `SkillService` install/uninstall: those can still
+/// call `get_ssot_dir()` during a swap. That gap is known and not handled here.
 ///
 /// Only the outermost entry points take this lock: the Tauri sync commands and
 /// the auto-sync workers. Service functions (`upload`, `download`,
@@ -137,8 +148,8 @@ where
 ///
 /// `upload`/`download` run on the shared Tauri tokio runtime, which also hosts the
 /// local proxy and IPC. Building a snapshot (DB copy, SQL dump, skills zip) or
-/// applying one (unzip, skills backup, SQL import) can take seconds, so it must not
-/// occupy an async worker thread.
+/// applying one (unzip into staging, SQL import; the skills swap itself is only a
+/// few renames) can take seconds, so it must not occupy an async worker thread.
 ///
 /// Note on cancellation: if the awaiting future is dropped (e.g. the caller is
 /// cancelled), the blocking closure keeps running to completion, possibly after the

@@ -165,7 +165,8 @@ pub async fn download(db: Arc<Database>, settings: &mut S3SyncSettings) -> Resul
     let skills_zip =
         download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
 
-    // Apply snapshot (off the async workers: unzip, skills backup and SQL import block)
+    // Apply snapshot (off the async workers: unzip and SQL import block; the skills
+    // swap is a rename)
     run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);
