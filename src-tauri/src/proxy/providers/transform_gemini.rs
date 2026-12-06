@@ -442,7 +442,10 @@ fn convert_messages_to_contents(
 
         let gemini_role = if role == "assistant" { "model" } else { "user" };
 
-        let parts = if role == "assistant" {
+        let ConvertedParts {
+            parts,
+            tool_result_media,
+        } = if role == "assistant" {
             let positional_shadow_index = assistant_seen_index
                 .checked_sub(shadow_start_index)
                 .filter(|index| *index < effective_shadow_turns.len())
@@ -461,7 +464,7 @@ fn convert_messages_to_contents(
                 merge_tool_names_from_shadow(shadow_turn, &mut tool_name_by_id);
                 merge_thought_signatures_from_shadow(shadow_turn, &mut thought_signature_by_id);
                 if let Some(parts) = shadow_parts(&shadow_turn.assistant_content) {
-                    parts
+                    ConvertedParts::parts_only(parts)
                 } else {
                     convert_message_content_to_parts(
                         message.get("content"),
@@ -491,13 +494,36 @@ fn convert_messages_to_contents(
             merge_tool_names_from_parts(&parts, &mut tool_name_by_id);
         }
 
-        contents.push(json!({
-            "role": gemini_role,
-            "parts": parts
-        }));
+        push_content_with_tool_result_media(&mut contents, gemini_role, parts, tool_result_media);
     }
 
     Ok(contents)
+}
+
+/// Push one converted Anthropic message as Gemini content.
+///
+/// Gemini has no media slot inside `functionResponse.response`, so images and
+/// documents returned by tools travel as sibling `inlineData` parts in the same
+/// user turn, after every `functionResponse` part of that turn. This is the
+/// shape gemini-cli uses for multimodal tool results, and keeping all
+/// `functionResponse` parts first keeps parallel tool responses contiguous.
+///
+/// Whether every Gemini-compatible upstream accepts sibling media cannot be
+/// verified here. If one rejects it, the fallback is to send the media in a
+/// following user turn instead: drop the `parts.extend(..)` line and push
+/// `{"role": "user", "parts": tool_result_media}` after this content when the
+/// media list is non-empty. All placement lives in this helper.
+fn push_content_with_tool_result_media(
+    contents: &mut Vec<Value>,
+    role: &str,
+    mut parts: Vec<Value>,
+    tool_result_media: Vec<Value>,
+) {
+    parts.extend(tool_result_media);
+    contents.push(json!({
+        "role": role,
+        "parts": parts
+    }));
 }
 
 fn find_matching_shadow_turn_for_assistant_message(
@@ -577,18 +603,37 @@ fn normalize_tool_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
+/// Gemini parts converted from one Anthropic message.
+struct ConvertedParts {
+    /// Parts in the original Anthropic block order.
+    parts: Vec<Value>,
+    /// `inlineData` parts extracted from `tool_result` blocks. They are placed
+    /// after all `functionResponse` parts by
+    /// [`push_content_with_tool_result_media`].
+    tool_result_media: Vec<Value>,
+}
+
+impl ConvertedParts {
+    fn parts_only(parts: Vec<Value>) -> Self {
+        Self {
+            parts,
+            tool_result_media: Vec::new(),
+        }
+    }
+}
+
 fn convert_message_content_to_parts(
     content: Option<&Value>,
     role: &str,
     tool_name_by_id: &mut std::collections::HashMap<String, String>,
     thought_signature_by_id: &std::collections::HashMap<String, String>,
-) -> Result<Vec<Value>, ProxyError> {
+) -> Result<ConvertedParts, ProxyError> {
     let Some(content) = content else {
-        return Ok(Vec::new());
+        return Ok(ConvertedParts::parts_only(Vec::new()));
     };
 
     if let Some(text) = content.as_str() {
-        return Ok(vec![json!({ "text": text })]);
+        return Ok(ConvertedParts::parts_only(vec![json!({ "text": text })]));
     }
 
     let Some(blocks) = content.as_array() else {
@@ -598,6 +643,7 @@ fn convert_message_content_to_parts(
     };
 
     let mut parts = Vec::new();
+    let mut tool_result_media = Vec::new();
 
     for block in blocks {
         let block_type = block
@@ -611,51 +657,22 @@ fn convert_message_content_to_parts(
                     parts.push(json!({ "text": text }));
                 }
             }
-            "image" => {
-                let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini image block missing source".to_string())
-                })?;
-
-                let source_type = source
-                    .get("type")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-
-                if source_type != "base64" {
-                    return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 image sources, got `{source_type}`"
-                    )));
-                }
-
-                parts.push(json!({
-                    "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("image/png"),
-                        "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
-                    }
-                }));
-            }
-            "document" => {
-                let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini document block missing source".to_string())
-                })?;
-
-                let source_type = source
-                    .get("type")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-
-                if source_type != "base64" {
-                    return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 document sources, got `{source_type}`"
-                    )));
-                }
-
-                parts.push(json!({
-                    "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("application/pdf"),
-                        "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
-                    }
-                }));
+            // History is re-converted on every request, so an image/document
+            // Gemini cannot take inline (URL, Files API id, missing source)
+            // becomes a text placeholder instead of failing every later
+            // request. Text/content-source documents become text parts.
+            "image" | "document" => {
+                let kind = if block_type == "image" {
+                    MediaKind::Image
+                } else {
+                    MediaKind::Document
+                };
+                parts.extend(convert_media_block(block, kind).into_iter().map(
+                    |piece| match piece {
+                        MediaPiece::InlineData(part) => part,
+                        MediaPiece::Text(text) => json!({ "text": text }),
+                    },
+                ));
             }
             "tool_use" => {
                 if role != "assistant" {
@@ -727,10 +744,19 @@ fn convert_message_content_to_parts(
                         ))
                     })?;
 
+                let (output, media) = convert_tool_result_content(block.get("content"));
+                tool_result_media.extend(media);
+                let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                let response = if is_error {
+                    json!({ "error": output })
+                } else {
+                    json!({ "content": output })
+                };
+
                 // See `tool_use` above: synthesized ids must not leak upstream.
                 let mut function_response = json!({
                     "name": name,
-                    "response": normalize_tool_result_response(block.get("content"))
+                    "response": response
                 });
                 if !tool_use_id.is_empty() && !is_synthesized_tool_call_id(tool_use_id) {
                     function_response["id"] = json!(tool_use_id);
@@ -743,28 +769,171 @@ fn convert_message_content_to_parts(
         }
     }
 
-    Ok(parts)
+    Ok(ConvertedParts {
+        parts,
+        tool_result_media,
+    })
 }
 
-fn normalize_tool_result_response(content: Option<&Value>) -> Value {
-    match content {
-        Some(Value::String(text)) => json!({ "content": text }),
-        Some(Value::Array(blocks)) => {
-            let texts: Vec<&str> = blocks
-                .iter()
-                .filter(|block| block.get("type").and_then(|value| value.as_str()) == Some("text"))
-                .filter_map(|block| block.get("text").and_then(|value| value.as_str()))
-                .collect();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Document,
+}
 
-            if texts.is_empty() {
-                json!({ "content": Value::Array(blocks.clone()) })
-            } else {
-                json!({ "content": texts.join("\n") })
+impl MediaKind {
+    fn label(self) -> &'static str {
+        match self {
+            MediaKind::Image => "image",
+            MediaKind::Document => "document",
+        }
+    }
+
+    fn default_mime_type(self) -> &'static str {
+        match self {
+            MediaKind::Image => "image/png",
+            MediaKind::Document => "application/pdf",
+        }
+    }
+}
+
+/// One Gemini-side piece of an Anthropic `image` / `document` block.
+enum MediaPiece {
+    /// A base64 source as a Gemini `{"inlineData": {...}}` part.
+    InlineData(Value),
+    /// Document text (`text` / `content` sources) or a placeholder for a
+    /// source Gemini cannot take inline.
+    Text(String),
+}
+
+fn media_placeholder(kind: MediaKind, reason: &str) -> MediaPiece {
+    let label = kind.label();
+    log::warn!("[Gemini] {label} block omitted ({reason}); sending a text placeholder instead");
+    MediaPiece::Text(format!("[{label} omitted: {reason}]"))
+}
+
+/// Convert an Anthropic `image` / `document` block for Gemini. Never fails:
+/// base64 sources become `inlineData`, text and content documents become
+/// text, and anything else (URL, Files API id, missing source) becomes a
+/// placeholder so one such block in history cannot break every later request.
+fn convert_media_block(block: &Value, kind: MediaKind) -> Vec<MediaPiece> {
+    let Some(source) = block.get("source").filter(|source| !source.is_null()) else {
+        return vec![media_placeholder(kind, "missing source")];
+    };
+    let source_type = source.get("type").and_then(Value::as_str).unwrap_or("");
+
+    match source_type {
+        "base64" | "" => {
+            let Some(data) = source
+                .get("data")
+                .and_then(Value::as_str)
+                .filter(|data| !data.is_empty())
+            else {
+                let reason = if source_type.is_empty() {
+                    "missing source"
+                } else {
+                    "empty base64 data"
+                };
+                return vec![media_placeholder(kind, reason)];
+            };
+            vec![MediaPiece::InlineData(json!({
+                "inlineData": {
+                    "mimeType": source
+                        .get("media_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or(kind.default_mime_type()),
+                    "data": data
+                }
+            }))]
+        }
+        "text" if kind == MediaKind::Document => source
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(|text| vec![MediaPiece::Text(text.to_string())])
+            .unwrap_or_default(),
+        "content" if kind == MediaKind::Document => match source.get("content") {
+            Some(Value::String(text)) if !text.is_empty() => {
+                vec![MediaPiece::Text(text.clone())]
+            }
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .flat_map(
+                    |inner| match inner.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "text" => inner
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty())
+                            .map(|text| vec![MediaPiece::Text(text.to_string())])
+                            .unwrap_or_default(),
+                        "image" => convert_media_block(inner, MediaKind::Image),
+                        _ => Vec::new(),
+                    },
+                )
+                .collect(),
+            _ => Vec::new(),
+        },
+        other => vec![media_placeholder(
+            kind,
+            &format!("unsupported {other} source"),
+        )],
+    }
+}
+
+/// Convert `tool_result.content` into the `functionResponse.response` value
+/// and the media parts that must travel next to it.
+///
+/// Text blocks are joined with `\n`; base64 images/documents become
+/// `inlineData` parts (never JSON inside the response); text documents and
+/// placeholders for unsupported sources are appended to the text. When only
+/// media remains, the text is a short marker so the response is not empty.
+fn convert_tool_result_content(content: Option<&Value>) -> (Value, Vec<Value>) {
+    let blocks = match content {
+        None | Some(Value::Null) => return (json!(""), Vec::new()),
+        Some(Value::String(text)) => return (json!(text), Vec::new()),
+        Some(Value::Array(blocks)) => blocks,
+        Some(other) => return (other.clone(), Vec::new()),
+    };
+
+    let mut texts: Vec<String> = Vec::new();
+    let mut media = Vec::new();
+    let mut other_blocks = Vec::new();
+    for block in blocks {
+        let pieces = match block.get("type").and_then(Value::as_str).unwrap_or("") {
+            "text" => {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    texts.push(text.to_string());
+                }
+                continue;
+            }
+            "image" => convert_media_block(block, MediaKind::Image),
+            "document" => convert_media_block(block, MediaKind::Document),
+            _ => {
+                other_blocks.push(block);
+                continue;
+            }
+        };
+        for piece in pieces {
+            match piece {
+                MediaPiece::InlineData(part) => media.push(part),
+                MediaPiece::Text(text) => texts.push(text),
             }
         }
-        Some(value) => json!({ "content": value.clone() }),
-        None => json!({ "content": "" }),
     }
+
+    let text = if !texts.is_empty() {
+        texts.join("\n")
+    } else if !media.is_empty() {
+        "[see attached media]".to_string()
+    } else if !other_blocks.is_empty() {
+        // Unknown block types carry no media; keep them visible as JSON text
+        // rather than dropping the whole tool output.
+        serde_json::to_string(&other_blocks).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    (json!(text), media)
 }
 
 fn shadow_parts(content: &Value) -> Option<Vec<Value>> {
@@ -1390,6 +1559,300 @@ mod tests {
         assert_eq!(
             result["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"][0],
             "get_weather"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // tool_result media / is_error and non-base64 media sources
+    // ------------------------------------------------------------------
+
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    fn base64_image_block() -> Value {
+        json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": "image/png", "data": PNG_B64 }
+        })
+    }
+
+    /// An assistant turn calling `Screenshot` once per id, followed by the
+    /// given user content (the tool results).
+    fn tool_round_trip(ids: &[&str], user_content: Value) -> Value {
+        let tool_uses: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "type": "tool_use", "id": id, "name": "Screenshot", "input": {} }))
+            .collect();
+        json!({
+            "model": "gemini-2.5-pro",
+            "messages": [
+                { "role": "user", "content": "Take screenshots" },
+                { "role": "assistant", "content": tool_uses },
+                { "role": "user", "content": user_content }
+            ]
+        })
+    }
+
+    fn tool_result_turn(input: Value) -> Vec<Value> {
+        let result = anthropic_to_gemini(input).unwrap();
+        result["contents"][2]["parts"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn tool_result_image_becomes_inline_data_part() {
+        let parts = tool_result_turn(tool_round_trip(
+            &["call_1"],
+            json!([{ "type": "tool_result", "tool_use_id": "call_1", "content": [base64_image_block()] }]),
+        ));
+
+        assert_eq!(parts.len(), 2, "parts: {parts:?}");
+        let response = &parts[0]["functionResponse"]["response"];
+        assert_eq!(parts[0]["functionResponse"]["name"], "Screenshot");
+        assert_eq!(response, &json!({ "content": "[see attached media]" }));
+        assert!(
+            !response.to_string().contains(PNG_B64),
+            "base64 must never be embedded in functionResponse.response"
+        );
+        assert_eq!(parts[1]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(parts[1]["inlineData"]["data"], PNG_B64);
+    }
+
+    #[test]
+    fn tool_result_mixed_text_and_image_keeps_both() {
+        let parts = tool_result_turn(tool_round_trip(
+            &["call_1"],
+            json!([{
+                "type": "tool_result",
+                "tool_use_id": "call_1",
+                "content": [
+                    { "type": "text", "text": "Captured window" },
+                    base64_image_block(),
+                    { "type": "text", "text": "1280x720" },
+                    {
+                        "type": "document",
+                        "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK" }
+                    }
+                ]
+            }]),
+        ));
+
+        assert_eq!(parts.len(), 3, "parts: {parts:?}");
+        assert_eq!(
+            parts[0]["functionResponse"]["response"],
+            json!({ "content": "Captured window\n1280x720" })
+        );
+        assert_eq!(parts[1]["inlineData"]["data"], PNG_B64);
+        assert_eq!(parts[2]["inlineData"]["mimeType"], "application/pdf");
+        assert_eq!(parts[2]["inlineData"]["data"], "JVBERi0xLjQK");
+    }
+
+    #[test]
+    fn tool_result_is_error_maps_to_response_error() {
+        let parts = tool_result_turn(tool_round_trip(
+            &["call_1", "call_2"],
+            json!([
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_1",
+                    "is_error": true,
+                    "content": "Permission denied"
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_2",
+                    "is_error": true,
+                    "content": [{ "type": "text", "text": "Timed out" }]
+                }
+            ]),
+        ));
+
+        assert_eq!(
+            parts[0]["functionResponse"]["response"],
+            json!({ "error": "Permission denied" })
+        );
+        assert_eq!(
+            parts[1]["functionResponse"]["response"],
+            json!({ "error": "Timed out" })
+        );
+    }
+
+    #[test]
+    fn tool_result_success_keeps_content_key_and_string_bytes() {
+        let parts = tool_result_turn(tool_round_trip(
+            &["call_1", "call_2"],
+            json!([
+                { "type": "tool_result", "tool_use_id": "call_1", "is_error": false, "content": "ok" },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_2",
+                    "content": [{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }]
+                }
+            ]),
+        ));
+
+        assert_eq!(
+            parts[0]["functionResponse"]["response"],
+            json!({ "content": "ok" })
+        );
+        assert_eq!(
+            parts[1]["functionResponse"]["response"],
+            json!({ "content": "a\nb" })
+        );
+    }
+
+    #[test]
+    fn parallel_tool_results_put_function_responses_before_media() {
+        let parts = tool_result_turn(tool_round_trip(
+            &["call_1", "call_2"],
+            json!([
+                { "type": "tool_result", "tool_use_id": "call_1", "content": [base64_image_block()] },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_2",
+                    "content": [
+                        { "type": "text", "text": "second" },
+                        {
+                            "type": "image",
+                            "source": { "type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQ" }
+                        }
+                    ]
+                },
+                { "type": "text", "text": "Both screenshots are attached." }
+            ]),
+        ));
+
+        let kinds: Vec<&str> = parts
+            .iter()
+            .map(|part| {
+                if part.get("functionResponse").is_some() {
+                    "functionResponse"
+                } else if part.get("inlineData").is_some() {
+                    "inlineData"
+                } else {
+                    "text"
+                }
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "functionResponse",
+                "functionResponse",
+                "text",
+                "inlineData",
+                "inlineData"
+            ]
+        );
+        assert_eq!(parts[0]["functionResponse"]["id"], "call_1");
+        assert_eq!(parts[1]["functionResponse"]["id"], "call_2");
+        assert_eq!(parts[3]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(parts[4]["inlineData"]["mimeType"], "image/jpeg");
+    }
+
+    #[test]
+    fn url_image_in_history_does_not_fail_request() {
+        let input = json!({
+            "model": "gemini-2.5-pro",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": "Look at these" },
+                        { "type": "image", "source": { "type": "url", "url": "https://example.com/a.png" } },
+                        { "type": "document", "source": { "type": "url", "url": "https://example.com/a.pdf" } },
+                        { "type": "image", "source": { "type": "file", "file_id": "file_123" } },
+                        { "type": "image" }
+                    ]
+                },
+                { "role": "assistant", "content": "I cannot open links." },
+                { "role": "user", "content": "OK" }
+            ]
+        });
+
+        let result = anthropic_to_gemini(input).expect("non-base64 sources must not fail");
+        let parts = result["contents"][0]["parts"].as_array().unwrap();
+        let texts: Vec<&str> = parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Look at these",
+                "[image omitted: unsupported url source]",
+                "[document omitted: unsupported url source]",
+                "[image omitted: unsupported file source]",
+                "[image omitted: missing source]"
+            ]
+        );
+        assert!(parts.iter().all(|part| part.get("inlineData").is_none()));
+        assert_eq!(result["contents"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn text_document_in_history_becomes_text_part() {
+        let input = json!({
+            "model": "gemini-2.5-pro",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "document",
+                        "source": { "type": "text", "media_type": "text/plain", "data": "Plain document body" }
+                    },
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "content",
+                            "content": [
+                                { "type": "text", "text": "Chunk one" },
+                                { "type": "text", "text": "Chunk two" }
+                            ]
+                        }
+                    },
+                    {
+                        "type": "document",
+                        "source": { "type": "content", "content": "Inline content string" }
+                    },
+                    {
+                        "type": "document",
+                        "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK" }
+                    }
+                ]
+            }]
+        });
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let parts = result["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0], json!({ "text": "Plain document body" }));
+        assert_eq!(parts[1], json!({ "text": "Chunk one" }));
+        assert_eq!(parts[2], json!({ "text": "Chunk two" }));
+        assert_eq!(parts[3], json!({ "text": "Inline content string" }));
+        assert_eq!(parts[4]["inlineData"]["mimeType"], "application/pdf");
+        assert_eq!(parts.len(), 5);
+    }
+
+    #[test]
+    fn tool_result_text_document_and_url_image_are_appended_to_text() {
+        let parts = tool_result_turn(tool_round_trip(
+            &["call_1"],
+            json!([{
+                "type": "tool_result",
+                "tool_use_id": "call_1",
+                "content": [
+                    { "type": "text", "text": "Fetched" },
+                    {
+                        "type": "document",
+                        "source": { "type": "text", "media_type": "text/plain", "data": "Doc body" }
+                    },
+                    { "type": "image", "source": { "type": "url", "url": "https://example.com/a.png" } }
+                ]
+            }]),
+        ));
+
+        assert_eq!(parts.len(), 1, "parts: {parts:?}");
+        assert_eq!(
+            parts[0]["functionResponse"]["response"],
+            json!({ "content": "Fetched\nDoc body\n[image omitted: unsupported url source]" })
         );
     }
 
