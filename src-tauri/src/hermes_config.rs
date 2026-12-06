@@ -34,8 +34,8 @@ use crate::config::{atomic_write, get_app_config_dir};
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
 use chrono::Local;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -134,7 +134,7 @@ pub struct HermesModelConfig {
     pub max_tokens: Option<u64>,
     /// Preserve unknown fields for forward compatibility
     #[serde(flatten)]
-    pub extra: HashMap<String, serde_json::Value>,
+    pub extra: IndexMap<String, serde_json::Value>,
 }
 
 // ============================================================================
@@ -1812,6 +1812,62 @@ custom_providers:
 
     // ---- Model config tests ----
 
+    fn hermes_backup_count() -> usize {
+        let backup_dir = get_app_config_dir().join("backups").join("hermes");
+        fs::read_dir(&backup_dir)
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    #[serial]
+    fn set_model_config_noop_does_not_create_backup() {
+        with_test_home(|| {
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, "# user config\nmodel:\n  default: old\n").unwrap();
+
+            for call in 1..=5 {
+                // Deserialize fresh on every call so each `extra` map is a new instance.
+                let model: HermesModelConfig = serde_json::from_value(serde_json::json!({
+                    "default": "new-model",
+                    "provider": "demo",
+                    "zeta": 1,
+                    "alpha": "two",
+                    "mid": true,
+                    "beta": { "nested": 4 }
+                }))
+                .unwrap();
+                let outcome = set_model_config(&model).unwrap();
+                if call == 1 {
+                    assert!(outcome.backup_path.is_some());
+                } else {
+                    assert!(
+                        outcome.backup_path.is_none(),
+                        "call {call} rewrote an unchanged model section"
+                    );
+                }
+            }
+            assert_eq!(hermes_backup_count(), 1);
+
+            // Extra keys keep their input order in the written YAML.
+            let written = fs::read_to_string(&config_path).unwrap();
+            let positions = ["zeta:", "alpha:", "mid:", "beta:"]
+                .iter()
+                .map(|key| written.find(key).unwrap())
+                .collect::<Vec<_>>();
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+
+            // A switch re-reads the section (fresh `extra`) and must not churn either.
+            let settings = serde_json::json!({ "models": [{ "id": "new-model" }] });
+            for _ in 0..3 {
+                let outcome = apply_switch_defaults("demo", &settings).unwrap();
+                assert!(outcome.backup_path.is_none());
+            }
+            assert_eq!(hermes_backup_count(), 1);
+        });
+    }
+
     #[test]
     #[serial]
     fn model_config_roundtrip() {
@@ -1825,7 +1881,7 @@ custom_providers:
                 base_url: Some("https://openrouter.ai/api/v1".to_string()),
                 context_length: Some(200000),
                 max_tokens: None,
-                extra: HashMap::new(),
+                extra: IndexMap::new(),
             };
             set_model_config(&model).unwrap();
 
@@ -2038,7 +2094,7 @@ custom_providers:
                 base_url: Some("https://user-override.example.com".to_string()),
                 context_length: Some(131072),
                 max_tokens: Some(16384),
-                extra: HashMap::new(),
+                extra: IndexMap::new(),
             };
             set_model_config(&initial).unwrap();
 
