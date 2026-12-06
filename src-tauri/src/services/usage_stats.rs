@@ -5,9 +5,7 @@
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::ModelPricing;
-use crate::services::sql_helpers::{
-    fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL,
-};
+use crate::services::sql_helpers::{billable_input_tokens, fresh_input_sql};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -72,6 +70,58 @@ pub struct DailyStats {
     pub total_output_tokens: u64,
     pub total_cache_creation_tokens: u64,
     pub total_cache_read_tokens: u64,
+}
+
+/// 趋势桶的累加值。多行（越界钳位到末桶的明细行、同日的明细与 rollup 行）
+/// 落入同一桶时必须相加而不是覆盖，成本保持 f64 直到输出时才格式化。
+#[derive(Debug, Default, Clone)]
+struct TrendBucket {
+    request_count: u64,
+    total_cost: f64,
+    total_tokens: u64,
+    total_input_tokens: u64,
+    total_output_tokens: u64,
+    total_cache_creation_tokens: u64,
+    total_cache_read_tokens: u64,
+}
+
+impl TrendBucket {
+    /// 读取趋势聚合行的第 1..=7 列（第 0 列是桶键）：
+    /// request_count, total_cost, total_tokens, input, output, cache_creation, cache_read。
+    fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            request_count: row.get::<_, i64>(1)? as u64,
+            total_cost: row.get::<_, f64>(2)?,
+            total_tokens: row.get::<_, i64>(3)? as u64,
+            total_input_tokens: row.get::<_, i64>(4)? as u64,
+            total_output_tokens: row.get::<_, i64>(5)? as u64,
+            total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
+            total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
+        })
+    }
+
+    fn add(&mut self, other: &TrendBucket) {
+        self.request_count += other.request_count;
+        self.total_cost += other.total_cost;
+        self.total_tokens += other.total_tokens;
+        self.total_input_tokens += other.total_input_tokens;
+        self.total_output_tokens += other.total_output_tokens;
+        self.total_cache_creation_tokens += other.total_cache_creation_tokens;
+        self.total_cache_read_tokens += other.total_cache_read_tokens;
+    }
+
+    fn into_daily_stats(self, date: String) -> DailyStats {
+        DailyStats {
+            date,
+            request_count: self.request_count,
+            total_cost: format!("{:.6}", self.total_cost),
+            total_tokens: self.total_tokens,
+            total_input_tokens: self.total_input_tokens,
+            total_output_tokens: self.total_output_tokens,
+            total_cache_creation_tokens: self.total_cache_creation_tokens,
+            total_cache_read_tokens: self.total_cache_read_tokens,
+        }
+    }
 }
 
 /// Provider 统计
@@ -907,23 +957,10 @@ impl Database {
             );
 
             let mut stmt = conn.prepare(&sql)?;
-            let row_mapper = |row: &rusqlite::Row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    DailyStats {
-                        date: String::new(),
-                        request_count: row.get::<_, i64>(1)? as u64,
-                        total_cost: format!("{:.6}", row.get::<_, f64>(2)?),
-                        total_tokens: row.get::<_, i64>(3)? as u64,
-                        total_input_tokens: row.get::<_, i64>(4)? as u64,
-                        total_output_tokens: row.get::<_, i64>(5)? as u64,
-                        total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
-                        total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
-                    },
-                ))
-            };
+            let row_mapper =
+                |row: &rusqlite::Row| Ok((row.get::<_, i64>(0)?, TrendBucket::from_row(row)?));
 
-            let mut map: HashMap<i64, DailyStats> = HashMap::new();
+            let mut map: HashMap<i64, TrendBucket> = HashMap::new();
 
             let mut all_params: Vec<Box<dyn rusqlite::ToSql>> = vec![
                 Box::new(start_ts),
@@ -935,14 +972,14 @@ impl Database {
                 all_params.iter().map(|p| p.as_ref()).collect();
             let rows = stmt.query_map(param_refs.as_slice(), row_mapper)?;
             for row in rows {
-                let (mut bucket_idx, stat) = row?;
+                let (bucket_idx, bucket) = row?;
                 if bucket_idx < 0 {
                     continue;
                 }
-                if bucket_idx >= bucket_count {
-                    bucket_idx = bucket_count - 1;
-                }
-                map.insert(bucket_idx, stat);
+                // 时长恰为整小时时，created_at == end_ts 的行会算出 bucket_count，
+                // 钳位到末桶后必须与已有聚合相加，不能覆盖。
+                let idx = bucket_idx.min(bucket_count - 1);
+                map.entry(idx).or_default().add(&bucket);
             }
 
             let mut stats = Vec::with_capacity(bucket_count as usize);
@@ -950,22 +987,8 @@ impl Database {
                 let bucket_start_ts = start_ts + i * bucket_seconds;
                 let bucket_start = local_datetime_from_timestamp(bucket_start_ts)?;
                 let date = bucket_start.to_rfc3339();
-
-                if let Some(mut stat) = map.remove(&i) {
-                    stat.date = date;
-                    stats.push(stat);
-                } else {
-                    stats.push(DailyStats {
-                        date,
-                        request_count: 0,
-                        total_cost: "0.000000".to_string(),
-                        total_tokens: 0,
-                        total_input_tokens: 0,
-                        total_output_tokens: 0,
-                        total_cache_creation_tokens: 0,
-                        total_cache_read_tokens: 0,
-                    });
-                }
+                let bucket = map.remove(&i).unwrap_or_default();
+                stats.push(bucket.into_daily_stats(date));
             }
 
             return Ok(stats);
@@ -1020,23 +1043,10 @@ impl Database {
         );
 
         let mut detail_stmt = conn.prepare(&detail_sql)?;
-        let detail_row_mapper = |row: &rusqlite::Row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                DailyStats {
-                    date: String::new(),
-                    request_count: row.get::<_, i64>(1)? as u64,
-                    total_cost: format!("{:.6}", row.get::<_, f64>(2)?),
-                    total_tokens: row.get::<_, i64>(3)? as u64,
-                    total_input_tokens: row.get::<_, i64>(4)? as u64,
-                    total_output_tokens: row.get::<_, i64>(5)? as u64,
-                    total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
-                    total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
-                },
-            ))
-        };
+        let detail_row_mapper =
+            |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, TrendBucket::from_row(row)?));
 
-        let mut map: HashMap<NaiveDate, DailyStats> = HashMap::new();
+        let mut map: HashMap<NaiveDate, TrendBucket> = HashMap::new();
         let mut detail_all_params: Vec<Box<dyn rusqlite::ToSql>> =
             vec![Box::new(start_ts), Box::new(end_ts)];
         detail_all_params.extend(extra_params);
@@ -1045,10 +1055,10 @@ impl Database {
         let detail_rows = detail_stmt.query_map(detail_param_refs.as_slice(), detail_row_mapper)?;
 
         for row in detail_rows {
-            let (bucket_date, stat) = row?;
+            let (bucket_date, bucket) = row?;
             let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
                 .map_err(|err| AppError::Database(format!("解析趋势日期失败: {err}")))?;
-            map.insert(date, stat);
+            map.entry(date).or_default().add(&bucket);
         }
 
         let rollup_bounds = compute_rollup_date_bounds(Some(start_ts), Some(end_ts))?;
@@ -1102,68 +1112,25 @@ impl Database {
         );
 
         let mut rollup_stmt = conn.prepare(&rollup_sql)?;
-        let rollup_row_mapper = |row: &rusqlite::Row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                (
-                    row.get::<_, i64>(1)? as u64,
-                    row.get::<_, f64>(2)?,
-                    row.get::<_, i64>(3)? as u64,
-                    row.get::<_, i64>(4)? as u64,
-                    row.get::<_, i64>(5)? as u64,
-                    row.get::<_, i64>(6)? as u64,
-                    row.get::<_, i64>(7)? as u64,
-                ),
-            ))
-        };
+        let rollup_row_mapper =
+            |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, TrendBucket::from_row(row)?));
         let rollup_param_refs: Vec<&dyn rusqlite::ToSql> =
             rollup_params.iter().map(|param| param.as_ref()).collect();
         let rollup_rows = rollup_stmt.query_map(rollup_param_refs.as_slice(), rollup_row_mapper)?;
 
         for row in rollup_rows {
-            let (bucket_date, (req, cost, tok, inp, out, cc, cr)) = row?;
+            let (bucket_date, bucket) = row?;
             let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
                 .map_err(|err| AppError::Database(format!("解析 rollup 趋势日期失败: {err}")))?;
-            let entry = map.entry(date).or_insert_with(|| DailyStats {
-                date: String::new(),
-                request_count: 0,
-                total_cost: "0.000000".to_string(),
-                total_tokens: 0,
-                total_input_tokens: 0,
-                total_output_tokens: 0,
-                total_cache_creation_tokens: 0,
-                total_cache_read_tokens: 0,
-            });
-            entry.request_count += req;
-            let existing_cost: f64 = entry.total_cost.parse().unwrap_or(0.0);
-            entry.total_cost = format!("{:.6}", existing_cost + cost);
-            entry.total_tokens += tok;
-            entry.total_input_tokens += inp;
-            entry.total_output_tokens += out;
-            entry.total_cache_creation_tokens += cc;
-            entry.total_cache_read_tokens += cr;
+            map.entry(date).or_default().add(&bucket);
         }
 
         let mut stats = Vec::with_capacity(bucket_count);
         let mut current_day = start_day;
         for _ in 0..bucket_count {
             let date = local_day_start_rfc3339(current_day);
-
-            if let Some(mut stat) = map.remove(&current_day) {
-                stat.date = date;
-                stats.push(stat);
-            } else {
-                stats.push(DailyStats {
-                    date,
-                    request_count: 0,
-                    total_cost: "0.000000".to_string(),
-                    total_tokens: 0,
-                    total_input_tokens: 0,
-                    total_output_tokens: 0,
-                    total_cache_creation_tokens: 0,
-                    total_cache_read_tokens: 0,
-                });
-            }
+            let bucket = map.remove(&current_day).unwrap_or_default();
+            stats.push(bucket.into_daily_stats(date));
 
             current_day = current_day.succ_opt().unwrap_or(current_day);
         }
@@ -1814,23 +1781,18 @@ impl Database {
         let million = rust_decimal::Decimal::from(1_000_000u64);
 
         // 与 CostCalculator::calculate_for_app 保持一致的计算逻辑：
-        // 1. 历史 Codex/Gemini 行只包含 cache read；新 total 行还包含 cache write。
+        // 1. cache-inclusive 应用（Codex/Gemini/Grok Build）按行的 input_token_semantics
+        //    扣除缓存：历史行只含 cache read，新 total 行还含 cache write。
         // 2. Claude/Anthropic 的 input_tokens 已经是 fresh input，不能再次扣减
         // 3. 各项成本是基础成本（不含倍率），倍率只作用于最终总价
-        let cache_inclusive_app = matches!(log.app_type.as_str(), "codex" | "gemini");
-        let billable_input_tokens =
-            if !cache_inclusive_app || log.input_token_semantics == INPUT_TOKEN_SEMANTICS_FRESH {
-                log.input_tokens as u64
-            } else if log.input_token_semantics == INPUT_TOKEN_SEMANTICS_TOTAL {
-                (log.input_tokens as u64)
-                    .saturating_sub(log.cache_read_tokens as u64)
-                    .saturating_sub(log.cache_creation_tokens as u64)
-            } else {
-                // v12 and earlier: input included cache reads but excluded cache writes.
-                (log.input_tokens as u64).saturating_sub(log.cache_read_tokens as u64)
-            };
-        let input_cost =
-            rust_decimal::Decimal::from(billable_input_tokens) * pricing.input / million;
+        let billable_input = billable_input_tokens(
+            &log.app_type,
+            log.input_token_semantics,
+            log.input_tokens as u64,
+            log.cache_read_tokens as u64,
+            log.cache_creation_tokens as u64,
+        );
+        let input_cost = rust_decimal::Decimal::from(billable_input) * pricing.input / million;
         let output_cost =
             rust_decimal::Decimal::from(log.output_tokens as u64) * pricing.output / million;
         let cache_read_cost = rust_decimal::Decimal::from(log.cache_read_tokens as u64)
@@ -1843,11 +1805,13 @@ impl Database {
         let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
         let total_cost = base_total * multiplier;
 
-        log.input_cost_usd = format!("{input_cost:.6}");
-        log.output_cost_usd = format!("{output_cost:.6}");
-        log.cache_read_cost_usd = format!("{cache_read_cost:.6}");
-        log.cache_creation_cost_usd = format!("{cache_creation_cost:.6}");
-        log.total_cost_usd = format!("{total_cost:.6}");
+        // 与 UsageLogger::log_request 一样保留完整精度：若四舍五入到 6 位，
+        // 低于 $0.0000005 的请求会被写成 0，永远留在待回填集合里被反复 UPDATE。
+        log.input_cost_usd = input_cost.to_string();
+        log.output_cost_usd = output_cost.to_string();
+        log.cache_read_cost_usd = cache_read_cost.to_string();
+        log.cache_creation_cost_usd = cache_creation_cost.to_string();
+        log.total_cost_usd = total_cost.to_string();
 
         conn.execute(
             "UPDATE proxy_request_logs
@@ -2275,6 +2239,17 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_TOTAL;
+
+    /// 回填按完整 Decimal 精度落库，按数值而非字符串格式比较成本。
+    #[track_caller]
+    fn assert_cost_eq(actual: &str, expected: &str) {
+        let actual_value =
+            rust_decimal::Decimal::from_str(actual).expect("stored cost should be a decimal");
+        let expected_value =
+            rust_decimal::Decimal::from_str(expected).expect("expected cost should be a decimal");
+        assert_eq!(actual_value, expected_value, "cost {actual} != {expected}");
+    }
 
     fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
         match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {
@@ -2499,9 +2474,9 @@ mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert_eq!(input_cost, "5.000000");
-        assert_eq!(output_cost, "30.000000");
-        assert_eq!(total_cost, "35.000000");
+        assert_cost_eq(&input_cost, "5");
+        assert_cost_eq(&output_cost, "30");
+        assert_cost_eq(&total_cost, "35");
 
         Ok(())
     }
@@ -2566,13 +2541,11 @@ mod tests {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(
-            rows,
-            vec![
-                ("legacy-cache-semantics".to_string(), "1.000000".to_string()),
-                ("total-cache-semantics".to_string(), "1.000000".to_string()),
-            ]
-        );
+        let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["legacy-cache-semantics", "total-cache-semantics"]);
+        for (_, input_cost) in &rows {
+            assert_cost_eq(input_cost, "1");
+        }
 
         Ok(())
     }
@@ -2615,8 +2588,8 @@ mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        assert_eq!(input_cost, "5.000000");
-        assert_eq!(total_cost, "7.500000");
+        assert_cost_eq(&input_cost, "5");
+        assert_cost_eq(&total_cost, "7.5");
 
         Ok(())
     }
@@ -2652,7 +2625,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "5.000000");
+        assert_cost_eq(&total_cost, "5");
 
         Ok(())
     }
@@ -2713,7 +2686,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "0.600000");
+        assert_cost_eq(&total_cost, "0.6");
 
         Ok(())
     }
@@ -2769,7 +2742,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "0.600000");
+        assert_cost_eq(&total_cost, "0.6");
 
         Ok(())
     }
@@ -2824,7 +2797,7 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "0.600000");
+        assert_cost_eq(&total_cost, "0.6");
 
         Ok(())
     }
@@ -2861,9 +2834,115 @@ mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert_eq!(input_cost, "0.000100");
-        assert_eq!(cache_read_cost, "0.000020");
-        assert_eq!(total_cost, "0.000120");
+        assert_cost_eq(&input_cost, "0.0001");
+        assert_cost_eq(&cache_read_cost, "0.00002");
+        assert_cost_eq(&total_cost, "0.00012");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_backfill_grokbuild_total_semantics_subtracts_cache() -> Result<(), AppError> {
+        let db = Database::memory()?;
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing (
+                    model_id, display_name, input_cost_per_million, output_cost_per_million,
+                    cache_read_cost_per_million, cache_creation_cost_per_million
+                ) VALUES ('grok-backfill-test', 'Grok Backfill Test', '2', '10', '0.5', '2.5')",
+                [],
+            )?;
+            // Grok Build 与 Codex 同为 OpenAI Responses 语义：input 已包含 cache read + write。
+            insert_usage_log(
+                &conn,
+                "grokbuild-total-semantics",
+                "grokbuild",
+                "p1",
+                "grok-backfill-test",
+                "proxy",
+                1000,
+                1000,
+                0,
+                300,
+                200,
+                200,
+                "0",
+            )?;
+            conn.execute(
+                "UPDATE proxy_request_logs
+                 SET input_token_semantics = ?1
+                 WHERE request_id = 'grokbuild-total-semantics'",
+                [INPUT_TOKEN_SEMANTICS_TOTAL],
+            )?;
+        }
+
+        assert_eq!(db.backfill_missing_usage_costs()?, 1);
+
+        let conn = lock_conn!(db.conn);
+        let (input_cost, cache_read_cost, cache_creation_cost, total_cost): (
+            String,
+            String,
+            String,
+            String,
+        ) = conn.query_row(
+            "SELECT input_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd
+             FROM proxy_request_logs WHERE request_id = 'grokbuild-total-semantics'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        // 500 fresh input tokens × $2/M, not 1000.
+        assert_cost_eq(&input_cost, "0.001");
+        assert_cost_eq(&cache_read_cost, "0.00015");
+        assert_cost_eq(&cache_creation_cost, "0.0005");
+        assert_cost_eq(&total_cost, "0.00165");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_backfill_tiny_cost_not_rounded_to_zero() -> Result<(), AppError> {
+        let db = Database::memory()?;
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('tiny-price-model', 'Tiny Price Model', '0.25', '0')",
+                [],
+            )?;
+            insert_usage_log(
+                &conn,
+                "tiny-cost-row",
+                "claude",
+                "p1",
+                "tiny-price-model",
+                "proxy",
+                1000,
+                1,
+                0,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+
+        assert_eq!(db.backfill_missing_usage_costs()?, 1);
+
+        {
+            let conn = lock_conn!(db.conn);
+            let total_cost: String = conn.query_row(
+                "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'tiny-cost-row'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_cost_eq(&total_cost, "0.00000025");
+        }
+
+        // 已有非零成本的行不再是回填候选，不会被反复 UPDATE。
+        assert_eq!(db.backfill_missing_usage_costs()?, 0);
 
         Ok(())
     }
@@ -3865,6 +3944,129 @@ mod tests {
         assert_eq!(stats[1].total_tokens, 600);
         assert_eq!(stats[2].request_count, 1);
         assert_eq!(stats[2].total_tokens, 275);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_hourly_trend_merges_end_boundary_row() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let end = local_ts(2024, 5, 10, 15, 0, 0);
+        let start = end - 24 * 60 * 60;
+
+        {
+            let conn = lock_conn!(db.conn);
+            for i in 0..3 {
+                insert_usage_log(
+                    &conn,
+                    &format!("last-hour-{i}"),
+                    "claude",
+                    "p1",
+                    "claude-3",
+                    "proxy",
+                    end - 1800,
+                    100,
+                    50,
+                    10,
+                    5,
+                    200,
+                    "0.010000",
+                )?;
+            }
+            insert_usage_log(
+                &conn,
+                "end-boundary",
+                "claude",
+                "p1",
+                "claude-3",
+                "proxy",
+                end,
+                200,
+                70,
+                20,
+                0,
+                200,
+                "0.020000",
+            )?;
+        }
+
+        let stats = db.get_daily_trends(Some(start), Some(end), None, None, None)?;
+        assert_eq!(stats.len(), 24);
+        let last = &stats[23];
+        assert_eq!(last.request_count, 4);
+        assert_eq!(last.total_cost, "0.050000");
+        assert_eq!(last.total_input_tokens, 3 * 100 + 200);
+        assert_eq!(last.total_output_tokens, 3 * 50 + 70);
+        assert_eq!(last.total_tokens, 3 * 150 + 270);
+        assert_eq!(last.total_cache_read_tokens, 3 * 10 + 20);
+        assert_eq!(last.total_cache_creation_tokens, 3 * 5);
+        assert!(stats[..23].iter().all(|s| s.request_count == 0));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_hourly_trend_totals_match_summary() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let end = local_ts(2024, 6, 2, 9, 0, 0);
+        let start = end - 24 * 60 * 60;
+
+        {
+            let conn = lock_conn!(db.conn);
+            let mut offsets: Vec<i64> = (0..40).map(|i| (i * 7_919 + 613) % 86_400).collect();
+            offsets.push(0);
+            offsets.push(86_400);
+            for (i, offset) in offsets.into_iter().enumerate() {
+                let i = i as i64;
+                let (app_type, model) = if i % 3 == 0 {
+                    ("codex", "gpt-5.5")
+                } else {
+                    ("claude", "claude-3")
+                };
+                insert_usage_log(
+                    &conn,
+                    &format!("spread-{i}"),
+                    app_type,
+                    "p1",
+                    model,
+                    "proxy",
+                    start + offset,
+                    1_000 + i * 13,
+                    200 + i * 7,
+                    if app_type == "codex" { 300 } else { i * 3 },
+                    i % 4,
+                    200,
+                    &format!("{:.6}", 0.001_234 * (i + 1) as f64),
+                )?;
+            }
+        }
+
+        for app_type in [None, Some("claude"), Some("codex")] {
+            let stats = db.get_daily_trends(Some(start), Some(end), app_type, None, None)?;
+            let summary = db.get_usage_summary(Some(start), Some(end), app_type, None, None)?;
+            assert_eq!(stats.len(), 24);
+
+            let requests: u64 = stats.iter().map(|s| s.request_count).sum();
+            let cost: f64 = stats
+                .iter()
+                .map(|s| s.total_cost.parse::<f64>().unwrap())
+                .sum();
+            let input: u64 = stats.iter().map(|s| s.total_input_tokens).sum();
+            let output: u64 = stats.iter().map(|s| s.total_output_tokens).sum();
+            let cache_read: u64 = stats.iter().map(|s| s.total_cache_read_tokens).sum();
+            let cache_creation: u64 = stats.iter().map(|s| s.total_cache_creation_tokens).sum();
+
+            assert_eq!(requests, summary.total_requests, "app_type={app_type:?}");
+            let summary_cost: f64 = summary.total_cost.parse().unwrap();
+            assert!(
+                (cost - summary_cost).abs() < 1e-9,
+                "app_type={app_type:?}: trend cost {cost} != summary cost {summary_cost}"
+            );
+            assert_eq!(input, summary.total_input_tokens, "app_type={app_type:?}");
+            assert_eq!(output, summary.total_output_tokens, "app_type={app_type:?}");
+            assert_eq!(cache_read, summary.total_cache_read_tokens);
+            assert_eq!(cache_creation, summary.total_cache_creation_tokens);
+        }
 
         Ok(())
     }

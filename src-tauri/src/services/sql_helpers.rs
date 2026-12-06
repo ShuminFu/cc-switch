@@ -22,6 +22,37 @@ pub(crate) const INPUT_TOKEN_SEMANTICS_LEGACY: i64 = 0;
 pub(crate) const INPUT_TOKEN_SEMANTICS_TOTAL: i64 = 1;
 pub(crate) const INPUT_TOKEN_SEMANTICS_FRESH: i64 = 2;
 
+/// Whether rows of this `app_type` report `input_tokens` including the
+/// cached portion. Shared by the proxy logger, the cost calculator and the
+/// cost backfill so they agree with [`fresh_input_sql`].
+pub(crate) fn is_cache_inclusive_app_type(app_type: &str) -> bool {
+    CACHE_INCLUSIVE_APP_TYPES.contains(&app_type)
+}
+
+/// Rust counterpart of [`fresh_input_sql`] for cost calculation: the part of
+/// a stored row's `input_tokens` billed at the input price.
+///
+/// Legacy rows of cache-inclusive apps subtract cache reads only; total rows
+/// subtract reads and writes; fresh rows and other apps are returned as-is.
+/// Subtraction saturates at zero for malformed rows.
+pub(crate) fn billable_input_tokens(
+    app_type: &str,
+    semantics: i64,
+    input: u64,
+    cache_read: u64,
+    cache_creation: u64,
+) -> u64 {
+    if !is_cache_inclusive_app_type(app_type) || semantics == INPUT_TOKEN_SEMANTICS_FRESH {
+        input
+    } else if semantics == INPUT_TOKEN_SEMANTICS_TOTAL {
+        input
+            .saturating_sub(cache_read)
+            .saturating_sub(cache_creation)
+    } else {
+        input.saturating_sub(cache_read)
+    }
+}
+
 /// Build an SQL expression that returns the cache-normalized `input_tokens`
 /// for a single row in `proxy_request_logs` or `usage_daily_rollups`.
 ///
@@ -77,6 +108,50 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn is_cache_inclusive_app_type_lists_grokbuild() {
+        assert!(is_cache_inclusive_app_type("codex"));
+        assert!(is_cache_inclusive_app_type("gemini"));
+        assert!(is_cache_inclusive_app_type("grokbuild"));
+        assert!(!is_cache_inclusive_app_type("claude"));
+        assert!(!is_cache_inclusive_app_type("opencode"));
+        assert!(!is_cache_inclusive_app_type(""));
+    }
+
+    #[test]
+    fn billable_input_tokens_matches_semantics() {
+        // Claude input is already fresh, whatever the stored semantics says.
+        assert_eq!(
+            billable_input_tokens("claude", INPUT_TOKEN_SEMANTICS_TOTAL, 1000, 300, 200),
+            1000
+        );
+        assert_eq!(
+            billable_input_tokens("grokbuild", INPUT_TOKEN_SEMANTICS_TOTAL, 1000, 300, 200),
+            500
+        );
+        assert_eq!(
+            billable_input_tokens("codex", INPUT_TOKEN_SEMANTICS_TOTAL, 1000, 300, 200),
+            500
+        );
+        assert_eq!(
+            billable_input_tokens("codex", INPUT_TOKEN_SEMANTICS_LEGACY, 1000, 300, 200),
+            700
+        );
+        assert_eq!(
+            billable_input_tokens("gemini", INPUT_TOKEN_SEMANTICS_FRESH, 1000, 300, 200),
+            1000
+        );
+        // Malformed rows never go negative.
+        assert_eq!(
+            billable_input_tokens("grokbuild", INPUT_TOKEN_SEMANTICS_TOTAL, 100, 300, 200),
+            0
+        );
+        assert_eq!(
+            billable_input_tokens("codex", INPUT_TOKEN_SEMANTICS_LEGACY, 100, 300, 0),
+            0
+        );
     }
 
     #[test]

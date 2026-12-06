@@ -6,7 +6,7 @@ use super::*;
 use crate::app_config::MultiAppConfig;
 use crate::provider::{Provider, ProviderManager};
 use indexmap::IndexMap;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 use std::collections::HashMap;
 use tempfile::NamedTempFile;
@@ -889,6 +889,112 @@ fn model_pricing_seed_repairs_known_outdated_builtin_prices() {
         )
         .expect("query GLM price");
     assert_eq!(glm, ("9".to_string(), "9".to_string(), "9".to_string()));
+}
+
+fn model_pricing_row(db: &Database, model_id: &str) -> Option<(String, String, String)> {
+    let conn = db.conn.lock().expect("lock conn");
+    conn.query_row(
+        "SELECT display_name, input_cost_per_million, output_cost_per_million
+         FROM model_pricing WHERE model_id = ?1",
+        params![model_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+    .expect("query model pricing")
+}
+
+fn deleted_pricing_ids(db: &Database) -> std::collections::HashSet<String> {
+    let conn = db.conn.lock().expect("lock conn");
+    super::dao::model_pricing::load_deleted_pricing_ids(&conn)
+}
+
+#[test]
+fn deleted_builtin_model_pricing_is_not_reseeded() {
+    let db = Database::memory().expect("create memory db");
+    assert!(model_pricing_row(&db, "gpt-5.5").is_some());
+
+    db.delete_model_pricing("gpt-5.5")
+        .expect("delete built-in price");
+    assert!(model_pricing_row(&db, "gpt-5.5").is_none());
+    assert!(deleted_pricing_ids(&db).contains("gpt-5.5"));
+
+    db.ensure_model_pricing_seeded().expect("reseed pricing");
+    assert!(
+        model_pricing_row(&db, "gpt-5.5").is_none(),
+        "deleted built-in price must not be re-seeded"
+    );
+
+    // Database::init 的启动序列（同一连接）也不能复活它
+    db.create_tables().expect("create tables");
+    db.apply_schema_migrations().expect("apply migrations");
+    db.ensure_model_pricing_seeded().expect("reseed pricing");
+    assert!(model_pricing_row(&db, "gpt-5.5").is_none());
+
+    // 其它内置定价不受影响
+    assert!(model_pricing_row(&db, "gpt-5.5-low").is_some());
+}
+
+#[test]
+fn readding_deleted_builtin_clears_tombstone() {
+    let db = Database::memory().expect("create memory db");
+    db.delete_model_pricing("gpt-5.5")
+        .expect("delete built-in price");
+
+    db.upsert_model_pricing("gpt-5.5", "GPT-5.5 Custom", "6", "31", "0.6", "0")
+        .expect("re-add price");
+    assert!(!deleted_pricing_ids(&db).contains("gpt-5.5"));
+
+    db.ensure_model_pricing_seeded().expect("reseed pricing");
+    assert_eq!(
+        model_pricing_row(&db, "gpt-5.5"),
+        Some((
+            "GPT-5.5 Custom".to_string(),
+            "6".to_string(),
+            "31".to_string()
+        )),
+        "re-added price must persist and not be overwritten by the seed"
+    );
+
+    db.delete_model_pricing("gpt-5.5")
+        .expect("delete re-added price");
+    db.ensure_model_pricing_seeded().expect("reseed pricing");
+    assert!(model_pricing_row(&db, "gpt-5.5").is_none());
+}
+
+#[test]
+fn corrupt_pricing_tombstone_is_ignored() {
+    let db = Database::memory().expect("create memory db");
+    {
+        let conn = db.conn.lock().expect("lock conn");
+        conn.execute("DELETE FROM model_pricing WHERE model_id = 'gpt-5.5'", [])
+            .expect("delete price row directly");
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value)
+             VALUES ('model_pricing_deleted_builtin_ids', '{not json')",
+            [],
+        )
+        .expect("write corrupt tombstone");
+    }
+
+    assert!(deleted_pricing_ids(&db).is_empty());
+    db.ensure_model_pricing_seeded()
+        .expect("corrupt tombstone must not fail seeding");
+    assert!(
+        model_pricing_row(&db, "gpt-5.5").is_some(),
+        "corrupt tombstone is treated as empty"
+    );
+
+    // 再次删除会用合法 JSON 覆盖损坏值
+    db.delete_model_pricing("gpt-5.5")
+        .expect("delete built-in price");
+    db.ensure_model_pricing_seeded().expect("reseed pricing");
+    assert!(model_pricing_row(&db, "gpt-5.5").is_none());
+    assert_eq!(
+        db.get_setting("model_pricing_deleted_builtin_ids")
+            .expect("read tombstone")
+            .as_deref(),
+        Some(r#"["gpt-5.5"]"#)
+    );
 }
 
 #[test]
