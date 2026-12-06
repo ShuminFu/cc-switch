@@ -685,6 +685,8 @@ function App() {
     currentViewRef.current = currentView;
   }, [currentView]);
 
+  const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
+
   useAppShortcuts({
     currentViewRef,
     visibleAppIds: APP_IDS.filter((id) => visibleApps[id]),
@@ -698,9 +700,16 @@ function App() {
       setActiveApp(app);
     },
     onAddProvider: () => setIsAddOpen(true),
+    // Nested FullScreenPanels or Radix dialogs can leave the body unlocked while
+    // these stay open; switching app under them would retarget their actions.
+    isBlocked:
+      isAddOpen ||
+      Boolean(editingProvider) ||
+      Boolean(usageProvider) ||
+      Boolean(confirmAction) ||
+      launchDashboardOpen,
   });
 
-  const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
   const openHermesWebUI = useOpenHermesWebUI(() =>
     setLaunchDashboardOpen(true),
   );

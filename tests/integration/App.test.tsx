@@ -273,6 +273,37 @@ describe("App integration with MSW", () => {
     expect(screen.queryByTestId("add-provider-dialog")).toBeNull();
   });
 
+  it("ignores app shortcuts while an App-owned provider panel is open", async () => {
+    setSettings({ firstRunNoticeConfirmed: true });
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    // The panel itself may leave the body unlocked (e.g. after a nested panel
+    // closed); App state alone must block switching the app underneath it.
+    fireEvent.click(screen.getByText("edit"));
+    expect(screen.getByTestId("edit-provider-dialog")).toBeInTheDocument();
+    expect(document.body.style.overflow).toBe("");
+
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+
+    expect(screen.getByTestId("app-switcher")).toHaveTextContent("claude");
+    expect(localStorage.getItem(APP_STORAGE_KEY)).toBeNull();
+    expect(screen.queryByTestId("add-provider-dialog")).toBeNull();
+
+    fireEvent.click(screen.getByText("close-edit"));
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("app-switcher")).toHaveTextContent("codex"),
+    );
+  });
+
   it("covers basic provider flows via real hooks", async () => {
     const { default: App } = await import("@/App");
     renderApp(App);

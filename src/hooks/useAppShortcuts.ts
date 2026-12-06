@@ -96,6 +96,11 @@ interface UseAppShortcutsOptions {
   onBack: () => void;
   onSwitchApp: (app: AppId) => void;
   onAddProvider: () => void;
+  /**
+   * A dialog or panel tracked in the caller's state is open. Treated like an
+   * open modal layer, without relying on body styles alone.
+   */
+  isBlocked?: boolean;
 }
 
 /** Registers the app-wide keyboard shortcuts on `window`. */
@@ -106,6 +111,7 @@ export function useAppShortcuts({
   onBack,
   onSwitchApp,
   onAddProvider,
+  isBlocked = false,
 }: UseAppShortcutsOptions) {
   const latestRef = useRef({
     visibleAppIds,
@@ -113,6 +119,7 @@ export function useAppShortcuts({
     onBack,
     onSwitchApp,
     onAddProvider,
+    isBlocked,
   });
 
   useEffect(() => {
@@ -122,6 +129,7 @@ export function useAppShortcuts({
       onBack,
       onSwitchApp,
       onAddProvider,
+      isBlocked,
     };
   });
 
@@ -131,7 +139,7 @@ export function useAppShortcuts({
       const action = resolveAppShortcut(event, {
         currentView: currentViewRef.current,
         visibleAppIds: latest.visibleAppIds,
-        dialogOpen: isModalLayerOpen(),
+        dialogOpen: latest.isBlocked || isModalLayerOpen(),
       });
       if (!action) return;
 
