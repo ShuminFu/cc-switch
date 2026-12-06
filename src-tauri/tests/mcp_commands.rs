@@ -186,6 +186,34 @@ command = "echo"
 }
 
 #[test]
+fn import_mcp_from_codex_url_only_server_is_imported() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir).expect("create codex dir");
+    // Codex-native streamable HTTP entry: no `type`, just `url` + `http_headers`.
+    fs::write(
+        codex_dir.join("config.toml"),
+        "[mcp_servers.f]\nurl = \"https://x\"\nhttp_headers = { A = \"b\" }\n",
+    )
+    .expect("seed codex config");
+
+    let state = create_test_state().expect("create test state");
+    let changed = McpService::import_from_codex(&state).expect("import from codex");
+    assert_eq!(changed, 1, "url-only Codex server must not be skipped");
+
+    let servers = state.db.get_all_mcp_servers().expect("get all mcp servers");
+    let entry = servers.get("f").expect("server f imported");
+    assert!(entry.apps.codex, "imported server should enable Codex");
+    assert_eq!(
+        entry.server,
+        json!({ "type": "http", "url": "https://x", "headers": { "A": "b" } })
+    );
+}
+
+#[test]
 fn import_mcp_from_claude_does_not_sync_existing_codex_enabled_server() {
     let _guard = lock_test_mutex();
     reset_test_fs();
