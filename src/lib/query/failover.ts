@@ -8,13 +8,20 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 /**
  * 获取供应商健康状态
+ *
+ * `options.enabled` 为 false 时既不请求也不轮询（例如代理未运行或供应商不在故障转移队列中）。
  */
-export function useProviderHealth(providerId: string, appType: string) {
+export function useProviderHealth(
+  providerId: string,
+  appType: string,
+  options: { enabled?: boolean } = {},
+) {
+  const enabled = (options.enabled ?? true) && !!providerId && !!appType;
   return useQuery({
     queryKey: ["providerHealth", providerId, appType],
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
-    enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    enabled,
+    refetchInterval: enabled ? 5000 : false, // 每 5 秒刷新一次
     retry: false,
   });
 }
