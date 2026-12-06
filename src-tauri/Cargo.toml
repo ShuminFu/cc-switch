@@ -12,7 +12,8 @@ rust-version = "1.85.0"
 
 [lib]
 name = "cc_switch_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only. Mobile targets need "staticlib" and "cdylib" re-added.
+crate-type = ["rlib"]
 doctest = false
 
 [features]
