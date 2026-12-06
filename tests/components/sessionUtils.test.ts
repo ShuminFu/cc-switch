@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   extractCodexPromptPreview,
   formatSessionMessagePreview,
+  getSessionProviderFilterLabel,
   groupSessionsByProviderAndDirectory,
+  isProviderFilter,
+  SESSION_PROVIDER_FILTERS,
   shouldHideCodexMessageFromToc,
 } from "@/components/sessions/utils";
 import type { SessionMeta } from "@/types";
@@ -220,5 +223,27 @@ describe("session utils", () => {
     expect(
       groups[0].directories[0].sessions.map((session) => session.sessionId),
     ).toEqual(["newest", "oldest"]);
+  });
+
+  it("lists every session provider, including Hermes, with brand labels", () => {
+    expect(SESSION_PROVIDER_FILTERS.map((provider) => provider.id)).toEqual([
+      "codex",
+      "grokbuild",
+      "claude",
+      "opencode",
+      "openclaw",
+      "gemini",
+      "hermes",
+    ]);
+    expect(getSessionProviderFilterLabel("claude")).toBe("Claude Code");
+    expect(getSessionProviderFilterLabel("gemini")).toBe("Gemini CLI");
+    expect(getSessionProviderFilterLabel("hermes")).toBe("Hermes");
+    expect(getSessionProviderFilterLabel("unknown-app")).toBe("unknown-app");
+  });
+
+  it("recognises valid provider filter values", () => {
+    expect(isProviderFilter("all")).toBe(true);
+    expect(isProviderFilter("hermes")).toBe(true);
+    expect(isProviderFilter("claude-desktop")).toBe(false);
   });
 });

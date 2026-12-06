@@ -5,6 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  AlertCircle,
   Copy,
   RefreshCw,
   Search,
@@ -69,7 +70,11 @@ import {
   getProviderLabel,
   getSessionDirectoryGroupKey,
   getSessionKey,
+  getSessionProviderFilterLabel,
   groupSessionsByProviderAndDirectory,
+  isProviderFilter,
+  type ProviderFilter,
+  SESSION_PROVIDER_FILTERS,
   type SessionDirectoryGroup,
   type SessionProviderGroup,
   shouldHideCodexMessageFromToc,
@@ -79,16 +84,6 @@ const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
   "cc-switch.sessionManager.listViewMode";
 const SESSION_GROUP_EXPANSION_STORAGE_KEY =
   "cc-switch.sessionManager.groupExpansionState";
-
-type ProviderFilter =
-  | "all"
-  | "codex"
-  | "grokbuild"
-  | "claude"
-  | "opencode"
-  | "openclaw"
-  | "gemini"
-  | "hermes";
 
 type SessionListViewMode = "flat" | "grouped";
 
@@ -189,7 +184,13 @@ const filterSetToAllowedValues = (
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isLoading, refetch } = useSessionsQuery();
+  const {
+    data,
+    isLoading,
+    isError: isSessionsError,
+    error: sessionsError,
+    refetch,
+  } = useSessionsQuery();
   const sessions = data ?? [];
   const detailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -209,8 +210,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [search, setSearch] = useState("");
-  const [providerFilter, setProviderFilter] = useState<ProviderFilter>(
-    appId as ProviderFilter,
+  const [providerFilter, setProviderFilter] = useState<ProviderFilter>(() =>
+    isProviderFilter(appId) ? appId : "all",
   );
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [listViewMode, setListViewMode] = useState<SessionListViewMode>(
@@ -453,11 +454,17 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
     if (targets.length === 1) {
       const [target] = targets;
-      await deleteSessionMutation.mutateAsync({
-        providerId: target.providerId,
-        sessionId: target.sessionId,
-        sourcePath: target.sourcePath!,
-      });
+      try {
+        await deleteSessionMutation.mutateAsync({
+          providerId: target.providerId,
+          sessionId: target.sessionId,
+          sourcePath: target.sourcePath!,
+        });
+      } catch {
+        // useDeleteSessionMutation's onError has already shown the error toast;
+        // swallow the rejection so it does not surface as unhandled.
+        return;
+      }
       setSelectedSessionKeys((current) => {
         const next = new Set(current);
         next.delete(getSessionKey(target));
@@ -1052,7 +1059,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <TooltipContent>
                               {providerFilter === "all"
                                 ? t("sessionManager.providerFilterAll")
-                                : providerFilter}
+                                : getSessionProviderFilterLabel(providerFilter)}
                             </TooltipContent>
                           </Tooltip>
                           <SelectContent>
@@ -1068,66 +1075,18 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                 </span>
                               </div>
                             </SelectItem>
-                            <SelectItem value="codex">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="openai"
-                                  name="codex"
-                                  size={14}
-                                />
-                                <span>Codex</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="grokbuild">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="grok"
-                                  name="grokbuild"
-                                  size={14}
-                                />
-                                <span>Grok Build</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="claude">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="claude"
-                                  name="claude"
-                                  size={14}
-                                />
-                                <span>Claude Code</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="opencode">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="opencode"
-                                  name="opencode"
-                                  size={14}
-                                />
-                                <span>OpenCode</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="openclaw">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="openclaw"
-                                  name="openclaw"
-                                  size={14}
-                                />
-                                <span>OpenClaw</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="gemini">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="gemini"
-                                  name="gemini"
-                                  size={14}
-                                />
-                                <span>Gemini CLI</span>
-                              </div>
-                            </SelectItem>
+                            {SESSION_PROVIDER_FILTERS.map((provider) => (
+                              <SelectItem key={provider.id} value={provider.id}>
+                                <div className="flex items-center gap-2">
+                                  <ProviderIcon
+                                    icon={provider.icon}
+                                    name={provider.id}
+                                    size={14}
+                                  />
+                                  <span>{provider.label}</span>
+                                </div>
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
 
@@ -1223,6 +1182,28 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                     {isLoading ? (
                       <div className="flex items-center justify-center py-12">
                         <RefreshCw className="size-5 animate-spin text-muted-foreground" />
+                      </div>
+                    ) : isSessionsError && !data ? (
+                      <div
+                        role="alert"
+                        className="flex flex-col items-center justify-center gap-3 px-4 py-12 text-center"
+                      >
+                        <AlertCircle
+                          className="size-8 text-red-500/70"
+                          aria-hidden="true"
+                        />
+                        <p className="max-w-full whitespace-pre-wrap break-all text-sm text-muted-foreground">
+                          {extractErrorMessage(sessionsError) ||
+                            t("common.unknown")}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void refetch()}
+                        >
+                          {t("common.retry")}
+                        </Button>
                       </div>
                     ) : filteredSessions.length === 0 ? (
                       <div className="flex flex-col items-center justify-center py-12 text-center">

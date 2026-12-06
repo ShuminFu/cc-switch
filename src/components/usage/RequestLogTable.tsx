@@ -22,16 +22,29 @@ import {
   getFreshInputTokens,
   isUnpricedUsage,
   type LogFilters,
+  type RequestLog,
   type UsageRangeSelection,
 } from "@/types/usage";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, Info } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
+import { RequestDetailPanel } from "./RequestDetailPanel";
+import { UsageQueryError, UsageStaleDataNote } from "./UsageQueryError";
 import {
   fmtInt,
   fmtUsd,
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+
+const ERROR_PREVIEW_MAX_CHARS = 120;
+
+/** Hover preview of an upstream error, kept short; the dialog shows it in full. */
+function errorPreview(message: string): string {
+  const chars = Array.from(message.trim());
+  return chars.length > ERROR_PREVIEW_MAX_CHARS
+    ? `${chars.slice(0, ERROR_PREVIEW_MAX_CHARS).join("")}…`
+    : chars.join("");
+}
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -59,6 +72,7 @@ export function RequestLogTable({
   const [statusCode, setStatusCode] = useState<number | undefined>(undefined);
   const [page, setPage] = useState(0);
   const [pageInput, setPageInput] = useState("");
+  const [detailLog, setDetailLog] = useState<RequestLog | null>(null);
   const pageSize = 20;
 
   const effectiveFilters: LogFilters = {
@@ -71,7 +85,13 @@ export function RequestLogTable({
     statusCode,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const {
+    data: result,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -147,9 +167,16 @@ export function RequestLogTable({
       </div>
 
       {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+        <div className="h-[400px] animate-pulse rounded bg-muted" />
+      ) : isError && !result ? (
+        <UsageQueryError
+          error={error}
+          onRetry={() => void refetch()}
+          className="min-h-[200px]"
+        />
       ) : (
         <>
+          {isError && <UsageStaleDataNote error={error} />}
           <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">
             <Table>
               <TableHeader>
@@ -181,13 +208,16 @@ export function RequestLogTable({
                   <TableHead className="text-center whitespace-nowrap">
                     {t("usage.source", { defaultValue: "Source" })}
                   </TableHead>
+                  <TableHead className="w-10 px-1">
+                    <span className="sr-only">{t("common.actions")}</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {logs.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={9}
+                      colSpan={10}
                       className="text-center text-muted-foreground"
                     >
                       {t("usage.noData")}
@@ -300,17 +330,40 @@ export function RequestLogTable({
                         </TableCell>
                         <TableCell className="text-center">
                           <span
-                            className={
+                            className={`inline-flex items-center gap-1 ${
                               log.statusCode >= 200 && log.statusCode < 300
-                                ? "text-green-600"
-                                : "text-red-600"
-                            }
+                                ? "text-green-600 dark:text-green-400"
+                                : "text-red-600 dark:text-red-400"
+                            }`}
                           >
                             {log.statusCode}
+                            {log.errorMessage && (
+                              <AlertCircle
+                                className="h-3.5 w-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
                           </span>
                         </TableCell>
                         <TableCell className="text-center text-xs text-muted-foreground">
                           {log.dataSource || "proxy"}
+                        </TableCell>
+                        <TableCell className="px-1 text-center">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            aria-label={t("usage.viewDetails")}
+                            title={
+                              log.errorMessage
+                                ? errorPreview(log.errorMessage)
+                                : t("usage.viewDetails")
+                            }
+                            onClick={() => setDetailLog(log)}
+                          >
+                            <Info className="h-4 w-4" aria-hidden="true" />
+                          </Button>
                         </TableCell>
                       </TableRow>
                     );
@@ -398,6 +451,13 @@ export function RequestLogTable({
             </div>
           </div>
         </>
+      )}
+
+      {detailLog && (
+        <RequestDetailPanel
+          log={detailLog}
+          onClose={() => setDetailLog(null)}
+        />
       )}
     </div>
   );

@@ -17,6 +17,7 @@ import {
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+import { UsageQueryError, UsageStaleDataNote } from "./UsageQueryError";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type { UsageRangeSelection } from "@/types/usage";
 
@@ -39,7 +40,13 @@ export function UsageTrendChart({
 }: UsageTrendChartProps) {
   const { t, i18n } = useTranslation();
   const { startDate, endDate } = resolveUsageRange(range);
-  const { data: trends, isLoading } = useUsageTrends(
+  const {
+    data: trends,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useUsageTrends(
     range,
     { appType, providerName, model },
     {
@@ -52,6 +59,16 @@ export function UsageTrendChart({
       <div className="flex h-[350px] items-center justify-center rounded-xl bg-card/40 border border-border/50">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground/30" />
       </div>
+    );
+  }
+
+  if (isError && !trends) {
+    return (
+      <UsageQueryError
+        error={error}
+        onRetry={() => void refetch()}
+        className="h-[350px] rounded-xl"
+      />
     );
   }
 
@@ -124,6 +141,7 @@ export function UsageTrendChart({
         </h3>
         <p className="text-sm text-muted-foreground">{rangeLabel}</p>
       </div>
+      {isError && <UsageStaleDataNote error={error} className="-mt-4 mb-4" />}
 
       <div className="h-[350px] w-full">
         <ResponsiveContainer width="100%" height="100%">

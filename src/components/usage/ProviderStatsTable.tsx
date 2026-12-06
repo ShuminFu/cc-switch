@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/table";
 import { useProviderStats } from "@/lib/query/usage";
 import { fmtUsd } from "./format";
+import { UsageQueryError, UsageStaleDataNote } from "./UsageQueryError";
 import type { UsageRangeSelection } from "@/types/usage";
 
 interface ProviderStatsTableProps {
@@ -27,7 +28,13 @@ export function ProviderStatsTable({
   refreshIntervalMs,
 }: ProviderStatsTableProps) {
   const { t } = useTranslation();
-  const { data: stats, isLoading } = useProviderStats(
+  const {
+    data: stats,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useProviderStats(
     range,
     { appType, providerName, model },
     {
@@ -36,11 +43,22 @@ export function ProviderStatsTable({
   );
 
   if (isLoading) {
-    return <div className="h-[400px] animate-pulse rounded bg-gray-100" />;
+    return <div className="h-[400px] animate-pulse rounded bg-muted" />;
+  }
+
+  if (isError && !stats) {
+    return (
+      <UsageQueryError
+        error={error}
+        onRetry={() => void refetch()}
+        className="min-h-[200px]"
+      />
+    );
   }
 
   return (
     <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-hidden">
+      {isError && <UsageStaleDataNote error={error} className="px-4 pt-3" />}
       <Table>
         <TableHeader>
           <TableRow>
