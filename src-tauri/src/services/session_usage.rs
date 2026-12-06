@@ -14,7 +14,7 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::usage_stats::{
-    effective_usage_log_filter, find_model_pricing, should_skip_session_insert, DedupKey,
+    decide_session_write, effective_usage_log_filter, find_model_pricing, DedupKey, SessionWrite,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+/// Claude 会话日志行的 `data_source`。
+const CLAUDE_SESSION_DATA_SOURCE: &str = "session_log";
 
 /// 同步结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -325,7 +328,9 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         //
         // 去重选择逻辑（上方按 message.id 取 stop_reason 优先 / output 最大者）保持
         // 不变：它选出的代表行的 input/cache 本就准确；request_id = session:msg_id
-        // 主键 + INSERT OR IGNORE 保证一个 message 仍只落库一次，放宽 gate 不会双算。
+        // 主键保证一个 message 仍只落库一次，放宽 gate 不会双算。若本轮恰好在
+        // 快照与最终块之间同步、先导入了快照，下一轮解析到的最终块会经
+        // `decide_session_write` 原地升级该行（output 只增不减）。
         let has_billable_tokens = msg.input_tokens > 0
             || msg.output_tokens > 0
             || msg.cache_read_tokens > 0
@@ -406,7 +411,10 @@ pub(crate) fn update_sync_state(
     Ok(())
 }
 
-/// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)
+/// 写入单条会话日志到 proxy_request_logs。
+///
+/// 返回 `true` 表示新插入或把已有快照行升级为更完整的用量（均计入 imported），
+/// `false` 表示跳过（已存在相同/更完整的行、他源行，或命中 proxy 去重）。
 fn insert_session_log_entry(
     db: &Database,
     request_id: &str,
@@ -438,11 +446,12 @@ fn insert_session_log_entry(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
+    let decision = decide_session_write(&conn, request_id, CLAUDE_SESSION_DATA_SOURCE, &dedup_key)?;
+    if decision == SessionWrite::Skip {
         return Ok(false);
     }
 
-    // 计算费用
+    // 计算费用（插入与升级共用同一口径）
     let usage = TokenUsage {
         input_tokens: msg.input_tokens,
         output_tokens: msg.output_tokens,
@@ -474,6 +483,43 @@ fn insert_session_log_entry(
             "0".to_string(),
         ),
     };
+
+    if decision == SessionWrite::Update {
+        // 升级 message_start 快照行：只改用量与费用，保留 created_at / session_id，
+        // 让去重时间窗继续锚定在请求开始时刻。data_source 条件确保绝不改写他源行，
+        // output 条件在 SQL 层再兜底一次单调性。
+        let updated_rows = conn
+            .execute(
+                "UPDATE proxy_request_logs SET
+                    model = ?1, request_model = ?2,
+                    input_tokens = ?3, output_tokens = ?4,
+                    cache_read_tokens = ?5, cache_creation_tokens = ?6,
+                    input_cost_usd = ?7, output_cost_usd = ?8, cache_read_cost_usd = ?9,
+                    cache_creation_cost_usd = ?10, total_cost_usd = ?11
+                 WHERE request_id = ?12 AND data_source = ?13 AND output_tokens <= ?4",
+                rusqlite::params![
+                    msg.model,
+                    msg.model,
+                    msg.input_tokens,
+                    msg.output_tokens,
+                    msg.cache_read_tokens,
+                    msg.cache_creation_tokens,
+                    input_cost,
+                    output_cost,
+                    cache_read_cost,
+                    cache_creation_cost,
+                    total_cost,
+                    request_id,
+                    CLAUDE_SESSION_DATA_SOURCE,
+                ],
+            )
+            .map_err(|e| AppError::Database(format!("更新会话日志失败: {e}")))?;
+
+        if updated_rows > 0 {
+            crate::usage_events::notify_log_recorded();
+        }
+        return Ok(updated_rows > 0);
+    }
 
     let inserted_rows = conn
         .execute(
@@ -508,7 +554,7 @@ fn insert_session_log_entry(
                 1i64,               // is_streaming: Claude Code 通常使用流式
                 "1.0",              // cost_multiplier
                 created_at,
-                "session_log",      // data_source
+                CLAUDE_SESSION_DATA_SOURCE, // data_source
             ],
         )
         .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
@@ -561,9 +607,244 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
     Ok(summaries)
 }
 
+/// 会话解析器测试共用的小工具。
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    /// 把文件 mtime 设为固定的 epoch 秒，使「文件已变化」判定在测试中确定可控。
+    pub(crate) fn set_mtime_secs(path: &Path, secs: u64) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open file to set mtime");
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+            .expect("set mtime");
+    }
+
+    /// 以追加方式写入文本（不自动补换行）。
+    pub(crate) fn append(path: &Path, text: &str) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open file for append");
+        file.write_all(text.as_bytes()).expect("append");
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::{append, set_mtime_secs};
     use super::*;
+    use tempfile::tempdir;
+
+    const SONNET: &str = "claude-sonnet-4-5";
+
+    fn claude_line(
+        msg_id: &str,
+        output: u32,
+        stop_reason: Option<&str>,
+        timestamp: &str,
+    ) -> String {
+        serde_json::json!({
+            "type": "assistant",
+            "sessionId": "session-resync",
+            "timestamp": timestamp,
+            "message": {
+                "id": msg_id,
+                "model": SONNET,
+                "stop_reason": stop_reason,
+                "usage": {
+                    "input_tokens": 3,
+                    "output_tokens": output,
+                    "cache_read_input_tokens": 5000,
+                    "cache_creation_input_tokens": 10000
+                }
+            }
+        })
+        .to_string()
+    }
+
+    /// (output_tokens, total_cost_usd, created_at, data_source)
+    fn claude_row(db: &Database, request_id: &str) -> Result<(i64, String, i64, String), AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT output_tokens, total_cost_usd, created_at, data_source
+             FROM proxy_request_logs WHERE request_id = ?1",
+            [request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?)
+    }
+
+    fn expected_claude_total_cost(db: &Database, output: u32) -> Result<String, AppError> {
+        let conn = lock_conn!(db.conn);
+        let pricing = find_model_pricing(&conn, SONNET).expect("seeded sonnet pricing");
+        let usage = TokenUsage {
+            input_tokens: 3,
+            output_tokens: output,
+            cache_read_tokens: 5000,
+            cache_creation_tokens: 10000,
+            model: Some(SONNET.to_string()),
+            message_id: None,
+        };
+        Ok(
+            CostCalculator::calculate(&usage, &pricing, Decimal::from(1))
+                .total_cost
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn test_resync_updates_snapshot_to_final_usage() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+
+        // 第一轮：同步恰好落在 message_start 快照之后、最终块之前
+        let snapshot = claude_line("msg_resync", 1, None, "2026-04-05T12:00:00Z");
+        fs::write(&file, format!("{snapshot}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        let (output, snapshot_cost, created_at, _) = claude_row(&db, "session:msg_resync")?;
+        assert_eq!(output, 1);
+        assert_eq!(snapshot_cost, expected_claude_total_cost(&db, 1)?);
+
+        // 第二轮：最终块（同一 message.id）追加在已同步 offset 之后
+        let final_line = claude_line("msg_resync", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        append(&file, &format!("{final_line}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(
+            sync_single_file(&db, &file)?,
+            (1, 0),
+            "升级快照行应计入 imported"
+        );
+
+        let (output, final_cost, final_created_at, data_source) =
+            claude_row(&db, "session:msg_resync")?;
+        assert_eq!(output, 1349, "快照行必须升级为最终 output");
+        assert_eq!(final_cost, expected_claude_total_cost(&db, 1349)?);
+        assert_ne!(final_cost, snapshot_cost, "费用必须按最终用量重算");
+        assert_eq!(final_created_at, created_at, "created_at 必须保持不变");
+        assert_eq!(data_source, "session_log");
+
+        let conn = lock_conn!(db.conn);
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_updated_session_row_is_deduped_against_proxy_row() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let started_at = chrono::DateTime::parse_from_rfc3339("2026-04-05T12:00:00Z")
+            .unwrap()
+            .timestamp();
+
+        // 同一次调用经代理记录的最终用量
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('proxy-req', 'p1', 'claude', ?1, ?1, 3, 1349, 5000, 10000,
+                          '0.5', 100, 200, ?2, 'proxy')",
+                rusqlite::params![SONNET, started_at + 2],
+            )?;
+        }
+
+        let snapshot = claude_line("msg_dedup", 1, None, "2026-04-05T12:00:00Z");
+        fs::write(&file, format!("{snapshot}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        // 快照行 output 与 proxy 行不同，修复前它会与 proxy 行重复计入
+        let before = db.get_usage_summary(None, None, None, None, None)?;
+        assert_eq!(before.total_requests, 2);
+
+        let final_line = claude_line("msg_dedup", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        append(&file, &format!("{final_line}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        let after = db.get_usage_summary(None, None, None, None, None)?;
+        assert_eq!(after.total_requests, 1, "升级后应只计一次");
+        assert_eq!(after.total_input_tokens, 3);
+        assert_eq!(after.total_output_tokens, 1349);
+        assert_eq!(after.total_cache_read_tokens, 5000);
+        assert_eq!(after.total_cache_creation_tokens, 10000);
+        let total_cost: f64 = after.total_cost.parse().unwrap();
+        assert!(
+            (total_cost - 0.5).abs() < 1e-9,
+            "只应计 proxy 行费用: {total_cost}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_resync_never_downgrades_output_tokens() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+
+        let final_line = claude_line("msg_mono", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        fs::write(&file, format!("{final_line}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+        let (_, final_cost, _, _) = claude_row(&db, "session:msg_mono")?;
+
+        // 之后出现同 id 的更小 output 行：不得降级
+        let snapshot = claude_line("msg_mono", 1, None, "2026-04-05T12:00:00Z");
+        append(&file, &format!("{snapshot}\n"));
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+
+        let (output, cost, _, _) = claude_row(&db, "session:msg_mono")?;
+        assert_eq!(output, 1349);
+        assert_eq!(cost, final_cost);
+        Ok(())
+    }
+
+    #[test]
+    fn test_update_never_touches_foreign_data_source() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('session:msg_x', 'p1', 'claude', ?1, ?1, 3, 1, 5000, 10000,
+                          '0.01', 100, 200, 1000, 'proxy')",
+                [SONNET],
+            )?;
+        }
+
+        let final_line = claude_line("msg_x", 1349, Some("end_turn"), "2026-04-05T12:00:30Z");
+        fs::write(&file, format!("{final_line}\n")).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 1));
+
+        let (output, cost, created_at, data_source) = claude_row(&db, "session:msg_x")?;
+        assert_eq!(
+            (output, cost.as_str(), created_at, data_source.as_str()),
+            (1, "0.01", 1000, "proxy"),
+            "他源行必须保持原样"
+        );
+        Ok(())
+    }
 
     #[test]
     fn test_parse_usage_from_jsonl_line() {
