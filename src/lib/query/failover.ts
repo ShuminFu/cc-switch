@@ -8,13 +8,20 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 /**
  * 获取供应商健康状态
+ *
+ * `options.enabled` 为 false 时既不请求也不轮询（例如代理未运行或供应商不在故障转移队列中）。
  */
-export function useProviderHealth(providerId: string, appType: string) {
+export function useProviderHealth(
+  providerId: string,
+  appType: string,
+  options: { enabled?: boolean } = {},
+) {
+  const enabled = (options.enabled ?? true) && !!providerId && !!appType;
   return useQuery({
     queryKey: ["providerHealth", providerId, appType],
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
-    enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    enabled,
+    refetchInterval: enabled ? 5000 : false, // 每 5 秒刷新一次
     retry: false,
   });
 }
@@ -78,14 +85,22 @@ export function useUpdateCircuitBreakerConfig() {
 }
 
 /**
- * 获取熔断器统计信息
+ * 获取熔断器实时统计信息（仅代理运行且熔断器已创建时有数据）
+ *
+ * `enabled` 为 false 时既不请求也不轮询。
  */
-export function useCircuitBreakerStats(providerId: string, appType: string) {
+export function useCircuitBreakerStats(
+  providerId: string,
+  appType: string,
+  enabled: boolean,
+) {
+  const active = enabled && !!providerId && !!appType;
   return useQuery({
     queryKey: ["circuitBreakerStats", providerId, appType],
     queryFn: () => failoverApi.getCircuitBreakerStats(providerId, appType),
-    enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    enabled: active,
+    refetchInterval: active ? 10000 : false, // 每 10 秒刷新一次
+    retry: false,
   });
 }
 

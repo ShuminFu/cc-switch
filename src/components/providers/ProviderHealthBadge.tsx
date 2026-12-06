@@ -1,12 +1,30 @@
 import { cn } from "@/lib/utils";
-import { ProviderHealthStatus } from "@/types/proxy";
+import {
+  ProviderHealthStatus,
+  type CircuitBreakerStats,
+  type CircuitState,
+} from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 
 interface ProviderHealthBadgeProps {
   consecutiveFailures: number;
   isHealthy?: boolean;
+  /** 运行中代理的熔断器实时统计；存在时在提示中追加熔断器状态与失败请求数 */
+  stats?: CircuitBreakerStats | null;
   className?: string;
 }
+
+const BREAKER_STATE_LABELS: Record<
+  CircuitState,
+  { key: string; fallback: string }
+> = {
+  closed: { key: "health.breakerState.closed", fallback: "熔断器：关闭" },
+  open: { key: "health.breakerState.open", fallback: "熔断器：打开" },
+  half_open: {
+    key: "health.breakerState.halfOpen",
+    fallback: "熔断器：半开（探测中）",
+  },
+};
 
 /**
  * 供应商健康状态徽章
@@ -15,6 +33,7 @@ interface ProviderHealthBadgeProps {
 export function ProviderHealthBadge({
   consecutiveFailures,
   isHealthy,
+  stats,
   className,
 }: ProviderHealthBadgeProps) {
   const { t } = useTranslation();
@@ -57,6 +76,28 @@ export function ProviderHealthBadge({
     defaultValue: statusConfig.labelFallback,
   });
 
+  const titleLines = [
+    t("health.consecutiveFailures", {
+      count: consecutiveFailures,
+      defaultValue: `连续失败 ${consecutiveFailures} 次`,
+    }),
+  ];
+  if (stats) {
+    const breakerLabel = BREAKER_STATE_LABELS[stats.state];
+    if (breakerLabel) {
+      titleLines.push(
+        t(breakerLabel.key, { defaultValue: breakerLabel.fallback }),
+      );
+    }
+    titleLines.push(
+      t("health.requestsFailed", {
+        failed: stats.failedRequests,
+        total: stats.totalRequests,
+        defaultValue: `失败请求：${stats.failedRequests}/${stats.totalRequests}`,
+      }),
+    );
+  }
+
   return (
     <div
       className={cn(
@@ -65,10 +106,7 @@ export function ProviderHealthBadge({
         statusConfig.textColor,
         className,
       )}
-      title={t("health.consecutiveFailures", {
-        count: consecutiveFailures,
-        defaultValue: `连续失败 ${consecutiveFailures} 次`,
-      })}
+      title={titleLines.join("\n")}
     >
       <div className={cn("w-2 h-2 rounded-full", statusConfig.color)} />
       <span>{label}</span>

@@ -2504,7 +2504,13 @@
     "degraded": "降級",
     "failed": "失敗",
     "circuitOpen": "斷路",
-    "consecutiveFailures": "連續失敗 {{count}} 次"
+    "consecutiveFailures": "連續失敗 {{count}} 次",
+    "breakerState": {
+      "closed": "斷路器：關閉",
+      "open": "斷路器：開啟",
+      "halfOpen": "斷路器：半開（探測中）"
+    },
+    "requestsFailed": "失敗請求：{{failed}}/{{total}}"
   },
   "failover": {
     "enabled": "{{app}} 故障轉移已啟用",

@@ -2503,7 +2503,13 @@
     "degraded": "低下",
     "failed": "失敗",
     "circuitOpen": "サーキットオープン",
-    "consecutiveFailures": "{{count}} 回連続失敗"
+    "consecutiveFailures": "{{count}} 回連続失敗",
+    "breakerState": {
+      "closed": "サーキットブレーカー：クローズ",
+      "open": "サーキットブレーカー：オープン",
+      "halfOpen": "サーキットブレーカー：ハーフオープン（試行中）"
+    },
+    "requestsFailed": "失敗したリクエスト：{{failed}}/{{total}}"
   },
   "failover": {
     "enabled": "{{app}} フェイルオーバーが有効になりました",

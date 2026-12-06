@@ -3304,6 +3304,25 @@ impl ProxyService {
         }
         Ok(())
     }
+
+    /// 获取指定 Provider 熔断器的实时统计信息
+    ///
+    /// 代理未运行或该 Provider 的熔断器尚未创建时返回 None
+    pub async fn get_circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<crate::proxy::CircuitBreakerStats> {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => {
+                server
+                    .get_circuit_breaker_stats(provider_id, app_type)
+                    .await
+            }
+            None => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -8123,5 +8142,564 @@ experimental_bearer_token = "PROXY_MANAGED"
             .expect("read backup")
             .expect("backup exists");
         assert_eq!(backup.original_config, previous_backup.original_config);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn circuit_breaker_stats_are_live_only_while_proxy_runs() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        db.save_provider(
+            "claude",
+            &Provider::with_id(
+                "p1".to_string(),
+                "P1".to_string(),
+                json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.example.com" } }),
+                None,
+            ),
+        )
+        .expect("save provider");
+
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "claude")
+                .await
+                .is_none(),
+            "a stopped proxy has no breaker state"
+        );
+
+        service.start().await.expect("start proxy");
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "claude")
+                .await
+                .is_none(),
+            "no stats before the provider's breaker is created"
+        );
+
+        let router = service
+            .server
+            .read()
+            .await
+            .as_ref()
+            .expect("running server")
+            .provider_router();
+        router
+            .record_result("p1", "claude", false, false, Some("upstream 500".into()))
+            .await
+            .expect("record failure");
+
+        let stats = service
+            .get_circuit_breaker_stats("p1", "claude")
+            .await
+            .expect("stats for an existing breaker");
+        assert_eq!(stats.state, crate::proxy::CircuitState::Closed);
+        assert_eq!(stats.consecutive_failures, 1);
+        assert_eq!(stats.total_requests, 1);
+        assert_eq!(stats.failed_requests, 1);
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "codex")
+                .await
+                .is_none(),
+            "breakers are keyed per app"
+        );
+
+        let failure_threshold = db
+            .get_proxy_config_for_app("claude")
+            .await
+            .expect("get claude proxy config")
+            .circuit_failure_threshold;
+        for _ in 1..failure_threshold {
+            router
+                .record_result("p1", "claude", false, false, Some("upstream 500".into()))
+                .await
+                .expect("record failure");
+        }
+        let stats = service
+            .get_circuit_breaker_stats("p1", "claude")
+            .await
+            .expect("stats for an open breaker");
+        assert_eq!(stats.state, crate::proxy::CircuitState::Open);
+        assert_eq!(stats.failed_requests, failure_threshold);
+
+        service.stop().await.expect("stop proxy");
+        assert!(
+            service
+                .get_circuit_breaker_stats("p1", "claude")
+                .await
+                .is_none(),
+            "stats disappear once the proxy stops"
+        );
+    }
+
+    // ---- Takeover lifecycle round trips (enable -> disable) per app ----
+
+    /// Origin the running proxy is reachable at, as written into Live configs.
+    async fn running_proxy_origin(service: &ProxyService) -> String {
+        let status = service.get_status().await.expect("get proxy status");
+        assert!(status.running, "proxy must be running");
+        format!("http://127.0.0.1:{}", status.port)
+    }
+
+    async fn live_backup_value(db: &Database, app_type: &str) -> Option<Value> {
+        db.get_live_backup(app_type)
+            .await
+            .expect("get live backup")
+            .map(|backup| serde_json::from_str(&backup.original_config).expect("parse live backup"))
+    }
+
+    fn seed_current_provider(db: &Database, app_type: AppType, provider: Provider) {
+        db.save_provider(app_type.as_str(), &provider)
+            .expect("save provider");
+        db.set_current_provider(app_type.as_str(), &provider.id)
+            .expect("set db current provider");
+        crate::settings::set_current_provider(&app_type, Some(&provider.id))
+            .expect("set local current provider");
+    }
+
+    /// Seeds a Gemini provider plus a matching `.env`; returns the Live as read back.
+    fn seed_gemini_provider_and_live(db: &Database, service: &ProxyService) -> Value {
+        let original = json!({
+            "env": {
+                "GEMINI_API_KEY": "gemini-real-key",
+                "GOOGLE_GEMINI_BASE_URL": "https://generativelanguage.googleapis.com",
+                "GEMINI_MODEL": "gemini-2.5-pro"
+            }
+        });
+        seed_current_provider(
+            db,
+            AppType::Gemini,
+            Provider::with_id(
+                "gemini-p1".to_string(),
+                "Gemini P1".to_string(),
+                original.clone(),
+                None,
+            ),
+        );
+        service
+            .write_gemini_live(&original)
+            .expect("seed gemini live");
+        service.read_gemini_live().expect("read seeded gemini live")
+    }
+
+    /// Seeds a Grok Build provider plus a `config.toml` carrying a user comment;
+    /// returns the exact file text.
+    fn seed_grokbuild_provider_and_live(db: &Database, service: &ProxyService) -> String {
+        let provider_config = grok_provider_config("https://api.x.ai/v1", "xai-real-key");
+        let original = format!(
+            "# user comment that must survive the round trip\n{}",
+            provider_config["config"]
+                .as_str()
+                .expect("grok provider config")
+        );
+        seed_current_provider(
+            db,
+            AppType::GrokBuild,
+            Provider::with_id(
+                "grok-p1".to_string(),
+                "Grok P1".to_string(),
+                provider_config,
+                None,
+            ),
+        );
+        service
+            .write_grok_live(&json!({ "config": original }))
+            .expect("seed grok live");
+        original
+    }
+
+    fn read_grok_live_text() -> String {
+        std::fs::read_to_string(crate::grok_config::get_grok_config_path())
+            .expect("read grok config.toml")
+    }
+
+    /// Seeds a Claude provider plus a matching `settings.json`; returns the Live as read back.
+    fn seed_claude_provider_and_live(db: &Database, service: &ProxyService) -> Value {
+        let original = json!({
+            "env": {
+                "ANTHROPIC_AUTH_TOKEN": "sk-claude-real",
+                "ANTHROPIC_BASE_URL": "https://api.example.com/anthropic"
+            },
+            "permissions": { "allow": ["Bash(ls:*)"] }
+        });
+        seed_current_provider(
+            db,
+            AppType::Claude,
+            Provider::with_id(
+                "claude-p1".to_string(),
+                "Claude P1".to_string(),
+                json!({ "env": original["env"].clone() }),
+                None,
+            ),
+        );
+        service
+            .write_claude_live(&original)
+            .expect("seed claude live");
+        service.read_claude_live().expect("read seeded claude live")
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn gemini_takeover_round_trip_restores_env_and_deletes_backup() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let original = seed_gemini_provider_and_live(&db, &service);
+
+        service
+            .set_takeover_for_app("gemini", true)
+            .await
+            .expect("enable gemini takeover");
+
+        let proxy_origin = running_proxy_origin(&service).await;
+        let live = service.read_gemini_live().expect("read taken-over live");
+        assert_eq!(
+            live["env"]["GOOGLE_GEMINI_BASE_URL"],
+            json!(proxy_origin),
+            "gemini .env must point at the running proxy port"
+        );
+        assert_eq!(
+            live["env"]["GEMINI_API_KEY"],
+            json!(PROXY_TOKEN_PLACEHOLDER)
+        );
+        assert_eq!(live["env"]["GEMINI_MODEL"], original["env"]["GEMINI_MODEL"]);
+        assert_eq!(
+            live_backup_value(&db, "gemini").await,
+            Some(original.clone()),
+            "backup must hold the original .env"
+        );
+        assert!(app_takeover_enabled(&db, "gemini").await);
+
+        service
+            .set_takeover_for_app("gemini", false)
+            .await
+            .expect("disable gemini takeover");
+
+        assert_eq!(
+            service.read_gemini_live().expect("read restored live"),
+            original
+        );
+        assert!(live_backup_value(&db, "gemini").await.is_none());
+        assert!(!app_takeover_enabled(&db, "gemini").await);
+        assert!(
+            !service.is_running().await,
+            "releasing the only taken-over app stops the proxy"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn grokbuild_takeover_round_trip_restores_config_toml_verbatim() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let original = seed_grokbuild_provider_and_live(&db, &service);
+
+        service
+            .set_takeover_for_app("grokbuild", true)
+            .await
+            .expect("enable grok build takeover");
+
+        let proxy_origin = running_proxy_origin(&service).await;
+        let model = crate::grok_config::extract_model_config(&read_grok_live_text())
+            .expect("taken-over grok model config");
+        assert_eq!(model.base_url, format!("{proxy_origin}/grokbuild/v1"));
+        assert_eq!(model.api_key.as_deref(), Some(PROXY_TOKEN_PLACEHOLDER));
+        assert_eq!(
+            live_backup_value(&db, "grokbuild").await,
+            Some(json!({ "config": original })),
+            "backup must hold the original config.toml text"
+        );
+        assert!(app_takeover_enabled(&db, "grokbuild").await);
+
+        service
+            .set_takeover_for_app("grokbuild", false)
+            .await
+            .expect("disable grok build takeover");
+
+        assert_eq!(
+            read_grok_live_text(),
+            original,
+            "config.toml must be restored byte for byte"
+        );
+        assert!(live_backup_value(&db, "grokbuild").await.is_none());
+        assert!(!app_takeover_enabled(&db, "grokbuild").await);
+        assert!(!service.is_running().await);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_takeover_round_trip_restores_settings_and_deletes_backup() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let original = seed_claude_provider_and_live(&db, &service);
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("enable claude takeover");
+
+        let proxy_origin = running_proxy_origin(&service).await;
+        let live = service.read_claude_live().expect("read taken-over live");
+        assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], json!(proxy_origin));
+        assert_eq!(
+            live["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!(PROXY_TOKEN_PLACEHOLDER)
+        );
+        assert_eq!(
+            live["permissions"], original["permissions"],
+            "takeover must leave unrelated settings untouched"
+        );
+        assert_eq!(
+            live_backup_value(&db, "claude").await,
+            Some(original.clone()),
+            "backup must hold the original settings.json"
+        );
+        assert!(app_takeover_enabled(&db, "claude").await);
+
+        service
+            .set_takeover_for_app("claude", false)
+            .await
+            .expect("disable claude takeover");
+
+        assert_eq!(
+            service.read_claude_live().expect("read restored live"),
+            original
+        );
+        assert!(live_backup_value(&db, "claude").await.is_none());
+        assert!(!app_takeover_enabled(&db, "claude").await);
+        assert!(!service.is_running().await);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn gemini_takeover_rebuilds_restored_live_from_original_backup() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let original = seed_gemini_provider_and_live(&db, &service);
+
+        // Stale state: enabled + backup, but the Live was already restored. The
+        // backup is stored pretty-printed so any re-backup (compact JSON) shows.
+        let seeded_backup = serde_json::to_string_pretty(&original).expect("serialize backup");
+        db.save_live_backup("gemini", &seeded_backup)
+            .await
+            .expect("seed gemini backup");
+        set_app_takeover_enabled(&db, "gemini", true).await;
+
+        service
+            .set_takeover_for_app("gemini", true)
+            .await
+            .expect("rebuild gemini takeover");
+
+        assert!(
+            service
+                .live_takeover_matches_current_proxy(&AppType::Gemini)
+                .await
+                .expect("detect rebuilt takeover"),
+            "the restored Live must be taken over again"
+        );
+        let live = service.read_gemini_live().expect("read rebuilt live");
+        assert_eq!(
+            live["env"]["GEMINI_API_KEY"],
+            json!(PROXY_TOKEN_PLACEHOLDER)
+        );
+        assert_eq!(
+            db.get_live_backup("gemini")
+                .await
+                .expect("get gemini backup")
+                .expect("backup kept")
+                .original_config,
+            seeded_backup,
+            "rebuilding must reuse the original backup, not overwrite it"
+        );
+        assert!(app_takeover_enabled(&db, "gemini").await);
+
+        service
+            .set_takeover_for_app("gemini", false)
+            .await
+            .expect("disable gemini takeover");
+        assert_eq!(
+            service.read_gemini_live().expect("read restored live"),
+            original
+        );
+        assert!(live_backup_value(&db, "gemini").await.is_none());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_takeover_rebuilds_live_left_on_a_stale_proxy_port() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let original = seed_claude_provider_and_live(&db, &service);
+
+        // Stale state: enabled + backup, but the Live still points at a proxy
+        // port from an earlier run (port 1 is never handed out as ephemeral).
+        let seeded_backup = serde_json::to_string_pretty(&original).expect("serialize backup");
+        db.save_live_backup("claude", &seeded_backup)
+            .await
+            .expect("seed claude backup");
+        service
+            .write_claude_live(&json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:1"
+                }
+            }))
+            .expect("seed stale taken-over live");
+        set_app_takeover_enabled(&db, "claude", true).await;
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("rebuild claude takeover");
+
+        let proxy_origin = running_proxy_origin(&service).await;
+        let live = service.read_claude_live().expect("read rebuilt live");
+        assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], json!(proxy_origin));
+        assert_eq!(
+            live["permissions"], original["permissions"],
+            "rebuild starts from the original backup"
+        );
+        assert_eq!(
+            db.get_live_backup("claude")
+                .await
+                .expect("get claude backup")
+                .expect("backup kept")
+                .original_config,
+            seeded_backup,
+            "rebuilding must reuse the original backup, not overwrite it"
+        );
+
+        service
+            .set_takeover_for_app("claude", false)
+            .await
+            .expect("disable claude takeover");
+        assert_eq!(
+            service.read_claude_live().expect("read restored live"),
+            original
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn disable_takeover_for_app_sync_restores_gemini_and_keeps_proxy_running() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let original = seed_gemini_provider_and_live(&db, &service);
+
+        service
+            .set_takeover_for_app("gemini", true)
+            .await
+            .expect("enable gemini takeover");
+        assert_eq!(
+            service.read_gemini_live().expect("read taken-over live")["env"]["GEMINI_API_KEY"],
+            json!(PROXY_TOKEN_PLACEHOLDER)
+        );
+
+        let service_for_disable = service.clone();
+        tokio::task::spawn_blocking(move || {
+            service_for_disable.disable_takeover_for_app_sync(&AppType::Gemini)
+        })
+        .await
+        .expect("join sync disable")
+        .expect("sync disable gemini takeover");
+
+        assert_eq!(
+            service.read_gemini_live().expect("read restored live"),
+            original
+        );
+        assert!(live_backup_value(&db, "gemini").await.is_none());
+        assert!(!app_takeover_enabled(&db, "gemini").await);
+        assert!(
+            service.is_running().await,
+            "the sync path only releases the takeover; the proxy keeps running"
+        );
+
+        service.stop().await.expect("stop proxy");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn disabling_takeover_stops_proxy_only_after_the_last_app() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let gemini_original = seed_gemini_provider_and_live(&db, &service);
+        let grok_original = seed_grokbuild_provider_and_live(&db, &service);
+
+        service
+            .set_takeover_for_app("gemini", true)
+            .await
+            .expect("enable gemini takeover");
+        service
+            .set_takeover_for_app("grokbuild", true)
+            .await
+            .expect("enable grok build takeover");
+
+        service
+            .set_takeover_for_app("gemini", false)
+            .await
+            .expect("disable gemini takeover");
+
+        assert!(
+            service.is_running().await,
+            "grok build is still taken over, so the proxy must keep running"
+        );
+        assert_eq!(
+            service
+                .read_gemini_live()
+                .expect("read restored gemini live"),
+            gemini_original
+        );
+        assert!(app_takeover_enabled(&db, "grokbuild").await);
+        assert!(
+            service
+                .live_takeover_matches_current_proxy(&AppType::GrokBuild)
+                .await
+                .expect("detect grok build takeover"),
+            "the remaining takeover must be left intact"
+        );
+
+        service
+            .set_takeover_for_app("grokbuild", false)
+            .await
+            .expect("disable grok build takeover");
+
+        assert!(
+            !service.is_running().await,
+            "releasing the last taken-over app stops the proxy"
+        );
+        assert_eq!(read_grok_live_text(), grok_original);
+        assert!(live_backup_value(&db, "grokbuild").await.is_none());
     }
 }

@@ -2503,7 +2503,13 @@
     "degraded": "降级",
     "failed": "失败",
     "circuitOpen": "熔断",
-    "consecutiveFailures": "连续失败 {{count}} 次"
+    "consecutiveFailures": "连续失败 {{count}} 次",
+    "breakerState": {
+      "closed": "熔断器：关闭",
+      "open": "熔断器：打开",
+      "halfOpen": "熔断器：半开（探测中）"
+    },
+    "requestsFailed": "失败请求：{{failed}}/{{total}}"
   },
   "failover": {
     "enabled": "{{app}} 故障转移已启用",
