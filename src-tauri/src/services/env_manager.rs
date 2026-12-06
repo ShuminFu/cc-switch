@@ -249,7 +249,9 @@ fn canonical_or_self(path: &Path) -> PathBuf {
 /// trailing-newline state is preserved. If the line is the only command of a block
 /// (`then … fi`, `do … done`, `{ … }`), it is replaced by a `:` no-op with the same
 /// indentation, because an empty block is a shell syntax error. An assignment that spans
-/// several lines (open quote, line continuation) is refused rather than cut in half.
+/// several lines (open quote or `$(`/`(`/`${`, line continuation, a `&&`/`||`/`|` chain)
+/// is refused rather than cut in half, and so is a line that holds another command after
+/// the assignment (`A=1; B=2`), whose unrelated part would be lost.
 #[cfg(not(target_os = "windows"))]
 fn remove_assignment_line(content: &str, line_no: usize, var_name: &str) -> Result<String, String> {
     let stale =
@@ -265,20 +267,29 @@ fn remove_assignment_line(content: &str, line_no: usize, var_name: &str) -> Resu
         Some((name, value)) if name == var_name => value,
         _ => return Err(stale()),
     };
-    let continues_previous = index
-        .checked_sub(1)
-        .is_some_and(|prev| ends_with_line_continuation(strip_line_ending(lines[prev])));
-    if continues_previous || value_continues_on_next_line(value) {
-        return Err(format!(
-            "第 {line_no} 行的 {var_name} 赋值跨越多行，无法自动删除，请手动编辑该文件"
-        ));
-    }
-
     let previous = lines[..index]
         .iter()
         .rev()
         .map(|l| strip_line_ending(l))
         .find(|l| is_command_line(l));
+
+    // A `\` continuation only joins the very next line, while `&&` / `||` / `|` may be
+    // followed by blank and comment lines before the command they chain to.
+    let continues_previous = index
+        .checked_sub(1)
+        .is_some_and(|prev| ends_with_line_continuation(strip_line_ending(lines[prev])))
+        || previous.is_some_and(|line| scan_shell_line(line) == LineEnd::Chained);
+    let value_end = scan_shell_line(value);
+    if continues_previous || value_end.continues_on_next_line() {
+        return Err(format!(
+            "第 {line_no} 行的 {var_name} 赋值跨越多行，无法自动删除，请手动编辑该文件"
+        ));
+    }
+    if value_end == LineEnd::FollowedByCommand {
+        return Err(format!(
+            "第 {line_no} 行在 {var_name} 赋值之外还包含其他命令，无法自动删除，请手动编辑该文件"
+        ));
+    }
     let next = lines[index + 1..]
         .iter()
         .map(|l| strip_line_ending(l))
@@ -348,31 +359,103 @@ fn ends_with_line_continuation(line: &str) -> bool {
     is_command_line(line) && (line.len() - line.trim_end_matches('\\').len()) % 2 == 1
 }
 
-/// Whether an assignment value continues past the end of its line: an unterminated quote
-/// or backtick, or a trailing `\`. A `#` that starts a word begins a comment and ends the scan.
+/// How a shell line (or the rest of one, such as an assignment value) ends.
 #[cfg(not(target_os = "windows"))]
-fn value_continues_on_next_line(value: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineEnd {
+    /// The command ends on this line and nothing but a comment follows it.
+    Complete,
+    /// Another command follows after an unquoted `;`, `&`, `&&`, `|` or `||`.
+    FollowedByCommand,
+    /// An unterminated quote, backtick, `$(`, `$((`, `${` or `(` (array / subshell).
+    Open,
+    /// A trailing `\` line continuation.
+    Escaped,
+    /// A trailing `&&`, `||`, `|` or `|&` that chains to the next command line.
+    Chained,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl LineEnd {
+    fn continues_on_next_line(self) -> bool {
+        matches!(self, Self::Open | Self::Escaped | Self::Chained)
+    }
+}
+
+/// Scans `line` for where its command ends, tracking quotes and `$(`/`(`/`${` nesting.
+/// A `#` that starts a word begins a comment and ends the scan.
+///
+/// The whole line is scanned: it continues on the next line when it ends inside a quote or
+/// nesting, with a `\`, or with a chaining separator, whatever separators came before
+/// (`a && b &&`). Only otherwise is an earlier separator followed by more text reported as
+/// [`LineEnd::FollowedByCommand`]. Redirections such as `2>&1`, `&>` and `>|` are not
+/// separators.
+#[cfg(not(target_os = "windows"))]
+fn scan_shell_line(line: &str) -> LineEnd {
     let mut quote: Option<char> = None;
+    let mut closers: Vec<char> = Vec::new();
     let mut word_start = false;
-    let mut chars = value.chars();
+    let mut prev: Option<char> = None;
+    // The last top-level separator that only whitespace has followed so far:
+    // `Some(chains)`, where `chains` is true for `&&`, `||`, `|` and `|&`.
+    let mut pending_separator: Option<bool> = None;
+    let mut followed_by_command = false;
+    let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
+        if pending_separator.is_some() && !c.is_whitespace() && !(c == '#' && word_start) {
+            pending_separator = None;
+            followed_by_command = true;
+        }
         match (quote, c) {
             (Some('\''), '\'') => quote = None,
             (Some('\''), _) => {}
             (_, '\\') => {
                 if chars.next().is_none() {
-                    return true;
+                    return LineEnd::Escaped;
                 }
             }
             (Some(open), _) if c == open => quote = None,
+            (_, '$') if matches!(chars.peek(), Some('(' | '{')) => {
+                let closer = if chars.next() == Some('(') { ')' } else { '}' };
+                closers.push(closer);
+            }
+            (_, ')' | '}') if closers.last() == Some(&c) => {
+                closers.pop();
+            }
             (Some(_), _) => {}
             (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '(') => closers.push(')'),
             (None, '#') if word_start => break,
+            // `>&`, `<&` (fd duplication), `&>` (redirect both streams) and `>|` (clobber)
+            // are redirections, not command separators.
+            (None, '&') if matches!(prev, Some('>' | '<')) || chars.peek() == Some(&'>') => {}
+            (None, '|') if prev == Some('>') => {}
+            (None, ';' | '&' | '|') if closers.is_empty() => {
+                let chains = match c {
+                    '&' => chars.next_if_eq(&'&').is_some(),
+                    '|' => {
+                        chars.next_if(|next| matches!(next, '|' | '&'));
+                        true
+                    }
+                    _ => false,
+                };
+                pending_separator = Some(chains);
+            }
             (None, _) => {}
         }
         word_start = quote.is_none() && (c.is_whitespace() || matches!(c, ';' | '&' | '|'));
+        prev = Some(c);
     }
-    quote.is_some()
+
+    if quote.is_some() || !closers.is_empty() {
+        LineEnd::Open
+    } else if pending_separator == Some(true) {
+        LineEnd::Chained
+    } else if followed_by_command {
+        LineEnd::FollowedByCommand
+    } else {
+        LineEnd::Complete
+    }
 }
 
 /// Restore environment variables from backup
@@ -580,6 +663,28 @@ mod tests {
                 ("export A=x \\\n  y\n", 1),
                 ("export A=`cmd\n  arg`\n", 1),
                 ("run --flag \\\n  A=1\n", 2),
+                ("export A=$(\n  cat k\n)\n", 1),
+                ("export A=\"$(\n  cat k\n)\"\n", 1),
+                ("A=(\n  x\n)\n", 1),
+                ("export A=$((\n 1+2))\n", 1),
+                ("export A=${B:-\n  x}\n", 1),
+                ("export A=$(cat k # c\n)\n", 1),
+                ("[ -f k ] &&\n  export A=1\n", 2),
+                ("[ -f k ] && # c\n  export A=1\n", 2),
+                ("[ -f k ] ||\n\n  # c\n  export A=1\n", 4),
+                ("cmd |\n  A=1\n", 2),
+                ("cmd |&\n  A=1\n", 2),
+                ("export A=1 &&\n  echo hi\n", 1),
+                ("export A=1 |\n  cat\n", 1),
+                ("export A=1 && \\\n  echo hi\n", 1),
+                // Only the end of the previous command line decides whether it chains:
+                // earlier separators and redirections such as `2>&1` must not hide it.
+                ("[ -f k ] && [ -r k ] &&\n  export A=1\n", 2),
+                ("command -v x >/dev/null 2>&1 &&\n  export A=1\n", 2),
+                ("cmd &>/dev/null ||\n  export A=1\n", 2),
+                ("cmd; other |\n  A=1\n", 2),
+                ("[[ -n $X || -f k ]] &&\n  export A=1\n", 2),
+                ("export A=1; cmd &&\n  echo hi\n", 1),
             ];
             for (content, line_no) in cases {
                 let err = remove_assignment_line(content, line_no, "A").unwrap_err();
@@ -592,14 +697,76 @@ mod tests {
                 "a#b",
                 "\"$(cmd 'x')\"",
                 "x \\\\",
+                "$(cat ~/.key)",
+                "$(echo ')')",
+                "${B:-x}/y",
+                "$((1+2)) # (",
+                "(x y)",
+                "1 # a;b",
+                "\"a|b;c&&d\"",
+                "1;",
+                "1 &",
             ] {
-                assert!(!value_continues_on_next_line(value), "{value:?}");
+                assert_eq!(scan_shell_line(value), LineEnd::Complete, "{value:?}");
             }
             let content = "# see C:\\\nexport A=1\n";
             assert_eq!(
                 remove_assignment_line(content, 2, "A").unwrap(),
                 "# see C:\\\n"
             );
+        }
+
+        #[test]
+        fn remove_assignment_line_refuses_lines_with_other_commands() {
+            let cases = [
+                ("export A=1; export PATH=/x\n", 1),
+                ("export A=1 && echo hi\n", 1),
+                ("export A=1 || echo hi\n", 1),
+                ("export A=1 & echo hi\n", 1),
+                ("A=1 | cat\n", 1),
+                ("A=$(cat k); B=2\n", 1),
+                ("case $x in\n  a)\n    A=1 ;;\n  b) B=1 ;;\nesac\n", 3),
+            ];
+            for (content, line_no) in cases {
+                let err = remove_assignment_line(content, line_no, "A").unwrap_err();
+                assert!(err.contains("其他命令"), "{content:?}: {err}");
+            }
+        }
+
+        #[test]
+        fn remove_assignment_line_keeps_rc_file_parseable() {
+            let cases = [
+                ("export A=$(cat ~/.key)\necho ok\n", 1, "echo ok\n"),
+                ("export A=\"$(cmd 'x')\"\necho ok\n", 1, "echo ok\n"),
+                ("A=(x y)\necho ok\n", 1, "echo ok\n"),
+                ("export A=1 # a;b\necho ok\n", 1, "echo ok\n"),
+                ("export A=${B:-x}/y\necho ok\n", 1, "echo ok\n"),
+                ("export A=1;\necho ok\n", 1, "echo ok\n"),
+                (
+                    "[ -f k ] && echo hi\nexport A=1\necho ok\n",
+                    2,
+                    "[ -f k ] && echo hi\necho ok\n",
+                ),
+                ("sleep 1 &\nexport A=1\n", 2, "sleep 1 &\n"),
+                (
+                    "command -v x >/dev/null 2>&1 && echo hi\nexport A=1\n",
+                    2,
+                    "command -v x >/dev/null 2>&1 && echo hi\n",
+                ),
+                ("cmd >|/tmp/x\nexport A=1\n", 2, "cmd >|/tmp/x\n"),
+                ("export A=1 2>&1\necho ok\n", 1, "echo ok\n"),
+                ("export A=1 &>/dev/null\necho ok\n", 1, "echo ok\n"),
+                (
+                    "if [ -f k ]; then\n  export A=$(cat k)\nfi\n",
+                    2,
+                    "if [ -f k ]; then\n  :\nfi\n",
+                ),
+            ];
+            for (content, line_no, expected) in cases {
+                let updated = remove_assignment_line(content, line_no, "A").unwrap();
+                assert_eq!(updated, expected, "{content:?}");
+                assert_sh_syntax_ok(&updated);
+            }
         }
 
         #[test]

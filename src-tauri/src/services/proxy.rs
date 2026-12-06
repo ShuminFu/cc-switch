@@ -428,6 +428,46 @@ impl ProxyService {
         self.write_gemini_live(&live_config)
     }
 
+    /// Re-project `provider` into the proxy-owned live config, keeping the proxy
+    /// endpoint and key placeholder, so settings the proxy does not remap (models,
+    /// reasoning effort, model catalog) reach the CLI.
+    ///
+    /// Claude's live is always rewritten; Codex, Grok Build and Gemini only when
+    /// `live_taken_over` (their live file currently holds takeover placeholders).
+    /// Other apps are left untouched.
+    pub(crate) async fn sync_live_from_provider_while_proxy_active(
+        &self,
+        app_type: &AppType,
+        provider: &Provider,
+        live_taken_over: bool,
+    ) -> Result<(), String> {
+        match app_type {
+            AppType::Claude => {
+                self.sync_claude_live_from_provider_while_proxy_active(provider)
+                    .await
+            }
+            // Codex model mappings are projected into a generated model_catalog_json
+            // file; a stale live would keep the previous catalog pointer active.
+            AppType::Codex if live_taken_over => {
+                self.sync_codex_live_from_provider_while_proxy_active(provider)
+                    .await
+            }
+            // Grok Build live keeps the provider's [model.X] table (model, context
+            // window); only endpoint and key are proxy-owned.
+            AppType::GrokBuild if live_taken_over => {
+                self.sync_grok_live_from_provider_while_proxy_active(provider)
+                    .await
+            }
+            // The proxy forwards Gemini's model from the request URI, so
+            // GEMINI_MODEL must be current in the live .env.
+            AppType::Gemini if live_taken_over => {
+                self.sync_gemini_live_from_provider_while_proxy_active(provider)
+                    .await
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn get_current_provider_for_app(&self, app_type: &AppType) -> Result<Option<Provider>, String> {
         let Some(current_id) = crate::settings::get_effective_current_provider(&self.db, app_type)
             .map_err(|e| format!("获取 {app_type:?} 当前供应商失败: {e}"))?
@@ -496,21 +536,13 @@ impl ProxyService {
             return;
         };
 
-        let live_result = if matches!(app_type, AppType::Claude) {
-            self.sync_claude_live_from_provider_while_proxy_active(&previous_provider)
-                .await
-        } else if live_taken_over && matches!(app_type, AppType::Codex) {
-            self.sync_codex_live_from_provider_while_proxy_active(&previous_provider)
-                .await
-        } else if live_taken_over && matches!(app_type, AppType::GrokBuild) {
-            self.sync_grok_live_from_provider_while_proxy_active(&previous_provider)
-                .await
-        } else if live_taken_over && matches!(app_type, AppType::Gemini) {
-            self.sync_gemini_live_from_provider_while_proxy_active(&previous_provider)
-                .await
-        } else {
-            Ok(())
-        };
+        let live_result = self
+            .sync_live_from_provider_while_proxy_active(
+                app_type,
+                &previous_provider,
+                live_taken_over,
+            )
+            .await;
         if let Err(error) = live_result {
             log::error!(
                 "{} 热切换失败后恢复原 Live 配置失败: {error}",
@@ -2556,20 +2588,12 @@ impl ProxyService {
             if should_sync_backup {
                 self.update_live_backup_from_provider_inner(app_type, &provider)
                     .await?;
-
-                if matches!(app_type_enum, AppType::Claude) {
-                    self.sync_claude_live_from_provider_while_proxy_active(&provider)
-                        .await?;
-                } else if live_taken_over && matches!(app_type_enum, AppType::Codex) {
-                    self.sync_codex_live_from_provider_while_proxy_active(&provider)
-                        .await?;
-                } else if live_taken_over && matches!(app_type_enum, AppType::GrokBuild) {
-                    self.sync_grok_live_from_provider_while_proxy_active(&provider)
-                        .await?;
-                } else if live_taken_over && matches!(app_type_enum, AppType::Gemini) {
-                    self.sync_gemini_live_from_provider_while_proxy_active(&provider)
-                        .await?;
-                }
+                self.sync_live_from_provider_while_proxy_active(
+                    &app_type_enum,
+                    &provider,
+                    live_taken_over,
+                )
+                .await?;
             }
 
             if has_backup && !live_taken_over && matches!(app_type_enum, AppType::Codex) {

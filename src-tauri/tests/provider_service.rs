@@ -1828,6 +1828,211 @@ fn switch_packycode_gemini_updates_security_selected_type() {
     );
 }
 
+/// Seed `~/.gemini/settings.json` with `content` and make a generic API-key Gemini
+/// provider with `settings_config` the current one.
+fn gemini_switch_state_with_settings(
+    home: &std::path::Path,
+    content: &str,
+    settings_config: serde_json::Value,
+) -> (cc_switch_lib::AppState, std::path::PathBuf) {
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create ~/.gemini");
+    let settings_path = gemini_dir.join("settings.json");
+    std::fs::write(&settings_path, content).expect("seed gemini settings.json");
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Gemini)
+            .expect("gemini manager");
+        manager.current = "custom-gemini".to_string();
+        manager.providers.insert(
+            "custom-gemini".to_string(),
+            Provider::with_id(
+                "custom-gemini".to_string(),
+                "Custom Gemini".to_string(),
+                settings_config,
+                None,
+            ),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    (state, settings_path)
+}
+
+fn gemini_settings_backups(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut backups: Vec<_> = std::fs::read_dir(home.join(".gemini"))
+        .expect("read ~/.gemini")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("settings.json.bak-"))
+        })
+        .collect();
+    backups.sort();
+    backups
+}
+
+const COMMENTED_GEMINI_SETTINGS: &str = "{\n  // my theme\n  \"theme\": \"Dracula\",\n  \"mcpServers\": {\"x\": {\"command\": \"echo\"}},\n}\n";
+
+fn assert_commented_gemini_settings_preserved(
+    home: &std::path::Path,
+    settings_path: &std::path::Path,
+) {
+    let raw = std::fs::read_to_string(settings_path).expect("read gemini settings.json");
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).expect("settings.json should be strict JSON after switch");
+    assert_eq!(
+        value["theme"],
+        json!("Dracula"),
+        "theme must survive: {raw}"
+    );
+    assert_eq!(
+        value["mcpServers"]["x"]["command"],
+        json!("echo"),
+        "mcpServers must survive: {raw}"
+    );
+    assert_eq!(
+        value
+            .pointer("/security/auth/selectedType")
+            .and_then(|v| v.as_str()),
+        Some("gemini-api-key")
+    );
+    let keys: Vec<&str> = value
+        .as_object()
+        .expect("settings.json root object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        vec!["theme", "mcpServers", "security"],
+        "user key order must be kept"
+    );
+
+    let backups = gemini_settings_backups(home);
+    assert_eq!(
+        backups.len(),
+        1,
+        "exactly one backup of the commented settings.json expected: {backups:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&backups[0]).expect("read backup"),
+        COMMENTED_GEMINI_SETTINGS,
+        "backup must hold the original bytes"
+    );
+}
+
+#[test]
+fn switch_gemini_with_config_object_keeps_commented_settings_json() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let (state, settings_path) = gemini_switch_state_with_settings(
+        home,
+        COMMENTED_GEMINI_SETTINGS,
+        json!({ "env": { "GEMINI_API_KEY": "k" }, "config": {} }),
+    );
+
+    ProviderService::switch(&state, AppType::Gemini, "custom-gemini")
+        .expect("switching with a commented settings.json should succeed");
+
+    assert_commented_gemini_settings_preserved(home, &settings_path);
+}
+
+#[test]
+fn switch_gemini_without_config_keeps_commented_settings_json() {
+    for settings_config in [
+        json!({ "env": { "GEMINI_API_KEY": "k" }, "config": null }),
+        json!({ "env": { "GEMINI_API_KEY": "k" } }),
+    ] {
+        let _guard = test_mutex().lock().expect("acquire test mutex");
+        reset_test_fs();
+        let home = ensure_test_home();
+
+        let (state, settings_path) =
+            gemini_switch_state_with_settings(home, COMMENTED_GEMINI_SETTINGS, settings_config);
+
+        ProviderService::switch(&state, AppType::Gemini, "custom-gemini")
+            .expect("switching with a commented settings.json should succeed");
+
+        assert_commented_gemini_settings_preserved(home, &settings_path);
+    }
+}
+
+#[test]
+fn switch_gemini_rejects_unparseable_settings_json_before_writing() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let garbage = "{oops";
+    let (state, settings_path) = gemini_switch_state_with_settings(
+        home,
+        garbage,
+        json!({ "env": { "GEMINI_API_KEY": "k" }, "config": {} }),
+    );
+
+    let err = ProviderService::switch(&state, AppType::Gemini, "custom-gemini")
+        .expect_err("an unparseable settings.json must fail the switch");
+    match err {
+        AppError::Localized { key, .. } => assert_eq!(key, "gemini.settings.invalid"),
+        other => panic!("expected gemini.settings.invalid, got {other:?}"),
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read settings.json"),
+        garbage,
+        "settings.json must be left byte-identical"
+    );
+    assert!(
+        !home.join(".gemini").join(".env").exists(),
+        ".env must not be written when settings.json cannot be parsed"
+    );
+    assert!(gemini_settings_backups(home).is_empty());
+}
+
+#[test]
+fn switch_gemini_keeps_settings_json_key_order() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let (state, settings_path) = gemini_switch_state_with_settings(
+        home,
+        r#"{"zeta": 1, "theme": "x", "alpha": {"b": 1, "a": 2}}"#,
+        json!({ "env": { "GEMINI_API_KEY": "k" }, "config": { "model": "gemini-2.5-pro" } }),
+    );
+
+    ProviderService::switch(&state, AppType::Gemini, "custom-gemini")
+        .expect("switching should succeed");
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings.json"))
+            .expect("parse settings.json");
+    let root = value.as_object().expect("root object");
+    assert_eq!(
+        root.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["zeta", "theme", "alpha", "model", "security"]
+    );
+    assert_eq!(
+        root["alpha"]
+            .as_object()
+            .expect("alpha object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["b", "a"]
+    );
+    assert_eq!(root["model"], json!("gemini-2.5-pro"));
+    assert!(
+        gemini_settings_backups(home).is_empty(),
+        "strict JSON must not be backed up"
+    );
+}
+
 #[test]
 fn packycode_partner_meta_triggers_security_flag_even_without_keywords() {
     let _guard = test_mutex().lock().expect("acquire test mutex");

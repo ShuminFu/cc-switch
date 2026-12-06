@@ -379,6 +379,18 @@ pub fn get_gemini_settings_path() -> PathBuf {
     get_gemini_dir().join("settings.json")
 }
 
+/// 宽松读取 Gemini settings.json 为 JSON 对象（文件不存在时返回空对象）
+///
+/// 解析规则见 [`parse_gemini_settings`]：严格 JSON → JSON5（先备份原文件）→ 报错。
+/// 所有准备重写 settings.json 的调用方都应通过它读取，而不是严格解析后回退为 `{}`。
+pub(crate) fn read_gemini_settings_object(path: &Path) -> Result<Map<String, Value>, AppError> {
+    if !path.exists() {
+        return Ok(Map::new());
+    }
+    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    parse_gemini_settings(path, &content)
+}
+
 /// 解析用户的 Gemini settings.json，绝不在解析失败时把整个文件当作 `{}` 覆盖
 ///
 /// Gemini CLI 加载 settings.json 时会剥离注释，因此先按严格 JSON 解析，
@@ -463,13 +475,7 @@ fn backup_gemini_settings(path: &Path) -> Result<PathBuf, AppError> {
 fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
     let settings_path = get_gemini_settings_path();
 
-    let mut settings = if settings_path.exists() {
-        let content =
-            fs::read_to_string(&settings_path).map_err(|e| AppError::io(&settings_path, e))?;
-        parse_gemini_settings(&settings_path, &content)?
-    } else {
-        Map::new()
-    };
+    let mut settings = read_gemini_settings_object(&settings_path)?;
 
     // 只更新 security.auth.selectedType 字段
     let security = settings
