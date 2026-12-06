@@ -346,6 +346,7 @@ pub fn mask_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
     use std::sync::{Mutex, OnceLock};
 
     fn env_lock() -> &'static Mutex<()> {
@@ -445,7 +446,9 @@ mod tests {
         assert!(result.is_err(), "Should reject invalid proxy scheme");
     }
 
+    // `#[serial]`：CC Switch 代理端口是进程级全局状态，`ProxyServer::start` 的测试也会改它。
     #[test]
+    #[serial]
     fn test_proxy_points_to_loopback() {
         // 设置 CC Switch 代理端口为 15721（默认值）
         set_proxy_port(15721);
@@ -465,6 +468,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_system_proxy_points_to_loopback() {
         let _guard = env_lock().lock().unwrap();
 
