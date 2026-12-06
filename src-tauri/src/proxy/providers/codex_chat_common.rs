@@ -417,7 +417,7 @@ impl InlineThinkSplitter {
     }
 }
 
-const CHAT_SSE_ERROR_FALLBACK_MESSAGE: &str = "upstream error event in SSE stream";
+pub(crate) const CHAT_SSE_ERROR_FALLBACK_MESSAGE: &str = "upstream error event in SSE stream";
 
 /// Detects an upstream error in a Chat Completions SSE chunk.
 ///
@@ -463,7 +463,7 @@ fn chat_error_message(error: &Value) -> Option<String> {
     })
 }
 
-fn chat_error_type(error: &Value) -> Option<String> {
+pub(crate) fn chat_error_type(error: &Value) -> Option<String> {
     ["type", "code"]
         .into_iter()
         .find_map(|key| match error.get(key)? {
