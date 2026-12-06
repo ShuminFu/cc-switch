@@ -4,11 +4,14 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AppId } from "@/lib/api/types";
 import { KNOWN_APP_TYPES } from "@/types/usage";
+import { PROXY_REASON_MESSAGES } from "@/utils/proxyRequirement";
 
 /**
  * Template-literal i18n keys (`t(\`usage.appFilter.${type}\`)`,
  * `t(\`apps.${appId}\`)`) cannot be found by a static scan, so their key
  * families are checked here against the app type lists they are built from.
+ * Keys kept in lookup maps and translated via `t(map[x].key)` (e.g.
+ * PROXY_REASON_MESSAGES) are invisible to the scan too and are checked here.
  */
 
 const LOCALES_DIR = path.resolve(__dirname, "../../src/i18n/locales");
@@ -68,6 +71,12 @@ describe("dynamic i18n key families", () => {
 
   it("apps.<AppId> exists in every locale", () => {
     const keys = Object.keys(APP_IDS).map((appId) => `apps.${appId}`);
+    expect(missingKeys(keys)).toEqual([]);
+  });
+
+  it("every PROXY_REASON_MESSAGES key exists in every locale", () => {
+    const keys = Object.values(PROXY_REASON_MESSAGES).map(({ key }) => key);
+    expect(keys.length).toBeGreaterThan(0);
     expect(missingKeys(keys)).toEqual([]);
   });
 });
