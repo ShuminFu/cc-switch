@@ -516,7 +516,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   // before App's window-level Escape handler, which skips defaultPrevented
   // events and so does not navigate away from the page.
   const handleFindKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    // Ignore keys that belong to an IME composition. WebKit (the macOS
+    // webview) fires the committing Enter/Escape after compositionend, so
+    // isComposing is already false there and only keyCode 229 reveals it.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       closeFind();

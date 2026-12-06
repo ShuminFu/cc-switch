@@ -880,6 +880,42 @@ describe("SessionManagerPage", () => {
     expect(screen.queryByRole("search")).not.toBeInTheDocument();
   });
 
+  it("find bar ignores Enter and Escape that belong to an IME composition", async () => {
+    setFindFixtures([
+      { role: "user", content: "needle one", ts: 1 },
+      { role: "user", content: "needle two", ts: 2 },
+    ]);
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Find Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    pressModF();
+    const input = getFindInput();
+    fireEvent.change(input, { target: { value: "needle" } });
+    await waitFor(() => expect(getFindCount()).toHaveTextContent("1/2"));
+
+    // Chromium marks composition keys with isComposing; WebKit only with
+    // keyCode 229 (its committing keydown arrives after compositionend).
+    for (const init of [
+      { key: "Enter", isComposing: true },
+      { key: "Enter", keyCode: 229 },
+      { key: "Escape", isComposing: true },
+      { key: "Escape", keyCode: 229 },
+    ]) {
+      const event = createEvent.keyDown(input, init);
+      fireEvent(input, event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+
+    expect(screen.getByRole("search")).toBeInTheDocument();
+    expect(getFindCount()).toHaveTextContent("1/2");
+  });
+
   it("Mod+F without a selected session opens list search", async () => {
     setSessionFixtures([], {});
 
