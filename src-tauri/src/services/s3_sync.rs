@@ -366,6 +366,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guarded_upload_sends_nothing_after_manifest_get_when_remote_diverged() {
+        let server = RecordingServer::start("200 OK", REMOTE_MANIFEST_JSON.as_bytes().to_vec());
+        let mut settings = loopback_settings(server.port, Some("other".to_string()));
+        let db = crate::database::Database::memory().expect("memory db");
+
+        let err = upload(&db, &mut settings, UploadMode::IfRemoteUnchanged)
+            .await
+            .expect_err("diverged remote must be refused");
+        let requests = server.finish();
+
+        assert!(
+            matches!(err, AppError::RemoteDiverged { .. }),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(
+            requests,
+            vec!["GET /bucket/cc-switch-sync/v2/db-v6/default/manifest.json HTTP/1.1".to_string()],
+            "no PUT may follow the refused manifest check"
+        );
+        assert_eq!(
+            settings.status.last_remote_manifest_hash.as_deref(),
+            Some("other"),
+            "a refused upload must not record sync success"
+        );
+    }
+
+    #[tokio::test]
     async fn ensure_remote_unchanged_accepts_manifest_from_last_sync() {
         let server = RecordingServer::start("200 OK", REMOTE_MANIFEST_JSON.as_bytes().to_vec());
         let hash = sha256_hex(REMOTE_MANIFEST_JSON.as_bytes());

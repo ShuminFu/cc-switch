@@ -387,10 +387,9 @@ pub(crate) fn ensure_upload_allowed(
     let origin: ManifestOrigin = remote_manifest
         .and_then(|bytes| serde_json::from_slice(bytes).ok())
         .unwrap_or_default();
-    let or_unknown = |value: &str| match value.trim() {
-        "" => "?".to_string(),
-        trimmed => trimmed.to_string(),
-    };
+    // Remote text ends up in the persisted status and in a toast: strip control
+    // characters and cap its length like a local device name.
+    let or_unknown = |value: &str| normalize_device_name(value).unwrap_or_else(|| "?".to_string());
     Err(remote_diverged_error(
         &or_unknown(&origin.device_name),
         &or_unknown(&origin.created_at),
@@ -697,6 +696,29 @@ mod tests {
             AppError::RemoteDiverged { ref device_name, ref created_at }
                 if device_name == "?" && created_at == "?"
         ));
+    }
+
+    #[test]
+    fn ensure_upload_allowed_bounds_remote_device_name() {
+        let long_name = format!("Evil\n\u{1b}[31m{}", "x".repeat(10_000));
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "deviceName": long_name,
+            "createdAt": "2026-12-01T10:00:00Z",
+        }))
+        .expect("serialize manifest");
+
+        let err = ensure_upload_allowed(Some("other"), Some(&bytes))
+            .expect_err("diverged remote must be refused");
+        let AppError::RemoteDiverged {
+            device_name,
+            created_at,
+        } = &err
+        else {
+            panic!("unexpected error: {err:?}");
+        };
+        assert_eq!(device_name.chars().count(), MAX_DEVICE_NAME_LEN);
+        assert!(!device_name.chars().any(char::is_control));
+        assert_eq!(created_at, "2026-12-01T10:00:00Z");
     }
 
     #[test]
