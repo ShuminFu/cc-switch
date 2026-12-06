@@ -43,12 +43,55 @@ fn merge_settings_for_save(
         }
         _ => {}
     }
-    // local_migrations 是纯后端状态（迁移完成标记），前端没有合法的修改场景，
-    // 无条件取现有值。若按 incoming 透传：后端清掉 marker（如关闭统一会话
-    // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
-    // 重新开启时被"复活"的标记挡住而漏迁。
+    // 以下字段由后端独占维护，前端没有合法的修改场景，无条件取现有值。
+    // 前端多处会把缓存的整份 settings 回传保存，而缓存不会随后台写入刷新，
+    // 按 incoming 透传会把旧值重放回来：
+    // - local_migrations（迁移完成标记）：后端清掉 marker（如关闭统一会话
+    //   开关）后被重放，重新开启时被"复活"的标记挡住而漏迁。
+    // - current_provider_*：由切换供应商（含托盘切换、代理故障转移）写入，
+    //   重放会把当前供应商改回旧值。
+    // - webdav_backup：旧版字段，get_settings_for_frontend 总是置空，
+    //   透传会在每次保存时把它抹掉。
+    // - 同步状态 status（last_remote_etag / manifest hash 等）：只由同步流程
+    //   更新并用于冲突检测，重放旧值会导致误判；用户可编辑的连接参数仍取 incoming。
     incoming.local_migrations = existing.local_migrations.clone();
+    incoming.current_provider_claude = existing.current_provider_claude.clone();
+    incoming.current_provider_claude_desktop = existing.current_provider_claude_desktop.clone();
+    incoming.current_provider_codex = existing.current_provider_codex.clone();
+    incoming.current_provider_gemini = existing.current_provider_gemini.clone();
+    incoming.current_provider_grokbuild = existing.current_provider_grokbuild.clone();
+    incoming.current_provider_opencode = existing.current_provider_opencode.clone();
+    incoming.current_provider_openclaw = existing.current_provider_openclaw.clone();
+    incoming.current_provider_hermes = existing.current_provider_hermes.clone();
+    incoming.webdav_backup = existing.webdav_backup.clone();
+    if let Some(sync) = incoming.webdav_sync.as_mut() {
+        sync.status = existing
+            .webdav_sync
+            .as_ref()
+            .map(|existing_sync| existing_sync.status.clone())
+            .unwrap_or_default();
+    }
+    if let Some(sync) = incoming.s3_sync.as_mut() {
+        sync.status = existing
+            .s3_sync
+            .as_ref()
+            .map(|existing_sync| existing_sync.status.clone())
+            .unwrap_or_default();
+    }
     incoming
+}
+
+/// 统一会话开关保存后 live 重写失败时的回滚：只还原开关相关字段，
+/// 在当前设置上回滚而非整体写回旧快照，以免抹掉期间并发写入的其他设置
+/// （如托盘切换供应商、同步状态更新）。
+fn restore_unify_fields(
+    current: &crate::settings::AppSettings,
+    previous: &crate::settings::AppSettings,
+) -> crate::settings::AppSettings {
+    let mut restored = current.clone();
+    restored.unify_codex_session_history = previous.unify_codex_session_history;
+    restored.unify_codex_migrate_existing = previous.unify_codex_migrate_existing;
+    restored
 }
 
 /// 获取设置
@@ -63,12 +106,14 @@ pub async fn save_settings(
     state: tauri::State<'_, crate::store::AppState>,
     settings: crate::settings::AppSettings,
 ) -> Result<bool, String> {
-    let existing = crate::settings::get_settings();
-    let merged = merge_settings_for_save(settings, &existing);
+    // 读取、合并、保存在同一次写锁内完成，避免覆盖并发的后台写入
+    let (existing, merged) = crate::settings::update_settings_with(|existing| {
+        merge_settings_for_save(settings, existing)
+    })
+    .map_err(|e| e.to_string())?;
     let unify_codex_changed =
         merged.unify_codex_session_history != existing.unify_codex_session_history;
     let unify_codex_enabled = merged.unify_codex_session_history;
-    crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
 
     // 统一会话开关变更时立即重写当前官方 Codex 供应商的 live 配置，
     // 不必等下一次切换才生效。
@@ -76,13 +121,15 @@ pub async fn save_settings(
         // live 重写失败时回滚设置并把保存整体报失败：若设置保持已切换状态，
         // live 仍跑旧桶，后续的历史迁移/还原会让会话再次分裂（开启=历史
         // 迁走而新会话仍写 openai 桶；关闭=会话还原而 live 仍写 custom）。
-        // 报错让前端 saved=false 短路还原；回滚是整次保存的事务语义
-        // （本开关的保存只携带开关相关字段）。
+        // 报错让前端 saved=false 短路还原。本开关的保存只改动开关相关字段，
+        // 因此只回滚这两个字段：live 重写可能较慢，期间的并发写入不能被旧快照覆盖。
         if let Err(err) =
             crate::services::provider::reapply_current_codex_official_live(state.inner())
         {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
-            if let Err(rollback_err) = crate::settings::update_settings(existing) {
+            if let Err(rollback_err) = crate::settings::update_settings_with(|current| {
+                restore_unify_fields(current, &existing)
+            }) {
                 log::error!("回滚统一会话开关设置失败: {rollback_err}");
             }
             return Err(format!(
@@ -314,11 +361,11 @@ pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::merge_settings_for_save;
+    use super::{merge_settings_for_save, restore_unify_fields};
     use crate::settings::{
         AppSettings, CodexOfficialHistoryUnifyMigration, CodexProviderTemplateMigration,
         CodexThirdPartyHistoryProviderBucketMigration, LocalMigrations, S3SyncSettings,
-        WebDavSyncSettings,
+        WebDavSyncSettings, WebDavSyncStatus,
     };
 
     #[test]
@@ -617,6 +664,190 @@ mod tests {
         let merged = merge_settings_for_save(incoming, &existing);
 
         assert!(merged.local_migrations.is_none());
+    }
+
+    const CURRENT_PROVIDER_KEYS: [&str; 8] = [
+        "currentProviderClaude",
+        "currentProviderClaudeDesktop",
+        "currentProviderCodex",
+        "currentProviderGemini",
+        "currentProviderGrokbuild",
+        "currentProviderOpencode",
+        "currentProviderOpenclaw",
+        "currentProviderHermes",
+    ];
+
+    fn settings_with_field(key: &str, value: Option<&str>) -> AppSettings {
+        let settings: AppSettings =
+            serde_json::from_value(serde_json::json!({ key: value })).expect("settings fixture");
+        assert_eq!(
+            serde_json::to_value(&settings).expect("serialize")[key].as_str(),
+            value,
+            "fixture key {key} must map to an AppSettings field"
+        );
+        settings
+    }
+
+    /// 托盘切换/故障转移后前端缓存仍是旧的当前供应商，全量保存不能把它写回去。
+    #[test]
+    fn save_settings_should_keep_backend_current_provider_ids() {
+        for key in CURRENT_PROVIDER_KEYS {
+            let existing = settings_with_field(key, Some("new"));
+
+            for incoming_value in [Some("old"), None] {
+                let incoming = settings_with_field(key, incoming_value);
+                let merged = merge_settings_for_save(incoming, &existing);
+                assert_eq!(
+                    serde_json::to_value(&merged).expect("serialize")[key].as_str(),
+                    Some("new"),
+                    "{key} with incoming {incoming_value:?}"
+                );
+            }
+        }
+    }
+
+    fn sync_status(last_sync_at: i64, etag: &str) -> WebDavSyncStatus {
+        WebDavSyncStatus {
+            last_sync_at: Some(last_sync_at),
+            last_remote_etag: Some(etag.to_string()),
+            ..WebDavSyncStatus::default()
+        }
+    }
+
+    #[test]
+    fn save_settings_should_keep_backend_webdav_status_but_apply_user_fields() {
+        let existing = AppSettings {
+            webdav_sync: Some(WebDavSyncSettings {
+                base_url: "https://dav.old.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "secret".to_string(),
+                status: sync_status(200, "etag-new"),
+                ..WebDavSyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+        let incoming = AppSettings {
+            webdav_sync: Some(WebDavSyncSettings {
+                enabled: true,
+                base_url: "https://dav.new.example.com".to_string(),
+                username: "bob".to_string(),
+                status: sync_status(100, "etag-stale"),
+                ..WebDavSyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(incoming, &existing);
+        let sync = merged.webdav_sync.expect("webdav settings");
+
+        assert!(sync.enabled);
+        assert_eq!(sync.base_url, "https://dav.new.example.com");
+        assert_eq!(sync.username, "bob");
+        assert_eq!(sync.password, "secret");
+        assert_eq!(sync.status.last_sync_at, Some(200));
+        assert_eq!(sync.status.last_remote_etag.as_deref(), Some("etag-new"));
+    }
+
+    #[test]
+    fn save_settings_should_keep_backend_s3_status_but_apply_user_fields() {
+        let existing = AppSettings {
+            s3_sync: Some(S3SyncSettings {
+                bucket: "old-bucket".to_string(),
+                region: "us-east-1".to_string(),
+                access_key_id: "ak".to_string(),
+                secret_access_key: "secret".to_string(),
+                status: sync_status(200, "etag-new"),
+                ..S3SyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+        let incoming = AppSettings {
+            s3_sync: Some(S3SyncSettings {
+                enabled: true,
+                bucket: "new-bucket".to_string(),
+                region: "eu-west-1".to_string(),
+                access_key_id: "ak".to_string(),
+                status: sync_status(100, "etag-stale"),
+                ..S3SyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(incoming, &existing);
+        let s3 = merged.s3_sync.expect("s3 settings");
+
+        assert!(s3.enabled);
+        assert_eq!(s3.bucket, "new-bucket");
+        assert_eq!(s3.region, "eu-west-1");
+        assert_eq!(s3.secret_access_key, "secret");
+        assert_eq!(s3.status.last_sync_at, Some(200));
+        assert_eq!(s3.status.last_remote_etag.as_deref(), Some("etag-new"));
+    }
+
+    #[test]
+    fn save_settings_should_reset_sync_status_when_no_existing_sync() {
+        let incoming = AppSettings {
+            webdav_sync: Some(WebDavSyncSettings {
+                base_url: "https://dav.example.com".to_string(),
+                username: "alice".to_string(),
+                status: sync_status(100, "etag-stale"),
+                ..WebDavSyncSettings::default()
+            }),
+            s3_sync: Some(S3SyncSettings {
+                bucket: "bucket".to_string(),
+                status: sync_status(100, "etag-stale"),
+                ..S3SyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(incoming, &AppSettings::default());
+
+        let webdav = merged.webdav_sync.expect("webdav settings");
+        assert_eq!(webdav.base_url, "https://dav.example.com");
+        assert!(webdav.status.last_sync_at.is_none());
+        assert!(webdav.status.last_remote_etag.is_none());
+        let s3 = merged.s3_sync.expect("s3 settings");
+        assert_eq!(s3.bucket, "bucket");
+        assert!(s3.status.last_sync_at.is_none());
+        assert!(s3.status.last_remote_etag.is_none());
+    }
+
+    /// get_settings_for_frontend 总是把 webdav_backup 置空，前端保存不能抹掉它。
+    #[test]
+    fn save_settings_should_preserve_legacy_webdav_backup() {
+        let legacy = serde_json::json!({ "url": "https://dav.example.com/backup" });
+        let existing = AppSettings {
+            webdav_backup: Some(legacy.clone()),
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(AppSettings::default(), &existing);
+
+        assert_eq!(merged.webdav_backup, Some(legacy));
+    }
+
+    #[test]
+    fn restore_unify_fields_only_reverts_toggle_fields() {
+        let previous = AppSettings {
+            unify_codex_session_history: false,
+            unify_codex_migrate_existing: None,
+            ..AppSettings::default()
+        };
+        let current = AppSettings {
+            unify_codex_session_history: true,
+            unify_codex_migrate_existing: Some(true),
+            language: Some("en".to_string()),
+            current_provider_claude: Some("p2".to_string()),
+            ..AppSettings::default()
+        };
+
+        let restored = restore_unify_fields(&current, &previous);
+
+        assert!(!restored.unify_codex_session_history);
+        assert_eq!(restored.unify_codex_migrate_existing, None);
+        assert_eq!(restored.language.as_deref(), Some("en"));
+        assert_eq!(restored.current_provider_claude.as_deref(), Some("p2"));
     }
 }
 
