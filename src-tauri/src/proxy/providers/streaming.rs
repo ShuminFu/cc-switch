@@ -717,22 +717,25 @@ fn map_stop_reason(finish_reason: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::providers::anthropic_sse_contract::assert_anthropic_sse_contract;
     use futures::stream;
     use futures::StreamExt;
     use serde_json::Value;
     use std::collections::HashMap;
 
-    async fn collect_anthropic_events(input: &str) -> Vec<Value> {
+    async fn convert_to_raw_sse(input: &str) -> String {
         let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
             input.as_bytes().to_vec(),
         ))]);
         let converted = create_anthropic_sse_stream(upstream);
         let chunks: Vec<_> = converted.collect().await;
-        let merged = chunks
+        chunks
             .into_iter()
             .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
-            .collect::<String>();
+            .collect::<String>()
+    }
 
+    fn parse_events(merged: &str) -> Vec<Value> {
         merged
             .split("\n\n")
             .filter_map(|block| {
@@ -742,6 +745,21 @@ mod tests {
                 serde_json::from_str::<Value>(data).ok()
             })
             .collect()
+    }
+
+    /// Convert `input` and assert the Anthropic SSE protocol contract.
+    async fn collect_anthropic_events(input: &str) -> Vec<Value> {
+        let merged = convert_to_raw_sse(input).await;
+        assert_anthropic_sse_contract(&merged);
+        parse_events(&merged)
+    }
+
+    /// Like [`collect_anthropic_events`] but without the contract check. Only for
+    /// tests that pin a known protocol violation; each use must carry a
+    /// `KNOWN VIOLATION: fixed by PROXYXFORM-NN` comment.
+    async fn collect_anthropic_events_unchecked(input: &str) -> Vec<Value> {
+        let merged = convert_to_raw_sse(input).await;
+        parse_events(&merged)
     }
 
     fn event_type(event: &Value) -> Option<&str> {
@@ -771,26 +789,7 @@ mod tests {
             "data: [DONE]\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-
-        let merged = chunks
-            .into_iter()
-            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
-            .collect::<String>();
-
-        let events: Vec<Value> = merged
-            .split("\n\n")
-            .filter_map(|block| {
-                let data = block
-                    .lines()
-                    .find_map(|line| strip_sse_field(line, "data"))?;
-                serde_json::from_str::<Value>(data).ok()
-            })
-            .collect();
+        let events = collect_anthropic_events(input).await;
 
         let mut tool_index_by_call: HashMap<String, u64> = HashMap::new();
         for event in &events {
@@ -861,25 +860,7 @@ mod tests {
             "data: [DONE]\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-        let merged = chunks
-            .into_iter()
-            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
-            .collect::<String>();
-
-        let events: Vec<Value> = merged
-            .split("\n\n")
-            .filter_map(|block| {
-                let data = block
-                    .lines()
-                    .find_map(|line| strip_sse_field(line, "data"))?;
-                serde_json::from_str::<Value>(data).ok()
-            })
-            .collect();
+        let events = collect_anthropic_events(input).await;
 
         let starts: Vec<&Value> = events
             .iter()
@@ -954,6 +935,7 @@ mod tests {
             .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
             .collect::<String>();
 
+        assert_anthropic_sse_contract(&merged);
         // Must contain the original Chinese characters, not replacement chars
         assert!(
             merged.contains("你好"),
@@ -975,26 +957,7 @@ mod tests {
             "data: [DONE]\n\n"
         );
 
-        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
-            input.as_bytes().to_vec(),
-        ))]);
-        let converted = create_anthropic_sse_stream(upstream);
-        let chunks: Vec<_> = converted.collect().await;
-
-        let merged = chunks
-            .into_iter()
-            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
-            .collect::<String>();
-
-        let events: Vec<Value> = merged
-            .split("\n\n")
-            .filter_map(|block| {
-                let data = block
-                    .lines()
-                    .find_map(|line| strip_sse_field(line, "data"))?;
-                serde_json::from_str::<Value>(data).ok()
-            })
-            .collect();
+        let events = collect_anthropic_events(input).await;
 
         let message_deltas: Vec<&Value> = events
             .iter()
@@ -1202,7 +1165,9 @@ mod tests {
     async fn test_stream_end_without_finish_reason_does_not_emit_success_terminal_events() {
         let input = "data: {\"id\":\"chatcmpl_truncated\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
 
-        let events = collect_anthropic_events(input).await;
+        // KNOWN VIOLATION: fixed by PROXYXFORM-01 (truncated stream leaves the text block
+        // open and emits no terminal events).
+        let events = collect_anthropic_events_unchecked(input).await;
 
         assert!(!events
             .iter()
@@ -1210,6 +1175,62 @@ mod tests {
         assert!(!events
             .iter()
             .any(|event| event_type(event) == Some("message_stop")));
+    }
+
+    #[tokio::test]
+    async fn scenario_openai_parallel_tool_calls_with_interleaved_args() {
+        let input = concat!(
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"{\\\"tz\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Tokyo\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"\\\"JST\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"id\":\"chatcmpl_par\",\"model\":\"gpt-4.1\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":12}}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        // Contract-only scenario: the helper asserts the protocol shape.
+        let events = collect_anthropic_events(input).await;
+        let tool_starts = events
+            .iter()
+            .filter(|event| {
+                event_type(event) == Some("content_block_start")
+                    && event
+                        .pointer("/content_block/type")
+                        .and_then(|v| v.as_str())
+                        == Some("tool_use")
+            })
+            .count();
+        assert_eq!(tool_starts, 2);
+    }
+
+    #[tokio::test]
+    async fn scenario_deepseek_reasoning_then_text_then_tool() {
+        let input = concat!(
+            "data: {\"id\":\"ds_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"Let me \"}}]}\n\n",
+            "data: {\"id\":\"ds_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"reasoning_content\":\"think.\"}}]}\n\n",
+            "data: {\"id\":\"ds_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"I will list \"}}]}\n\n",
+            "data: {\"id\":\"ds_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"the files.\"}}]}\n\n",
+            "data: {\"id\":\"ds_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_ls\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"id\":\"ds_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"ds_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":20,\"prompt_cache_hit_tokens\":0}}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        // Contract-only scenario: the helper asserts the protocol shape.
+        let events = collect_anthropic_events(input).await;
+        let block_types: Vec<&str> = events
+            .iter()
+            .filter(|event| event_type(event) == Some("content_block_start"))
+            .filter_map(|event| {
+                event
+                    .pointer("/content_block/type")
+                    .and_then(|v| v.as_str())
+            })
+            .collect();
+        assert_eq!(block_types, vec!["thinking", "text", "tool_use"]);
     }
 
     #[tokio::test]
@@ -1225,15 +1246,8 @@ mod tests {
             .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
             .collect::<String>();
 
-        let events: Vec<Value> = merged
-            .split("\n\n")
-            .filter_map(|block| {
-                let data = block
-                    .lines()
-                    .find_map(|line| strip_sse_field(line, "data"))?;
-                serde_json::from_str::<Value>(data).ok()
-            })
-            .collect();
+        assert_anthropic_sse_contract(&merged);
+        let events = parse_events(&merged);
 
         assert!(events
             .iter()

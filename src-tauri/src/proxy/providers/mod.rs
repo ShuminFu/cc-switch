@@ -12,6 +12,8 @@
 //! - `transform`: 格式转换
 
 mod adapter;
+#[cfg(test)]
+mod anthropic_sse_contract;
 mod auth;
 mod claude;
 mod codex;
