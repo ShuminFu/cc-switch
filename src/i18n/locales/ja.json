@@ -2152,6 +2152,7 @@
       "toggleFailed": "メモリの切り替えに失敗しました",
       "saveSuccess": "記憶を保存しました",
       "saveFailed": "記憶の保存に失敗しました",
+      "unsaved": "未保存の変更があります",
       "loadFailed": "記憶ファイルの読み込みに失敗しました",
       "openConfig": "Hermes Web UI で上限を調整",
       "runtimeNote": "変更は Hermes の再起動または新規セッション時に反映されます。"

@@ -2124,6 +2124,7 @@
       "toggleFailed": "切換記憶狀態失敗",
       "saveSuccess": "記憶已儲存",
       "saveFailed": "儲存記憶失敗",
+      "unsaved": "有未儲存的變更",
       "loadFailed": "讀取記憶檔案失敗",
       "openConfig": "在 Hermes Web UI 調整上限",
       "runtimeNote": "變更將在 Hermes 下次啟動或建立新工作階段時生效。"

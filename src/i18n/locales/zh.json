@@ -2152,6 +2152,7 @@
       "toggleFailed": "切换记忆状态失败",
       "saveSuccess": "记忆已保存",
       "saveFailed": "保存记忆失败",
+      "unsaved": "有未保存的修改",
       "loadFailed": "读取记忆文件失败",
       "openConfig": "在 Hermes Web UI 调整上限",
       "runtimeNote": "更改将在 Hermes 下次启动或新建会话时生效。"

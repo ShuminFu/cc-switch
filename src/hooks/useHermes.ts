@@ -102,6 +102,13 @@ export function useSaveHermesMemory() {
       content: string;
     }) => hermesApi.setMemory(kind, content),
     onSuccess: async (_data, variables) => {
+      // Seed the cache with what was written: the memory panel disables its
+      // query once a draft is hydrated, so the invalidation below may not
+      // refetch until the panel is opened again.
+      queryClient.setQueryData(
+        hermesKeys.memory(variables.kind),
+        variables.content,
+      );
       await queryClient.invalidateQueries({
         queryKey: hermesKeys.memory(variables.kind),
       });
