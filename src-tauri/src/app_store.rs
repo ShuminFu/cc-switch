@@ -27,7 +27,7 @@ pub fn get_app_config_dir_override() -> Option<PathBuf> {
 }
 
 /// Test-only: set the cached app_config_dir override directly.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn set_app_config_dir_override_for_test(value: Option<PathBuf>) {
     update_cached_override(value);
 }
