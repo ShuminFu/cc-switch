@@ -38,7 +38,10 @@ export function RequestDetailPanel({
   onCloseAutoFocus,
 }: RequestDetailPanelProps) {
   const { t, i18n } = useTranslation();
-  const { data: request, isLoading } = useRequestDetail(requestId, initialData);
+  const { data, isLoading } = useRequestDetail(requestId, initialData);
+  // Placeholder data is dropped once the query errors; keep showing the
+  // list row instead of claiming the request does not exist.
+  const request = data ?? initialData;
   const locale = getLocaleFromLanguage(getResolvedLang(i18n));
 
   let body: ReactNode;

@@ -181,6 +181,42 @@ describe("RequestLogTable", () => {
     });
   });
 
+  it("returns focus to the row when the close button is used", async () => {
+    mockSingleFailedRow();
+    renderTable();
+
+    const row = screen.getByRole("button", { name: /claude-sonnet-test/ });
+    row.focus();
+    fireEvent.click(row);
+    await screen.findByRole("dialog");
+
+    fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(row);
+    });
+  });
+
+  it("keeps showing the list row when the detail query fails", async () => {
+    mockSingleFailedRow();
+    useRequestDetailMock.mockImplementation(() => ({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("detail failed"),
+    }));
+    renderTable();
+
+    fireEvent.click(screen.getByRole("button", { name: /claude-sonnet-test/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("req-500");
+    expect(dialog).not.toHaveTextContent("usage.requestNotFound");
+  });
+
   it("opens the dialog with the space key", async () => {
     mockSingleFailedRow();
     renderTable();
