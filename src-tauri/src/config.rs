@@ -272,6 +272,15 @@ fn sort_json_keys(value: &Value) -> Value {
 
 /// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
 pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
+    write_json_file_with_options(path, data, AtomicWriteOptions::default())
+}
+
+/// 写入 JSON 配置文件（键按字母排序），可指定文件权限与持久化策略
+pub fn write_json_file_with_options<T: Serialize>(
+    path: &Path,
+    data: &T,
+    opts: AtomicWriteOptions,
+) -> Result<(), AppError> {
     // 确保目录存在
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -282,72 +291,281 @@ pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppErr
     let json = serde_json::to_string_pretty(&sorted_value)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
-    atomic_write(path, json.as_bytes())
+    atomic_write_with_options(path, json.as_bytes(), opts)
 }
 
 /// 原子写入文本文件（用于 TOML/纯文本）
 pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
+    write_text_file_with_options(path, data, AtomicWriteOptions::default())
+}
+
+/// 原子写入文本文件，可指定文件权限与持久化策略
+pub fn write_text_file_with_options(
+    path: &Path,
+    data: &str,
+    opts: AtomicWriteOptions,
+) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    atomic_write(path, data.as_bytes())
+    atomic_write_with_options(path, data.as_bytes(), opts)
 }
+
+/// Permission policy applied by [`atomic_write_with_options`].
+///
+/// Modes are unix permission bits; on other platforms they are ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileMode {
+    /// Existing file: keep its mode. New file: `0o666 & !umask` (the kernel
+    /// applies the process umask when the file is created).
+    #[default]
+    Default,
+    /// Existing file: keep its mode. New file: exactly this mode.
+    #[allow(dead_code)] // API for credential-bearing writers (owner-only new files)
+    NewFile(u32),
+    /// Always exactly this mode, for new and existing files.
+    #[allow(dead_code)] // API for owner-only files (settings, secrets, backups)
+    Force(u32),
+}
+
+/// Options for [`atomic_write_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AtomicWriteOptions {
+    pub mode: FileMode,
+    /// `sync_all()` the data before the rename (and the directory after it on
+    /// unix). Bulk rewrites may opt out because a per-file fsync is slow on
+    /// some platforms (`F_FULLFSYNC` on macOS).
+    pub durable: bool,
+}
+
+impl Default for AtomicWriteOptions {
+    fn default() -> Self {
+        Self {
+            mode: FileMode::Default,
+            durable: true,
+        }
+    }
+}
+
+/// Maximum number of symlink hops followed when resolving the write target.
+const MAX_SYMLINK_HOPS: usize = 8;
 
 /// 原子写入：写入临时文件后 rename 替换，避免半写状态
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
+    atomic_write_with_options(path, data, AtomicWriteOptions::default())
+}
+
+/// Atomically replace `path` with `data`.
+///
+/// - The data is written to a hidden temp file (`.<name>.XXXXXX.tmp`) in the
+///   target's directory, optionally fsynced, given its final permissions and
+///   then renamed over the target (`MoveFileExW(REPLACE_EXISTING)` on
+///   Windows), so readers see either the old or the new content.
+/// - The temp file is removed on every error path.
+/// - If `path` is a symlink, the final component is followed (bounded, no
+///   directory canonicalization) and the link target is replaced, so the
+///   symlink itself is kept. If no temp file can be created next to the
+///   target (read-only or foreign directory), the link is replaced instead,
+///   as older versions did.
+pub fn atomic_write_with_options(
+    path: &Path,
+    data: &[u8],
+    opts: AtomicWriteOptions,
+) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+        }
     }
 
-    let parent = path
-        .parent()
-        .ok_or_else(|| AppError::Config("无效的路径".to_string()))?;
-    let mut tmp = parent.to_path_buf();
-    let file_name = path
+    let target = resolve_final_symlink(path);
+    if target == path {
+        return write_via_temp_file(path, data, opts).map_err(AtomicWriteError::into_app_error);
+    }
+
+    match write_via_temp_file(&target, data, opts) {
+        Ok(()) => Ok(()),
+        Err(AtomicWriteError::TempCreate { dir, source }) => {
+            log::warn!(
+                "无法在符号链接目标目录 {} 中创建临时文件 ({source})，将直接替换符号链接 {}",
+                dir.display(),
+                path.display()
+            );
+            write_via_temp_file(path, data, opts).map_err(AtomicWriteError::into_app_error)
+        }
+        Err(err) => Err(err.into_app_error()),
+    }
+}
+
+/// Follow only the final path component while it is a symlink.
+///
+/// Relative link targets are joined to the link's parent directory. A
+/// dangling link resolves to its (non-existent) target path. When the chain
+/// is longer than [`MAX_SYMLINK_HOPS`] (or cannot be read), the original path
+/// is returned so the caller replaces the link itself.
+fn resolve_final_symlink(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..MAX_SYMLINK_HOPS {
+        let is_symlink = fs::symlink_metadata(&current)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_symlink {
+            return current;
+        }
+        let link_target = match fs::read_link(&current) {
+            Ok(target) => target,
+            Err(err) => {
+                log::warn!("读取符号链接失败 {}: {err}", current.display());
+                return path.to_path_buf();
+            }
+        };
+        current = if link_target.is_absolute() {
+            link_target
+        } else {
+            match current.parent() {
+                Some(parent) => parent.join(link_target),
+                None => link_target,
+            }
+        };
+    }
+
+    let still_symlink = fs::symlink_metadata(&current)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if still_symlink {
+        log::warn!(
+            "符号链接层级超过 {MAX_SYMLINK_HOPS}，将直接替换 {}",
+            path.display()
+        );
+        return path.to_path_buf();
+    }
+    current
+}
+
+enum AtomicWriteError {
+    /// The temp file could not be created in `dir` (eligible for fallback).
+    TempCreate {
+        dir: PathBuf,
+        source: std::io::Error,
+    },
+    Other(AppError),
+}
+
+impl AtomicWriteError {
+    fn into_app_error(self) -> AppError {
+        match self {
+            Self::TempCreate { dir, source } => AppError::IoContext {
+                context: format!("创建临时文件失败: {}", dir.display()),
+                source,
+            },
+            Self::Other(err) => err,
+        }
+    }
+}
+
+/// Permission bits of an existing regular file at `path` (unix only).
+#[cfg(unix)]
+fn existing_file_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.permissions().mode() & 0o7777)
+}
+
+/// Mode the temp file is created with: `0o666` (umask applies) only for a new
+/// file with [`FileMode::Default`], otherwise owner-only until the final chmod.
+#[cfg(unix)]
+fn temp_create_mode(mode: FileMode, existing: Option<u32>) -> u32 {
+    match (mode, existing) {
+        (FileMode::Default, None) => 0o666,
+        _ => 0o600,
+    }
+}
+
+/// Final mode to apply to the temp file before the rename, or `None` to keep
+/// the mode it was created with.
+#[cfg(unix)]
+fn final_file_mode(mode: FileMode, existing: Option<u32>) -> Option<u32> {
+    match (mode, existing) {
+        (FileMode::Force(m), _) => Some(m),
+        (_, Some(existing)) => Some(existing),
+        (FileMode::NewFile(m), None) => Some(m),
+        (FileMode::Default, None) => None,
+    }
+}
+
+fn write_via_temp_file(
+    target: &Path,
+    data: &[u8],
+    opts: AtomicWriteOptions,
+) -> Result<(), AtomicWriteError> {
+    let file_name = target
         .file_name()
-        .ok_or_else(|| AppError::Config("无效的文件名".to_string()))?
+        .ok_or_else(|| AtomicWriteError::Other(AppError::Config("无效的文件名".to_string())))?
         .to_string_lossy()
         .to_string();
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    tmp.push(format!("{file_name}.tmp.{ts}"));
+    let dir = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
 
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| AppError::io(&tmp, e))?;
-        f.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
-        f.flush().map_err(|e| AppError::io(&tmp, e))?;
-    }
+    let prefix = format!(".{file_name}.");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).suffix(".tmp");
 
+    #[cfg(unix)]
+    let existing_mode = existing_file_mode(target);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let perm = meta.permissions().mode();
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(perm));
+        builder.permissions(fs::Permissions::from_mode(temp_create_mode(
+            opts.mode,
+            existing_mode,
+        )));
+    }
+
+    let mut tmp = builder
+        .tempfile_in(&dir)
+        .map_err(|source| AtomicWriteError::TempCreate {
+            dir: dir.clone(),
+            source,
+        })?;
+
+    let tmp_path = tmp.path().to_path_buf();
+    let io_err = |e: std::io::Error| AtomicWriteError::Other(AppError::io(&tmp_path, e));
+    tmp.as_file_mut().write_all(data).map_err(io_err)?;
+    if opts.durable {
+        tmp.as_file().sync_all().map_err(io_err)?;
+    }
+
+    #[cfg(unix)]
+    if let Some(mode) = final_file_mode(opts.mode, existing_mode) {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(io_err)?;
+    }
+
+    tmp.persist(target).map_err(|e| {
+        AtomicWriteError::Other(AppError::IoContext {
+            context: format!(
+                "原子替换失败: {} -> {}",
+                e.file.path().display(),
+                target.display()
+            ),
+            source: e.error,
+        })
+    })?;
+
+    #[cfg(unix)]
+    if opts.durable {
+        // Make the rename itself durable; best effort (not every FS supports it).
+        if let Ok(dir_handle) = fs::File::open(&dir) {
+            let _ = dir_handle.sync_all();
         }
     }
 
-    #[cfg(windows)]
-    {
-        // Windows 上 rename 目标存在会失败，先移除再重命名（尽量接近原子性）
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
-    }
-
-    #[cfg(not(windows))]
-    {
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
-    }
     Ok(())
 }
 
@@ -520,6 +738,295 @@ mod tests {
             serde_json::to_string(&sorted_a).unwrap(),
             serde_json::to_string(&sorted_b).unwrap(),
         );
+    }
+
+    fn temp_entries(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp") || name.contains(".tmp."))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "old content that is longer").unwrap();
+
+        atomic_write(&path, b"new").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert!(temp_entries(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn atomic_write_creates_missing_parent_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a").join("b").join("config.toml");
+
+        atomic_write(&path, b"x = 1").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 1");
+    }
+
+    #[test]
+    fn atomic_write_cleans_temp_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("occupied");
+        fs::create_dir(&target).unwrap();
+
+        let result = atomic_write(&target, b"data");
+
+        assert!(result.is_err(), "replacing a directory must fail");
+        assert!(target.is_dir(), "the directory must be left alone");
+        assert!(
+            temp_entries(dir.path()).is_empty(),
+            "temp files left behind: {:?}",
+            temp_entries(dir.path())
+        );
+    }
+
+    #[test]
+    fn atomic_write_non_durable_writes_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        atomic_write_with_options(
+            &path,
+            b"{}\n",
+            AtomicWriteOptions {
+                mode: FileMode::Default,
+                durable: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_follows_symlink_to_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let managed_dir = dir.path().join("dotfiles");
+        let live_dir = dir.path().join("live");
+        fs::create_dir_all(&managed_dir).unwrap();
+        fs::create_dir_all(&live_dir).unwrap();
+        let target = managed_dir.join("settings.json");
+        fs::write(&target, "old").unwrap();
+        let link = live_dir.join("settings.json");
+        symlink(&target, &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        assert!(temp_entries(&managed_dir).is_empty());
+        assert!(temp_entries(&live_dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_follows_relative_and_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let managed_dir = dir.path().join("dotfiles");
+        let live_dir = dir.path().join("live");
+        fs::create_dir_all(&managed_dir).unwrap();
+        fs::create_dir_all(&live_dir).unwrap();
+
+        // Relative link to an existing file, through a second (relative) hop.
+        let target = managed_dir.join("config.toml");
+        fs::write(&target, "old").unwrap();
+        let hop = managed_dir.join("current.toml");
+        symlink(Path::new("config.toml"), &hop).unwrap();
+        let link = live_dir.join("config.toml");
+        symlink(Path::new("../dotfiles/current.toml"), &link).unwrap();
+
+        atomic_write(&link, b"relative").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(&hop).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "relative");
+
+        // Dangling link: the target is created, the link is kept.
+        let dangling_target = managed_dir.join("auth.json");
+        let dangling = live_dir.join("auth.json");
+        symlink(Path::new("../dotfiles/auth.json"), &dangling).unwrap();
+        assert!(!dangling_target.exists());
+
+        atomic_write(&dangling, b"{}").unwrap();
+
+        assert!(fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&dangling_target).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(&dangling).unwrap(), "{}");
+        assert!(temp_entries(&managed_dir).is_empty());
+        assert!(temp_entries(&live_dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_falls_back_to_replacing_link_when_target_dir_unusable() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("settings.json");
+        // The link points into a directory that does not exist, so no temp file
+        // can be created next to the target: the link itself is replaced.
+        symlink(dir.path().join("missing").join("settings.json"), &link).unwrap();
+
+        atomic_write(&link, b"fallback").unwrap();
+
+        assert!(!fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&link).unwrap(), "fallback");
+        assert!(!dir.path().join("missing").exists());
+        assert!(temp_entries(dir.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_replaces_symlink_loop_instead_of_failing() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.json");
+        let b = dir.path().join("b.json");
+        symlink(&b, &a).unwrap();
+        symlink(&a, &b).unwrap();
+
+        atomic_write(&a, b"loop").unwrap();
+
+        assert!(!fs::symlink_metadata(&a).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "loop");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_existing_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        fs::write(&path, "old").unwrap();
+        set_mode(&path, 0o640);
+
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(mode_of(&path), 0o640);
+
+        atomic_write_with_options(
+            &path,
+            b"newer",
+            AtomicWriteOptions {
+                mode: FileMode::NewFile(0o600),
+                durable: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(mode_of(&path), 0o640, "NewFile must keep an existing mode");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_force_mode_applies_to_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("settings.json");
+        fs::write(&existing, "old").unwrap();
+        set_mode(&existing, 0o644);
+        let force = AtomicWriteOptions {
+            mode: FileMode::Force(0o600),
+            durable: true,
+        };
+
+        atomic_write_with_options(&existing, b"new", force).unwrap();
+        assert_eq!(mode_of(&existing), 0o600);
+
+        let fresh = dir.path().join("fresh.json");
+        atomic_write_with_options(&fresh, b"new", force).unwrap();
+        assert_eq!(mode_of(&fresh), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_newfile_mode_only_applies_to_new_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = AtomicWriteOptions {
+            mode: FileMode::NewFile(0o600),
+            durable: true,
+        };
+
+        let fresh = dir.path().join("fresh.json");
+        atomic_write_with_options(&fresh, b"{}", opts).unwrap();
+        assert_eq!(mode_of(&fresh), 0o600);
+
+        let existing = dir.path().join("existing.json");
+        fs::write(&existing, "old").unwrap();
+        set_mode(&existing, 0o664);
+        atomic_write_with_options(&existing, b"{}", opts).unwrap();
+        assert_eq!(mode_of(&existing), 0o664);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_default_mode_new_file_uses_umask_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        // A plain create through std uses 0o666 & !umask, which is today's behavior.
+        let reference = dir.path().join("reference");
+        fs::File::create(&reference).unwrap();
+        let expected = mode_of(&reference);
+
+        let path = dir.path().join("new.json");
+        atomic_write(&path, b"{}").unwrap();
+
+        assert_eq!(mode_of(&path), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mode_policy_never_creates_permissive_temp_except_default_new_file() {
+        assert_eq!(temp_create_mode(FileMode::Default, None), 0o666);
+        assert_eq!(temp_create_mode(FileMode::Default, Some(0o644)), 0o600);
+        assert_eq!(temp_create_mode(FileMode::NewFile(0o644), None), 0o600);
+        assert_eq!(temp_create_mode(FileMode::Force(0o644), Some(0o600)), 0o600);
+
+        assert_eq!(final_file_mode(FileMode::Default, None), None);
+        assert_eq!(final_file_mode(FileMode::Default, Some(0o640)), Some(0o640));
+        assert_eq!(final_file_mode(FileMode::NewFile(0o600), None), Some(0o600));
+        assert_eq!(
+            final_file_mode(FileMode::NewFile(0o600), Some(0o644)),
+            Some(0o644)
+        );
+        assert_eq!(
+            final_file_mode(FileMode::Force(0o600), Some(0o644)),
+            Some(0o600)
+        );
+        assert_eq!(final_file_mode(FileMode::Force(0o600), None), Some(0o600));
     }
 }
 

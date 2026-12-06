@@ -7,7 +7,10 @@ use crate::codex_config::{
     get_codex_config_dir, read_codex_config_text, CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
 };
 use crate::codex_state_db::codex_state_db_paths;
-use crate::config::{atomic_write, copy_file, get_app_config_dir};
+use crate::config::{
+    atomic_write, atomic_write_with_options, copy_file, get_app_config_dir, AtomicWriteOptions,
+    FileMode,
+};
 use crate::database::{is_official_seed_id, Database};
 use crate::error::AppError;
 use crate::settings::{
@@ -1053,7 +1056,15 @@ fn rewrite_codex_session_file_lines(
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
     backup_codex_jsonl_file(path, codex_dir, backup_root)?;
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
-    atomic_write(path, rewritten.as_bytes())?;
+    // Bulk rewrite of many session files: skip the per-file fsync (slow on macOS).
+    atomic_write_with_options(
+        path,
+        rewritten.as_bytes(),
+        AtomicWriteOptions {
+            mode: FileMode::Default,
+            durable: false,
+        },
+    )?;
     Ok(true)
 }
 
