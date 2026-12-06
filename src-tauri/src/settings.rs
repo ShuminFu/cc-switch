@@ -876,6 +876,9 @@ pub fn update_settings(new_settings: AppSettings) -> Result<(), AppError> {
 /// 与切换供应商、同步状态写入等后台写入串行，避免基于旧快照合并导致的丢失更新。
 ///
 /// 返回 `(previous, saved)`：修改前的设置与实际保存（已规范化）的设置。
+///
+/// 闭包在写锁内执行，只能基于传入的设置做纯计算：不得调用 `get_settings`
+/// 等任何读写设置缓存的函数，否则会死锁。
 pub fn update_settings_with<F>(f: F) -> Result<(AppSettings, AppSettings), AppError>
 where
     F: FnOnce(&AppSettings) -> AppSettings,
@@ -1526,7 +1529,18 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn update_settings_with_does_not_lose_concurrent_writes() {
+        struct RestoreTestHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreTestHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+
         let home = tempfile::tempdir().expect("tempdir");
+        let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
         std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
         update_settings(AppSettings::default()).expect("reset settings");
 
