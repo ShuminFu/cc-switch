@@ -384,22 +384,27 @@ impl LineEnd {
 
 /// Scans `line` for where its command ends, tracking quotes and `$(`/`(`/`${` nesting.
 /// A `#` that starts a word begins a comment and ends the scan.
+///
+/// The whole line is scanned: it continues on the next line when it ends inside a quote or
+/// nesting, with a `\`, or with a chaining separator, whatever separators came before
+/// (`a && b &&`). Only otherwise is an earlier separator followed by more text reported as
+/// [`LineEnd::FollowedByCommand`]. Redirections such as `2>&1`, `&>` and `>|` are not
+/// separators.
 #[cfg(not(target_os = "windows"))]
 fn scan_shell_line(line: &str) -> LineEnd {
     let mut quote: Option<char> = None;
     let mut closers: Vec<char> = Vec::new();
     let mut word_start = false;
-    // `Some(chains)` once a top-level separator was seen; `chains` for `&&`, `||`, `|`, `|&`.
-    let mut separator: Option<bool> = None;
+    let mut prev: Option<char> = None;
+    // The last top-level separator that only whitespace has followed so far:
+    // `Some(chains)`, where `chains` is true for `&&`, `||`, `|` and `|&`.
+    let mut pending_separator: Option<bool> = None;
+    let mut followed_by_command = false;
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
-        if separator.is_some() {
-            match c {
-                c if c.is_whitespace() => continue,
-                '#' => break,
-                '\\' if chars.peek().is_none() => return LineEnd::Escaped,
-                _ => return LineEnd::FollowedByCommand,
-            }
+        if pending_separator.is_some() && !c.is_whitespace() && !(c == '#' && word_start) {
+            pending_separator = None;
+            followed_by_command = true;
         }
         match (quote, c) {
             (Some('\''), '\'') => quote = None,
@@ -421,6 +426,10 @@ fn scan_shell_line(line: &str) -> LineEnd {
             (None, '\'' | '"' | '`') => quote = Some(c),
             (None, '(') => closers.push(')'),
             (None, '#') if word_start => break,
+            // `>&`, `<&` (fd duplication), `&>` (redirect both streams) and `>|` (clobber)
+            // are redirections, not command separators.
+            (None, '&') if matches!(prev, Some('>' | '<')) || chars.peek() == Some(&'>') => {}
+            (None, '|') if prev == Some('>') => {}
             (None, ';' | '&' | '|') if closers.is_empty() => {
                 let chains = match c {
                     '&' => chars.next_if_eq(&'&').is_some(),
@@ -430,17 +439,20 @@ fn scan_shell_line(line: &str) -> LineEnd {
                     }
                     _ => false,
                 };
-                separator = Some(chains);
+                pending_separator = Some(chains);
             }
             (None, _) => {}
         }
         word_start = quote.is_none() && (c.is_whitespace() || matches!(c, ';' | '&' | '|'));
+        prev = Some(c);
     }
 
     if quote.is_some() || !closers.is_empty() {
         LineEnd::Open
-    } else if separator == Some(true) {
+    } else if pending_separator == Some(true) {
         LineEnd::Chained
+    } else if followed_by_command {
+        LineEnd::FollowedByCommand
     } else {
         LineEnd::Complete
     }
@@ -665,6 +677,14 @@ mod tests {
                 ("export A=1 &&\n  echo hi\n", 1),
                 ("export A=1 |\n  cat\n", 1),
                 ("export A=1 && \\\n  echo hi\n", 1),
+                // Only the end of the previous command line decides whether it chains:
+                // earlier separators and redirections such as `2>&1` must not hide it.
+                ("[ -f k ] && [ -r k ] &&\n  export A=1\n", 2),
+                ("command -v x >/dev/null 2>&1 &&\n  export A=1\n", 2),
+                ("cmd &>/dev/null ||\n  export A=1\n", 2),
+                ("cmd; other |\n  A=1\n", 2),
+                ("[[ -n $X || -f k ]] &&\n  export A=1\n", 2),
+                ("export A=1; cmd &&\n  echo hi\n", 1),
             ];
             for (content, line_no) in cases {
                 let err = remove_assignment_line(content, line_no, "A").unwrap_err();
@@ -728,6 +748,14 @@ mod tests {
                     "[ -f k ] && echo hi\necho ok\n",
                 ),
                 ("sleep 1 &\nexport A=1\n", 2, "sleep 1 &\n"),
+                (
+                    "command -v x >/dev/null 2>&1 && echo hi\nexport A=1\n",
+                    2,
+                    "command -v x >/dev/null 2>&1 && echo hi\n",
+                ),
+                ("cmd >|/tmp/x\nexport A=1\n", 2, "cmd >|/tmp/x\n"),
+                ("export A=1 2>&1\necho ok\n", 1, "echo ok\n"),
+                ("export A=1 &>/dev/null\necho ok\n", 1, "echo ok\n"),
                 (
                     "if [ -f k ]; then\n  export A=$(cat k)\nfi\n",
                     2,
