@@ -4,7 +4,7 @@
 
 use super::codex_chat_common::{
     chat_sse_payload_error, chat_tool_arguments_text, extract_reasoning_from_fields,
-    truncate_chars, ERROR_EXCERPT_MAX_CHARS,
+    resolve_chat_tool_slot, truncate_chars, ERROR_EXCERPT_MAX_CHARS,
 };
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;
@@ -206,12 +206,7 @@ fn advance_json_ws_scan(scan: &mut JsonWsScan, fragment: &str) {
 const INFINITE_WHITESPACE_THRESHOLD: usize = 500;
 
 /// Picks the tool slot (key of `tool_blocks_by_index`) for a Chat tool-call
-/// delta. An explicit `index` always wins. Without one: an id already seen
-/// reuses its slot, and otherwise the entry opens the next free slot, except
-/// that the first entry of a `tool_calls` array (`position` 0) may continue
-/// the last touched slot: an id-less entry extends it, a new id claims it if
-/// it only holds id-less arguments. Later entries of the same array are
-/// always distinct calls.
+/// delta; see [`resolve_chat_tool_slot`] for the rules.
 fn resolve_tool_slot(
     tool_blocks_by_index: &HashMap<usize, ToolBlockState>,
     index: Option<usize>,
@@ -219,32 +214,15 @@ fn resolve_tool_slot(
     position: usize,
     last_touched: Option<usize>,
 ) -> usize {
-    if let Some(index) = index {
-        return index;
-    }
-    let continued = last_touched.filter(|_| position == 0);
-    let next_free_slot = || {
+    resolve_chat_tool_slot(
         tool_blocks_by_index
-            .keys()
-            .max()
-            .map_or(0, |max| max.saturating_add(1))
-    };
-    let Some(id) = id.filter(|id| !id.is_empty()) else {
-        return continued.unwrap_or_else(next_free_slot);
-    };
-    if let Some((&slot, _)) = tool_blocks_by_index
-        .iter()
-        .find(|(_, state)| state.id == id)
-    {
-        return slot;
-    }
-    continued
-        .filter(|slot| {
-            tool_blocks_by_index
-                .get(slot)
-                .is_some_and(|state| state.id.is_empty())
-        })
-        .unwrap_or_else(next_free_slot)
+            .iter()
+            .map(|(slot, state)| (*slot, state.id.as_str())),
+        index,
+        id,
+        position,
+        last_touched,
+    )
 }
 
 fn build_anthropic_usage_json(usage: &Usage) -> Value {

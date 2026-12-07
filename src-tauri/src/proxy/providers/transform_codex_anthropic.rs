@@ -19,7 +19,7 @@ use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) const ANTHROPIC_THINKING_ENCRYPTED_PREFIX: &str = "ccswitch-anthropic-thinking-v1:";
@@ -1262,7 +1262,8 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
     let mut blocks: BTreeMap<u64, Value> = BTreeMap::new();
     let mut json_accum: BTreeMap<u64, String> = BTreeMap::new();
     let mut stop_reason: Option<String> = None;
-    let mut delta_output_tokens: Option<u64> = None;
+    // Non-null usage fields reported by message_delta events.
+    let mut delta_usage: Option<Map<String, Value>> = None;
     let mut saw_message_stop = false;
 
     let mut buffer = body.to_string();
@@ -1271,7 +1272,7 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
                          blocks: &mut BTreeMap<u64, Value>,
                          json_accum: &mut BTreeMap<u64, String>,
                          stop_reason: &mut Option<String>,
-                         delta_output_tokens: &mut Option<u64>,
+                         delta_usage: &mut Option<Map<String, Value>>,
                          saw_message_stop: &mut bool|
      -> Result<(), ProxyError> {
         let mut data = String::new();
@@ -1305,7 +1306,7 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
             }
             "content_block_delta" => {
                 if let Some(index) = value.get("index").and_then(|v| v.as_u64()) {
-                    let delta = value.get("delta").cloned().unwrap_or(json!({}));
+                    let delta = value.get("delta").unwrap_or(&Value::Null);
                     match delta.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                         "text_delta" => {
                             if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
@@ -1358,11 +1359,11 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
                 if let Some(reason) = value.pointer("/delta/stop_reason").and_then(|v| v.as_str()) {
                     *stop_reason = Some(reason.to_string());
                 }
-                if let Some(output) = value
-                    .pointer("/usage/output_tokens")
-                    .and_then(|v| v.as_u64())
-                {
-                    *delta_output_tokens = Some(output);
+                if let Some(usage) = value.get("usage").and_then(Value::as_object) {
+                    let merged = delta_usage.get_or_insert_with(Map::new);
+                    for (key, field) in usage.iter().filter(|(_, field)| !field.is_null()) {
+                        merged.insert(key.clone(), field.clone());
+                    }
                 }
             }
             "message_stop" => *saw_message_stop = true,
@@ -1387,7 +1388,7 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
             &mut blocks,
             &mut json_accum,
             &mut stop_reason,
-            &mut delta_output_tokens,
+            &mut delta_usage,
             &mut saw_message_stop,
         )?;
     }
@@ -1399,7 +1400,7 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
             &mut blocks,
             &mut json_accum,
             &mut stop_reason,
-            &mut delta_output_tokens,
+            &mut delta_usage,
             &mut saw_message_stop,
         )?;
     }
@@ -1421,16 +1422,21 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
         stop_reason = Some("max_tokens".to_string());
     }
 
-    // Merge in the content blocks (ordered by index), stop_reason, and the cumulative output_tokens.
+    // Merge in the content blocks (ordered by index), stop_reason, and the message_delta usage.
     let content: Vec<Value> = blocks.into_values().collect();
     message["content"] = json!(content);
     if let Some(reason) = stop_reason {
         message["stop_reason"] = json!(reason);
     }
-    if let Some(output) = delta_output_tokens {
-        // message_delta's usage.output_tokens is a cumulative value, overriding the 0 from message_start.
-        if let Some(usage) = message.get_mut("usage").and_then(|u| u.as_object_mut()) {
-            usage.insert("output_tokens".to_string(), json!(output));
+    if let Some(delta_usage) = delta_usage {
+        // message_delta usage is cumulative: each reported field overrides the
+        // message_start value (often 0), like merge_usage in the live stream.
+        let usage = &mut message["usage"];
+        if !usage.is_object() {
+            *usage = json!({});
+        }
+        if let Some(usage) = usage.as_object_mut() {
+            usage.extend(delta_usage);
         }
     }
 
@@ -1439,12 +1445,11 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
 
 /// Appends content to a string field of a JSON object (creating it if absent).
 fn append_str_field(block: &mut Value, field: &str, text: &str) {
-    let existing = block
-        .get(field)
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    block[field] = json!(format!("{existing}{text}"));
+    if let Some(Value::String(existing)) = block.get_mut(field) {
+        existing.push_str(text);
+    } else {
+        block[field] = Value::String(text.to_owned());
+    }
 }
 
 #[cfg(test)]
@@ -2707,6 +2712,81 @@ data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":
             response["incomplete_details"]["reason"],
             "max_output_tokens"
         );
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_merges_message_delta_usage() {
+        let sse = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"c\",\"content\":[],\"usage\":{\"input_tokens\":0}}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n\
+data: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":50,\"cache_read_input_tokens\":20,\"output_tokens\":7}}\n\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        let msg = anthropic_sse_to_message_value(sse).unwrap();
+        assert_eq!(
+            msg["usage"],
+            json!({"input_tokens": 50, "cache_read_input_tokens": 20, "output_tokens": 7})
+        );
+
+        let resp = anthropic_response_to_responses(msg).unwrap();
+        assert_eq!(resp["usage"]["input_tokens"], 70);
+        assert_eq!(resp["usage"]["input_tokens_details"]["cached_tokens"], 20);
+        assert_eq!(resp["usage"]["output_tokens"], 7);
+
+        // A message_start without usage still receives the message_delta usage.
+        let sse = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"content\":[]}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}\n\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}\n\n";
+        let msg = anthropic_sse_to_message_value(sse).unwrap();
+        assert_eq!(msg["usage"], json!({"input_tokens": 4, "output_tokens": 2}));
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_null_delta_usage_ignored() {
+        let sse = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"content\":[],\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"output_tokens\":0}}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}\n\n\
+data: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":null,\"cache_read_input_tokens\":null,\"output_tokens\":3}}\n\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        let msg = anthropic_sse_to_message_value(sse).unwrap();
+        assert_eq!(
+            msg["usage"],
+            json!({"input_tokens": 10, "cache_read_input_tokens": 5, "output_tokens": 3})
+        );
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_many_deltas() {
+        let mut sse = String::from(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        );
+        let mut expected_thinking = String::new();
+        for i in 0..100 {
+            let thought = format!("t{i} ");
+            sse.push_str(&format!(
+                "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"{thought}\"}}}}\n\n"
+            ));
+            expected_thinking.push_str(&thought);
+        }
+        let mut expected_text = String::new();
+        for i in 0..5_000 {
+            let piece = format!("w{i} ");
+            sse.push_str(&format!(
+                "data: {{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{piece}\"}}}}\n\n"
+            ));
+            expected_text.push_str(&piece);
+        }
+        sse.push_str(
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5000}}\n\n\
+data: {\"type\":\"message_stop\"}\n\n",
+        );
+
+        let msg = anthropic_sse_to_message_value(&sse).unwrap();
+        assert_eq!(msg["content"][0]["thinking"], expected_thinking.as_str());
+        assert_eq!(msg["content"][1]["text"], expected_text.as_str());
+        assert_eq!(msg["usage"]["output_tokens"], 5000);
     }
 
     #[test]

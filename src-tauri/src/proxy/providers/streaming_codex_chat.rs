@@ -4,7 +4,8 @@ use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
         chat_sse_chunk_error, chat_sse_unparsed_error, chat_tool_arguments_text,
-        extract_reasoning_field_text, is_empty_value, InlineThinkSplitter, ThinkPiece,
+        extract_reasoning_field_text, is_empty_value, resolve_chat_tool_slot, InlineThinkSplitter,
+        ThinkPiece,
     },
     transform_codex_chat::{
         chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
@@ -62,6 +63,9 @@ struct ChatToResponsesState {
     reasoning: ReasoningItemState,
     inline_think: InlineThinkSplitter,
     tools: BTreeMap<usize, ToolCallState>,
+    /// Slot of the most recent tool-call delta entry; an index-less, id-less
+    /// continuation extends it (see [`resolve_chat_tool_slot`]).
+    last_touched_tool_slot: Option<usize>,
     next_tool_index_to_add: usize,
     output_items: Vec<(u32, Value)>,
     latest_usage: Option<Value>,
@@ -82,6 +86,7 @@ impl Default for ChatToResponsesState {
             reasoning: ReasoningItemState::default(),
             inline_think: InlineThinkSplitter::default(),
             tools: BTreeMap::new(),
+            last_touched_tool_slot: None,
             next_tool_index_to_add: 0,
             output_items: Vec::new(),
             latest_usage: None,
@@ -153,7 +158,8 @@ impl ChatToResponsesState {
     }
 
     /// Applies a Chat `delta` (or a message snapshot treated as one delta).
-    /// Snapshot tool calls usually lack `index`, so their array position is used.
+    /// Snapshot tool calls usually lack `index`; each entry of a snapshot is a
+    /// call of its own, so no entry continues an earlier slot.
     fn push_chat_payload(&mut self, payload: &Value, is_snapshot: bool) -> Vec<Bytes> {
         let mut events = Vec::new();
 
@@ -173,10 +179,26 @@ impl ChatToResponsesState {
             let reasoning_for_tool_call = self.current_reasoning_text();
             events.extend(self.finalize_reasoning());
             for (position, tool_call) in tool_calls.iter().enumerate() {
-                let default_index = if is_snapshot { position } else { 0 };
+                let slot = resolve_chat_tool_slot(
+                    self.tools
+                        .iter()
+                        .map(|(slot, state)| (*slot, state.call_id.as_str())),
+                    tool_call
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .map(|index| index as usize),
+                    tool_call.get("id").and_then(Value::as_str),
+                    position,
+                    if is_snapshot {
+                        None
+                    } else {
+                        self.last_touched_tool_slot
+                    },
+                );
+                self.last_touched_tool_slot = Some(slot);
                 events.extend(self.push_tool_call_delta(
                     tool_call,
-                    default_index,
+                    slot,
                     reasoning_for_tool_call.as_deref(),
                 ));
             }
@@ -291,22 +313,12 @@ impl ChatToResponsesState {
     fn push_tool_call_delta(
         &mut self,
         tool_call: &Value,
-        default_index: usize,
+        slot: usize,
         reasoning: Option<&str>,
     ) -> Vec<Bytes> {
-        let chat_index = tool_call
-            .get("index")
-            .and_then(|v| v.as_u64())
-            .map_or(default_index, |index| index as usize);
-        let id_delta = tool_call
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+        let id_delta = tool_call.get("id").and_then(Value::as_str);
         let function = tool_call.get("function").unwrap_or(&Value::Null);
-        let name_delta = function
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+        let name_delta = function.get("name").and_then(Value::as_str);
         let args_delta = function
             .get("arguments")
             .and_then(chat_tool_arguments_text)
@@ -317,17 +329,9 @@ impl ChatToResponsesState {
         let current_name: String;
 
         {
-            let state = self.tools.entry(chat_index).or_default();
-            if let Some(ref id) = id_delta {
-                if !id.is_empty() {
-                    state.call_id.clone_from(id);
-                }
-            }
-            if let Some(ref name) = name_delta {
-                if !name.is_empty() {
-                    state.name.clone_from(name);
-                }
-            }
+            let state = self.tools.entry(slot).or_default();
+            update_tool_identity(&mut state.call_id, id_delta, state.added, "call id");
+            update_tool_identity(&mut state.name, name_delta, state.added, "name");
             if !args_delta.is_empty() {
                 state.arguments.push_str(&args_delta);
             }
@@ -647,6 +651,22 @@ impl ChatToResponsesState {
         response["error"] = error;
 
         sse::response_failed(&response)
+    }
+}
+
+/// Applies a non-empty `id` / `name` fragment to a tool call. Once the call's
+/// `output_item.added` was emitted its identity is frozen, so the
+/// `output_item.done` and `response.completed` items match the announced one.
+fn update_tool_identity(current: &mut String, update: Option<&str>, added: bool, field: &str) {
+    let Some(update) = update.filter(|value| !value.is_empty()) else {
+        return;
+    };
+    if !added {
+        update.clone_into(current);
+    } else if current != update {
+        log::debug!(
+            "[Codex] Ignoring tool call {field} {update:?}: the call was already announced as {current:?}"
+        );
     }
 }
 
@@ -971,6 +991,125 @@ mod tests {
         assert_eq!(items[0]["name"], "read_file");
         assert_eq!(items[0]["call_id"], "call_sparse");
         assert_eq!(items[0]["arguments"], r#"{"path":"README.md"}"#);
+    }
+
+    /// `(call_id, name, arguments)` of the function_call items of
+    /// response.completed, after checking that each one matches its
+    /// output_item.done item and the identity its output_item.added announced.
+    fn completed_function_calls(output: &str) -> Vec<(String, String, String)> {
+        let events = parse_sse_events(output);
+        let items_of = |event_type: &str| {
+            events
+                .iter()
+                .filter(|event| event["type"] == event_type)
+                .map(|event| event["item"].clone())
+                .collect::<Vec<_>>()
+        };
+        let added = items_of("response.output_item.added");
+        let done = items_of("response.output_item.done");
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .expect("response.completed");
+
+        completed["response"]["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "function_call")
+            .map(|item| {
+                assert!(done.contains(item), "no output_item.done for {item}");
+                let announced = added
+                    .iter()
+                    .find(|added| added["id"] == item["id"])
+                    .unwrap_or_else(|| panic!("no output_item.added for {item}"));
+                assert_eq!(announced["call_id"], item["call_id"], "{output}");
+                assert_eq!(announced["name"], item["name"], "{output}");
+                let field = |key: &str| item[key].as_str().unwrap().to_string();
+                (field("call_id"), field("name"), field("arguments"))
+            })
+            .collect()
+    }
+
+    fn call(call_id: &str, name: &str, arguments: &str) -> (String, String, String) {
+        (call_id.to_string(), name.to_string(), arguments.to_string())
+    }
+
+    #[tokio::test]
+    async fn index_less_parallel_tool_calls_in_one_delta_stay_separate() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.md\\\"}\"}},{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"list_dir\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert_eq!(
+            completed_function_calls(&output),
+            vec![
+                call("call_a", "read_file", r#"{"path":"a.md"}"#),
+                call("call_b", "list_dir", r#"{"path":"."}"#),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn index_less_tool_calls_by_id_across_deltas() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"function\":{\"name\":\"first\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"function\":{\"name\":\"second\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"function\":{\"arguments\":\"{\\\"b\\\":2}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert_eq!(
+            completed_function_calls(&output),
+            vec![
+                call("call_a", "first", r#"{"a":1}"#),
+                call("call_b", "second", r#"{"b":2}"#),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn index_less_continuation_extends_last_call() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a.md\\\"\"}}]}}]}\n\n",
+            // Position 0 still continues call_a; the id-less entry after it is a call of its own.
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}},{\"function\":{\"name\":\"list_dir\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert_eq!(
+            completed_function_calls(&output),
+            vec![
+                call("call_a", "read_file", r#"{"path":"a.md"}"#),
+                call("call_1", "list_dir", "{}"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn added_call_identity_is_frozen() {
+        let output = collect(vec![
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_other\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"\\\"a.md\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        assert_eq!(
+            completed_function_calls(&output),
+            vec![call("call_a", "read_file", r#"{"path":"a.md"}"#)]
+        );
+        assert!(!output.contains("call_other"), "{output}");
+        assert!(!output.contains("write_file"), "{output}");
     }
 
     #[tokio::test]

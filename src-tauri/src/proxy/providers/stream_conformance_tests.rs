@@ -707,6 +707,19 @@ const CHAT_MULTI_TOOL_FIXTURES: &[Fixture] = &[
             "data: [DONE]\n\n",
         ),
     },
+    // PXT2-03: relays that omit `index` must not merge parallel calls into one slot.
+    Fixture {
+        name: "chat_index_less_parallel_tools",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_il","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Two lookups."}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_il","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}},{"id":"call_b","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"b\"}"}}]}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_il","model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
 ];
 
 const RESPONSES_FIXTURES: &[Fixture] = &[
@@ -1343,6 +1356,10 @@ fn regression_fixtures_keep_their_outcome() {
                 "chat_inline_think_tag_split_across_deltas",
                 "[text] stop:end_turn",
             ),
+            (
+                "chat_index_less_parallel_tools",
+                "[text+tool_use+tool_use] stop:tool_use",
+            ),
         ],
     );
     assert_outcomes(
@@ -1374,6 +1391,10 @@ fn regression_fixtures_keep_their_outcome() {
                 "chat_inline_think_tag_split_across_deltas",
                 "[reasoning+message] response.completed",
             ),
+            (
+                "chat_index_less_parallel_tools",
+                "[message+function_call+function_call] response.completed",
+            ),
         ],
     );
     assert_outcomes(
@@ -1404,6 +1425,36 @@ fn regression_fixtures_keep_their_outcome() {
         .and_then(|event| event.pointer("/usage/input_tokens"))
         .and_then(Value::as_u64);
     assert_eq!(input_tokens, Some(3), "{output}");
+
+    // PXT2-03: index-less parallel calls keep their own call_id and arguments
+    // instead of concatenating both argument objects into one call.
+    let output = chat_to_responses(vec![Bytes::from_static(
+        fixture_body("chat_index_less_parallel_tools").as_bytes(),
+    )]);
+    let events = parse_sse_events(&output).expect("well-formed SSE output");
+    let calls = events
+        .iter()
+        .find(|event| event_type(event) == "response.completed")
+        .and_then(|event| event.pointer("/response/output"))
+        .and_then(Value::as_array)
+        .expect("response.completed output")
+        .iter()
+        .filter(|item| item["type"] == "function_call")
+        .map(|item| {
+            let arguments = item["arguments"].as_str().unwrap_or_default();
+            let arguments: Value = serde_json::from_str(arguments)
+                .unwrap_or_else(|err| panic!("arguments {arguments:?} are not JSON: {err}"));
+            (item["call_id"].clone(), arguments)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        vec![
+            (json!("call_a"), json!({"q": "a"})),
+            (json!("call_b"), json!({"q": "b"})),
+        ],
+        "{output}"
+    );
 }
 
 #[test]
