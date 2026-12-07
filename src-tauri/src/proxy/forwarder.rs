@@ -3704,6 +3704,107 @@ pub(crate) mod tests {
         }
     }
 
+    /// Differential check on deterministic pseudo-random trees. The key pool
+    /// includes `input` / `args` / `response` and the schema name-map keywords,
+    /// but never a key or `type` value that opens an opaque section, so the
+    /// output must match the legacy implementation byte for byte.
+    #[test]
+    fn prepare_upstream_request_body_matches_legacy_on_generated_bodies_without_opaque_sections() {
+        struct Rng(u64);
+        impl Rng {
+            fn below(&mut self, n: usize) -> usize {
+                // xorshift64
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % n as u64) as usize
+            }
+        }
+
+        const KEYS: &[&str] = &[
+            "model",
+            "type",
+            "name",
+            "content",
+            "input",
+            "args",
+            "response",
+            "items",
+            "properties",
+            "patternProperties",
+            "definitions",
+            "$defs",
+            "_id",
+            "_meta",
+            "_",
+            "B",
+            "a",
+            "z",
+        ];
+        const TYPE_VALUES: &[&str] = &["text", "object", "tool_result", "function_call"];
+
+        fn generate(rng: &mut Rng, depth: usize) -> Value {
+            let kind = if depth == 0 {
+                rng.below(4)
+            } else {
+                rng.below(7)
+            };
+            match kind {
+                0 => Value::Null,
+                1 => json!(rng.below(2) == 0),
+                2 => json!(rng.below(1000)),
+                3 => json!(format!("s{}", rng.below(10))),
+                4 | 5 => {
+                    let mut map = serde_json::Map::new();
+                    for _ in 0..rng.below(6) {
+                        let key = KEYS[rng.below(KEYS.len())];
+                        let value = if key == "type" && rng.below(2) == 0 {
+                            json!(TYPE_VALUES[rng.below(TYPE_VALUES.len())])
+                        } else {
+                            generate(rng, depth - 1)
+                        };
+                        map.insert(key.to_string(), value);
+                    }
+                    Value::Object(map)
+                }
+                _ => Value::Array(
+                    (0..rng.below(4))
+                        .map(|_| generate(rng, depth - 1))
+                        .collect(),
+                ),
+            }
+        }
+
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut bodies_with_stripped_keys = 0;
+        let mut bodies_with_kept_private_keys = 0;
+        for _ in 0..2000 {
+            let body = generate(&mut rng, 6);
+            let input = serde_json::to_string(&body).unwrap();
+            let expected = serde_json::to_string(&legacy_prepare(body.clone())).unwrap();
+            let actual = serde_json::to_string(&prepare_upstream_request_body(body)).unwrap();
+            assert_eq!(actual, expected, "diverged from legacy for input {input}");
+
+            // Only keys can start with `"_`: generated strings never do.
+            let private_keys = |json: &str| json.matches("\"_").count();
+            if private_keys(&expected) < private_keys(&input) {
+                bodies_with_stripped_keys += 1;
+            }
+            if private_keys(&expected) > 0 {
+                bodies_with_kept_private_keys += 1;
+            }
+        }
+        // Guard against a generator that never exercises either rule.
+        assert!(
+            bodies_with_stripped_keys > 100,
+            "{bodies_with_stripped_keys}"
+        );
+        assert!(
+            bodies_with_kept_private_keys > 50,
+            "{bodies_with_kept_private_keys}"
+        );
+    }
+
     #[test]
     fn prepare_upstream_request_body_keeps_private_keys_inside_tool_payloads() {
         let body = json!({
