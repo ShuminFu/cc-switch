@@ -57,7 +57,7 @@ pub use mcp::{
 pub use prompt::Prompt;
 pub use provider::{Provider, ProviderMeta, UniversalProvider};
 pub use services::{
-    profile::{ProfilePayload, ProfileScope, ProfileService},
+    profile::{NamedRef, ProfilePayload, ProfileScope, ProfileService, ProfileSlotSummary},
     provider::reapply_current_codex_official_live,
     skill::{migrate_skills_to_ssot, ImportSkillSelection, SkillStorageLocation},
     ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
@@ -1358,6 +1358,8 @@ pub fn run() {
             commands::delete_profile,
             commands::clear_current_profile,
             commands::apply_profile,
+            commands::get_profile_summaries,
+            commands::duplicate_profile,
             // model list fetch (OpenAI-compatible /v1/models)
             commands::fetch_models_for_config,
             // ours: endpoint speed test + custom endpoint management

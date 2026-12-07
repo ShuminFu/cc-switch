@@ -13,13 +13,17 @@
 //!
 //! apply 为 best-effort：单项失败收集为 warning 继续，不整体回滚。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::app_config::AppType;
+use crate::app_config::{InstalledSkill, McpServer};
 use crate::database::Profile;
 use crate::error::AppError;
+use crate::prompt::Prompt;
+use crate::provider::Provider;
 use crate::services::{McpService, PromptService, ProviderService, SkillService};
 use crate::store::AppState;
 
@@ -154,15 +158,130 @@ impl ProfilePayload {
         }
     }
 
-    /// 某分组是否拍过快照（任一槽位非 None 即视为拍过）
+    /// 某应用槽位是否拍过快照（任一槽位非 None 即视为拍过）
+    pub fn app_captured(&self, app: &AppType) -> bool {
+        self.providers.get(app).is_some_and(|s| s.is_some())
+            || self.mcp.get(app).is_some_and(|s| s.is_some())
+            || self.skills.get(app).is_some_and(|s| s.is_some())
+            || self.prompts.get(app).is_some_and(|s| s.is_some())
+    }
+
+    /// 某分组是否拍过快照（组内任一应用拍过即视为拍过）
     pub fn scope_captured(&self, scope: ProfileScope) -> bool {
-        scope.apps().iter().any(|app| {
-            self.providers.get(app).is_some_and(|s| s.is_some())
-                || self.mcp.get(app).is_some_and(|s| s.is_some())
-                || self.skills.get(app).is_some_and(|s| s.is_some())
-                || self.prompts.get(app).is_some_and(|s| s.is_some())
+        scope.apps().iter().any(|app| self.app_captured(app))
+    }
+}
+
+/// 快照中按 id 引用的条目；`name` 为 None 表示该条目已被删除（悬空引用）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedRef {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+/// 项目某个应用槽位的内容摘要（供管理界面展示"切过去会是什么"）
+///
+/// `*_count` 只统计仍存在的条目，已删除的条目计入 `*_missing`；
+/// 二者都只反映快照内容，与当前启用状态无关。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSlotSummary {
+    pub app: String,
+    pub captured: bool,
+    pub provider: Option<NamedRef>,
+    pub mcp_count: usize,
+    pub mcp_missing: usize,
+    pub skills_count: usize,
+    pub skills_missing: usize,
+    pub prompt: Option<NamedRef>,
+}
+
+/// 生成摘要所需的现存条目表（整批摘要只加载一次）
+struct SummaryLookups {
+    providers: HashMap<AppType, IndexMap<String, Provider>>,
+    prompts: HashMap<AppType, IndexMap<String, Prompt>>,
+    mcp_servers: IndexMap<String, McpServer>,
+    skills: IndexMap<String, InstalledSkill>,
+}
+
+impl SummaryLookups {
+    fn load(state: &AppState) -> Result<Self, AppError> {
+        let mut providers = HashMap::new();
+        let mut prompts = HashMap::new();
+        for app in profile_apps() {
+            providers.insert(app.clone(), state.db.get_all_providers(app.as_str())?);
+            prompts.insert(app.clone(), state.db.get_prompts(app.as_str())?);
+        }
+        Ok(Self {
+            providers,
+            prompts,
+            mcp_servers: state.db.get_all_mcp_servers()?,
+            skills: state.db.get_all_installed_skills()?,
         })
     }
+
+    /// 按 PerApp 槽位顺序（claude / claude-desktop / codex）生成每个应用的摘要
+    fn summarize(&self, payload: &ProfilePayload) -> Vec<ProfileSlotSummary> {
+        profile_apps()
+            .map(|app| {
+                let provider = payload
+                    .providers
+                    .get(app)
+                    .and_then(|slot| slot.as_deref())
+                    .map(|id| NamedRef {
+                        id: id.to_string(),
+                        name: self
+                            .providers
+                            .get(app)
+                            .and_then(|all| all.get(id))
+                            .map(|p| p.name.clone()),
+                    });
+                let prompt = payload
+                    .prompts
+                    .get(app)
+                    .and_then(|slot| slot.as_deref())
+                    .map(|id| NamedRef {
+                        id: id.to_string(),
+                        name: self
+                            .prompts
+                            .get(app)
+                            .and_then(|all| all.get(id))
+                            .map(|p| p.name.clone()),
+                    });
+                let (mcp_count, mcp_missing) = count_refs(payload.mcp.get(app), &self.mcp_servers);
+                let (skills_count, skills_missing) =
+                    count_refs(payload.skills.get(app), &self.skills);
+                ProfileSlotSummary {
+                    app: app.as_str().to_string(),
+                    captured: payload.app_captured(app),
+                    provider,
+                    mcp_count,
+                    mcp_missing,
+                    skills_count,
+                    skills_missing,
+                    prompt,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Profile 支持的全部应用，按 PerApp 槽位顺序
+fn profile_apps() -> impl Iterator<Item = &'static AppType> {
+    ProfileScope::ALL.iter().flat_map(|scope| scope.apps())
+}
+
+/// 统计快照 id 集合中（仍存在的数量, 已删除的数量）；未拍过的槽位为 (0, 0)
+fn count_refs<V>(
+    slot: Option<&Option<Vec<String>>>,
+    existing: &IndexMap<String, V>,
+) -> (usize, usize) {
+    let Some(Some(ids)) = slot else {
+        return (0, 0);
+    };
+    let present = ids.iter().filter(|id| existing.contains_key(*id)).count();
+    (present, ids.len() - present)
 }
 
 /// 计算从当前启用状态到目标集合的最小 toggle 集
@@ -255,6 +374,57 @@ impl ProfileService {
             name: name.to_string(),
             payload: serde_json::to_string(&payload)
                 .map_err(|e| AppError::Config(format!("序列化 profile payload 失败: {e}")))?,
+            sort_order: None,
+            created_at: Some(now),
+            updated_at: Some(now),
+        };
+        state.db.save_profile(&profile)?;
+        Ok(profile)
+    }
+
+    /// 所有项目的内容摘要（项目 id → 每个应用槽位一条）
+    ///
+    /// 供应商 / MCP / Skills / Prompt 表只加载一次，供整个管理界面使用；
+    /// 单条 payload 损坏时按未拍过处理，不拖垮整批摘要。
+    pub fn summaries(
+        state: &AppState,
+    ) -> Result<HashMap<String, Vec<ProfileSlotSummary>>, AppError> {
+        let profiles = state.db.get_all_profiles()?;
+        if profiles.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let lookups = SummaryLookups::load(state)?;
+        Ok(profiles
+            .into_iter()
+            .map(|profile| {
+                let payload: ProfilePayload = serde_json::from_str(&profile.payload)
+                    .unwrap_or_else(|e| {
+                        log::warn!(
+                            "解析 profile '{}' payload 失败，摘要按未拍过处理: {e}",
+                            profile.id
+                        );
+                        ProfilePayload::default()
+                    });
+                (profile.id, lookups.summarize(&payload))
+            })
+            .collect())
+    }
+
+    /// 复制项目：原样复制快照载荷，生成新 id；不改动任何分组的当前项目指针
+    pub fn duplicate(state: &AppState, id: &str, name: &str) -> Result<Profile, AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::InvalidInput("Profile name is empty".to_string()));
+        }
+        let source = state
+            .db
+            .get_profile(id)?
+            .ok_or_else(|| AppError::InvalidInput(format!("Profile not found: {id}")))?;
+        let now = chrono::Utc::now().timestamp();
+        let profile = Profile {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            payload: source.payload,
             sort_order: None,
             created_at: Some(now),
             updated_at: Some(now),
@@ -644,6 +814,30 @@ mod tests {
             vec![("b".to_string(), true), ("c".to_string(), false)]
         );
         assert_eq!(dangling, ids(&["ghost"]));
+    }
+
+    #[test]
+    fn test_app_captured_is_per_slot() {
+        let mut payload = ProfilePayload::default();
+        payload.prompts.codex = Some("pr1".into());
+        assert!(payload.app_captured(&AppType::Codex));
+        assert!(!payload.app_captured(&AppType::Claude));
+        assert!(!payload.app_captured(&AppType::ClaudeDesktop));
+        assert!(!payload.app_captured(&AppType::Gemini));
+    }
+
+    #[test]
+    fn test_count_refs_splits_present_and_missing() {
+        let existing: IndexMap<String, ()> = [("a".to_string(), ()), ("b".to_string(), ())]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            count_refs(Some(&Some(ids(&["a", "ghost", "b"]))), &existing),
+            (2, 1)
+        );
+        assert_eq!(count_refs(Some(&Some(vec![])), &existing), (0, 0));
+        assert_eq!(count_refs(Some(&None), &existing), (0, 0));
+        assert_eq!(count_refs(None, &existing), (0, 0));
     }
 
     #[test]

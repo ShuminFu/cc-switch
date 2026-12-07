@@ -20,6 +20,18 @@ export const useProfilesQuery = () => {
   });
 };
 
+/**
+ * 所有项目的内容摘要。key 以 ["profiles"] 开头，任何项目变更的
+ * invalidate 都会一并刷新；仅在管理对话框打开时启用。
+ */
+export const useProfileSummariesQuery = (enabled: boolean) => {
+  return useQuery({
+    queryKey: ["profiles", "summaries"],
+    queryFn: () => profilesApi.summaries(),
+    enabled,
+  });
+};
+
 export const useCreateProfileMutation = () => {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -27,6 +39,27 @@ export const useCreateProfileMutation = () => {
   return useMutation({
     mutationFn: ({ name, scope }: { name: string; scope: ProfileScope }) =>
       profilesApi.create(name, scope),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      await updateTrayMenuSafely();
+      toast.success(t("profiles.createSuccess"), { closeButton: true });
+    },
+    onError: (error: Error) => {
+      const detail = extractErrorMessage(error) || t("common.unknown");
+      toast.error(t("profiles.createFailed", { detail }), {
+        closeButton: true,
+      });
+    },
+  });
+};
+
+export const useDuplicateProfileMutation = () => {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      profilesApi.duplicate(id, name),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
       await updateTrayMenuSafely();

@@ -1,10 +1,12 @@
 //! 项目 Profile 管理命令
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
 use crate::database::Profile;
-use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
+use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService, ProfileSlotSummary};
 use crate::store::AppState;
 
 #[derive(Debug, Serialize)]
@@ -123,6 +125,26 @@ pub fn create_profile(
 ) -> Result<ProfileDto, String> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
     ProfileService::create(&state, &name, scope)
+        .map(ProfileDto::from)
+        .map_err(|e| e.to_string())
+}
+
+/// 所有项目的内容摘要（项目 id → 每个应用槽位一条），管理界面一次取齐
+#[tauri::command]
+pub fn get_profile_summaries(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, Vec<ProfileSlotSummary>>, String> {
+    ProfileService::summaries(&state).map_err(|e| e.to_string())
+}
+
+/// 复制项目（快照原样复制、新 id），不改动任何分组的当前项目
+#[tauri::command]
+pub fn duplicate_profile(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<ProfileDto, String> {
+    ProfileService::duplicate(&state, &id, &name)
         .map(ProfileDto::from)
         .map_err(|e| e.to_string())
 }

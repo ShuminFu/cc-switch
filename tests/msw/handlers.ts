@@ -68,6 +68,23 @@ export const handlers = [
 
   http.post(`${TAURI_ENDPOINT}/update_tray_menu`, () => success(true)),
 
+  http.post(`${TAURI_ENDPOINT}/get_profile_summaries`, () => success({})),
+
+  http.post(`${TAURI_ENDPOINT}/duplicate_profile`, async ({ request }) => {
+    const { name } = await withJson<{ id: string; name: string }>(request);
+    const emptySlots = { claude: null, "claude-desktop": null, codex: null };
+    return success({
+      id: `profile-${Date.now()}`,
+      name,
+      payload: {
+        providers: emptySlots,
+        mcp: emptySlots,
+        skills: emptySlots,
+        prompts: emptySlots,
+      },
+    });
+  }),
+
   http.post(`${TAURI_ENDPOINT}/get_opencode_live_provider_ids`, () =>
     success(getLiveProviderIds("opencode")),
   ),
