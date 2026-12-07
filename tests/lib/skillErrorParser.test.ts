@@ -42,6 +42,25 @@ describe("skillErrorParser", () => {
     expect(suggestion).toBe("skills.error.suggestion.checkRepoUrl");
   });
 
+  it("maps APP_ENTRY_BACKUP_FAILED to skills.error.appEntryBackupFailed", () => {
+    // 与后端 AppEntryBackupFailed 的 Display 输出格式一致
+    const raw = JSON.stringify({
+      code: "APP_ENTRY_BACKUP_FAILED",
+      context: { path: "/home/u/.claude/skills/foo", error: "disk full" },
+      suggestion: "checkPermission",
+    });
+    const [message, suggestion] = formatSkillError(raw, t).description.split(
+      "\n\n",
+    );
+    expect(message).toBe(
+      `skills.error.appEntryBackupFailed|${JSON.stringify({
+        path: "/home/u/.claude/skills/foo",
+        error: "disk full",
+      })}`,
+    );
+    expect(suggestion).toBe("skills.error.suggestion.checkPermission");
+  });
+
   it("falls back to unknownError for unmapped codes", () => {
     const raw = JSON.stringify({ code: "SOMETHING_NEW", context: {} });
     expect(formatSkillError(raw, t).description).toBe(

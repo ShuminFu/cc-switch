@@ -2290,6 +2290,7 @@
       "parseMetadataFailed": "解析技能元数据失败",
       "getHomeDirFailed": "无法获取用户主目录",
       "noSkillsInZip": "ZIP 文件中未找到技能（需包含 SKILL.md 文件）",
+      "appEntryBackupFailed": "'{{path}}' 不是 CC Switch 管理的副本，且无法备份，已保持原样：{{error}}",
       "networkError": "网络错误",
       "fsError": "文件系统错误",
       "unknownError": "未知错误",

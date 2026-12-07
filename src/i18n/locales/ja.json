@@ -2290,6 +2290,7 @@
       "parseMetadataFailed": "スキルメタデータの解析に失敗しました",
       "getHomeDirFailed": "ユーザーのホームディレクトリを取得できません",
       "noSkillsInZip": "ZIP ファイルにスキルが見つかりません（SKILL.md ファイルが必要です）",
+      "appEntryBackupFailed": "'{{path}}' は CC Switch が管理するコピーではなく、バックアップできなかったため変更していません: {{error}}",
       "networkError": "ネットワークエラー",
       "fsError": "ファイルシステムエラー",
       "unknownError": "不明なエラー",

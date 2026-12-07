@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { toast } from "sonner";
 
@@ -281,6 +281,44 @@ describe("UnifiedSkillsPanel", () => {
       expect(description).not.toContain('"code":"ARCHIVE_TOO_LARGE"');
       expect(description).toContain("skills.error.archiveTooLarge");
       expect(description).toContain("skills.error.suggestion.checkRepoUrl");
+    });
+
+    it("localizes APP_ENTRY_BACKUP_FAILED when toggling an app", async () => {
+      installedSkillsData = [makeSkill("skill-a", "Skill A")];
+      toggleSkillAppMock.mockRejectedValue(
+        JSON.stringify({
+          code: "APP_ENTRY_BACKUP_FAILED",
+          context: {
+            path: "/home/u/.codex/skills/skill-a",
+            error: "disk full",
+          },
+          suggestion: "checkPermission",
+        }),
+      );
+      render(
+        <UnifiedSkillsPanel onOpenDiscovery={() => {}} currentApp="claude" />,
+      );
+
+      // 行内按钮依次为各应用开关（SKILLS_APP_IDS 顺序：claude、codex…）与卸载按钮
+      const row = screen.getByText("Skill A").closest(".group") as HTMLElement;
+      const codexToggle = within(row).getAllByRole("button")[1];
+      await act(async () => {
+        codexToggle.click();
+      });
+
+      await waitFor(() =>
+        expect(toggleSkillAppMock).toHaveBeenCalledWith({
+          id: "skill-a",
+          app: "codex",
+          enabled: true,
+        }),
+      );
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      const { title, description } = lastToastError();
+      expect(title).toBe("common.error");
+      expect(description).not.toContain('"code":"APP_ENTRY_BACKUP_FAILED"');
+      expect(description).toContain("skills.error.appEntryBackupFailed");
+      expect(description).toContain("skills.error.suggestion.checkPermission");
     });
   });
 });

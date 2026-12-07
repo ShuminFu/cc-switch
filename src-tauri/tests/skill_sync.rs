@@ -1,7 +1,8 @@
 use std::fs;
 
 use cc_switch_lib::{
-    migrate_skills_to_ssot, AppType, ImportSkillSelection, InstalledSkill, SkillApps, SkillService,
+    migrate_skills_to_ssot, update_settings, AppSettings, AppType, ImportSkillSelection,
+    InstalledSkill, SkillApps, SkillService,
 };
 
 #[path = "support.rs"]
@@ -586,6 +587,20 @@ fn snapshot_tree(dir: &std::path::Path) -> TreeSnapshot {
     out
 }
 
+/// 去掉复制标记后的目录树快照（标记是隐藏文件，不属于 skill 内容）
+fn snapshot_without_marker(dir: &std::path::Path) -> TreeSnapshot {
+    let mut snapshot = snapshot_tree(dir);
+    snapshot.remove(".cc-switch-copy");
+    snapshot
+}
+
+fn set_skill_sync_method(method: &str) {
+    let mut value = serde_json::to_value(AppSettings::default()).expect("serialize settings");
+    value["skillSyncMethod"] = serde_json::Value::String(method.to_string());
+    update_settings(serde_json::from_value(value).expect("deserialize settings"))
+        .expect("update settings");
+}
+
 fn backup_entries(home: &std::path::Path) -> Vec<std::path::PathBuf> {
     let dir = home.join(".cc-switch").join("skill-backups");
     let mut entries: Vec<_> = fs::read_dir(&dir)
@@ -774,4 +789,224 @@ fn install_from_zip_skips_unregistered_ssot_dir() {
     );
 
     let _ = fs::remove_file(&zip_path);
+}
+
+fn is_symlink(path: &std::path::Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn assert_marked_copy_of(app_entry: &std::path::Path, ssot_skill: &std::path::Path) {
+    assert!(
+        app_entry.is_dir() && !is_symlink(app_entry),
+        "{} must be a real copy",
+        app_entry.display()
+    );
+    assert_eq!(
+        snapshot_without_marker(app_entry),
+        snapshot_tree(ssot_skill),
+        "the copy must match the SSOT"
+    );
+    assert_eq!(
+        fs::read_to_string(app_entry.join(".cc-switch-copy")).expect("copy marker"),
+        SkillService::compute_dir_hash(ssot_skill).expect("hash ssot"),
+        "the copy must carry a marker with its hash"
+    );
+}
+
+#[test]
+fn enable_backs_up_foreign_dir_before_replacing() {
+    let _guard = lock_test_mutex();
+    let home = ensure_test_home();
+
+    for method in ["copy", "auto"] {
+        reset_test_fs();
+        set_skill_sync_method(method);
+        let (ssot_skill, claude_dir) = seed_managed_and_hand_written(home);
+        let before = snapshot_tree(&claude_dir);
+
+        let state = create_test_state().expect("create test state");
+        state
+            .db
+            .save_skill(&managed_skill_row(
+                "foo",
+                SkillApps {
+                    codex: true,
+                    ..Default::default()
+                },
+            ))
+            .expect("save skill");
+
+        SkillService::toggle_app(&state.db, "local:foo", &AppType::Claude, true)
+            .unwrap_or_else(|e| panic!("[{method}] enable: {e:#}"));
+
+        let backups = backup_entries(home);
+        assert_eq!(backups.len(), 1, "[{method}] one backup: {backups:?}");
+        assert_eq!(
+            snapshot_tree(&backups[0].join("skill")),
+            before,
+            "[{method}] the backup must hold the hand-written dir byte for byte"
+        );
+        assert_eq!(
+            std::path::PathBuf::from(backup_source_path(&backups[0])),
+            claude_dir,
+            "[{method}] sourcePath is the app path"
+        );
+
+        if method == "copy" {
+            assert_marked_copy_of(&claude_dir, &ssot_skill);
+        } else {
+            assert!(
+                is_symlink(&claude_dir),
+                "[auto] the app entry must now be a symlink"
+            );
+            assert_eq!(
+                fs::canonicalize(&claude_dir).expect("resolve link"),
+                fs::canonicalize(&ssot_skill).expect("resolve ssot")
+            );
+        }
+
+        let row = state
+            .db
+            .get_installed_skill("local:foo")
+            .expect("query")
+            .expect("row");
+        assert!(row.apps.claude && row.apps.codex, "[{method}] DB updated");
+    }
+}
+
+#[test]
+fn toggle_disable_backs_up_edited_copy() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    set_skill_sync_method("copy");
+
+    let ssot_skill = home.join(".cc-switch").join("skills").join("foo");
+    write_skill(&ssot_skill, "Managed");
+    fs::write(ssot_skill.join("prompt.md"), "managed").expect("write prompt");
+    let claude_dir = home.join(".claude").join("skills").join("foo");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&managed_skill_row(
+            "foo",
+            SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save skill");
+    SkillService::sync_to_app(&state.db, &AppType::Claude).expect("sync claude");
+    assert_marked_copy_of(&claude_dir, &ssot_skill);
+
+    // 用户编辑了复制出的副本：标记中的哈希不再匹配
+    fs::write(claude_dir.join("prompt.md"), "user edit").expect("edit copy");
+    let edited = snapshot_tree(&claude_dir);
+
+    SkillService::toggle_app(&state.db, "local:foo", &AppType::Claude, false).expect("disable");
+
+    assert!(
+        !claude_dir.exists(),
+        "the entry is removed after the backup"
+    );
+    let backups = backup_entries(home);
+    assert_eq!(backups.len(), 1, "one backup: {backups:?}");
+    assert_eq!(snapshot_tree(&backups[0].join("skill")), edited);
+    assert_eq!(
+        std::path::PathBuf::from(backup_source_path(&backups[0])),
+        claude_dir
+    );
+    assert!(
+        !state
+            .db
+            .get_installed_skill("local:foo")
+            .expect("query")
+            .expect("row")
+            .apps
+            .claude,
+        "DB apps updated"
+    );
+
+    // 卸载时启用应用中被编辑过的副本同样先备份
+    SkillService::toggle_app(&state.db, "local:foo", &AppType::Claude, true).expect("enable");
+    assert_eq!(
+        backup_entries(home).len(),
+        1,
+        "a missing entry needs no backup"
+    );
+    fs::write(claude_dir.join("prompt.md"), "second edit").expect("edit copy");
+    let edited_again = snapshot_tree(&claude_dir);
+
+    SkillService::uninstall(&state.db, "local:foo").expect("uninstall");
+
+    assert!(
+        !claude_dir.exists(),
+        "the entry is removed after the backup"
+    );
+    let app_backups: Vec<_> = backup_entries(home)
+        .into_iter()
+        .filter(|backup| std::path::Path::new(&backup_source_path(backup)) == claude_dir.as_path())
+        .collect();
+    assert_eq!(app_backups.len(), 2, "a second app backup: {app_backups:?}");
+    assert!(
+        app_backups
+            .iter()
+            .any(|backup| snapshot_tree(&backup.join("skill")) == edited_again),
+        "the edited copy is backed up before uninstall removes it"
+    );
+}
+
+#[test]
+fn unmodified_marked_copy_is_replaced_without_backup() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    set_skill_sync_method("copy");
+
+    let ssot_skill = home.join(".cc-switch").join("skills").join("foo");
+    write_skill(&ssot_skill, "Managed");
+    fs::write(ssot_skill.join("prompt.md"), "v1").expect("write prompt");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&managed_skill_row(
+            "foo",
+            SkillApps {
+                claude: true,
+                codex: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save skill");
+    SkillService::sync_to_app(&state.db, &AppType::Claude).expect("sync claude");
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("sync codex");
+    let claude_dir = home.join(".claude").join("skills").join("foo");
+    let codex_dir = home.join(".codex").join("skills").join("foo");
+    assert_marked_copy_of(&claude_dir, &ssot_skill);
+    assert_marked_copy_of(&codex_dir, &ssot_skill);
+
+    // SSOT 变更（例如云同步下载）后，未修改的副本仍属于我们
+    fs::write(ssot_skill.join("prompt.md"), "v2").expect("update ssot");
+
+    SkillService::sync_to_app(&state.db, &AppType::Claude).expect("resync claude");
+    assert_marked_copy_of(&claude_dir, &ssot_skill);
+    assert_eq!(
+        fs::read_to_string(claude_dir.join("prompt.md")).expect("read"),
+        "v2"
+    );
+
+    SkillService::toggle_app(&state.db, "local:foo", &AppType::Codex, false).expect("disable");
+    assert!(
+        !codex_dir.exists(),
+        "the stale but unmodified copy is removed"
+    );
+
+    assert!(
+        backup_entries(home).is_empty(),
+        "unmodified copies are ours: no backup"
+    );
 }
