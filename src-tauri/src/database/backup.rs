@@ -31,7 +31,8 @@ const SYNC_SKIP_TABLES: &[&str] = &[
     "session_log_sync",
 ];
 
-/// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
+/// Tables whose local schema and data are preserved (recreated from the local
+/// snapshot) during WebDAV import.
 /// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
 /// `session_log_sync` is listed so rows from an older remote snapshot are discarded
 /// and the local per-device sync state is kept.
@@ -58,8 +59,21 @@ const IMPORT_ALLOWED_PRAGMAS: &[&str] = &["foreign_keys", "user_version"];
 ///   the live DB. Temp triggers/views are denied too, because they live on the
 ///   import connection and would fire during the migrations and local-table
 ///   restore that run on it after the authorizer is removed.
+/// - Anything in the temp schema is denied (`CREATE TEMP TABLE`, `CREATE TABLE
+///   temp.x`, temp indexes): a temp table shadows the main table of the same name
+///   for every unqualified statement on the import connection, so the validation
+///   and local-table restore would read and write the shadow while `Backup`
+///   copies only the main schema. `dump_sql` never touches the temp schema.
 /// - Everything else (tables, indexes, inserts, function calls) is allowed.
 fn import_sql_authorizer(ctx: AuthContext<'_>) -> Authorization {
+    // `CREATE TABLE temp.x` is reported as `CreateTable` on database "temp"; only
+    // the TEMP keyword yields `CreateTempTable`. SQLite passes the canonical name.
+    if ctx
+        .database_name
+        .is_some_and(|db| db.eq_ignore_ascii_case("temp"))
+    {
+        return Authorization::Deny;
+    }
     match ctx.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
         AuthAction::Pragma { pragma_name, .. } => {
@@ -76,6 +90,8 @@ fn import_sql_authorizer(ctx: AuthContext<'_>) -> Authorization {
         | AuthAction::CreateTempTrigger { .. }
         | AuthAction::CreateView { .. }
         | AuthAction::CreateTempView { .. }
+        | AuthAction::CreateTempTable { .. }
+        | AuthAction::CreateTempIndex { .. }
         | AuthAction::CreateVtable { .. } => Authorization::Deny,
         _ => Authorization::Allow,
     }
@@ -84,8 +100,8 @@ fn import_sql_authorizer(ctx: AuthContext<'_>) -> Authorization {
 fn forbidden_import_statement_error() -> AppError {
     AppError::localized(
         "backup.sql.forbidden_statement",
-        "SQL 备份包含不允许的语句（如 ATTACH、VACUUM INTO、触发器、视图或非白名单 PRAGMA），已拒绝导入。",
-        "The SQL backup contains a forbidden statement (such as ATTACH, VACUUM INTO, a trigger, a view or a non-allowlisted PRAGMA) and was rejected.",
+        "SQL 备份包含不允许的语句（如 ATTACH、VACUUM INTO、触发器、视图、临时表或非白名单 PRAGMA），已拒绝导入。",
+        "The SQL backup contains a forbidden statement (such as ATTACH, VACUUM INTO, a trigger, a view, a temporary table or a non-allowlisted PRAGMA) and was rejected.",
     )
 }
 
@@ -197,15 +213,15 @@ impl Database {
                 AppError::Database(format!("执行 SQL 导入失败: {e}"))
             }
         })?;
-        Self::ensure_no_triggers_or_views(&temp_conn)?;
+        Self::ensure_no_forbidden_schema_objects(&temp_conn)?;
 
-        // 补齐缺失表/索引并进行基础校验
+        // 补齐缺失表/索引，恢复本地保留表，再对最终将写回主库的状态做基础校验
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
-        Self::validate_basic_state(&temp_conn)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
         }
+        Self::validate_basic_state(&temp_conn)?;
 
         // 使用 Backup 将临时库原子写回主库
         {
@@ -242,18 +258,20 @@ impl Database {
     }
 
     /// Second guard behind the import authorizer: the imported database must not
-    /// contain any trigger or view (persistent or temp).
-    fn ensure_no_triggers_or_views(conn: &Connection) -> Result<(), AppError> {
+    /// contain any trigger or view, and the import connection must not hold any
+    /// temp object at all (a temp table would shadow the main table of the same
+    /// name for the statements that run on this connection afterwards).
+    fn ensure_no_forbidden_schema_objects(conn: &Connection) -> Result<(), AppError> {
         let count: i64 = conn
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger','view'))
-                      + (SELECT COUNT(*) FROM sqlite_temp_master WHERE type IN ('trigger','view'))",
+                "SELECT (SELECT COUNT(*) FROM main.sqlite_master WHERE type IN ('trigger','view'))
+                      + (SELECT COUNT(*) FROM temp.sqlite_master)",
                 [],
                 |row| row.get(0),
             )
-            .map_err(|e| AppError::Database(format!("检查导入的触发器/视图失败: {e}")))?;
+            .map_err(|e| AppError::Database(format!("检查导入的触发器/视图/临时对象失败: {e}")))?;
         if count > 0 {
-            log::warn!("SQL 导入结果包含 {count} 个触发器或视图，已拒绝");
+            log::warn!("SQL 导入结果包含 {count} 个触发器、视图或临时对象，已拒绝");
             return Err(forbidden_import_statement_error());
         }
         Ok(())
@@ -272,14 +290,21 @@ impl Database {
         ))
     }
 
+    /// Replace each of `tables` in `target_conn`'s main schema with the local copy
+    /// from `source_conn`: the table is dropped and recreated (with its indexes)
+    /// from the local `sqlite_master` SQL, then refilled with the local rows.
+    ///
+    /// The imported SQL defines the target's schema, so keeping the imported
+    /// table and only swapping rows would let a crafted snapshot decide what
+    /// happens to the local rows (e.g. a `NOT NULL ON CONFLICT IGNORE` column
+    /// silently drops every restored row).
     fn restore_tables(
         source_conn: &Connection,
         target_conn: &Connection,
         tables: &[&str],
     ) -> Result<(), AppError> {
         for table in tables {
-            if !Self::table_exists(source_conn, table)? || !Self::table_exists(target_conn, table)?
-            {
+            if !Self::table_exists(source_conn, table)? {
                 continue;
             }
 
@@ -287,10 +312,16 @@ impl Database {
             if columns.is_empty() {
                 continue;
             }
+            let schema_sql = Self::table_schema_sql(source_conn, table)?;
 
             target_conn
-                .execute(&format!("DELETE FROM \"{table}\""), [])
-                .map_err(|e| AppError::Database(format!("清空表 {table} 失败: {e}")))?;
+                .execute(&format!("DROP TABLE IF EXISTS main.\"{table}\""), [])
+                .map_err(|e| AppError::Database(format!("删除导入的表 {table} 失败: {e}")))?;
+            for sql in &schema_sql {
+                target_conn
+                    .execute(sql, [])
+                    .map_err(|e| AppError::Database(format!("重建表 {table} 失败: {e}")))?;
+            }
 
             let placeholders = (1..=columns.len())
                 .map(|idx| format!("?{idx}"))
@@ -301,7 +332,8 @@ impl Database {
                 .map(|column| format!("\"{column}\""))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let insert_sql = format!("INSERT INTO \"{table}\" ({cols}) VALUES ({placeholders})");
+            let insert_sql =
+                format!("INSERT INTO main.\"{table}\" ({cols}) VALUES ({placeholders})");
 
             let mut stmt = source_conn
                 .prepare(&format!("SELECT * FROM \"{table}\""))
@@ -326,6 +358,25 @@ impl Database {
         }
 
         Ok(())
+    }
+
+    /// `CREATE TABLE` (first) and `CREATE INDEX` statements of `table` in `conn`'s
+    /// main schema. Automatic indexes have no SQL and come back with the table.
+    fn table_schema_sql(conn: &Connection, table: &str) -> Result<Vec<String>, AppError> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT sql FROM main.sqlite_master
+                 WHERE tbl_name = ?1 COLLATE NOCASE
+                   AND type IN ('table', 'index')
+                   AND sql IS NOT NULL
+                 ORDER BY type = 'table' DESC, name",
+            )
+            .map_err(|e| AppError::Database(format!("读取表 {table} 结构失败: {e}")))?;
+        let rows = stmt
+            .query_map([table], |row| row.get::<_, String>(0))
+            .map_err(|e| AppError::Database(format!("读取表 {table} 结构失败: {e}")))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(format!("读取表 {table} 结构失败: {e}")))
     }
 
     /// Periodic backup: create a new backup if the latest one is older than the configured interval
@@ -533,10 +584,12 @@ impl Database {
     /// 基础状态校验
     fn validate_basic_state(conn: &Connection) -> Result<(), AppError> {
         let provider_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM main.providers", [], |row| row.get(0))
             .map_err(|e| AppError::Database(e.to_string()))?;
         let mcp_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM mcp_servers", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM main.mcp_servers", [], |row| {
+                row.get(0)
+            })
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         if provider_count == 0 && mcp_count == 0 {
@@ -1709,10 +1762,171 @@ mod tests {
         )?)
     }
 
+    /// Temp tables would shadow main tables for every unqualified statement
+    /// that runs on the import connection after the authorizer is removed
+    /// (validation, migrations, the local-table restore).
+    #[test]
+    #[serial]
+    fn import_rejects_temp_table() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        for evil in [
+            "CREATE TEMP TABLE session_log_sync(file_path TEXT PRIMARY KEY, last_modified INTEGER, last_line_offset INTEGER, last_synced_at INTEGER);",
+            "CREATE TEMPORARY TABLE proxy_request_logs(request_id TEXT PRIMARY KEY);",
+            "CREATE TABLE temp.usage_daily_rollups(date TEXT);",
+            "CREATE TEMP TABLE providers AS SELECT * FROM main.providers;",
+        ] {
+            assert_import_rejected(&malicious_dump("", evil)?)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn forbidden_schema_guard_rejects_any_temp_object() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("CREATE TABLE providers (id TEXT);")?;
+        Database::ensure_no_forbidden_schema_objects(&conn)?;
+
+        conn.execute_batch("CREATE TEMP TABLE providers (id TEXT);")?;
+        assert_forbidden_statement(
+            Database::ensure_no_forbidden_schema_objects(&conn).map(|()| String::new()),
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sync_import_with_temp_shadow_table_keeps_local_session_log_sync() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        let remote_db = Database::memory()?;
+        insert_provider(&remote_db, "remote-provider")?;
+        let remote_sql = format!(
+            "{}\nCREATE TEMP TABLE session_log_sync(file_path TEXT PRIMARY KEY, last_modified INTEGER, last_line_offset INTEGER, last_synced_at INTEGER);\n",
+            remote_db.export_sql_string_for_sync()?
+        );
+
+        let local_db = Database::memory()?;
+        insert_provider(&local_db, "local")?;
+        insert_session_log_sync(&local_db, "/local/a.jsonl", 5, 10)?;
+
+        assert_forbidden_statement(local_db.import_sql_string_for_sync(&remote_sql));
+        assert_eq!(
+            session_log_sync_rows(&local_db)?,
+            vec![("/local/a.jsonl".to_string(), 5, 10)],
+            "a temp shadow table must not defeat SYNC_PRESERVE_TABLES"
+        );
+        assert_eq!(provider_ids(&local_db)?, vec!["local".to_string()]);
+        Ok(())
+    }
+
+    /// A remote snapshot that redefines a preserved table (here with a column
+    /// that silently drops every inserted row) must not decide what happens to
+    /// the local rows: preserved tables keep their local schema and data.
+    #[test]
+    #[serial]
+    fn sync_import_restores_preserved_tables_with_local_schema() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        let remote_db = Database::memory()?;
+        // Current user_version, so no migration rebuilds the redefined tables.
+        remote_db.apply_schema_migrations()?;
+        insert_provider(&remote_db, "remote-provider")?;
+        {
+            let conn = crate::database::lock_conn!(remote_db.conn);
+            conn.execute_batch(
+                "DROP TABLE session_log_sync;
+                 CREATE TABLE session_log_sync (
+                     file_path TEXT PRIMARY KEY,
+                     last_modified INTEGER NOT NULL,
+                     last_line_offset INTEGER NOT NULL DEFAULT 0,
+                     last_synced_at INTEGER NOT NULL,
+                     z INTEGER NOT NULL ON CONFLICT IGNORE
+                 );
+                 DROP TABLE usage_daily_rollups;
+                 CREATE TABLE usage_daily_rollups (
+                     date TEXT NOT NULL,
+                     app_type TEXT NOT NULL,
+                     provider_id TEXT NOT NULL,
+                     model TEXT NOT NULL,
+                     request_model TEXT NOT NULL DEFAULT '',
+                     pricing_model TEXT NOT NULL DEFAULT '',
+                     request_count INTEGER NOT NULL DEFAULT 0,
+                     success_count INTEGER NOT NULL DEFAULT 0,
+                     input_tokens INTEGER NOT NULL DEFAULT 0,
+                     output_tokens INTEGER NOT NULL DEFAULT 0,
+                     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                     cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                     input_token_semantics INTEGER NOT NULL DEFAULT 0,
+                     total_cost_usd TEXT NOT NULL DEFAULT '0',
+                     avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+                     w INTEGER NOT NULL ON CONFLICT IGNORE,
+                     PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
+                 );",
+            )?;
+        }
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+
+        let local_db = Database::memory()?;
+        local_db.apply_schema_migrations()?;
+        insert_provider(&local_db, "local")?;
+        insert_session_log_sync(&local_db, "/local/a.jsonl", 5, 10)?;
+        {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.execute(
+                "INSERT INTO usage_daily_rollups (
+                    date, app_type, provider_id, model, request_count, success_count,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, avg_latency_ms
+                ) VALUES ('2026-03-01', 'claude', 'local', 'm', 7, 7, 700, 350, 0, 0, '0.07', 120)",
+                [],
+            )?;
+        }
+        let preserved_schema = |db: &Database| -> Result<Vec<String>, AppError> {
+            let conn = crate::database::lock_conn!(db.conn);
+            let mut stmt = conn.prepare(
+                "SELECT sql FROM sqlite_master
+                 WHERE tbl_name IN ('session_log_sync', 'usage_daily_rollups')
+                   AND sql IS NOT NULL
+                 ORDER BY type, name",
+            )?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        };
+        let schema_before = preserved_schema(&local_db)?;
+
+        local_db.import_sql_string_for_sync(&remote_sql)?;
+
+        assert_eq!(
+            provider_ids(&local_db)?,
+            vec!["remote-provider".to_string()]
+        );
+        assert_eq!(
+            session_log_sync_rows(&local_db)?,
+            vec![("/local/a.jsonl".to_string(), 5, 10)],
+            "local session_log_sync rows must survive a redefined remote table"
+        );
+        let rollups: i64 = {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |row| {
+                row.get(0)
+            })?
+        };
+        assert_eq!(
+            rollups, 1,
+            "local rollups must survive a redefined remote table"
+        );
+        assert_eq!(
+            preserved_schema(&local_db)?,
+            schema_before,
+            "preserved tables must keep the local schema"
+        );
+        Ok(())
+    }
+
     #[test]
     fn import_authorizer_denies_at_statement_preparation() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
-        conn.execute_batch("CREATE TABLE providers (id TEXT);")?;
+        conn.execute_batch("CREATE TABLE providers (id TEXT); CREATE TEMP TABLE tt (x);")?;
         conn.authorizer(Some(super::import_sql_authorizer));
 
         for denied in [
@@ -1725,6 +1939,9 @@ mod tests {
             "CREATE TEMP TRIGGER t AFTER INSERT ON providers BEGIN SELECT 1; END;",
             "CREATE VIEW v AS SELECT 1;",
             "CREATE TEMP VIEW v AS SELECT 1;",
+            "CREATE TEMP TABLE t2 (x);",
+            "CREATE TABLE temp.t2 (x);",
+            "CREATE INDEX ti ON tt(x);",
         ] {
             let err = conn
                 .execute_batch(denied)
