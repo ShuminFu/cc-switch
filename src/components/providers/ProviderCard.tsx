@@ -18,10 +18,8 @@ import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
-import {
-  extractCodexBaseUrl,
-  extractCodexExperimentalBearerToken,
-} from "@/utils/providerConfigUtils";
+import { extractCodexExperimentalBearerToken } from "@/utils/providerConfigUtils";
+import { getProviderEndpoint } from "@/utils/providerSearch";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { getProxyRequirement } from "@/utils/proxyRequirement";
 import { useProviderHealth } from "@/lib/query/failover";
@@ -110,27 +108,8 @@ const extractApiUrl = (provider: Provider, fallbackText: string) => {
     return provider.websiteUrl;
   }
 
-  const config = provider.settingsConfig;
-
-  if (config && typeof config === "object") {
-    const envBase =
-      (config as Record<string, any>)?.env?.ANTHROPIC_BASE_URL ||
-      (config as Record<string, any>)?.env?.GOOGLE_GEMINI_BASE_URL;
-    if (typeof envBase === "string" && envBase.trim()) {
-      return envBase;
-    }
-
-    const baseUrl = (config as Record<string, any>)?.config;
-
-    if (typeof baseUrl === "string" && baseUrl.includes("base_url")) {
-      const extractedBaseUrl = extractCodexBaseUrl(baseUrl);
-      if (extractedBaseUrl) {
-        return extractedBaseUrl;
-      }
-    }
-  }
-
-  return fallbackText;
+  // Shared with the provider search so the shown endpoint is always searchable.
+  return getProviderEndpoint(provider) ?? fallbackText;
 };
 
 export function ProviderCard({

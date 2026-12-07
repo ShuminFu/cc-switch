@@ -370,7 +370,7 @@ describe("ProviderList Component", () => {
 
     fireEvent.keyDown(window, { key: "f", metaKey: true });
     const searchInput = screen.getByPlaceholderText(
-      "Search name, notes, or URL...",
+      "Search name, notes, URL, or model...",
     );
     // Initially both providers are rendered
     expect(screen.getByTestId("provider-card-alpha")).toBeInTheDocument();
@@ -383,6 +383,67 @@ describe("ProviderList Component", () => {
     fireEvent.change(searchInput, { target: { value: "gamma" } });
     expect(screen.queryByTestId("provider-card-alpha")).not.toBeInTheDocument();
     expect(screen.queryByTestId("provider-card-beta")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("No providers match your search."),
+    ).toBeInTheDocument();
+  });
+
+  it("search matches the endpoint shown on the card and configured model ids", () => {
+    // No notes / website: the card shows env.ANTHROPIC_BASE_URL as its endpoint.
+    const relay = createProvider({
+      id: "relay",
+      name: "Relay",
+      settingsConfig: {
+        env: {
+          ANTHROPIC_BASE_URL: "https://api.relay-one.example/anthropic",
+          ANTHROPIC_AUTH_TOKEN: "sk-relay-secret-token",
+          ANTHROPIC_MODEL: "glm-5.2",
+        },
+      },
+    });
+    const other = createProvider({
+      id: "other",
+      name: "Other",
+      settingsConfig: {
+        env: { ANTHROPIC_BASE_URL: "https://other.example" },
+      },
+    });
+
+    useDragSortMock.mockReturnValue({
+      sortedProviders: [relay, other],
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+
+    renderWithQueryClient(
+      <ProviderList
+        providers={{ relay, other }}
+        currentProviderId=""
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onDuplicate={vi.fn()}
+        onOpenWebsite={vi.fn()}
+      />,
+    );
+
+    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    const searchInput = screen.getByPlaceholderText(
+      "Search name, notes, URL, or model...",
+    );
+
+    fireEvent.change(searchInput, { target: { value: "relay-one.example" } });
+    expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-card-other")).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "GLM-5.2" } });
+    expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-card-other")).not.toBeInTheDocument();
+
+    // API keys are never searchable.
+    fireEvent.change(searchInput, { target: { value: "secret-token" } });
+    expect(screen.queryByTestId("provider-card-relay")).not.toBeInTheDocument();
     expect(
       screen.getByText("No providers match your search."),
     ).toBeInTheDocument();

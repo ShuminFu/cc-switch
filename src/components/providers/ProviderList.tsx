@@ -47,6 +47,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { buildProviderSearchText } from "@/utils/providerSearch";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -283,16 +284,23 @@ export function ProviderList({
     }
   }, [isSearchOpen]);
 
+  // Searchable text per provider (name, notes, website, endpoint URL, model
+  // ids), rebuilt only when the providers or the app change, not per keystroke.
+  const searchTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const provider of sortedProviders) {
+      map.set(provider.id, buildProviderSearchText(provider, appId));
+    }
+    return map;
+  }, [sortedProviders, appId]);
+
   const filteredProviders = useMemo(() => {
     const keyword = searchTerm.trim().toLowerCase();
     if (!keyword) return sortedProviders;
-    return sortedProviders.filter((provider) => {
-      const fields = [provider.name, provider.notes, provider.websiteUrl];
-      return fields.some((field) =>
-        field?.toString().toLowerCase().includes(keyword),
-      );
-    });
-  }, [searchTerm, sortedProviders]);
+    return sortedProviders.filter((provider) =>
+      (searchTextById.get(provider.id) ?? "").includes(keyword),
+    );
+  }, [searchTerm, sortedProviders, searchTextById]);
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -514,7 +522,7 @@ export function ProviderList({
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
                   placeholder={t("provider.searchPlaceholder", {
-                    defaultValue: "Search name, notes, or URL...",
+                    defaultValue: "Search name, notes, URL, or model...",
                   })}
                   aria-label={t("provider.searchAriaLabel", {
                     defaultValue: "Search providers",
@@ -546,7 +554,8 @@ export function ProviderList({
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                 <span>
                   {t("provider.searchScopeHint", {
-                    defaultValue: "Matches provider name, notes, and URL.",
+                    defaultValue:
+                      "Matches name, notes, website, endpoint URL and model.",
                   })}
                 </span>
                 <span>
