@@ -17,7 +17,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 
 use serde_json::{json, Value};
 
@@ -344,7 +343,7 @@ fn roundtrip_cell(state: &AppState, home: &Path, app: App, fixture: Fixture) -> 
 }
 
 fn assert_app_roundtrips(app: App) {
-    let _guard = test_mutex().lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
     let home = ensure_test_home();
     setup_app_dirs(home);
