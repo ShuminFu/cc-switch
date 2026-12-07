@@ -749,6 +749,10 @@ where
 }
 
 /// Read one `\n`-terminated line of a CONNECT response head.
+///
+/// Decoded lossily: header fields may carry non-UTF-8 bytes (obs-text, or a
+/// reason phrase in a legacy charset), which must not fail the tunnel or hide
+/// the status code.
 async fn read_connect_response_line<R>(
     reader: &mut tokio::io::Take<R>,
 ) -> Result<String, ProxyError>
@@ -757,13 +761,13 @@ where
 {
     use tokio::io::AsyncBufReadExt;
 
-    let mut line = String::new();
+    let mut line = Vec::new();
     reader
-        .read_line(&mut line)
+        .read_until(b'\n', &mut line)
         .await
         .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT read failed: {e}")))?;
-    if line.ends_with('\n') {
-        return Ok(line);
+    if line.ends_with(b"\n") {
+        return Ok(String::from_utf8_lossy(&line).into_owned());
     }
     if reader.limit() == 0 {
         Err(ProxyError::ForwardFailed(format!(
@@ -1402,6 +1406,23 @@ mod tests {
             read_connect_response(empty).await,
             Err(ProxyError::ForwardFailed(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn read_connect_response_tolerates_non_utf8_bytes() {
+        // obs-text in a header value and a Latin-1 reason phrase.
+        let ok: &[u8] = b"HTTP/1.1 200 Connexion \xe9tablie\r\nProxy-Agent: \xff\xfe\r\n\r\n";
+        assert!(read_connect_response(ok).await.is_ok());
+
+        // A GBK reason phrase must not hide the 407.
+        let auth: &[u8] = b"HTTP/1.1 407 \xd0\xe8\xd2\xaa\xc8\xcf\xd6\xa4\r\n\r\n";
+        assert!(
+            matches!(
+                read_connect_response(auth).await,
+                Err(ProxyError::AuthError(_))
+            ),
+            "407 with a non-UTF-8 reason phrase"
+        );
     }
 
     /// What the fake upstream proxy saw on its single connection.
