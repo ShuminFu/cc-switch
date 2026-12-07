@@ -1281,7 +1281,7 @@ mod tests {
     }
 
     #[test]
-    fn universal_provider_to_gemini_provider_defaults_model() {
+    fn universal_provider_to_gemini_provider_uses_default_model() {
         let mut universal = UniversalProvider::new(
             "u1".to_string(),
             "Universal".to_string(),

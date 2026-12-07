@@ -755,18 +755,6 @@ pub fn remove_custom_endpoint(
 }
 
 #[tauri::command]
-pub fn update_endpoint_last_used(
-    state: State<'_, AppState>,
-    app: String,
-    #[allow(non_snake_case)] providerId: String,
-    url: String,
-) -> Result<(), String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update_endpoint_last_used(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 pub fn update_providers_sort_order(
     state: State<'_, AppState>,
     app: String,
