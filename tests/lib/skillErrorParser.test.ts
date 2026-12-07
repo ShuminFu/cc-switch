@@ -97,6 +97,43 @@ describe("formatSkillError", () => {
     expect(description).toContain('"zip":"/tmp/broken.zip"');
   });
 
+  it("renders the size limit for ARCHIVE_TOO_LARGE", () => {
+    const { description } = formatSkillError(
+      skillError("ARCHIVE_TOO_LARGE", { limitMb: "256" }),
+      t,
+    );
+
+    expect(description).toBe('skills.error.archiveTooLarge|{"limitMb":"256"}');
+  });
+
+  it("renders the entry limit for ARCHIVE_TOO_MANY_ENTRIES", () => {
+    const { description } = formatSkillError(
+      skillError("ARCHIVE_TOO_MANY_ENTRIES", { limit: "50000" }),
+      t,
+    );
+
+    expect(description).toBe(
+      'skills.error.archiveTooManyEntries|{"limit":"50000"}',
+    );
+  });
+
+  it("interpolates the archive limits in every locale", () => {
+    for (const locale of ["en", "zh", "zh-TW", "ja"]) {
+      const messages = JSON.parse(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "src", "i18n", "locales", `${locale}.json`),
+          "utf8",
+        ),
+      ) as unknown;
+      expect(lookup(messages, "skills.error.archiveTooLarge")).toContain(
+        "{{limitMb}}",
+      );
+      expect(lookup(messages, "skills.error.archiveTooManyEntries")).toContain(
+        "{{limit}}",
+      );
+    }
+  });
+
   it("passes non-JSON errors through unchanged", () => {
     expect(formatSkillError("disk full", t, "skills.installFailed")).toEqual({
       title: "skills.installFailed|{}",
