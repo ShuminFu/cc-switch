@@ -71,7 +71,8 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 
         // 代理接管期间 live 归代理所有（开启代理时官方供应商只警告不拦截，
         // 二者可以共存）。与切换/保存路径一致：以 backup/占位符为所有权信号，
-        // 只更新备份，注入后的配置由接管释放时的恢复路径落盘。
+        // 只更新备份（代理运行且 live 带占位符时，与保存路径一样再刷新代理安全的
+        // live 字段），完整的注入配置由接管释放时的恢复路径落盘。
         let outcome = write_current_provider_live_locked(state, &AppType::Codex, &provider)?;
         if outcome == LiveWriteOutcome::TakeoverOwned {
             return Ok(true);
