@@ -2170,33 +2170,38 @@ pub(crate) fn close_action(
 /// 在主线程的下一轮事件循环中进入轻量模式。
 ///
 /// 不能在窗口事件回调（如 `CloseRequested`）或 setup 中同步销毁主窗口，因此统一推迟执行。
+/// 注意 `AppHandle::run_on_main_thread` 在主线程上调用时会**就地同步**执行闭包，
+/// 而这两个调用点都在主线程上，所以先切到后台任务再投递，闭包才会真正排进事件循环。
 /// `skip_if_visible`：执行前主窗口若已被其它入口（深链接、再次启动、Dock 激活）显示，
 /// 则不再进入轻量模式，避免销毁用户正在使用的窗口。
 fn defer_enter_lightweight_mode(app: &tauri::AppHandle, skip_if_visible: bool) {
     let handle = app.clone();
-    let scheduled = app.run_on_main_thread(move || {
-        if skip_if_visible
-            && handle
-                .get_webview_window("main")
-                .and_then(|window| window.is_visible().ok())
-                .unwrap_or(false)
-        {
-            log::info!("主窗口已显示，跳过进入轻量模式");
-            return;
-        }
-
-        if let Err(e) = crate::lightweight::enter_lightweight_mode(&handle) {
-            // 销毁失败时至少把窗口收进托盘，避免关闭按钮看起来毫无反应
-            log::error!("进入轻量模式失败，改为隐藏主窗口: {e}");
-            if let Some(window) = handle.get_webview_window("main") {
-                let _ = window.hide();
+    tauri::async_runtime::spawn(async move {
+        let main_handle = handle.clone();
+        let scheduled = handle.run_on_main_thread(move || {
+            if skip_if_visible
+                && main_handle
+                    .get_webview_window("main")
+                    .and_then(|window| window.is_visible().ok())
+                    .unwrap_or(false)
+            {
+                log::info!("主窗口已显示，跳过进入轻量模式");
+                return;
             }
+
+            if let Err(e) = crate::lightweight::enter_lightweight_mode(&main_handle) {
+                // 销毁失败时至少把窗口收进托盘，避免关闭按钮看起来毫无反应
+                log::error!("进入轻量模式失败，改为隐藏主窗口: {e}");
+                if let Some(window) = main_handle.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+        });
+
+        if let Err(e) = scheduled {
+            log::error!("调度进入轻量模式失败: {e}");
         }
     });
-
-    if let Err(e) = scheduled {
-        log::error!("调度进入轻量模式失败: {e}");
-    }
 }
 
 // ============================================================
