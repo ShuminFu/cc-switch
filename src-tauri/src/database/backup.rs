@@ -105,6 +105,31 @@ fn forbidden_import_statement_error() -> AppError {
     )
 }
 
+/// Create the DB backups dir `dir` and restrict it to the owner (`0700`):
+/// backups hold every provider API key.
+///
+/// - `strict` (the default config dir): a failed chmod is fatal.
+/// - not `strict` (a user-chosen config-dir override, which may sit on a file
+///   system without unix permissions such as SMB/vfat/FUSE mounts): the dir is
+///   restricted best effort and a failure is logged, mirroring how
+///   `Database::init` treats the data dir. Otherwise every SQL import and sync
+///   download (both back up first) would fail there.
+///
+/// The backup files themselves are created `0600` at open time and need no chmod.
+fn ensure_backup_dir(dir: &Path, strict: bool) -> Result<(), AppError> {
+    if strict {
+        return crate::config::create_private_dir_all(dir);
+    }
+    fs::create_dir_all(dir).map_err(|e| AppError::io(dir, e))?;
+    if let Err(e) = crate::config::set_unix_mode(dir, 0o700) {
+        log::warn!(
+            "无法将备份目录 {} 的权限设置为 700（自定义配置目录所在的文件系统可能不支持 unix 权限）: {e}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,12 +164,15 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        // The dump contains every provider API key: always owner-only. The mode
-        // is set on the temp file before the rename, so there is no 0644 window.
+        // The dump contains every provider API key: owner-only. The mode is set
+        // on the temp file (created 0600) before the rename, so there is no 0644
+        // window. The target is user-chosen and may sit on a file system without
+        // unix permissions (GVFS SMB/MTP mounts, vfat), where chmod always fails:
+        // there the export still succeeds and the failed chmod is logged.
         crate::config::atomic_write_with_options(
             target_path,
             dump.as_bytes(),
-            crate::config::OWNER_ONLY_FILE,
+            crate::config::PREFER_OWNER_ONLY_FILE,
         )
     }
 
@@ -464,7 +492,8 @@ impl Database {
             .join("backups");
 
         // Backups hold every provider API key: owner-only dir and files.
-        crate::config::create_private_dir_all(&backup_dir)?;
+        let strict = crate::app_store::get_app_config_dir_override().is_none();
+        ensure_backup_dir(&backup_dir, strict)?;
 
         let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
         let backup_path = Self::create_owner_only_backup_file(&backup_dir, &base_id)?;
@@ -1539,6 +1568,125 @@ mod tests {
         assert!(std::fs::read_to_string(&existing)
             .expect("read export")
             .starts_with(super::CC_SWITCH_SQL_EXPORT_HEADER));
+        Ok(())
+    }
+
+    /// Dump lines without the generation timestamp, which differs per export.
+    fn dump_lines_without_timestamp(dump: &str) -> Vec<&str> {
+        dump.lines()
+            .filter(|line| !line.starts_with("-- 生成时间"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn export_sql_succeeds_when_final_chmod_fails() -> Result<(), AppError> {
+        use std::os::unix::fs::PermissionsExt;
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "exported-provider")?;
+        let exports = env.dir.path().join("exports");
+        std::fs::create_dir_all(&exports).expect("create exports dir");
+        let fresh = exports.join("fresh.sql");
+        let existing = exports.join("existing.sql");
+        std::fs::write(&existing, "old").expect("seed existing export");
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen existing export");
+
+        // A chmod-less file system (GVFS SMB/MTP mount, vfat) picked as target.
+        crate::config::with_failing_final_chmod(|| -> Result<(), AppError> {
+            db.export_sql(&fresh)?;
+            db.export_sql(&existing)
+        })?;
+
+        let expected = db.export_sql_string()?;
+        for path in [&fresh, &existing] {
+            let written = std::fs::read_to_string(path).expect("read export");
+            assert_eq!(
+                dump_lines_without_timestamp(&written),
+                dump_lines_without_timestamp(&expected),
+                "{} must hold the full dump",
+                path.display()
+            );
+            assert!(written.contains("exported-provider"));
+            // The temp file was created 0600 before the (failed) chmod.
+            assert_eq!(mode_of(path) & 0o077, 0);
+        }
+        Ok(())
+    }
+
+    /// Clears the test-only config-dir override on drop.
+    #[cfg(unix)]
+    struct ConfigDirOverrideGuard;
+
+    #[cfg(unix)]
+    impl ConfigDirOverrideGuard {
+        fn set(dir: PathBuf) -> Self {
+            crate::app_store::set_app_config_dir_override_for_test(Some(dir));
+            Self
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ConfigDirOverrideGuard {
+        fn drop(&mut self) {
+            crate::app_store::set_app_config_dir_override_for_test(None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn backup_dir_chmod_failure_is_not_fatal_for_override() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let plain = env.dir.path().join("plain").join("backups");
+        crate::config::with_failing_dir_chmod(|| super::ensure_backup_dir(&plain, false))?;
+        assert!(plain.is_dir());
+
+        // End to end: with a config-dir override on a chmod-less file system, a
+        // sync download apply (which backs up first) still succeeds.
+        let remote_db = Database::memory()?;
+        insert_provider(&remote_db, "remote-provider")?;
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+        let local_db = Database::memory()?;
+
+        let backup_id = {
+            let _override = ConfigDirOverrideGuard::set(env.dir.path().join(".cc-switch"));
+            crate::config::with_failing_dir_chmod(|| {
+                local_db.import_sql_string_for_sync(&remote_sql)
+            })?
+        };
+
+        assert_eq!(
+            provider_ids(&local_db)?,
+            vec!["remote-provider".to_string()]
+        );
+        assert!(!backup_id.is_empty(), "a pre-import backup was written");
+        let backup = env.backups_dir().join(format!("{backup_id}.db"));
+        assert_eq!(mode_of(&backup), 0o600, "backup files need no chmod");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn backup_dir_chmod_failure_is_fatal_by_default() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let plain = env.dir.path().join("plain").join("backups");
+        assert!(
+            crate::config::with_failing_dir_chmod(|| super::ensure_backup_dir(&plain, true))
+                .is_err()
+        );
+
+        // The default config dir (no override) keeps the 0700 requirement.
+        let db = Database::memory()?;
+        let result = crate::config::with_failing_dir_chmod(|| db.backup_database_file());
+        assert!(result.is_err(), "a failed chmod must stay fatal by default");
+        assert!(
+            env.backup_files().is_empty(),
+            "no backup without an owner-only dir"
+        );
         Ok(())
     }
 
