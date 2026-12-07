@@ -31,6 +31,8 @@ const RELEASE_SECRET_ENV_VARS = [
  */
 const SECRET_MAP_ENTRY =
   /^\s*(-\s+)?[A-Za-z_][A-Za-z0-9_-]*:\s*["']?\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}["']?\s*$/;
+/** Any `secrets.` expression, however it is spaced (`${{secrets.X}}` too). */
+const SECRET_EXPRESSION = /\$\{\{\s*secrets\./;
 
 function readRepoText(...segments: string[]): string {
   return fs.readFileSync(path.join(REPO_ROOT, ...segments), "utf8");
@@ -106,7 +108,7 @@ describe("workflow secrets", () => {
       readWorkflow(file)
         .split(/\r?\n/)
         .forEach((line, index) => {
-          if (line.includes("${{ secrets.") && !SECRET_MAP_ENTRY.test(line)) {
+          if (SECRET_EXPRESSION.test(line) && !SECRET_MAP_ENTRY.test(line)) {
             offenders.push(`${workflowLocation(file, index)}: ${line}`);
           }
         });
