@@ -34,17 +34,6 @@ pub fn read_claude_config() -> Result<Option<String>, AppError> {
     }
 }
 
-fn is_managed_config(content: &str) -> bool {
-    match serde_json::from_str::<Value>(content) {
-        Ok(value) => value
-            .get("primaryApiKey")
-            .and_then(|v| v.as_str())
-            .map(|val| val == "any")
-            .unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
 fn invalid_claude_config(path: &Path, detail: &str) -> AppError {
     AppError::localized(
         "claude.plugin_config.invalid",
@@ -132,18 +121,6 @@ pub fn clear_claude_config() -> Result<bool, AppError> {
     Ok(true)
 }
 
-pub fn claude_config_status() -> Result<(bool, PathBuf), AppError> {
-    let path = claude_config_path()?;
-    Ok((path.exists(), path))
-}
-
-pub fn is_claude_config_applied() -> Result<bool, AppError> {
-    match read_claude_config()? {
-        Some(content) => Ok(is_managed_config(&content)),
-        None => Ok(false),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,12 +169,22 @@ mod tests {
         serde_json::from_str(&fs::read_to_string(path).expect("read config")).expect("parse")
     }
 
+    /// Whether the resolved config.json carries the managed `primaryApiKey: "any"` entry.
+    fn applied() -> bool {
+        read_claude_config()
+            .expect("read config")
+            .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+            .is_some_and(|value| value.get("primaryApiKey").and_then(Value::as_str) == Some("any"))
+    }
+
     #[test]
     #[serial]
     fn config_path_resolves_under_test_home() {
         let home = TestHome::new();
         assert_eq!(claude_config_path().unwrap(), home.config_path());
-        assert_eq!(claude_config_status().unwrap(), (false, home.config_path()));
+        assert!(!home.config_path().exists());
+        assert_eq!(read_claude_config().unwrap(), None);
+        assert!(!applied());
     }
 
     #[test]
@@ -230,7 +217,7 @@ mod tests {
             read_value(&home.config_path()),
             serde_json::json!({ "primaryApiKey": "any" })
         );
-        assert!(is_claude_config_applied().unwrap());
+        assert!(applied());
     }
 
     #[test]
@@ -293,7 +280,7 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, vec!["z", "b", "a"]);
-        assert!(!is_claude_config_applied().unwrap());
+        assert!(!applied());
 
         assert!(!clear_claude_config().expect("second clear"));
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
