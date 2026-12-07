@@ -1,27 +1,25 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::session_manager::{SessionMessage, SessionMeta};
+use crate::session_manager::{cache, SessionMessage, SessionMeta};
 
 use super::utils::{parse_timestamp_to_ms, truncate_summary};
 
 const PROVIDER_ID: &str = "gemini";
 
 pub fn scan_sessions() -> Vec<SessionMeta> {
-    let gemini_dir = crate::gemini_config::get_gemini_dir();
-    let tmp_dir = gemini_dir.join("tmp");
-    if !tmp_dir.exists() {
-        return Vec::new();
-    }
+    scan_sessions_in_dir(&crate::gemini_config::get_gemini_dir().join("tmp"))
+}
 
+fn scan_sessions_in_dir(tmp_dir: &Path) -> Vec<SessionMeta> {
     let mut sessions = Vec::new();
+    let mut seen = HashSet::new();
 
     // Iterate over project directories: tmp/<project_name>/chats/session-*.json
-    let project_dirs = match std::fs::read_dir(&tmp_dir) {
-        Ok(entries) => entries,
-        Err(_) => return Vec::new(),
-    };
+    // (a missing tmp dir yields no entries)
+    let project_dirs = std::fs::read_dir(tmp_dir).into_iter().flatten();
 
     for entry in project_dirs.flatten() {
         let chats_dir = entry.path().join("chats");
@@ -42,15 +40,19 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(meta) = parse_session(&path) {
+            // project_dir comes from .project_root, so it is applied on top of the
+            // cached parse result on every scan.
+            if let Some(meta) = cache::cached_parse(PROVIDER_ID, &path, parse_session) {
                 sessions.push(SessionMeta {
                     project_dir: project_dir.clone(),
                     ..meta
                 });
             }
+            seen.insert(path);
         }
     }
 
+    cache::retain_seen(PROVIDER_ID, &seen);
     sessions
 }
 
@@ -177,6 +179,33 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn cached_scan_keeps_project_dir_from_project_root() {
+        let temp = tempdir().expect("tempdir");
+        let project = temp.path().join("project-hash");
+        let chats = project.join("chats");
+        std::fs::create_dir_all(&chats).expect("create chats dir");
+        std::fs::write(project.join(".project_root"), "/work/first").expect("write root");
+        std::fs::write(
+            chats.join("session-1.json"),
+            r#"{"sessionId":"gemini-cached","startTime":"2026-03-06T10:17:58.000Z","messages":[{"type":"user","content":"hello"}]}"#,
+        )
+        .expect("write session");
+
+        let scan_project_dir = || {
+            let sessions = scan_sessions_in_dir(temp.path());
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].session_id, "gemini-cached");
+            sessions[0].project_dir.clone()
+        };
+
+        assert_eq!(scan_project_dir().as_deref(), Some("/work/first"));
+        assert_eq!(scan_project_dir().as_deref(), Some("/work/first"));
+
+        std::fs::write(project.join(".project_root"), "/work/second").expect("rewrite root");
+        assert_eq!(scan_project_dir().as_deref(), Some("/work/second"));
+    }
 
     #[test]
     fn delete_session_removes_json_file() {

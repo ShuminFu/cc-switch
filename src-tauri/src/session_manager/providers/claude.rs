@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -5,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::config::get_claude_config_dir;
-use crate::session_manager::{SessionMessage, SessionMeta};
+use crate::session_manager::{cache, SessionMessage, SessionMeta};
 
 use super::utils::{
     collect_files, extract_text, has_extension, parse_timestamp_to_ms, path_basename,
@@ -16,14 +17,16 @@ const PROVIDER_ID: &str = "claude";
 
 pub fn scan_sessions() -> Vec<SessionMeta> {
     let root = get_claude_config_dir().join("projects");
-    let files = collect_files(&root, SESSION_WALK_MAX_DEPTH, |p| has_extension(p, "jsonl"));
+    // Sub-agent transcripts never produce a session; skip them before stat'ing.
+    let files = collect_files(&root, SESSION_WALK_MAX_DEPTH, |p| {
+        has_extension(p, "jsonl") && !is_agent_session(p)
+    });
 
-    let mut sessions = Vec::new();
-    for path in files {
-        if let Some(meta) = parse_session(&path) {
-            sessions.push(meta);
-        }
-    }
+    let sessions = files
+        .iter()
+        .filter_map(|path| cache::cached_parse(PROVIDER_ID, path, parse_session))
+        .collect();
+    cache::retain_seen(PROVIDER_ID, &files.into_iter().collect::<HashSet<_>>());
 
     sessions
 }

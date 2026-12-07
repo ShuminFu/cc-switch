@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::openclaw_config::get_openclaw_dir;
 use crate::{
     config::write_json_file,
-    session_manager::{SessionMessage, SessionMeta},
+    session_manager::{cache, SessionMessage, SessionMeta},
 };
 
 use super::utils::{
@@ -28,18 +28,15 @@ fn strip_message_id_suffix(text: &str) -> &str {
 }
 
 pub fn scan_sessions() -> Vec<SessionMeta> {
-    let agents_dir = get_openclaw_dir().join("agents");
-    if !agents_dir.exists() {
-        return Vec::new();
-    }
+    scan_sessions_in_dir(&get_openclaw_dir().join("agents"))
+}
 
+fn scan_sessions_in_dir(agents_dir: &Path) -> Vec<SessionMeta> {
     let mut sessions = Vec::new();
+    let mut seen = HashSet::new();
 
-    // Traverse each agent directory
-    let agent_entries = match std::fs::read_dir(&agents_dir) {
-        Ok(entries) => entries,
-        Err(_) => return sessions,
-    };
+    // Traverse each agent directory (a missing agents dir yields no entries)
+    let agent_entries = std::fs::read_dir(agents_dir).into_iter().flatten();
 
     for agent_entry in agent_entries.flatten() {
         let agent_path = agent_entry.path();
@@ -65,12 +62,21 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
                 continue;
             }
 
-            if let Some(meta) = parse_session(&path, Some(&display_names)) {
+            // Display names live in sessions.json, so they are applied on top of
+            // the cached (name-agnostic) parse result on every scan.
+            if let Some(mut meta) =
+                cache::cached_parse(PROVIDER_ID, &path, |p| parse_session(p, None))
+            {
+                if let Some(title) = display_name_title(&display_names, &meta.session_id) {
+                    meta.title = Some(title);
+                }
                 sessions.push(meta);
             }
+            seen.insert(path);
         }
     }
 
+    cache::retain_seen(PROVIDER_ID, &seen);
     sessions
 }
 
@@ -274,9 +280,7 @@ fn parse_session(
 
     // Title priority: displayName (from sessions.json) > first user message > dir basename
     let title = display_names
-        .and_then(|m| m.get(&session_id))
-        .filter(|s| !s.is_empty())
-        .map(|t| truncate_summary(t, TITLE_MAX_CHARS))
+        .and_then(|m| display_name_title(m, &session_id))
         .or_else(|| first_user_message.map(|t| truncate_summary(&t, TITLE_MAX_CHARS)))
         .or_else(|| {
             cwd.as_deref()
@@ -297,6 +301,13 @@ fn parse_session(
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: None, // OpenClaw sessions are gateway-managed, no CLI resume
     })
+}
+
+fn display_name_title(display_names: &HashMap<String, String>, session_id: &str) -> Option<String> {
+    display_names
+        .get(session_id)
+        .filter(|s| !s.is_empty())
+        .map(|t| truncate_summary(t, TITLE_MAX_CHARS))
 }
 
 fn prune_sessions_index(
@@ -389,6 +400,44 @@ mod tests {
         let display_names = load_display_names(sessions_dir);
         let meta = parse_session(&path, Some(&display_names)).unwrap();
         assert_eq!(meta.title.as_deref(), Some("重构登录模块"));
+    }
+
+    #[test]
+    fn cached_scan_applies_display_name_override() {
+        let temp = tempdir().expect("tempdir");
+        let agents_dir = temp.path().join("agents");
+        let sessions_dir = agents_dir.join("main").join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
+        std::fs::write(
+            sessions_dir.join("session-xyz.jsonl"),
+            concat!(
+                "{\"type\":\"session\",\"id\":\"session-xyz\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-03-06T10:00:00Z\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"fix something\"},\"timestamp\":\"2026-03-06T10:01:00Z\"}\n"
+            ),
+        )
+        .expect("write session");
+
+        let write_display_name = |name: &str| {
+            let index = serde_json::json!({
+                "agent:main:main": { "sessionId": "session-xyz", "displayName": name }
+            });
+            std::fs::write(sessions_dir.join("sessions.json"), index.to_string())
+                .expect("write index");
+        };
+        let scan_title = || {
+            let sessions = scan_sessions_in_dir(&agents_dir);
+            assert_eq!(sessions.len(), 1);
+            sessions[0].title.clone()
+        };
+
+        write_display_name("First name");
+        assert_eq!(scan_title().as_deref(), Some("First name"));
+
+        write_display_name("Second name");
+        assert_eq!(scan_title().as_deref(), Some("Second name"));
+
+        std::fs::remove_file(sessions_dir.join("sessions.json")).expect("remove index");
+        assert_eq!(scan_title().as_deref(), Some("fix something"));
     }
 
     #[test]
