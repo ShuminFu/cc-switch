@@ -113,11 +113,21 @@ export interface ModelStats {
   avgCostPerRequest: string;
 }
 
+/** 请求日志的状态码类别：2xx / 非 2xx / 4xx / >= 500 */
+export type LogStatusClass =
+  | "success"
+  | "error"
+  | "client_error"
+  | "server_error";
+
 export interface LogFilters {
   appType?: string;
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusClass?: LogStatusClass;
+  /** 在 request id / 模型 / 错误信息中做不区分大小写的字面子串搜索（最多 200 字符） */
+  search?: string;
   startDate?: number;
   endDate?: number;
 }

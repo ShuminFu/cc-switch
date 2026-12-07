@@ -1645,7 +1645,14 @@
     "modelsDevTruncated": "Showing first {{shown}} of {{total}} results — refine your search",
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
-    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)"
+    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
+    "searchLogsPlaceholder": "Search model, request ID, error…",
+    "statusFilter": {
+      "success": "Success (2xx)",
+      "error": "Errors (all)",
+      "clientError": "Client errors (4xx)",
+      "serverError": "Server errors (5xx)"
+    }
   },
   "usageScript": {
     "title": "Configure Usage Query",

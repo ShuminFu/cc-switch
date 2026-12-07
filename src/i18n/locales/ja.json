@@ -1645,7 +1645,14 @@
     "modelsDevTruncated": "{{total}} 件中、先頭 {{shown}} 件のみ表示しています。検索条件を絞り込んでください",
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
-    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）"
+    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
+    "searchLogsPlaceholder": "モデル・リクエスト ID・エラーを検索…",
+    "statusFilter": {
+      "success": "成功 (2xx)",
+      "error": "すべてのエラー",
+      "clientError": "クライアントエラー (4xx)",
+      "serverError": "サーバーエラー (5xx)"
+    }
   },
   "usageScript": {
     "title": "利用状況を設定",

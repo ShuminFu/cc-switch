@@ -1,5 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequestLogTable } from "@/components/usage/RequestLogTable";
 import type { RequestLog, UsageRangeSelection } from "@/types/usage";
 
@@ -52,17 +58,37 @@ vi.mock("@/components/ui/input", () => ({
   Input: (props: any) => <input {...props} />,
 }));
 
-vi.mock("@/components/ui/select", () => ({
-  Select: ({ children }: any) => <div>{children}</div>,
-  SelectTrigger: ({ children, ...props }: any) => (
-    <button type="button" {...props}>
-      {children}
-    </button>
-  ),
-  SelectValue: ({ placeholder }: any) => <span>{placeholder ?? null}</span>,
-  SelectContent: () => null,
-  SelectItem: () => null,
-}));
+// Items render as clickable options that report their value to the Select's onValueChange.
+vi.mock("@/components/ui/select", async () => {
+  const { createContext, useContext } = await import("react");
+  const SelectContext = createContext<(value: string) => void>(() => {});
+  return {
+    Select: ({ children, onValueChange }: any) => (
+      <SelectContext.Provider value={onValueChange}>
+        <div>{children}</div>
+      </SelectContext.Provider>
+    ),
+    SelectTrigger: ({ children, ...props }: any) => (
+      <button type="button" {...props}>
+        {children}
+      </button>
+    ),
+    SelectValue: ({ placeholder }: any) => <span>{placeholder ?? null}</span>,
+    SelectContent: ({ children }: any) => <div role="listbox">{children}</div>,
+    SelectItem: ({ children, value }: any) => {
+      const onValueChange = useContext(SelectContext);
+      return (
+        <div
+          role="option"
+          aria-selected={false}
+          onClick={() => onValueChange(value)}
+        >
+          {children}
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock("@/components/ui/table", () => ({
   Table: ({ children }: any) => <table>{children}</table>,
@@ -394,5 +420,132 @@ describe("RequestLogTable", () => {
 
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
     consoleError.mockRestore();
+  });
+
+  describe("status and search filters", () => {
+    const lastLogsArgs = () =>
+      useRequestLogsMock.mock.calls.at(-1)?.[0] as {
+        filters: Record<string, unknown>;
+        page: number;
+      };
+
+    const chooseStatus = (label: string) =>
+      fireEvent.click(screen.getByRole("option", { name: label }));
+
+    const searchInput = () =>
+      screen.getByPlaceholderText("usage.searchLogsPlaceholder");
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("offers the status classes next to the exact codes", () => {
+      renderTable();
+
+      const options = screen
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(options).toEqual([
+        "common.all",
+        "usage.statusFilter.success",
+        "usage.statusFilter.error",
+        "usage.statusFilter.clientError",
+        "usage.statusFilter.serverError",
+        "200 OK",
+        "400",
+        "401",
+        "429",
+        "500",
+      ]);
+    });
+
+    it("filters by status class instead of an exact code and resets the page", () => {
+      renderTable();
+      fireEvent.click(screen.getByRole("button", { name: "2" }));
+      expect(lastLogsArgs().page).toBe(1);
+
+      chooseStatus("usage.statusFilter.error");
+
+      expect(lastLogsArgs().page).toBe(0);
+      expect(lastLogsArgs().filters).toMatchObject({ statusClass: "error" });
+      expect(lastLogsArgs().filters.statusCode).toBeUndefined();
+
+      chooseStatus("429");
+      expect(lastLogsArgs().filters).toMatchObject({ statusCode: 429 });
+      expect(lastLogsArgs().filters.statusClass).toBeUndefined();
+
+      chooseStatus("common.all");
+      expect(lastLogsArgs().filters.statusCode).toBeUndefined();
+      expect(lastLogsArgs().filters.statusClass).toBeUndefined();
+    });
+
+    it("passes the trimmed search term after a 300 ms pause and resets the page", () => {
+      vi.useFakeTimers();
+      renderTable();
+      fireEvent.click(screen.getByRole("button", { name: "2" }));
+
+      fireEvent.change(searchInput(), { target: { value: "  overloaded " } });
+      act(() => {
+        vi.advanceTimersByTime(299);
+      });
+      expect(lastLogsArgs().filters.search).toBeUndefined();
+      expect(lastLogsArgs().page).toBe(1);
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(lastLogsArgs().filters.search).toBe("overloaded");
+      expect(lastLogsArgs().page).toBe(0);
+
+      // Only the last value of a burst of typing is queried.
+      fireEvent.change(searchInput(), { target: { value: "time" } });
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      fireEvent.change(searchInput(), { target: { value: "timeout" } });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      const searches = useRequestLogsMock.mock.calls.map(
+        ([args]) => (args as { filters: { search?: string } }).filters.search,
+      );
+      expect(searches).not.toContain("time");
+      expect(lastLogsArgs().filters.search).toBe("timeout");
+
+      fireEvent.change(searchInput(), { target: { value: "   " } });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(lastLogsArgs().filters.search).toBeUndefined();
+    });
+
+    it("exports with the status class and search term", async () => {
+      vi.useFakeTimers();
+      mockSingleFailedRow();
+      saveTextExportMock.mockResolvedValue("/tmp/logs.csv");
+      renderTable();
+
+      chooseStatus("usage.statusFilter.serverError");
+      fireEvent.change(searchInput(), { target: { value: "timeout" } });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      vi.useRealTimers();
+
+      fireEvent.click(screen.getByRole("button", { name: /usage\.exportCsv/ }));
+
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
+      expect(getRequestLogsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusClass: "server_error",
+          search: "timeout",
+          startDate: expect.any(Number),
+          endDate: expect.any(Number),
+        }),
+        0,
+        1000,
+      );
+      expect(getRequestLogsMock.mock.calls[0][0].statusCode).toBeUndefined();
+    });
   });
 });

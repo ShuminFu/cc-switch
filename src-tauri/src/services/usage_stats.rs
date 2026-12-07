@@ -156,8 +156,50 @@ pub struct LogFilters {
     pub provider_name: Option<String>,
     pub model: Option<String>,
     pub status_code: Option<u16>,
+    /// 状态码类别：`success`（2xx）、`error`（非 2xx）、`client_error`（4xx）、
+    /// `server_error`（>= 500）。其他值会被拒绝。
+    pub status_class: Option<String>,
+    /// 在 request_id / model / request_model / error_message 中做不区分大小写的
+    /// 字面子串搜索（`%` 与 `_` 不是通配符）。
+    pub search: Option<String>,
     pub start_date: Option<i64>,
     pub end_date: Option<i64>,
+}
+
+/// 搜索词的最大长度（字符数）。
+const LOG_SEARCH_MAX_CHARS: usize = 200;
+
+/// 状态码类别到 SQL 条件的白名单映射。
+fn status_class_condition(class: &str) -> Result<&'static str, AppError> {
+    match class {
+        "success" => Ok("l.status_code BETWEEN 200 AND 299"),
+        "error" => Ok("(l.status_code < 200 OR l.status_code >= 300)"),
+        "client_error" => Ok("l.status_code BETWEEN 400 AND 499"),
+        "server_error" => Ok("l.status_code >= 500"),
+        other => Err(AppError::InvalidInput(format!(
+            "unknown status class: {other}"
+        ))),
+    }
+}
+
+/// 转义 LIKE 通配符，配合 `ESCAPE '\'` 使用，让 `%` / `_` / `\` 按字面匹配。
+fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// 把请求日志搜索词变成 `%term%` LIKE 模式；空白搜索词返回 None（不过滤）。
+fn log_search_pattern(search: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(term) = search.map(str::trim).filter(|term| !term.is_empty()) else {
+        return Ok(None);
+    };
+    if term.chars().count() > LOG_SEARCH_MAX_CHARS {
+        return Err(AppError::InvalidInput(format!(
+            "search term is longer than {LOG_SEARCH_MAX_CHARS} characters"
+        )));
+    }
+    Ok(Some(format!("%{}%", escape_like(term))))
 }
 
 /// 分页请求日志响应
@@ -1593,6 +1635,20 @@ impl Database {
             conditions.push("l.status_code = ?".to_string());
             params.push(Box::new(status as i64));
         }
+        if let Some(class) = filters.status_class.as_deref() {
+            conditions.push(status_class_condition(class)?.to_string());
+        }
+        if let Some(pattern) = log_search_pattern(filters.search.as_deref())? {
+            // 占位符是匿名 `?`，按出现顺序绑定：同一模式要推入四次。
+            conditions.push(
+                "(l.request_id LIKE ? ESCAPE '\\' OR l.model LIKE ? ESCAPE '\\' \
+                 OR l.request_model LIKE ? ESCAPE '\\' OR l.error_message LIKE ? ESCAPE '\\')"
+                    .to_string(),
+            );
+            for _ in 0..4 {
+                params.push(Box::new(pattern.clone()));
+            }
+        }
         if let Some(start) = filters.start_date {
             conditions.push("l.created_at >= ?".to_string());
             params.push(Box::new(start));
@@ -2294,11 +2350,7 @@ fn query_model_pricing_prefix(
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
     // candidate 里的 '_' / '%' 是模型名的字面字符，不能当 LIKE 通配符。
-    let escaped = model_id
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    let pattern = format!("{escaped}-%");
+    let pattern = format!("{}-%", escape_like(model_id));
     conn.query_row(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
@@ -4718,6 +4770,194 @@ mod tests {
             assert_eq!(parse_limit_usd(Some(&value)), expected, "{value}");
         }
         assert_eq!(parse_limit_usd(None), None);
+    }
+
+    /// `(request_id, app_type, model, status_code, error_message)`; rows are one second
+    /// apart in this order, so the request log lists them newest (last) first.
+    #[rustfmt::skip]
+    const STATUS_SEARCH_ROWS: &[(&str, &str, &str, i64, Option<&str>)] = &[
+        ("ok-200", "claude", "claude-a_b", 200, None),
+        ("ok-204", "claude", "claude-axb", 204, None),
+        ("redirect-302", "claude", "claude-3", 302, None),
+        ("forbidden-403", "claude", "claude-3", 403, Some("Forbidden")),
+        ("missing-404", "claude", "claude-3", 404, None),
+        ("rate-429", "claude", "claude-3", 429, Some("rate limit: 50% of quota used")),
+        ("server-500", "claude", "claude-3", 500, Some("500 errors in a row")),
+        ("gateway-502", "codex", "gpt-5", 502, Some("Bad gateway")),
+        ("busy-529", "claude", "claude-3", 529, Some("Upstream is OVERLOADED")),
+        ("network-0", "codex", "gpt-5", 0, Some("connection reset")),
+        ("codex-ok", "codex", "gpt-5", 200, None),
+        ("codex-overloaded", "codex", "gpt-5", 503, Some("overloaded_error")),
+    ];
+
+    fn seed_status_search_logs(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        for (idx, (id, app, model, status, error)) in STATUS_SEARCH_ROWS.iter().enumerate() {
+            insert_usage_log(
+                &conn,
+                id,
+                app,
+                "p1",
+                model,
+                "proxy",
+                1_000 + idx as i64,
+                10,
+                5,
+                0,
+                0,
+                *status,
+                "0.01",
+            )?;
+            conn.execute(
+                "UPDATE proxy_request_logs SET error_message = ?1 WHERE request_id = ?2",
+                params![error, id],
+            )?;
+        }
+        conn.execute(
+            "UPDATE proxy_request_logs SET request_model = 'alias-requested' \
+             WHERE request_id = 'missing-404'",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn request_log_ids(
+        db: &Database,
+        filters: &LogFilters,
+    ) -> Result<(u32, Vec<String>), AppError> {
+        let logs = db.get_request_logs(filters, 0, 100)?;
+        Ok((
+            logs.total,
+            logs.data.into_iter().map(|row| row.request_id).collect(),
+        ))
+    }
+
+    /// Ids of `STATUS_SEARCH_ROWS` that pass `keep`, newest first.
+    fn status_search_ids(keep: impl Fn(&str, i64) -> bool) -> Vec<String> {
+        STATUS_SEARCH_ROWS
+            .iter()
+            .rev()
+            .filter(|(id, _, _, status, _)| keep(id, *status))
+            .map(|(id, ..)| id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn request_logs_filter_by_status_class() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        seed_status_search_logs(&db)?;
+
+        let class = |class: &str| LogFilters {
+            status_class: Some(class.to_string()),
+            ..Default::default()
+        };
+        type StatusClassCase = (&'static str, fn(i64) -> bool);
+        let cases: [StatusClassCase; 4] = [
+            ("success", |s| (200..300).contains(&s)),
+            ("error", |s| !(200..300).contains(&s)),
+            ("client_error", |s| (400..500).contains(&s)),
+            ("server_error", |s| s >= 500),
+        ];
+        for (name, keep) in cases {
+            let (total, ids) = request_log_ids(&db, &class(name))?;
+            let expected = status_search_ids(|_, status| keep(status));
+            assert_eq!(total as usize, expected.len(), "{name}: total");
+            assert_eq!(ids, expected, "{name}");
+        }
+        let (errors, ids) = request_log_ids(&db, &class("error"))?;
+        assert_eq!(errors, 9);
+        for id in [
+            "forbidden-403",
+            "missing-404",
+            "gateway-502",
+            "busy-529",
+            "network-0",
+        ] {
+            assert!(ids.iter().any(|i| i == id), "errors list {id}");
+        }
+
+        // Combined with the app filter and paginated.
+        let filters = LogFilters {
+            app_type: Some("codex".to_string()),
+            ..class("error")
+        };
+        let first = db.get_request_logs(&filters, 0, 2)?;
+        let second = db.get_request_logs(&filters, 1, 2)?;
+        assert_eq!(first.total, 3);
+        assert_eq!(second.total, 3);
+        let paged: Vec<&str> = first
+            .data
+            .iter()
+            .chain(&second.data)
+            .map(|row| row.request_id.as_str())
+            .collect();
+        assert_eq!(paged, ["codex-overloaded", "network-0", "gateway-502"]);
+
+        // Without the new fields the request behaves exactly as before.
+        assert_eq!(
+            request_log_ids(&db, &LogFilters::default())?.0 as usize,
+            STATUS_SEARCH_ROWS.len()
+        );
+
+        for unknown in ["teapot", "", "Error", "4xx"] {
+            let err = db
+                .get_request_logs(&class(unknown), 0, 10)
+                .expect_err("unknown status class");
+            assert!(matches!(err, AppError::InvalidInput(_)), "{unknown}: {err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn request_logs_search_matches_ids_models_and_error_text() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        seed_status_search_logs(&db)?;
+        let search = |term: &str| LogFilters {
+            search: Some(term.to_string()),
+            ..Default::default()
+        };
+        let ids = |term: &str| -> Result<Vec<String>, AppError> {
+            let (total, ids) = request_log_ids(&db, &search(term))?;
+            assert_eq!(total as usize, ids.len(), "{term}: total");
+            Ok(ids)
+        };
+
+        // error_message, case-insensitive, and the request id.
+        assert_eq!(ids("overloaded")?, ["codex-overloaded", "busy-529"]);
+        // request_id and model.
+        assert_eq!(
+            ids("GPT-5")?,
+            ["codex-overloaded", "codex-ok", "network-0", "gateway-502"]
+        );
+        // request_model only.
+        assert_eq!(ids("alias-req")?, ["missing-404"]);
+        // `%` and `_` are literal characters, not wildcards.
+        assert_eq!(ids("50%")?, ["rate-429"]);
+        assert_eq!(ids("a_b")?, ["ok-200"]);
+        // "overloaded_error", but not the "dde" in "Forbidden".
+        assert_eq!(ids("d_e")?, ["codex-overloaded"]);
+        assert_eq!(ids(r"\")?, Vec::<String>::new());
+        // Surrounding whitespace is trimmed; a blank term does not filter.
+        assert_eq!(ids("  forbidden ")?, ["forbidden-403"]);
+        assert_eq!(ids("   ")?.len(), STATUS_SEARCH_ROWS.len());
+
+        // Combined with a status class and the app filter.
+        let filters = LogFilters {
+            app_type: Some("codex".to_string()),
+            status_class: Some("server_error".to_string()),
+            search: Some("overloaded".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(request_log_ids(&db, &filters)?.1, ["codex-overloaded"]);
+
+        let longest = "x".repeat(LOG_SEARCH_MAX_CHARS);
+        assert_eq!(ids(&longest)?, Vec::<String>::new());
+        let too_long = format!("{longest}y");
+        assert!(matches!(
+            db.get_request_logs(&search(&too_long), 0, 10),
+            Err(AppError::InvalidInput(_))
+        ));
+        Ok(())
     }
 
     #[test]
