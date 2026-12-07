@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::collections::HashMap;
 
 use crate::config;
+use crate::services::usage_http::read_error_body;
 
 // ── 数据类型 ──────────────────────────────────────────────
 
@@ -91,6 +92,21 @@ impl SubscriptionQuota {
             queried_at: Some(now_millis()),
         }
     }
+}
+
+/// 上游返回非成功状态时的配额错误：`message_prefix` 之后附上截断为单行短摘要的
+/// 响应体，避免几十 KB 的 HTML 错误页原样进入额度提示。
+async fn http_error_quota(
+    tool: &str,
+    message_prefix: String,
+    resp: reqwest::Response,
+) -> SubscriptionQuota {
+    let body = read_error_body(resp).await;
+    SubscriptionQuota::error(
+        tool,
+        CredentialStatus::Valid,
+        format!("{message_prefix}: {body}"),
+    )
 }
 
 // ── Claude 凭据读取 ──────────────────────────────────────
@@ -363,12 +379,7 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
     }
 
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(SubscriptionQuota::error(
-            "claude",
-            CredentialStatus::Valid,
-            format!("API error (HTTP {status}): {body}"),
-        ));
+        return Ok(http_error_quota("claude", format!("API error (HTTP {status})"), resp).await);
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -703,12 +714,7 @@ pub(crate) async fn query_codex_quota(
     }
 
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(SubscriptionQuota::error(
-            tool_label,
-            CredentialStatus::Valid,
-            format!("API error (HTTP {status}): {body}"),
-        ));
+        return Ok(http_error_quota(tool_label, format!("API error (HTTP {status})"), resp).await);
     }
 
     let raw = match resp.bytes().await {
@@ -1085,12 +1091,12 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         ));
     }
     if !load_status.is_success() {
-        let body = load_resp.text().await.unwrap_or_default();
-        return Ok(SubscriptionQuota::error(
+        return Ok(http_error_quota(
             "gemini",
-            CredentialStatus::Valid,
-            format!("loadCodeAssist failed (HTTP {load_status}): {body}"),
-        ));
+            format!("loadCodeAssist failed (HTTP {load_status})"),
+            load_resp,
+        )
+        .await);
     }
 
     let load_raw = match load_resp.bytes().await {
@@ -1144,12 +1150,12 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         ));
     }
     if !quota_status.is_success() {
-        let body = quota_resp.text().await.unwrap_or_default();
-        return Ok(SubscriptionQuota::error(
+        return Ok(http_error_quota(
             "gemini",
-            CredentialStatus::Valid,
-            format!("retrieveUserQuota failed (HTTP {quota_status}): {body}"),
-        ));
+            format!("retrieveUserQuota failed (HTTP {quota_status})"),
+            quota_resp,
+        )
+        .await);
     }
 
     let quota_raw = match quota_resp.bytes().await {
@@ -1368,5 +1374,41 @@ mod tests {
         // 其他窗口按小时/天回退命名
         assert_eq!(window_seconds_to_tier_name(3600), "1_hour");
         assert_eq!(window_seconds_to_tier_name(86400), "1_day");
+    }
+
+    #[tokio::test]
+    async fn http_error_quota_truncates_large_error_pages() {
+        use crate::services::sync_protocol::test_server::RecordingServer;
+        use crate::services::usage_http::ERROR_BODY_MAX_CHARS;
+
+        let body = format!("<html>{}</html>", "<p>bad gateway</p>\n".repeat(8 * 1024));
+        assert!(body.len() > 100 * 1024);
+        let server = RecordingServer::start("503 Service Unavailable", body.into_bytes());
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+        let resp = client
+            .get(format!("http://127.0.0.1:{}/api/oauth/usage", server.port))
+            .send()
+            .await
+            .expect("loopback request");
+        let status = resp.status();
+        let quota = http_error_quota("claude", format!("API error (HTTP {status})"), resp).await;
+
+        let prefix = "API error (HTTP 503 Service Unavailable): ";
+        let error = quota.error.as_deref().expect("error message");
+        assert!(error.starts_with(prefix), "unexpected error: {error}");
+        assert_eq!(
+            error[prefix.len()..].chars().count(),
+            ERROR_BODY_MAX_CHARS + 1
+        );
+        assert!(error.ends_with('…'));
+        assert!(!error.contains('\n'));
+        assert!(!quota.success);
+        assert!(matches!(quota.credential_status, CredentialStatus::Valid));
+
+        server.finish();
     }
 }
