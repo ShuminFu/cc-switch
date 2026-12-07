@@ -50,9 +50,24 @@ const TRANSPORTS: Record<AutoSyncTransport, TransportConfig> = {
 };
 
 interface ShownError {
-  /** `errorCode`, or the error text when there is no code. */
+  /** See {@link autoSyncErrorKey}. */
   key: string;
   shownAt: number;
+}
+
+/**
+ * What makes two auto-sync errors "identical" for the dedupe.
+ *
+ * `sync.remote_changed` is shown with its own fixed text, so its code alone is
+ * the key. Other codes are generic (e.g. `webdav.http.status` covers every
+ * HTTP status) and their toast shows the error text, so the same code with a
+ * different text (a 507 after a 401) is a different error.
+ */
+function autoSyncErrorKey(payload: SyncStatusUpdatedPayload): string {
+  if (payload.errorCode === REMOTE_CHANGED_ERROR_CODE) {
+    return payload.errorCode;
+  }
+  return `${payload.errorCode ?? ""}\n${payload.error ?? ""}`;
 }
 
 export interface UseAutoSyncStatusToastsOptions {
@@ -63,8 +78,8 @@ export interface UseAutoSyncStatusToastsOptions {
 /**
  * Listens to the auto-sync status events of both transports, refreshes the
  * settings query on every event, and shows at most one error toast per
- * failure episode: an identical error (same `errorCode`, or same text) stays
- * hidden until an auto upload of that transport succeeds or
+ * failure episode: an identical error (see `autoSyncErrorKey`) stays hidden
+ * until an auto upload of that transport succeeds or
  * {@link AUTO_SYNC_ERROR_RESHOW_MS} have passed since it was shown. A
  * different error replaces the toast (stable id per transport).
  */
@@ -91,7 +106,7 @@ export function useAutoSyncStatusToasts({
     }
     if (payload.status !== "error") return;
 
-    const key = payload.errorCode || payload.error || "";
+    const key = autoSyncErrorKey(payload);
     const now = Date.now();
     const last = lastShownRef.current[transport];
     if (

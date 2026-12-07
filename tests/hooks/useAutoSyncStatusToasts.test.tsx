@@ -171,6 +171,36 @@ describe("useAutoSyncStatusToasts", () => {
     );
   });
 
+  it("generic_code_with_different_text_shows_again", async () => {
+    renderToasts();
+    // `webdav.http.status` covers every HTTP status: only the text tells them apart.
+    const httpError = (status: string) => ({
+      source: "auto",
+      status: "error",
+      error: `WebDAV GET failed: ${status}`,
+      errorCode: "webdav.http.status",
+    });
+
+    await emit(WEBDAV_EVENT, httpError("401 Unauthorized"));
+    await emit(WEBDAV_EVENT, httpError("401 Unauthorized"));
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+
+    await emit(WEBDAV_EVENT, httpError("507 Insufficient Storage"));
+    expect(toastErrorMock).toHaveBeenCalledTimes(2);
+    expect(lastToast().message).toBe(
+      "settings.webdavSync.autoSyncFailedToast|WebDAV GET failed: 507 Insufficient Storage",
+    );
+
+    // remote_changed is keyed by its code alone: its text names the remote
+    // device and time, but the toast shows a fixed message.
+    await emit(WEBDAV_EVENT, remoteChanged);
+    await emit(WEBDAV_EVENT, {
+      ...remoteChanged,
+      error: `${REMOTE_CHANGED_TEXT} (later upload)`,
+    });
+    expect(toastErrorMock).toHaveBeenCalledTimes(3);
+  });
+
   it("remote_changed_uses_localized_key_and_action", async () => {
     const { onOpenSyncSettings } = renderToasts();
 
