@@ -84,8 +84,12 @@ vi.mock("@/components/JsonEditor", () => ({
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 
 const SAVED_SNIPPET = pretty({ env: { COMMON_FLAG: "1" } });
-// validateJsonConfig(value, "通用配置片段") for a JSON syntax error
-const INVALID_SNIPPET_ERROR = "通用配置片段JSON格式错误，请检查语法";
+// Snippet error paragraphs (modal and editor); asserted by presence only so a
+// wording change does not break these tests.
+const snippetErrors = () =>
+  Array.from(document.querySelectorAll("p.text-red-500")).filter((el) =>
+    el.textContent?.trim(),
+  );
 
 /** Claude editor wired to the real snippet hook, as ProviderForm does. */
 function ClaudeHarness({ initialConfig }: { initialConfig: string }) {
@@ -288,12 +292,12 @@ describe("Common config modals", () => {
 
     expect(screen.getByTestId("common-config-panel")).toBeInTheDocument();
     expect(snippetEditor().value).toBe('{ "env": ');
-    expect(screen.getByText(INVALID_SNIPPET_ERROR)).toBeInTheDocument();
+    expect(snippetErrors()).toHaveLength(1);
     expect(setCommonConfigSnippetMock).not.toHaveBeenCalled();
 
     // Cancel discards the draft and clears the error.
     fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
-    expect(screen.queryByText(INVALID_SNIPPET_ERROR)).not.toBeInTheDocument();
+    expect(snippetErrors()).toHaveLength(0);
     expect(setCommonConfigSnippetMock).not.toHaveBeenCalled();
   });
 
