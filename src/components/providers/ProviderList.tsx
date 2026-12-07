@@ -46,35 +46,7 @@ import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
-import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
-
-const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-
-// Endpoint URLs stored in a provider's config (the card shows one of them when
-// there are no notes/website), so searching for a visible host finds the card.
-function getSearchableEndpoints(provider: Provider): string[] {
-  const config = asRecord(provider.settingsConfig);
-  if (!config) return [];
-
-  const env = asRecord(config.env);
-  const options = asRecord(config.options);
-  const codexToml = typeof config.config === "string" ? config.config : "";
-
-  return [
-    env?.ANTHROPIC_BASE_URL,
-    env?.GOOGLE_GEMINI_BASE_URL,
-    config.baseUrl,
-    config.base_url,
-    options?.baseURL,
-    codexToml.includes("base_url") ? extractCodexBaseUrl(codexToml) : undefined,
-  ].filter(
-    (value): value is string =>
-      typeof value === "string" && value.trim() !== "",
-  );
-}
+import { buildProviderSearchText } from "@/utils/providerSearch";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -310,21 +282,25 @@ export function ProviderList({
   // 过滤视图中只渲染部分供应商，而排序基于完整列表，禁用拖拽避免相对隐藏项移动
   const isFiltering = searchTerm.trim() !== "";
 
+  // 配置解析（含 Codex TOML）只在供应商数据变化时进行，而不是每次按键
+  const searchIndex = useMemo(
+    () =>
+      new Map(
+        sortedProviders.map((provider) => [
+          provider.id,
+          buildProviderSearchText(appId, provider),
+        ]),
+      ),
+    [sortedProviders, appId],
+  );
+
   const filteredProviders = useMemo(() => {
     const keyword = searchTerm.trim().toLowerCase();
     if (!keyword) return sortedProviders;
-    return sortedProviders.filter((provider) => {
-      const fields = [
-        provider.name,
-        provider.notes,
-        provider.websiteUrl,
-        ...getSearchableEndpoints(provider),
-      ];
-      return fields.some((field) =>
-        field?.toString().toLowerCase().includes(keyword),
-      );
-    });
-  }, [searchTerm, sortedProviders]);
+    return sortedProviders.filter((provider) =>
+      searchIndex.get(provider.id)?.includes(keyword),
+    );
+  }, [searchTerm, sortedProviders, searchIndex]);
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -516,7 +492,7 @@ export function ProviderList({
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
                   placeholder={t("provider.searchPlaceholder", {
-                    defaultValue: "Search name, notes, or URL...",
+                    defaultValue: "Search name, notes, URL, or model...",
                   })}
                   aria-label={t("provider.searchAriaLabel", {
                     defaultValue: "Search providers",
@@ -549,10 +525,25 @@ export function ProviderList({
                 </Button>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>
-                  {t("provider.searchScopeHint", {
-                    defaultValue: "Matches provider name, notes, and URL.",
-                  })}
+                <span className="flex flex-wrap items-center gap-x-2">
+                  <span>
+                    {t("provider.searchScopeHint", {
+                      defaultValue:
+                        "Matches provider name, notes, URL, and model IDs.",
+                    })}
+                  </span>
+                  {isFiltering && (
+                    <span
+                      className="font-medium text-foreground"
+                      aria-live="polite"
+                    >
+                      {t("provider.searchResultCount", {
+                        count: filteredProviders.length,
+                        total: sortedProviders.length,
+                        defaultValue: "{{count}} of {{total}}",
+                      })}
+                    </span>
+                  )}
                 </span>
                 <span>
                   {t("provider.searchCloseHint", {

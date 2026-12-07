@@ -289,7 +289,7 @@ describe("ProviderList Component", () => {
 
     fireEvent.keyDown(window, { key: "f", metaKey: true });
     const searchInput = screen.getByPlaceholderText(
-      "Search name, notes, or URL...",
+      "Search name, notes, URL, or model...",
     );
     // Initially both providers are rendered
     expect(screen.getByTestId("provider-card-alpha")).toBeInTheDocument();
@@ -310,7 +310,7 @@ describe("ProviderList Component", () => {
   describe("search", () => {
     const renderList = (
       providers: Provider[],
-      appId: "claude" | "openclaw" = "claude",
+      appId: "claude" | "codex" | "openclaw" = "claude",
     ) => {
       useDragSortMock.mockReturnValue({
         sortedProviders: providers,
@@ -335,7 +335,7 @@ describe("ProviderList Component", () => {
     const openSearch = () => {
       fireEvent.keyDown(window, { key: "f", metaKey: true });
       return screen.getByPlaceholderText(
-        "Search name, notes, or URL...",
+        "Search name, notes, URL, or model...",
       ) as HTMLInputElement;
     };
 
@@ -459,6 +459,74 @@ describe("ProviderList Component", () => {
       expect(
         screen.queryByTestId("provider-card-claw"),
       ).not.toBeInTheDocument();
+    });
+
+    it("matches a Claude provider by a configured model ID and shows the match count", () => {
+      renderList([
+        createProvider({
+          id: "zhipu",
+          name: "Zhipu Relay",
+          settingsConfig: {
+            env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "GLM-4.6" },
+          },
+        }),
+        createProvider({
+          id: "kimi",
+          name: "Kimi",
+          settingsConfig: { env: { ANTHROPIC_MODEL: "kimi-k2" } },
+        }),
+        createProvider({ id: "plain", name: "Plain" }),
+      ]);
+
+      const searchInput = openSearch();
+      expect(screen.queryByText(/ of 3$/)).not.toBeInTheDocument();
+
+      fireEvent.change(searchInput, { target: { value: "glm-4.6" } });
+
+      expect(screen.getByTestId("provider-card-zhipu")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("provider-card-kimi"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("provider-card-plain"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("1 of 3")).toBeInTheDocument();
+
+      fireEvent.change(searchInput, { target: { value: "-" } });
+      expect(screen.getByText("2 of 3")).toBeInTheDocument();
+
+      fireEvent.change(searchInput, { target: { value: "" } });
+      expect(screen.queryByText(/ of 3$/)).not.toBeInTheDocument();
+      expect(screen.getByTestId("provider-card-plain")).toBeInTheDocument();
+    });
+
+    it("matches a Codex provider by the model in its TOML config", () => {
+      renderList(
+        [
+          createProvider({
+            id: "codex-glm",
+            name: "Codex GLM",
+            settingsConfig: {
+              config:
+                'model_provider = "custom"\nmodel = "glm-4.6"\n[model_providers.custom]\nbase_url = "https://glm.example.com/v1"\n',
+            },
+          }),
+          createProvider({
+            id: "codex-gpt",
+            name: "Codex GPT",
+            settingsConfig: { config: 'model = "gpt-5.5"\n' },
+          }),
+        ],
+        "codex",
+      );
+
+      fireEvent.change(openSearch(), { target: { value: "GLM-4.6" } });
+
+      expect(screen.getByTestId("provider-card-codex-glm")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("provider-card-codex-gpt"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("1 of 2")).toBeInTheDocument();
     });
   });
 });
