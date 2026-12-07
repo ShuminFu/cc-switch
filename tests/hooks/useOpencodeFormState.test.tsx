@@ -274,6 +274,32 @@ describe("useOpencodeFormState", () => {
       },
     );
 
+    it("leaves out model entries the editors cannot render", () => {
+      const { result, editJson } = renderOpencodeFormState(base);
+
+      expect(() =>
+        editJson({
+          ...base,
+          models: { m: null, n: 7, o: "x", p: [], "model-b": { name: "B" } },
+        }),
+      ).not.toThrow();
+
+      expect(result.current.opencodeModels).toEqual({
+        "model-b": { name: "B" },
+      });
+    });
+
+    it("leaves out unusable model entries of a saved config on load", () => {
+      const { result } = renderOpencodeFormState({
+        ...base,
+        models: { m: null, saved: { name: "Saved" } },
+      });
+
+      expect(result.current.opencodeModels).toEqual({
+        saved: { name: "Saved" },
+      });
+    });
+
     it("does not parse settingsConfig for other apps", () => {
       const parse = vi.spyOn(JSON, "parse");
       const marker = JSON.stringify({ options: { baseURL: "https://x" } });

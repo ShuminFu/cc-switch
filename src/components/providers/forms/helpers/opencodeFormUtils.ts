@@ -1,4 +1,9 @@
-import type { OpenCodeModel, OpenCodeProviderConfig } from "@/types";
+import type {
+  OpenClawModel,
+  OpenCodeModel,
+  OpenCodeProviderConfig,
+} from "@/types";
+import { isPlainObject } from "@/lib/requestOverrides";
 import type { PricingModelSourceOption } from "../ProviderAdvancedConfig";
 
 // ── Default configs ──────────────────────────────────────────────────
@@ -69,6 +74,36 @@ export const OPENCLAW_DEFAULT_CONFIG = JSON.stringify(
 
 // ── Pure functions ───────────────────────────────────────────────────
 
+/**
+ * The OpenCode models a settingsConfig value can show in the model editor.
+ * Entries that are not objects (e.g. `null` typed in the JSON editor) would
+ * crash the editor, so they are left out.
+ */
+export function toOpencodeModels(
+  value: unknown,
+): Record<string, OpenCodeModel> {
+  if (!isPlainObject(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(([, model]) => isPlainObject(model)),
+  ) as Record<string, OpenCodeModel>;
+}
+
+/**
+ * The OpenClaw models a settingsConfig value can show in the model editor:
+ * non-object entries are left out and a non-array `input` is dropped.
+ */
+export function toOpenclawModels(value: unknown): OpenClawModel[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isPlainObject).map((model) => {
+    if (model.input === undefined || Array.isArray(model.input)) {
+      return model as unknown as OpenClawModel;
+    }
+    const withoutInput = { ...model };
+    delete withoutInput.input;
+    return withoutInput as unknown as OpenClawModel;
+  });
+}
+
 export function isKnownOpencodeOptionKey(key: string): boolean {
   return OPENCODE_KNOWN_OPTION_KEYS.includes(
     key as (typeof OPENCODE_KNOWN_OPTION_KEYS)[number],
@@ -86,10 +121,7 @@ export function parseOpencodeConfig(
       parsed.options && typeof parsed.options === "object"
         ? (parsed.options as OpenCodeProviderConfig["options"])
         : {},
-    models:
-      parsed.models && typeof parsed.models === "object"
-        ? (parsed.models as Record<string, OpenCodeModel>)
-        : {},
+    models: toOpencodeModels(parsed.models),
   });
 
   try {

@@ -100,3 +100,73 @@ describe("ProviderForm settingsConfig sync (additive apps)", () => {
     expect(settings.models["json-model"]).toEqual({ name: "JSON Model" });
   });
 });
+
+describe("ProviderForm settingsConfig sync with unusable model entries", () => {
+  const OPENCLAW_EDITOR = /"api": "openai-completions"/;
+  const HERMES_EDITOR = /"base_url": "https:\/\/api\.example\.com\/v1"/;
+  const OPENCODE_EDITOR = /"npm": "@ai-sdk\/openai-compatible"/;
+  const BASE_URL = "https://json.example.com/v1";
+
+  it.each([
+    {
+      name: "openclaw models: [null]",
+      appId: "openclaw" as const,
+      editor: OPENCLAW_EDITOR,
+      baseUrlField: "openclaw-baseurl",
+      config: {
+        baseUrl: BASE_URL,
+        apiKey: "sk-json",
+        api: "openai-completions",
+        models: [null],
+      },
+    },
+    {
+      name: "openclaw input: {}",
+      appId: "openclaw" as const,
+      editor: OPENCLAW_EDITOR,
+      baseUrlField: "openclaw-baseurl",
+      config: {
+        baseUrl: BASE_URL,
+        apiKey: "sk-json",
+        api: "openai-completions",
+        models: [{ id: "m", input: {} }],
+      },
+    },
+    {
+      name: "hermes models: [null]",
+      appId: "hermes" as const,
+      editor: HERMES_EDITOR,
+      baseUrlField: "hermes-baseurl",
+      config: {
+        name: "hermes-relay",
+        base_url: BASE_URL,
+        api_key: "sk-json",
+        models: [null],
+      },
+    },
+    {
+      name: "opencode models: { m: null }",
+      appId: "opencode" as const,
+      editor: OPENCODE_EDITOR,
+      baseUrlField: "opencode-baseurl",
+      config: {
+        npm: "@ai-sdk/openai-compatible",
+        options: { baseURL: BASE_URL, apiKey: "sk-json" },
+        models: { m: null },
+      },
+    },
+  ])(
+    "$name keeps the form mounted",
+    async ({ appId, editor, baseUrlField, config }) => {
+      const { container, waitForReady } = renderProviderForm({ appId });
+      await waitForReady();
+
+      editJson(editor, config);
+
+      await waitFor(() => {
+        expect(byId(container, baseUrlField)).toHaveValue(BASE_URL);
+      });
+      expect(container.querySelector("form")).toBeInTheDocument();
+    },
+  );
+});

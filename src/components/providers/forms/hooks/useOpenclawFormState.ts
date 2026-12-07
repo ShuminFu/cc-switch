@@ -3,7 +3,10 @@ import type { OpenClawModel, OpenClawProviderConfig } from "@/types";
 import type { AppId } from "@/lib/api";
 import { useProvidersQuery } from "@/lib/query/queries";
 import { isPlainObject } from "@/lib/requestOverrides";
-import { OPENCLAW_DEFAULT_CONFIG } from "../helpers/opencodeFormUtils";
+import {
+  OPENCLAW_DEFAULT_CONFIG,
+  toOpenclawModels,
+} from "../helpers/opencodeFormUtils";
 import { useSettingsConfigSync } from "./useSettingsConfigSync";
 
 interface UseOpenclawFormStateParams {
@@ -103,7 +106,9 @@ export function useOpenclawFormState({
 
   const [openclawModels, setOpenclawModels] = useState<OpenClawModel[]>(() => {
     if (appId !== "openclaw") return [];
-    return parseOpenclawField<OpenClawModel[]>(initialData, "models", []);
+    return toOpenclawModels(
+      parseOpenclawField<unknown>(initialData, "models", []),
+    );
   });
 
   const [openclawUserAgent, setOpenclawUserAgent] = useState<boolean>(() => {
@@ -120,9 +125,7 @@ export function useOpenclawFormState({
       setOpenclawBaseUrl(stringField(config?.baseUrl, ""));
       setOpenclawApiKey(stringField(config?.apiKey, ""));
       setOpenclawApi(stringField(config?.api, "openai-completions"));
-      setOpenclawModels(
-        Array.isArray(config?.models) ? (config.models as OpenClawModel[]) : [],
-      );
+      setOpenclawModels(toOpenclawModels(config?.models));
       setOpenclawUserAgent(findUserAgentKey(config?.headers) !== undefined);
     },
     [],
