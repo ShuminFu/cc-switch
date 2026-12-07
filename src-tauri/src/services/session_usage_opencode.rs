@@ -186,12 +186,13 @@ fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, 
         }
     }
 
+    // 本轮已提交的行先通知前端：下方文件级状态写入失败提前返回时也不漏通知。
+    notify_if_imported(result.imported);
+
     // 仅在本轮完全成功时推进文件级状态；否则保留下次重试入口。
     if !has_sync_errors {
         update_sync_state(db, &db_path_str, file_modified, 0)?;
     }
-
-    notify_if_imported(result.imported);
 
     if result.imported > 0 {
         log::info!(
@@ -782,6 +783,29 @@ mod tests {
         assert_eq!((retried.imported, retried.skipped), (1, 0));
         assert!(retried.errors.is_empty());
         assert!(get_sync_state(&db, &oc_key)?.0 > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_opencode_notifies_even_if_file_state_write_fails() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{clear_commit_hook, fail_nth_commit};
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        create_opencode_db(&oc_path, "s1");
+        add_opencode_message(&oc_path, "s1", "m1", ms_days_ago(1));
+        set_mtime_secs(&oc_path, 1_900_000_000);
+        take_notify_count();
+
+        // 第 1 次提交是会话批次（行 + 会话级状态），第 2 次是文件级状态：让后者失败。
+        // 行已提交，提前返回 Err 时也必须通知前端。
+        fail_nth_commit(&db, 2)?;
+        assert!(sync_opencode_db(&db, &oc_path).is_err());
+        clear_commit_hook(&db)?;
+        assert!(request_exists(&db, "opencode_session:s1:m1")?);
+        assert_eq!(take_notify_count(), 1);
         Ok(())
     }
 
