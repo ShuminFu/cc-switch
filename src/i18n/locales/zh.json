@@ -1755,10 +1755,40 @@
     "title": "MCP 管理",
     "import": "导入",
     "importExisting": "导入已有",
+    "importJson": "导入 JSON",
     "addMcp": "添加MCP",
     "claudeTitle": "Claude Code MCP 管理",
     "codexTitle": "Codex MCP 管理",
     "geminiTitle": "Gemini MCP 管理",
+    "bulkImport": {
+      "title": "从 JSON 导入 MCP 服务器",
+      "hint": "粘贴 mcpServers 配置块（Claude Code、Cursor 及大多数 README 使用的格式）、VS Code 的 servers 配置块，或服务器 ID 到配置的映射，可一次导入多个服务器。",
+      "inputLabel": "JSON",
+      "placeholder": "{\n  \"mcpServers\": {\n    \"fetch\": { \"command\": \"uvx\", \"args\": [\"mcp-server-fetch\"] }\n  }\n}",
+      "preview": "识别到的服务器：{{count}} 个",
+      "existing": "已存在 — 将为所选应用启用，保留其现有配置",
+      "existingUnchanged": "已存在 — 未选择任何应用，保持不变",
+      "inputPlaceholderWarning": "包含 ${input:…} 占位符，将按原文导入",
+      "targetApps": "启用到应用",
+      "noAppsHint": "未选择任何应用：新服务器只会保存，不会在任何应用中启用",
+      "tooMany": "一次最多导入 {{max}} 个服务器",
+      "import": "导入 {{count}} 个",
+      "importing": "导入中...",
+      "summary": "成功导入 {{ok}} 个，失败 {{failed}} 个",
+      "failed": "导入失败",
+      "error": {
+        "invalidJson": "JSON 格式无效",
+        "notObject": "JSON 必须是对象",
+        "noServers": "未找到 MCP 服务器。请粘贴 mcpServers 或 servers 配置块，或服务器 ID 到配置的映射"
+      },
+      "issue": {
+        "invalidId": "ID 无效：不能为空、不超过 128 个字符，且不能有首尾空格或控制字符",
+        "notObject": "服务器配置必须是 JSON 对象",
+        "commandRequired": "缺少 command",
+        "urlRequired": "缺少 url",
+        "invalidType": "type 必须是 stdio、http 或 sse"
+      }
+    },
     "unifiedPanel": {
       "title": "MCP 服务器管理",
       "addServer": "添加服务器",
@@ -1867,7 +1897,7 @@
       "jsonInvalid": "JSON 格式错误，请检查",
       "tomlInvalid": "TOML 格式错误，请检查",
       "commandRequired": "请填写命令",
-      "singleServerObjectRequired": "此处只需单个服务器对象，请不要粘贴包含 mcpServers 的整份配置",
+      "singleServerObjectRequired": "此处只能粘贴单个服务器配置；如需一次添加多个服务器，请使用 MCP 页面顶部的「导入 JSON」",
       "saveFailed": "保存失败",
       "deleteFailed": "删除失败"
     },

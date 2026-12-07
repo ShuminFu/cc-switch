@@ -74,3 +74,23 @@ export function useImportMcpFromApps() {
     },
   });
 }
+
+/**
+ * 批量导入粘贴的 MCP 服务器 JSON（一次后端调用）
+ */
+export function useImportMcpServersJson() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      servers,
+      apps,
+    }: {
+      servers: Record<string, unknown>;
+      apps: Parameters<typeof mcpApi.importServersJson>[1];
+    }) => mcpApi.importServersJson(servers, apps),
+    // 与 import_mcp_from_apps 相同：逐条导入，部分失败时其余已入库，始终刷新列表
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
+    },
+  });
+}

@@ -9,7 +9,7 @@ use crate::error::AppError;
 use crate::services::McpService;
 use crate::store::AppState;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// MCP import result
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +122,24 @@ pub fn import_mcp_from_deeplink(
     // `enabled=false`: store only, never touch live configs.
     let store_only = request.enabled == Some(false);
 
+    import_mcp_server_map(state, mcp_servers, &target_apps, store_only)
+}
+
+/// Import a map of MCP server id -> server spec (the shared core of the
+/// deep-link import and the "Import JSON" bulk import).
+///
+/// - An existing id keeps its stored spec and other fields; only the target
+///   apps are merged in (never disabling an app). With `store_only` it is left
+///   untouched.
+/// - A new id is validated (id rules and `validate_server_spec`) and stored
+///   enabled for `target_apps`, or with every app disabled when `store_only`.
+/// - Failures are reported per entry in `failed` and never abort the batch.
+pub(crate) fn import_mcp_server_map(
+    state: &AppState,
+    mcp_servers: &Map<String, Value>,
+    target_apps: &McpApps,
+    store_only: bool,
+) -> Result<McpImportResult, AppError> {
     // Get existing servers to check for duplicates
     let existing_servers = state.db.get_all_mcp_servers()?;
 
@@ -144,7 +162,7 @@ pub fn import_mcp_from_deeplink(
             // Server exists - merge apps only, keep other fields unchanged
             log::info!("MCP server '{id}' already exists, merging apps only");
 
-            let merged_apps = merge_mcp_apps(&existing.apps, &target_apps);
+            let merged_apps = merge_mcp_apps(&existing.apps, target_apps);
 
             McpServer {
                 id: existing.id.clone(),

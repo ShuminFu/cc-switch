@@ -18,6 +18,7 @@ import {
   History,
   BarChart2,
   Download,
+  FileJson,
   FolderArchive,
   Search,
   FolderOpen,
@@ -1347,6 +1348,15 @@ function App() {
                     >
                       <Download className="w-4 h-4 mr-2" />
                       {t("mcp.importExisting")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => mcpPanelRef.current?.openBulkImport()}
+                      className="hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <FileJson className="w-4 h-4 mr-2" />
+                      {t("mcp.importJson")}
                     </Button>
                     <Button
                       variant="ghost"

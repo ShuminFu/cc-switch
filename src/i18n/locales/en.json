@@ -1755,10 +1755,40 @@
     "title": "MCP Management",
     "import": "Import",
     "importExisting": "Import Existing",
+    "importJson": "Import JSON",
     "addMcp": "Add MCP",
     "claudeTitle": "Claude Code MCP Management",
     "codexTitle": "Codex MCP Management",
     "geminiTitle": "Gemini MCP Management",
+    "bulkImport": {
+      "title": "Import MCP servers from JSON",
+      "hint": "Paste an mcpServers block (Claude Code, Cursor and most READMEs), a VS Code servers block, or a map of server id to config. Several servers are imported at once.",
+      "inputLabel": "JSON",
+      "placeholder": "{\n  \"mcpServers\": {\n    \"fetch\": { \"command\": \"uvx\", \"args\": [\"mcp-server-fetch\"] }\n  }\n}",
+      "preview": "Servers found: {{count}}",
+      "existing": "Already exists — will be enabled for the selected apps; its config is kept",
+      "existingUnchanged": "Already exists — left unchanged because no app is selected",
+      "inputPlaceholderWarning": "Contains ${input:…} placeholders, which are imported as literal text",
+      "targetApps": "Enable for apps",
+      "noAppsHint": "No app selected: new servers are saved without being enabled in any app",
+      "tooMany": "At most {{max}} servers can be imported at once",
+      "import": "Import {{count}}",
+      "importing": "Importing...",
+      "summary": "{{ok}} imported, {{failed}} failed",
+      "failed": "Import failed",
+      "error": {
+        "invalidJson": "Invalid JSON",
+        "notObject": "The JSON must be an object",
+        "noServers": "No MCP servers found. Paste an mcpServers or servers block, or a map of server id to config"
+      },
+      "issue": {
+        "invalidId": "Invalid id: it must be non-empty, at most 128 characters, without surrounding spaces or control characters",
+        "notObject": "The server config must be a JSON object",
+        "commandRequired": "Missing command",
+        "urlRequired": "Missing url",
+        "invalidType": "type must be stdio, http or sse"
+      }
+    },
     "unifiedPanel": {
       "title": "MCP Server Management",
       "addServer": "Add Server",
@@ -1867,7 +1897,7 @@
       "jsonInvalid": "Invalid JSON format",
       "tomlInvalid": "Invalid TOML format",
       "commandRequired": "Please enter command",
-      "singleServerObjectRequired": "Please paste a single MCP server object (do not include top-level mcpServers)",
+      "singleServerObjectRequired": "Paste a single MCP server here. To add several servers at once, use \"Import JSON\" at the top of the MCP page",
       "saveFailed": "Save failed",
       "deleteFailed": "Delete failed"
     },

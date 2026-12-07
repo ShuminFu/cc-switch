@@ -199,3 +199,81 @@ pub async fn toggle_mcp_app(
 pub async fn import_mcp_from_apps(state: State<'_, AppState>) -> Result<usize, String> {
     McpService::import_from_all_apps(&state).map_err(|e| e.to_string())
 }
+
+/// Upper bound on the number of servers accepted by one "Import JSON" call.
+const MAX_BULK_IMPORT_SERVERS: usize = 100;
+
+/// Validate the size of a bulk-import map and decide whether it is store-only
+/// (no target app selected: new servers are stored disabled, existing ones are
+/// left untouched, and no live config is written).
+fn prepare_bulk_import(
+    servers: &serde_json::Map<String, serde_json::Value>,
+    apps: &crate::app_config::McpApps,
+) -> Result<bool, String> {
+    if servers.is_empty() {
+        return Err("No MCP servers to import".to_string());
+    }
+    if servers.len() > MAX_BULK_IMPORT_SERVERS {
+        return Err(format!(
+            "Too many MCP servers in one import ({}, at most {MAX_BULK_IMPORT_SERVERS})",
+            servers.len()
+        ));
+    }
+    Ok(apps.is_empty())
+}
+
+/// 批量导入粘贴的 MCP 服务器（`{"mcpServers": {...}}` / `{"servers": {...}}` 中的映射）
+///
+/// 复用深链接导入的核心：校验 id 与 spec、逐条报告失败；已存在的 id 只合并启用的应用，
+/// 保留已保存的配置，不会关闭任何已启用的应用。
+#[tauri::command]
+pub async fn import_mcp_servers_json(
+    app: tauri::AppHandle,
+    servers: serde_json::Map<String, serde_json::Value>,
+    apps: crate::app_config::McpApps,
+) -> Result<crate::deeplink::McpImportResult, String> {
+    let store_only = prepare_bulk_import(&servers, &apps)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        crate::deeplink::import_mcp_server_map(&state, &servers, &apps, store_only)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("MCP import task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_config::McpApps;
+    use serde_json::{json, Map, Value};
+
+    fn server_map(count: usize) -> Map<String, Value> {
+        (0..count)
+            .map(|i| (format!("s{i}"), json!({ "command": "echo" })))
+            .collect()
+    }
+
+    #[test]
+    fn bulk_import_rejects_empty_and_oversized_maps() {
+        let apps = McpApps {
+            claude: true,
+            ..McpApps::default()
+        };
+        assert!(prepare_bulk_import(&Map::new(), &apps).is_err());
+        assert!(prepare_bulk_import(&server_map(MAX_BULK_IMPORT_SERVERS + 1), &apps).is_err());
+        assert_eq!(
+            prepare_bulk_import(&server_map(MAX_BULK_IMPORT_SERVERS), &apps),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn bulk_import_is_store_only_without_apps() {
+        assert_eq!(
+            prepare_bulk_import(&server_map(1), &McpApps::default()),
+            Ok(true)
+        );
+    }
+}

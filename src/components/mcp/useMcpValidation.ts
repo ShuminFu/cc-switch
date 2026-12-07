@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { validateToml, tomlToMcpServer } from "@/utils/tomlUtils";
+import { checkMcpSpecShape } from "./mcpSpecRules";
 
 export function useMcpValidation() {
   const { t } = useTranslation();
@@ -72,12 +73,16 @@ export function useMcpValidation() {
             return t("mcp.error.singleServerObjectRequired");
           }
 
+          // 表单内只校验显式声明的 type；省略 type 的情况交给保存时的后端校验
           const typ = (obj as any)?.type;
-          if (typ === "stdio" && !(obj as any)?.command?.trim()) {
-            return t("mcp.error.commandRequired");
-          }
-          if ((typ === "http" || typ === "sse") && !(obj as any)?.url?.trim()) {
-            return t("mcp.wizard.urlRequired");
+          if (typ === "stdio" || typ === "http" || typ === "sse") {
+            const issue = checkMcpSpecShape(obj);
+            if (issue === "commandRequired") {
+              return t("mcp.error.commandRequired");
+            }
+            if (issue === "urlRequired") {
+              return t("mcp.wizard.urlRequired");
+            }
           }
         }
       } catch {
