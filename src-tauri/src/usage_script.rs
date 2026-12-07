@@ -13,6 +13,11 @@ const JS_EXEC_TIMEOUT: Duration = Duration::from_secs(5);
 const JS_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 /// Largest response body handed to the extractor.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Native stack budget for each QuickJS runtime. This is the default of the
+/// QuickJS bundled with rquickjs 0.8; the engine bundled with 0.11 defaults
+/// to 1 MiB, so the limit is set explicitly. Deep recursion fails with a
+/// RangeError and most of the 2 MiB blocking-thread stack stays free.
+const JS_STACK_LIMIT: usize = 256 * 1024;
 
 /// 执行用量查询脚本
 pub async fn execute_usage_script(
@@ -75,18 +80,41 @@ where
     F: FnOnce() -> Result<T, AppError> + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(job).await.map_err(|e| {
-        AppError::localized(
-            "usage_script.js_task_failed",
-            format!("脚本执行任务失败: {e}"),
-            format!("Script execution task failed: {e}"),
-        )
-    })?
+    run_js_blocking_within(job, JS_EXEC_TIMEOUT + JS_TASK_GRACE).await
 }
 
-/// Create a QuickJS runtime with a heap limit and an interrupt handler that
-/// aborts execution once `deadline` has passed. The default 256 KiB stack
-/// limit is kept as is.
+/// Extra time a JS phase may take past its own deadline before the caller
+/// stops waiting for it.
+const JS_TASK_GRACE: Duration = Duration::from_secs(2);
+
+/// Await `job` on the blocking pool for at most `limit`. The interrupt handler
+/// normally stops a script at its deadline; this outer bound only guarantees
+/// that the caller gets `usage_script.js_timeout` back if some path is not
+/// interruptible. It cannot stop the blocking thread itself.
+async fn run_js_blocking_within<T, F>(job: F, limit: Duration) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(job)).await {
+        Ok(joined) => joined.map_err(|e| {
+            AppError::localized(
+                "usage_script.js_task_failed",
+                format!("脚本执行任务失败: {e}"),
+                format!("Script execution task failed: {e}"),
+            )
+        })?,
+        Err(_) => {
+            log::warn!(
+                "usage script JS phase still running after {limit:?}; no longer waiting for it"
+            );
+            Err(js_timeout_error())
+        }
+    }
+}
+
+/// Create a QuickJS runtime with heap and stack limits and an interrupt
+/// handler that aborts execution once `deadline` has passed.
 fn sandboxed_runtime(deadline: Instant) -> Result<Runtime, AppError> {
     let runtime = Runtime::new().map_err(|e| {
         AppError::localized(
@@ -96,6 +124,7 @@ fn sandboxed_runtime(deadline: Instant) -> Result<Runtime, AppError> {
         )
     })?;
     runtime.set_memory_limit(JS_MEMORY_LIMIT);
+    runtime.set_max_stack_size(JS_STACK_LIMIT);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     Ok(runtime)
 }
@@ -888,6 +917,115 @@ mod tests {
         )
         .expect_err("throwing extractor");
         assert_eq!(error_key(&err), Some("usage_script.extractor_exec_failed"));
+    }
+
+    /// Deepest recursion `runtime` allows before QuickJS throws a RangeError.
+    fn max_recursion_depth(runtime: &Runtime) -> i32 {
+        let context = create_context(runtime).expect("context");
+        context.with(|ctx| {
+            ctx.eval::<i32, _>("var d = 0; function f() { d++; f(); } try { f(); } catch (e) {} d")
+                .expect("recursion probe")
+        })
+    }
+
+    #[test]
+    fn sandboxed_runtime_keeps_the_256_kib_stack_limit() {
+        let sandboxed =
+            max_recursion_depth(&sandboxed_runtime(deadline_in(5_000)).expect("runtime"));
+        let engine_default = max_recursion_depth(&Runtime::new().expect("runtime"));
+        assert!(sandboxed > 0);
+        // The engine's own default (1 MiB in rquickjs 0.11) allows about four
+        // times the depth of JS_STACK_LIMIT.
+        assert!(
+            sandboxed * 2 < engine_default,
+            "sandboxed depth {sandboxed} vs engine default {engine_default}"
+        );
+    }
+
+    #[test]
+    fn runaway_recursion_fails_without_crashing() {
+        let err = eval_request_config("function f() { return f() + 1; } f()", deadline_in(5_000))
+            .expect_err("runaway recursion must fail");
+        assert_eq!(error_key(&err), Some("usage_script.config_parse_failed"));
+
+        let err = run_extractor(
+            r#"({ request: {}, extractor: function () { function f() { return f() + 1; } return f(); } })"#,
+            "{}",
+            deadline_in(5_000),
+        )
+        .expect_err("runaway recursion must fail");
+        assert_eq!(error_key(&err), Some("usage_script.extractor_exec_failed"));
+    }
+
+    /// Catastrophic backtracking: the run time doubles with every extra "a",
+    /// so unless the regex engine polls the interrupt handler this runs for
+    /// hours past any deadline.
+    const BACKTRACKING_REGEX: &str = r#"/(a+)+$/.test("a".repeat(40) + "b")"#;
+
+    /// Runs `job` on its own thread and fails the test if it has not returned
+    /// within `limit`, so a regression fails fast instead of hanging the suite.
+    fn finishes_within<T: Send + 'static>(
+        limit: Duration,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        rx.recv_timeout(limit)
+            .unwrap_or_else(|_| panic!("JS did not return within {limit:?}"))
+    }
+
+    #[test]
+    fn regex_backtracking_in_config_times_out() {
+        let script = format!(
+            r#"({{ request: {{ url: "https://api.example.com", method: "GET", ok: {BACKTRACKING_REGEX} }} }})"#
+        );
+        let started = Instant::now();
+        let err = finishes_within(Duration::from_secs(2), move || {
+            eval_request_config(&script, deadline_in(300))
+        })
+        .expect_err("a backtracking regex must not succeed");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn regex_backtracking_in_extractor_times_out() {
+        let script = format!(
+            r#"({{
+                request: {{ url: "https://api.example.com", method: "GET" }},
+                extractor: function (response) {{ return {{ isValid: {BACKTRACKING_REGEX} }}; }}
+            }})"#
+        );
+        let started = Instant::now();
+        let err = finishes_within(Duration::from_secs(2), move || {
+            run_extractor(&script, "{}", deadline_in(300))
+        })
+        .expect_err("a backtracking regex must not succeed");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn run_js_blocking_stops_waiting_after_its_limit() {
+        let started = Instant::now();
+        let err = run_js_blocking_within(
+            || {
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(())
+            },
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("a job past the limit must not be awaited");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < Duration::from_millis(400));
+
+        let value = run_js_blocking_within(|| Ok(7), Duration::from_secs(5))
+            .await
+            .expect("a quick job returns its value");
+        assert_eq!(value, 7);
     }
 
     #[test]

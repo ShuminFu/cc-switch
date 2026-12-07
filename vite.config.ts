@@ -27,6 +27,8 @@ export default defineConfig(({ command }) => ({
     },
   },
   clearScreen: false,
-  envPrefix: ["VITE_", "TAURI_"],
+  // Tauri 2's own build variables use TAURI_ENV_. A bare "TAURI_" prefix would
+  // also expose TAURI_SIGNING_PRIVATE_KEY(_PASSWORD), which the release
+  // workflow sets before `pnpm tauri build` runs this build.
+  envPrefix: ["VITE_", "TAURI_ENV_"],
 }));
-
