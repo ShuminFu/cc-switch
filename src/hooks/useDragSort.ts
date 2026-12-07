@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
+import type { ProvidersQueryData } from "@/lib/query/queries";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -23,7 +24,9 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         ? "zh-CN"
         : i18n.language === "zh-TW"
           ? "zh-TW"
-          : "en-US";
+          : i18n.language === "ja"
+            ? "ja-JP"
+            : "en-US";
     return Object.values(providers).sort((a, b) => {
       if (a.sortIndex !== undefined && b.sortIndex !== undefined) {
         return a.sortIndex - b.sortIndex;
@@ -74,10 +77,32 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         sortIndex: index,
       }));
 
+      // 乐观更新：先写入缓存让列表立即停在新位置，避免等待后端写入与重新拉取期间卡片回弹
+      const providersKey = ["providers", appId];
+      await queryClient.cancelQueries({ queryKey: providersKey });
+      const snapshot =
+        queryClient.getQueryData<ProvidersQueryData>(providersKey);
+      if (snapshot) {
+        const sortIndexById = new Map(
+          updates.map(({ id, sortIndex }) => [id, sortIndex]),
+        );
+        queryClient.setQueryData<ProvidersQueryData>(providersKey, {
+          ...snapshot,
+          providers: Object.fromEntries(
+            Object.entries(snapshot.providers).map(([id, provider]) => [
+              id,
+              sortIndexById.has(id)
+                ? { ...provider, sortIndex: sortIndexById.get(id) }
+                : provider,
+            ]),
+          ),
+        });
+      }
+
       try {
         await providersApi.updateSortOrder(updates, appId);
         await queryClient.invalidateQueries({
-          queryKey: ["providers", appId],
+          queryKey: providersKey,
         });
 
         // 刷新故障转移队列（因为队列顺序依赖 sort_index）
@@ -100,12 +125,17 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
           { closeButton: true },
         );
       } catch (error) {
+        if (snapshot) {
+          queryClient.setQueryData(providersKey, snapshot);
+        }
         console.error("Failed to update provider sort order", error);
         toast.error(
           t("provider.sortUpdateFailed", {
             defaultValue: "排序更新失败",
           }),
         );
+        // 写入可能部分生效，回滚后仍以后端数据为准重新同步
+        await queryClient.invalidateQueries({ queryKey: providersKey });
       }
     },
     [sortedProviders, appId, queryClient, t],
