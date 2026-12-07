@@ -3,6 +3,9 @@
 This folder is the reviewed plan for the next development phase: **100 tickets** covering fixes, security
 hardening, performance, refactors, new features, tests, i18n/a11y and tooling, plus a reviewed backlog.
 
+**Status:** all 100 tickets are implemented, reviewed and merged, and post-merge integration audits are
+done. See [STATUS.md](STATUS.md) for the per-ticket record, gate results and audit findings.
+
 ## How this plan was produced
 
 1. **Discovery** — nine auditors each read one area of the codebase in depth (proxy core, protocol
