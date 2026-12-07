@@ -4579,3 +4579,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "usage_stats_query_tests.rs"]
+mod query_tests;
