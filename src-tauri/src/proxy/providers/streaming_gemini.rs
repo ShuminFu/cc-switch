@@ -5,8 +5,9 @@
 
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
-    build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
-    synthesize_tool_call_id, AnthropicToolSchemaHints,
+    build_anthropic_usage, gemini_finish_notice, is_synthesized_tool_call_id,
+    map_gemini_finish_reason, rectify_tool_call_parts, synthesize_tool_call_id,
+    AnthropicToolSchemaHints,
 };
 use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
 use bytes::Bytes;
@@ -16,27 +17,16 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
-    if blocked {
-        return "refusal";
+    // The stream ended (EOF) before Gemini sent any finishReason: the output
+    // was cut off, so never report it as a successful `end_turn`. The caller
+    // only reaches this with visible text; an empty truncated stream is
+    // reported as a `stream_truncated` error instead. Gemini delivers complete
+    // `functionCall.args`, so tool calls seen before a missing finishReason
+    // are still whole calls and stay `tool_use` (shared mapping below).
+    if reason.is_none() && !has_tool_use && !blocked {
+        return "max_tokens";
     }
-
-    match reason {
-        Some("MAX_TOKENS") => "max_tokens",
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => "refusal",
-        // Gemini delivers complete `functionCall.args`, so tool calls seen
-        // before a missing finishReason are still whole calls.
-        _ if has_tool_use => "tool_use",
-        // The stream ended (EOF) before Gemini sent any finishReason: the
-        // output was cut off, so never report it as a successful `end_turn`.
-        // The caller only reaches this with visible text; an empty truncated
-        // stream is reported as a `stream_truncated` error instead.
-        None => "max_tokens",
-        _ => "end_turn",
-    }
+    map_gemini_finish_reason(reason, has_tool_use, blocked)
 }
 
 /// Map a Gemini (`google.rpc.Status`-shaped) error object to an Anthropic
@@ -334,6 +324,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut text_thought_signature: Option<String> = None;
         let mut latest_usage: Option<Value> = None;
         let mut latest_finish_reason: Option<String> = None;
+        let mut latest_finish_message: Option<String> = None;
         let mut blocked_text: Option<String> = None;
         let mut saw_done = false;
 
@@ -442,6 +433,9 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         {
                             if let Some(reason) = candidate.get("finishReason").and_then(|value| value.as_str()) {
                                 latest_finish_reason = Some(reason.to_string());
+                            }
+                            if let Some(message) = candidate.get("finishMessage").and_then(|value| value.as_str()) {
+                                latest_finish_message = Some(message.to_string());
                             }
                             if let Some(usage) = chunk_json.get("usageMetadata") {
                                 latest_usage = Some(usage.clone());
@@ -561,8 +555,24 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             yield Ok(encode_sse("message_start", &event));
         }
 
+        // A tool-call failure (MALFORMED_FUNCTION_CALL, ...) with no other
+        // visible content is surfaced as a notice through the same text block
+        // as `blocked_text`. It is kept separate so the stop reason stays
+        // `end_turn` (only a prompt block maps to `refusal`).
+        let notice_text = if accumulated_text.is_empty()
+            && blocked_text.is_none()
+            && tool_call_snapshots.is_empty()
+        {
+            gemini_finish_notice(
+                latest_finish_reason.as_deref(),
+                latest_finish_message.as_deref(),
+            )
+        } else {
+            None
+        };
+
         if accumulated_text.is_empty() {
-            if let Some(blocked_text) = blocked_text.clone() {
+            if let Some(fallback_text) = blocked_text.clone().or_else(|| notice_text.clone()) {
                 let index = *text_block_index.get_or_insert_with(|| {
                     let assigned = next_content_index;
                     next_content_index += 1;
@@ -587,7 +597,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                     "index": index,
                     "delta": {
                         "type": "text_delta",
-                        "text": blocked_text
+                        "text": fallback_text
                     }
                 });
                 yield Ok(encode_sse("content_block_delta", &delta_event));
@@ -611,7 +621,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         ) {
             let tool_calls = tool_call_snapshots.clone();
             let shadow_text = if accumulated_text.is_empty() {
-                blocked_text.as_deref()
+                blocked_text.as_deref().or(notice_text.as_deref())
             } else {
                 Some(accumulated_text.as_str())
             };
@@ -1512,6 +1522,84 @@ mod tests {
         assert!(output.contains("Request blocked by Gemini safety filters: SAFETY"));
         assert!(output.contains("\"stop_reason\":\"refusal\""));
         assert_eq!(names.last(), Some(&"message_stop"));
+    }
+
+    #[test]
+    fn streaming_malformed_function_call_emits_text_block_with_end_turn() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_mal\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"MALFORMED_FUNCTION_CALL\",\"finishMessage\":\"Malformed function call: Bash(\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":4}}\n\n",
+            ]),
+            Some((store.clone(), "provider-mal", "session-mal")),
+        );
+        let events = parse_events(&output);
+
+        assert_eq!(
+            event_names(&events),
+            vec![
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "content_block_stop",
+                "message_delta",
+                "message_stop"
+            ]
+        );
+        assert_eq!(events[1].1["content_block"]["type"], "text");
+        assert_eq!(
+            events[2].1["delta"]["text"],
+            "[Gemini stopped: MALFORMED_FUNCTION_CALL] Malformed function call: Bash("
+        );
+        assert_eq!(events[4].1["delta"]["stop_reason"], "end_turn");
+
+        let shadow = store
+            .latest_assistant_content("provider-mal", "session-mal")
+            .expect("a notice turn must be recorded in the shadow store");
+        assert_eq!(
+            shadow["parts"],
+            json!([{
+                "text": "[Gemini stopped: MALFORMED_FUNCTION_CALL] Malformed function call: Bash("
+            }])
+        );
+    }
+
+    #[test]
+    fn streaming_missing_thought_signature_emits_notice() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_sig\",\"modelVersion\":\"gemini-3-pro-preview\",\"candidates\":[{\"content\":{\"role\":\"model\"},\"finishReason\":\"MISSING_THOUGHT_SIGNATURE\"}]}\n\n",
+            ]),
+            None,
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+
+        assert!(!names.contains(&"error"));
+        let text_deltas: Vec<&Value> = events
+            .iter()
+            .filter(|(name, _)| name == "content_block_delta")
+            .map(|(_, data)| &data["delta"]["text"])
+            .collect();
+        assert_eq!(
+            text_deltas,
+            vec![&json!("[Gemini stopped: MISSING_THOUGHT_SIGNATURE]")]
+        );
+        assert!(output.contains("\"stop_reason\":\"end_turn\""));
+    }
+
+    #[test]
+    fn streaming_notice_not_emitted_with_visible_text() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"responseId\":\"resp_mal_text\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"MALFORMED_FUNCTION_CALL\",\"content\":{\"parts\":[{\"text\":\"Let me run it\"}]}}]}\n\n",
+            ]),
+            None,
+        );
+
+        assert!(output.contains("Let me run it"));
+        assert!(!output.contains("[Gemini stopped:"));
+        assert!(output.contains("\"stop_reason\":\"end_turn\""));
     }
 
     #[test]

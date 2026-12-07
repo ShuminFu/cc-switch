@@ -237,12 +237,26 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         }
     }
 
-    let stop_reason = map_finish_reason(
-        candidate
-            .get("finishReason")
-            .and_then(|value| value.as_str()),
-        has_tool_use,
-    );
+    let finish_reason = candidate
+        .get("finishReason")
+        .and_then(|value| value.as_str());
+    let stop_reason = map_gemini_finish_reason(finish_reason, has_tool_use, false);
+
+    // A tool-call failure (MALFORMED_FUNCTION_CALL, ...) usually arrives with
+    // no parts. Surface it as text so the client does not see an empty turn.
+    let notice_text = if content.is_empty() {
+        gemini_finish_notice(
+            finish_reason,
+            candidate
+                .get("finishMessage")
+                .and_then(|value| value.as_str()),
+        )
+    } else {
+        None
+    };
+    if let Some(notice) = &notice_text {
+        content.push(json!({ "type": "text", "text": notice }));
+    }
 
     let anthropic_response = json!({
         "id": body.get("responseId").and_then(|value| value.as_str()).unwrap_or(""),
@@ -255,16 +269,32 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         "usage": build_anthropic_usage(body.get("usageMetadata"))
     });
 
-    if let (Some(store), Some(provider_id), Some(session_id), Some(content)) = (
-        shadow_store,
-        provider_id,
-        session_id,
-        candidate.get("content"),
-    ) {
-        let mut shadow_content = content.clone();
-        if let Some(parts_value) = shadow_content.get_mut("parts") {
-            *parts_value = json!(rectified_parts.clone());
+    // A notice turn is recorded with the notice text (the client keeps it as
+    // the assistant message), even when the candidate carries no `content`.
+    let shadow_content = match (candidate.get("content"), &notice_text) {
+        (Some(content), None) => {
+            let mut shadow_content = content.clone();
+            if let Some(parts_value) = shadow_content.get_mut("parts") {
+                *parts_value = json!(rectified_parts.clone());
+            }
+            Some(shadow_content)
         }
+        (content, Some(notice)) => {
+            let mut shadow_content = content
+                .filter(|content| content.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({ "role": "model" }));
+            let mut shadow_parts = rectified_parts.clone();
+            shadow_parts.push(json!({ "text": notice }));
+            shadow_content["parts"] = json!(shadow_parts);
+            Some(shadow_content)
+        }
+        (None, None) => None,
+    };
+
+    if let (Some(store), Some(provider_id), Some(session_id), Some(shadow_content)) =
+        (shadow_store, provider_id, session_id, shadow_content)
+    {
         store.record_assistant_turn(
             provider_id,
             session_id,
@@ -1330,31 +1360,86 @@ pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
     result
 }
 
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool) -> Value {
-    let mapped = match reason {
-        Some("MAX_TOKENS") => Some("max_tokens"),
-        Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => {
-            if has_tool_use {
-                Some("tool_use")
-            } else {
-                Some("end_turn")
-            }
-        }
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => Some("refusal"),
-        Some(other) => {
-            log::warn!("[Claude/Gemini] Unknown Gemini finishReason `{other}`, using end_turn");
-            Some("end_turn")
-        }
-    };
+/// Gemini finish reasons that stop a turn because of a failed tool call (or a
+/// missing thought signature for one). They usually arrive with no parts, so
+/// the converters surface them as a visible notice instead of an empty turn.
+const GEMINI_NOTICE_FINISH_REASONS: [&str; 4] = [
+    "MALFORMED_FUNCTION_CALL",
+    "UNEXPECTED_TOOL_CALL",
+    "TOO_MANY_TOOL_CALLS",
+    "MISSING_THOUGHT_SIGNATURE",
+];
 
-    match mapped {
-        Some(value) => json!(value),
-        None => Value::Null,
+/// Map a Gemini `finishReason` to an Anthropic `stop_reason`.
+///
+/// Shared by the streaming and non-streaming converters so both report the
+/// same reason for the same response. `blocked` (a `promptFeedback` block)
+/// always wins. Everything that is neither a token limit nor a safety stop
+/// (`STOP`, `FINISH_REASON_UNSPECIFIED`, tool-call failures, `OTHER`, unknown
+/// values and a missing reason) ends as `tool_use` when the turn carries tool
+/// calls, else `end_turn`. The streaming caller applies its own EOF rule (a
+/// missing reason without tool calls is a truncation) before delegating here.
+pub(crate) fn map_gemini_finish_reason(
+    reason: Option<&str>,
+    has_tool_use: bool,
+    blocked: bool,
+) -> &'static str {
+    if blocked {
+        return "refusal";
     }
+
+    match reason {
+        Some("MAX_TOKENS") => "max_tokens",
+        Some(
+            "SAFETY"
+            | "RECITATION"
+            | "SPII"
+            | "BLOCKLIST"
+            | "PROHIBITED_CONTENT"
+            | "IMAGE_SAFETY"
+            | "IMAGE_PROHIBITED_CONTENT"
+            | "IMAGE_RECITATION",
+        ) => "refusal",
+        other => {
+            let mapped = if has_tool_use { "tool_use" } else { "end_turn" };
+            match other {
+                None | Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") => {}
+                Some(reason) if GEMINI_NOTICE_FINISH_REASONS.contains(&reason) => {
+                    log::warn!("[Claude/Gemini] Gemini stopped with finishReason `{reason}`, using {mapped}");
+                }
+                Some(other) => {
+                    log::warn!(
+                        "[Claude/Gemini] Unknown Gemini finishReason `{other}`, using {mapped}"
+                    );
+                }
+            }
+            mapped
+        }
+    }
+}
+
+/// Visible notice for a turn that Gemini stopped because of a tool-call
+/// failure (`MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`,
+/// `TOO_MANY_TOOL_CALLS`, `MISSING_THOUGHT_SIGNATURE`).
+///
+/// Returns `"[Gemini stopped: <REASON>]"`, followed by the optional
+/// `finishMessage`. The converters use it only when the response has no other
+/// visible content, so the client sees why the turn ended instead of an empty
+/// `end_turn` message.
+pub(crate) fn gemini_finish_notice(
+    reason: Option<&str>,
+    finish_message: Option<&str>,
+) -> Option<String> {
+    let reason = reason.filter(|reason| GEMINI_NOTICE_FINISH_REASONS.contains(reason))?;
+    let mut notice = format!("[Gemini stopped: {reason}]");
+    if let Some(message) = finish_message
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+    {
+        notice.push(' ');
+        notice.push_str(message);
+    }
+    Some(notice)
 }
 
 #[cfg(test)]
@@ -2896,5 +2981,279 @@ mod tests {
                 .is_none(),
             "functionResponse.id must also be omitted for synthesized ids"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Finish reasons and tool-call failure notices (PROXYXFORM-12).
+    // ------------------------------------------------------------------
+
+    /// Run one Gemini response through the streaming converter (as a single
+    /// SSE chunk) and return the parsed Anthropic events.
+    fn stream_events_for(response: &Value) -> Vec<(Option<String>, Value)> {
+        use futures::StreamExt;
+
+        let chunk = format!("data: {}\n\n", serde_json::to_string(response).unwrap());
+        let stream = futures::stream::iter(vec![Ok::<bytes::Bytes, std::io::Error>(
+            bytes::Bytes::from(chunk),
+        )]);
+        let converted = super::super::streaming_gemini::create_anthropic_sse_stream_from_gemini(
+            stream, None, None, None, None,
+        );
+        let output = futures::executor::block_on(async move {
+            converted
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .map(|item| String::from_utf8(item.unwrap().to_vec()).unwrap())
+                .collect::<String>()
+        });
+        super::super::anthropic_sse_contract::assert_anthropic_sse_contract(&output);
+        super::super::anthropic_sse_contract::parse_anthropic_sse(&output)
+    }
+
+    fn stream_stop_reason(response: &Value) -> String {
+        stream_events_for(response)
+            .into_iter()
+            .find(|(name, _)| name.as_deref() == Some("message_delta"))
+            .and_then(|(_, data)| data["delta"]["stop_reason"].as_str().map(String::from))
+            .expect("stream must end with a message_delta")
+    }
+
+    fn gemini_response(finish_reason: Option<&str>, parts: Value) -> Value {
+        let mut candidate = json!({ "content": { "role": "model", "parts": parts } });
+        if let Some(reason) = finish_reason {
+            candidate["finishReason"] = json!(reason);
+        }
+        json!({
+            "responseId": "resp_fr",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [candidate],
+            "usageMetadata": { "promptTokenCount": 3, "totalTokenCount": 5 }
+        })
+    }
+
+    fn text_parts() -> Value {
+        json!([{ "text": "Answer" }])
+    }
+
+    fn tool_parts() -> Value {
+        json!([{
+            "functionCall": { "id": "call_fr", "name": "get_weather", "args": { "city": "Tokyo" } }
+        }])
+    }
+
+    #[test]
+    fn finish_reason_table_matches_between_paths() {
+        // (finishReason, has tool call, expected stop_reason) on both paths.
+        let table: &[(&str, bool, &str)] = &[
+            ("STOP", false, "end_turn"),
+            ("STOP", true, "tool_use"),
+            ("FINISH_REASON_UNSPECIFIED", false, "end_turn"),
+            ("FINISH_REASON_UNSPECIFIED", true, "tool_use"),
+            ("MAX_TOKENS", false, "max_tokens"),
+            ("MAX_TOKENS", true, "max_tokens"),
+            ("SAFETY", false, "refusal"),
+            ("SAFETY", true, "refusal"),
+            ("RECITATION", false, "refusal"),
+            ("SPII", false, "refusal"),
+            ("BLOCKLIST", false, "refusal"),
+            ("PROHIBITED_CONTENT", false, "refusal"),
+            ("IMAGE_SAFETY", false, "refusal"),
+            ("IMAGE_PROHIBITED_CONTENT", false, "refusal"),
+            ("IMAGE_RECITATION", false, "refusal"),
+            ("MALFORMED_FUNCTION_CALL", false, "end_turn"),
+            ("MALFORMED_FUNCTION_CALL", true, "tool_use"),
+            ("UNEXPECTED_TOOL_CALL", false, "end_turn"),
+            ("TOO_MANY_TOOL_CALLS", false, "end_turn"),
+            ("MISSING_THOUGHT_SIGNATURE", false, "end_turn"),
+            ("OTHER", false, "end_turn"),
+            ("OTHER", true, "tool_use"),
+            ("SOME_FUTURE_REASON", false, "end_turn"),
+            ("SOME_FUTURE_REASON", true, "tool_use"),
+        ];
+
+        for (reason, has_tool, expected) in table {
+            let parts = if *has_tool {
+                tool_parts()
+            } else {
+                text_parts()
+            };
+            let response = gemini_response(Some(reason), parts);
+
+            let non_stream = gemini_to_anthropic(response.clone()).unwrap();
+            assert_eq!(
+                non_stream["stop_reason"], *expected,
+                "non-stream: reason={reason} tool={has_tool}"
+            );
+            assert_eq!(
+                stream_stop_reason(&response),
+                *expected,
+                "stream: reason={reason} tool={has_tool}"
+            );
+        }
+
+        // A missing finishReason with a tool call is `tool_use` on both paths.
+        let response = gemini_response(None, tool_parts());
+        assert_eq!(
+            gemini_to_anthropic(response.clone()).unwrap()["stop_reason"],
+            "tool_use"
+        );
+        assert_eq!(stream_stop_reason(&response), "tool_use");
+
+        // Without tool calls the paths differ on purpose: a complete
+        // non-stream body without a reason ends normally, while a stream that
+        // hits EOF before any finishReason was cut off.
+        let response = gemini_response(None, text_parts());
+        assert_eq!(
+            gemini_to_anthropic(response.clone()).unwrap()["stop_reason"],
+            "end_turn"
+        );
+        assert_eq!(stream_stop_reason(&response), "max_tokens");
+    }
+
+    #[test]
+    fn malformed_function_call_is_surfaced_as_text() {
+        let response = json!({
+            "responseId": "resp_mal",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{
+                "finishReason": "MALFORMED_FUNCTION_CALL",
+                "finishMessage": "Malformed function call: print(default_api.Bash(command=",
+                "content": { "role": "model", "parts": [] }
+            }],
+            "usageMetadata": { "promptTokenCount": 3, "totalTokenCount": 3 }
+        });
+
+        let result = gemini_to_anthropic(response).unwrap();
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1, "exactly one visible block: {content:?}");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(
+            content[0]["text"],
+            "[Gemini stopped: MALFORMED_FUNCTION_CALL] Malformed function call: print(default_api.Bash(command="
+        );
+        assert_eq!(result["stop_reason"], "end_turn");
+        // Usage is unchanged by the notice.
+        assert_eq!(result["usage"]["input_tokens"], 3);
+        assert_eq!(result["usage"]["output_tokens"], 0);
+    }
+
+    #[test]
+    fn malformed_without_content_records_notice_shadow() {
+        let store = GeminiShadowStore::with_limits(8, 4);
+        let response = json!({
+            "responseId": "resp_mal_shadow",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{ "finishReason": "MALFORMED_FUNCTION_CALL" }]
+        });
+
+        let result =
+            gemini_to_anthropic_with_shadow(response, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+        assert_eq!(
+            result["content"][0]["text"],
+            "[Gemini stopped: MALFORMED_FUNCTION_CALL]"
+        );
+
+        let shadow = store
+            .latest_assistant_content("prov", "sess")
+            .expect("a notice turn without candidate content must still be recorded");
+        assert_eq!(
+            shadow,
+            json!({
+                "role": "model",
+                "parts": [{ "text": "[Gemini stopped: MALFORMED_FUNCTION_CALL]" }]
+            })
+        );
+        assert!(store.latest_tool_calls("prov", "sess").unwrap().is_empty());
+    }
+
+    #[test]
+    fn notice_without_finish_message() {
+        assert_eq!(
+            gemini_finish_notice(Some("TOO_MANY_TOOL_CALLS"), None).as_deref(),
+            Some("[Gemini stopped: TOO_MANY_TOOL_CALLS]")
+        );
+        assert_eq!(
+            gemini_finish_notice(Some("UNEXPECTED_TOOL_CALL"), Some("  ")).as_deref(),
+            Some("[Gemini stopped: UNEXPECTED_TOOL_CALL]")
+        );
+        assert_eq!(
+            gemini_finish_notice(Some("MISSING_THOUGHT_SIGNATURE"), Some("sig missing")).as_deref(),
+            Some("[Gemini stopped: MISSING_THOUGHT_SIGNATURE] sig missing")
+        );
+        for reason in [
+            None,
+            Some("STOP"),
+            Some("OTHER"),
+            Some("SAFETY"),
+            Some("MAX_TOKENS"),
+        ] {
+            assert_eq!(
+                gemini_finish_notice(reason, Some("msg")),
+                None,
+                "{reason:?}"
+            );
+        }
+
+        // End to end: no parts at all and no finishMessage.
+        let response = json!({
+            "candidates": [{
+                "finishReason": "UNEXPECTED_TOOL_CALL",
+                "content": { "role": "model" }
+            }]
+        });
+        let result = gemini_to_anthropic(response).unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{ "type": "text", "text": "[Gemini stopped: UNEXPECTED_TOOL_CALL]" }])
+        );
+        assert_eq!(result["stop_reason"], "end_turn");
+    }
+
+    #[test]
+    fn notice_not_added_when_turn_has_visible_content() {
+        let response = gemini_response(Some("MALFORMED_FUNCTION_CALL"), text_parts());
+        let result = gemini_to_anthropic(response).unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{ "type": "text", "text": "Answer" }])
+        );
+    }
+
+    #[test]
+    fn unknown_reason_with_tool_call_is_tool_use() {
+        let response = gemini_response(Some("OTHER"), tool_parts());
+        let result = gemini_to_anthropic(response).unwrap();
+        assert_eq!(result["stop_reason"], "tool_use");
+        assert_eq!(result["content"][0]["type"], "tool_use");
+
+        assert_eq!(
+            map_gemini_finish_reason(Some("BRAND_NEW_REASON"), true, false),
+            "tool_use"
+        );
+        assert_eq!(
+            map_gemini_finish_reason(Some("BRAND_NEW_REASON"), false, false),
+            "end_turn"
+        );
+        assert_eq!(map_gemini_finish_reason(None, false, false), "end_turn");
+        assert_eq!(
+            map_gemini_finish_reason(Some("STOP"), true, true),
+            "refusal"
+        );
+    }
+
+    #[test]
+    fn image_safety_maps_to_refusal() {
+        for reason in [
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT",
+            "IMAGE_RECITATION",
+        ] {
+            let response = gemini_response(Some(reason), json!([]));
+            let result = gemini_to_anthropic(response.clone()).unwrap();
+            assert_eq!(result["stop_reason"], "refusal", "{reason}");
+            assert_eq!(stream_stop_reason(&response), "refusal", "{reason}");
+        }
     }
 }
