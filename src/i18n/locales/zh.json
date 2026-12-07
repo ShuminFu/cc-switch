@@ -1791,6 +1791,8 @@
     "loading": "加载中...",
     "empty": "暂无 MCP 服务器",
     "emptyDescription": "点击右上角按钮添加第一个 MCP 服务器",
+    "searchPlaceholder": "搜索名称、描述、标签或命令...",
+    "noSearchResults": "没有匹配的 MCP 服务器。",
     "add": "添加 MCP",
     "addServer": "新增 MCP",
     "editServer": "编辑 MCP",

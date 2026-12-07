@@ -36,6 +36,8 @@ import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
+import { ListSearchInput } from "@/components/common/ListSearchInput";
+import { LIST_SEARCH_MIN_ITEMS, matchesQuery } from "@/lib/listFilter";
 import {
   Dialog,
   DialogContent,
@@ -80,8 +82,33 @@ const UnifiedSkillsPanel = React.forwardRef<
   } | null>(null);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
+  const [query, setQuery] = useState("");
 
   const { data: skills, isLoading } = useInstalledSkills();
+
+  const filteredSkills = useMemo(
+    () =>
+      (skills ?? []).filter((skill) =>
+        matchesQuery(
+          [
+            skill.name,
+            skill.directory,
+            skill.description,
+            skill.repoOwner && skill.repoName
+              ? `${skill.repoOwner}/${skill.repoName}`
+              : undefined,
+          ],
+          query,
+        ),
+      ),
+    [skills, query],
+  );
+
+  // Stay visible while a query is active, so a filter that outlives a shrinking
+  // list can still be cleared.
+  const showSearch =
+    (skills?.length ?? 0) > LIST_SEARCH_MIN_ITEMS || query.length > 0;
+
   const {
     data: skillBackups = [],
     refetch: refetchSkillBackups,
@@ -414,6 +441,15 @@ const UnifiedSkillsPanel = React.forwardRef<
         </div>
       </div>
 
+      {showSearch && (
+        <ListSearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder={t("skills.searchPlaceholder")}
+          className="mb-3 w-full sm:w-80"
+        />
+      )}
+
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {isLoading ? (
           <div className="text-center py-12 text-muted-foreground">
@@ -431,10 +467,22 @@ const UnifiedSkillsPanel = React.forwardRef<
               {t("skills.noInstalledDescription")}
             </p>
           </div>
+        ) : filteredSkills.length === 0 ? (
+          <div className="text-center py-12 text-muted-foreground">
+            <p className="text-sm">{t("skills.noResults")}</p>
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              onClick={() => setQuery("")}
+            >
+              {t("common.clear")}
+            </Button>
+          </div>
         ) : (
           <TooltipProvider delayDuration={300}>
             <div className="rounded-xl border border-border-default overflow-hidden">
-              {skills.map((skill, index) => (
+              {filteredSkills.map((skill, index) => (
                 <InstalledSkillListItem
                   key={skill.id}
                   skill={skill}
@@ -446,7 +494,7 @@ const UnifiedSkillsPanel = React.forwardRef<
                   onToggleApp={handleToggleApp}
                   onUninstall={() => handleUninstall(skill)}
                   onUpdate={() => handleUpdateSkill(skill)}
-                  isLast={index === skills.length - 1}
+                  isLast={index === filteredSkills.length - 1}
                 />
               ))}
             </div>

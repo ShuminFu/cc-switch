@@ -1,5 +1,6 @@
 import { createRef } from "react";
 import { render, screen, waitFor, act } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { toast } from "sonner";
 
@@ -7,7 +8,9 @@ import UnifiedSkillsPanel, {
   type UnifiedSkillsPanelHandle,
 } from "@/components/skills/UnifiedSkillsPanel";
 import { skillsApi } from "@/lib/api";
+import type { InstalledSkill } from "@/lib/api/skills";
 
+let installedSkillsState: InstalledSkill[] = [];
 const scanUnmanagedMock = vi.fn();
 const toggleSkillAppMock = vi.fn();
 const uninstallSkillMock = vi.fn();
@@ -27,7 +30,7 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/hooks/useSkills", () => ({
   useInstalledSkills: () => ({
-    data: [],
+    data: installedSkillsState,
     isLoading: false,
   }),
   useSkillBackups: () => ({
@@ -80,6 +83,7 @@ vi.mock("@/hooks/useSkills", () => ({
 
 describe("UnifiedSkillsPanel", () => {
   beforeEach(() => {
+    installedSkillsState = [];
     scanUnmanagedMock.mockResolvedValue({
       data: [
         {
@@ -189,6 +193,95 @@ describe("UnifiedSkillsPanel", () => {
           apps: expect.objectContaining({ grokbuild: true }),
         },
       ]);
+    });
+  });
+
+  describe("installed skills search", () => {
+    const makeSkill = (
+      id: string,
+      name: string,
+      extra: Partial<InstalledSkill> = {},
+    ): InstalledSkill => ({
+      id,
+      name,
+      directory: id,
+      apps: {
+        claude: true,
+        codex: false,
+        gemini: false,
+        opencode: false,
+        openclaw: false,
+        hermes: false,
+      },
+      installedAt: 0,
+      updatedAt: 0,
+      ...extra,
+    });
+
+    const SKILLS: InstalledSkill[] = [
+      makeSkill("git-helper", "Commit Helper"),
+      makeSkill("pdf", "PDF Tools", { description: "Read PDF files" }),
+      makeSkill("review", "Reviewer", {
+        repoOwner: "acme",
+        repoName: "gitkit",
+      }),
+      makeSkill("docs", "Docs Writer", {
+        description: "Summarize Git history",
+      }),
+      makeSkill("translate", "Translator"),
+      makeSkill("plan", "Planner"),
+    ];
+    const ALL_NAMES = SKILLS.map((skill) => skill.name);
+
+    const expectVisibleNames = (visible: string[]) => {
+      for (const name of ALL_NAMES) {
+        if (visible.includes(name)) {
+          expect(screen.getByText(name)).toBeInTheDocument();
+        } else {
+          expect(screen.queryByText(name)).not.toBeInTheDocument();
+        }
+      }
+    };
+
+    const searchBox = () =>
+      screen.getByRole("textbox", { name: "skills.searchPlaceholder" });
+
+    it("filters by name, directory, description and repo", async () => {
+      installedSkillsState = SKILLS;
+      const user = userEvent.setup();
+      renderPanel();
+      expectVisibleNames(ALL_NAMES);
+
+      await user.type(searchBox(), "git");
+      expectVisibleNames(["Commit Helper", "Reviewer", "Docs Writer"]);
+
+      await user.clear(searchBox());
+      await user.type(searchBox(), "PLAN");
+      expectVisibleNames(["Planner"]);
+    });
+
+    it("shows no-results text and restores the list with Escape", async () => {
+      installedSkillsState = SKILLS;
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.type(searchBox(), "nothing-matches");
+      expect(screen.getByText("skills.noResults")).toBeInTheDocument();
+      expect(screen.queryByText("skills.noInstalled")).not.toBeInTheDocument();
+      expectVisibleNames([]);
+
+      await user.keyboard("{Escape}");
+      expect(searchBox()).toHaveValue("");
+      expectVisibleNames(ALL_NAMES);
+    });
+
+    it("does not render the search box with five or fewer skills", () => {
+      installedSkillsState = SKILLS.slice(0, 5);
+      renderPanel();
+
+      expect(
+        screen.queryByRole("textbox", { name: "skills.searchPlaceholder" }),
+      ).not.toBeInTheDocument();
     });
   });
 });

@@ -1791,6 +1791,8 @@
     "loading": "読み込み中...",
     "empty": "MCP サーバーがありません",
     "emptyDescription": "右上のボタンから最初の MCP サーバーを追加してください",
+    "searchPlaceholder": "名前、説明、タグ、コマンドで検索...",
+    "noSearchResults": "検索に一致する MCP サーバーはありません。",
     "add": "MCP を追加",
     "addServer": "MCP を追加",
     "editServer": "MCP を編集",

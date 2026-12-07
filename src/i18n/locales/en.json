@@ -1791,6 +1791,8 @@
     "loading": "Loading...",
     "empty": "No MCP servers",
     "emptyDescription": "Click the button in the top right to add your first MCP server",
+    "searchPlaceholder": "Search name, description, tags or command...",
+    "noSearchResults": "No MCP servers match your search.",
     "add": "Add MCP",
     "addServer": "Add MCP",
     "editServer": "Edit MCP",
