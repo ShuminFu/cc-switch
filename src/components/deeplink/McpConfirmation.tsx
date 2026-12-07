@@ -2,7 +2,10 @@ import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
-import { describeMcpServerSpec } from "../../lib/deeplinkMcpPreview";
+import {
+  describeMcpServerSpec,
+  revealInvisible,
+} from "../../lib/deeplinkMcpPreview";
 
 function SpecRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -72,7 +75,9 @@ export function McpConfirmation({
         <div className="mt-1 space-y-2 max-h-64 overflow-auto border rounded p-2 bg-muted/30">
           {servers?.map(({ id, preview }) => (
             <div key={id} className="p-2 bg-background rounded border">
-              <div className="font-semibold text-sm break-all">{id}</div>
+              <div className="font-semibold text-sm break-all">
+                {revealInvisible(id)}
+              </div>
               {preview.kind === "stdio" && (
                 <div className="mt-1 text-xs text-yellow-700 dark:text-yellow-400">
                   {t("deeplink.mcp.localCommandNotice")}
@@ -97,6 +102,15 @@ export function McpConfirmation({
               {preview.headerKeys.length > 0 && (
                 <SpecRow label={t("deeplink.mcp.headers")}>
                   {preview.headerKeys.join(", ")}
+                </SpecRow>
+              )}
+              {preview.otherFields.length > 0 && (
+                <SpecRow label={t("deeplink.mcp.otherFields")}>
+                  {preview.otherFields.map(({ key, value }) => (
+                    <div key={key}>
+                      {value === undefined ? key : `${key}: ${value}`}
+                    </div>
+                  ))}
                 </SpecRow>
               )}
             </div>
