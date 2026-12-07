@@ -53,6 +53,16 @@ pub(crate) fn resolve_ui_language(
         .unwrap_or(fallback)
 }
 
+/// 在只有简体中文与英文两种文本时（如 `AppError::Localized`）按界面语言取其一：
+/// `zh*`（含 `zh-TW`，暂无繁体文本）→ 中文，其它（`en`、`ja` 等）→ 英文。
+pub(crate) fn pick_localized<'a>(lang: &str, zh: &'a str, en: &'a str) -> &'a str {
+    if lang.starts_with("zh") {
+        zh
+    } else {
+        en
+    }
+}
+
 /// 只读地从 `settings.json` 中取出 `language` 字段。
 ///
 /// 用于设置存储尚未初始化的启动早期（如数据目录不可用对话框）：不能调用
@@ -70,7 +80,32 @@ pub(crate) fn read_language_from_settings_file(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_locale_to_ui_language, read_language_from_settings_file, resolve_ui_language};
+    use super::{
+        map_locale_to_ui_language, pick_localized, read_language_from_settings_file,
+        resolve_ui_language,
+    };
+
+    #[test]
+    fn pick_localized_uses_chinese_only_for_zh_languages() {
+        assert_eq!(pick_localized("zh", "中文", "English"), "中文");
+        assert_eq!(pick_localized("zh-TW", "中文", "English"), "中文");
+        assert_eq!(pick_localized("ja", "中文", "English"), "English");
+        assert_eq!(pick_localized("en", "中文", "English"), "English");
+    }
+
+    #[test]
+    fn resolve_ui_language_with_frontend_default_fallback() {
+        // 未设置语言（首次安装）时按系统区域，未知区域回退到前端默认 zh
+        assert_eq!(resolve_ui_language(None, Some("en-US"), "zh"), "en");
+        assert_eq!(resolve_ui_language(None, Some("zh-CN"), "zh"), "zh");
+        let ja = resolve_ui_language(None, Some("ja-JP"), "zh");
+        assert_eq!(ja, "ja");
+        assert_eq!(pick_localized(ja, "中文", "English"), "English");
+        assert_eq!(resolve_ui_language(None, Some("fr-FR"), "zh"), "zh");
+        // 显式设置优先于系统区域
+        assert_eq!(resolve_ui_language(Some("en"), Some("zh-CN"), "zh"), "en");
+        assert_eq!(resolve_ui_language(Some("zh"), Some("en-US"), "zh"), "zh");
+    }
 
     #[test]
     fn map_locale_normalizes_posix_forms() {

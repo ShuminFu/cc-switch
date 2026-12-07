@@ -7,6 +7,7 @@ use crate::error::AppError;
 use crate::provider::{UsageData, UsageResult, UsageScript};
 use crate::settings;
 use crate::store::AppState;
+use crate::ui_language;
 use crate::usage_script;
 
 /// Execute usage script and format result (private helper method)
@@ -69,27 +70,31 @@ pub(crate) async fn execute_and_format_usage_result(
                 }
             }
 
-            let lang = settings::get_settings()
-                .language
-                .unwrap_or_else(|| "zh".to_string());
-
-            let msg = match err {
-                AppError::Localized { zh, en, .. } => {
-                    if lang == "en" {
-                        en
-                    } else {
-                        zh
-                    }
-                }
-                other => other.to_string(),
-            };
+            // 与前端 getInitialLanguage 一致：settings.language 未设置（首次安装）时
+            // 按系统区域判定，未知区域回退 zh。
+            let lang = ui_language::resolve_ui_language(
+                settings::get_settings().language.as_deref(),
+                sys_locale::get_locale().as_deref(),
+                "zh",
+            );
 
             Ok(UsageResult {
                 success: false,
                 data: None,
-                error: Some(msg),
+                error: Some(usage_error_message(err, lang)),
             })
         }
+    }
+}
+
+/// 将用量脚本错误折叠为面向用户的文案：`Localized` 按界面语言取中/英文本
+/// （`ja` 等非中文语言使用英文），其它错误使用其 Display 文本。
+fn usage_error_message(err: AppError, lang: &str) -> String {
+    match err {
+        AppError::Localized { zh, en, .. } => {
+            ui_language::pick_localized(lang, &zh, &en).to_string()
+        }
+        other => other.to_string(),
     }
 }
 
@@ -247,10 +252,50 @@ pub(crate) fn validate_usage_script(script: &UsageScript) -> Result<(), AppError
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_script_credentials;
+    use super::{resolve_script_credentials, usage_error_message};
     use crate::app_config::AppType;
+    use crate::error::AppError;
     use crate::provider::Provider;
     use serde_json::json;
+
+    fn data_format_error() -> AppError {
+        AppError::localized(
+            "usage_script.data_format_error",
+            "数据格式错误: x",
+            "Data format error: x",
+        )
+    }
+
+    #[test]
+    fn usage_error_message_uses_english_for_non_chinese_languages() {
+        assert_eq!(
+            usage_error_message(data_format_error(), "ja"),
+            "Data format error: x"
+        );
+        assert_eq!(
+            usage_error_message(data_format_error(), "en"),
+            "Data format error: x"
+        );
+    }
+
+    #[test]
+    fn usage_error_message_uses_chinese_for_zh_languages() {
+        assert_eq!(
+            usage_error_message(data_format_error(), "zh"),
+            "数据格式错误: x"
+        );
+        assert_eq!(
+            usage_error_message(data_format_error(), "zh-TW"),
+            "数据格式错误: x"
+        );
+    }
+
+    #[test]
+    fn usage_error_message_keeps_display_text_for_other_errors() {
+        let err = AppError::Config("bad".to_string());
+        let expected = err.to_string();
+        assert_eq!(usage_error_message(err, "ja"), expected);
+    }
 
     fn provider_with_settings(settings_config: serde_json::Value) -> Provider {
         Provider::with_id(
