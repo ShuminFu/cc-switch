@@ -584,8 +584,22 @@ async fn gemini_get_models_with_empty_body_reaches_upstream() {
     server.stop().await.expect("stop proxy server");
 }
 
+fn codex_provider(id: &str, base_url: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("Codex {id}"),
+        json!({
+            "base_url": base_url,
+            "auth": {"OPENAI_API_KEY": format!("sk-{id}")}
+        }),
+        None,
+    )
+}
+
 /// 请求体前置处理（读取 → 解压 → 解析 JSON）把格式错误的 JSON 映射为 400：
 /// 不转发上游、不写 usage 日志（错误发生在 `RequestContext::new` 之前）。
+/// 每个被测路由所属的 app 都配置了指向同一录制上游的当前供应商，
+/// 因此“未转发”断言对每条路由都有意义。
 ///
 /// 413 只由单元测试覆盖（`read_request_body`、`decode_codex_request_body`、
 /// `ProxyError` 的 `IntoResponse`）：上限 `MAX_REQUEST_BODY_BYTES` 是 200MB 常量。
@@ -601,6 +615,26 @@ async fn malformed_json_body_returns_400_without_logging_or_forwarding() {
         &db,
         AppType::Claude,
         &claude_provider("a", &format!("http://{addr}/a"), "sk-e2e-a", 1),
+    );
+    install_current_provider(
+        &db,
+        AppType::Codex,
+        &codex_provider("codex-a", &format!("http://{addr}/codex/v1")),
+    );
+    install_current_provider(
+        &db,
+        AppType::Gemini,
+        &Provider::with_id(
+            "g".to_string(),
+            "Gemini Mock".to_string(),
+            json!({
+                "env": {
+                    "GOOGLE_GEMINI_BASE_URL": format!("http://{addr}/g"),
+                    "GEMINI_API_KEY": "AIza-e2e-key"
+                }
+            }),
+            None,
+        ),
     );
     let (server, port) = start_test_proxy(db.clone()).await;
 
@@ -639,18 +673,6 @@ async fn malformed_json_body_returns_400_without_logging_or_forwarding() {
     );
 
     server.stop().await.expect("stop proxy server");
-}
-
-fn codex_provider(id: &str, base_url: &str) -> Provider {
-    Provider::with_id(
-        id.to_string(),
-        format!("Codex {id}"),
-        json!({
-            "base_url": base_url,
-            "auth": {"OPENAI_API_KEY": format!("sk-{id}")}
-        }),
-        None,
-    )
 }
 
 /// Responses Compact 路由必须转发到上游的 `/responses/compact`，而不是普通的
