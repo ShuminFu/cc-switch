@@ -6,6 +6,7 @@ import {
   ExternalLink,
   RefreshCw,
   Loader2,
+  FolderArchive,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -103,6 +104,7 @@ const UnifiedSkillsPanel = React.forwardRef<
   } = useCheckSkillUpdates();
   const updateSkillMutation = useUpdateSkill();
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
 
   const updatesMap = useMemo(() => {
     const map: Record<string, SkillUpdateInfo> = {};
@@ -240,6 +242,24 @@ const UnifiedSkillsPanel = React.forwardRef<
       }
     } catch (error) {
       showSkillErrorToast(error, "skills.installFailed");
+    }
+  };
+
+  const handleExport = async (directories: string[]) => {
+    if (directories.length === 0 || isExporting) return;
+    setIsExporting(true);
+    try {
+      const path = await skillsApi.exportZip(directories);
+      if (path) {
+        toast.success(
+          t("skills.export.success", { count: directories.length, path }),
+          { closeButton: true },
+        );
+      }
+    } catch (error) {
+      showSkillErrorToast(error, "skills.export.failed");
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -411,6 +431,23 @@ const UnifiedSkillsPanel = React.forwardRef<
               ? t("skills.checkingUpdates")
               : t("skills.checkUpdates")}
           </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 text-xs gap-1"
+            onClick={() =>
+              handleExport(skills?.map((skill) => skill.directory) ?? [])
+            }
+            disabled={isExporting || !skills || skills.length === 0}
+          >
+            {isExporting ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <FolderArchive size={12} />
+            )}
+            {t("skills.export.all")}
+          </Button>
         </div>
       </div>
 
@@ -445,6 +482,7 @@ const UnifiedSkillsPanel = React.forwardRef<
                   }
                   onToggleApp={handleToggleApp}
                   onUninstall={() => handleUninstall(skill)}
+                  onExport={() => handleExport([skill.directory])}
                   onUpdate={() => handleUpdateSkill(skill)}
                   isLast={index === skills.length - 1}
                 />
@@ -498,6 +536,7 @@ interface InstalledSkillListItemProps {
   isUpdating?: boolean;
   onToggleApp: (id: string, app: AppId, enabled: boolean) => void;
   onUninstall: () => void;
+  onExport: () => void;
   onUpdate?: () => void;
   isLast?: boolean;
 }
@@ -508,6 +547,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   isUpdating,
   onToggleApp,
   onUninstall,
+  onExport,
   onUpdate,
   isLast,
 }) => {
@@ -594,6 +634,17 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
             )}
           </Button>
         )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7"
+          onClick={onExport}
+          title={t("skills.export.button")}
+          aria-label={t("skills.export.button")}
+        >
+          <FolderArchive size={14} />
+        </Button>
         <Button
           type="button"
           variant="ghost"

@@ -67,6 +67,88 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Writes a ZIP holding each `(name, dir)` of `entries` as the top-level folder
+/// `name/` with the directory's content, read the way a sync upload reads the
+/// SSOT: hidden names are skipped and symlinked content inside `dir` is stored
+/// as regular entries. The archive is written to a hidden sibling of `dest`
+/// and renamed into place, so a failure leaves neither a partial `dest` nor a
+/// temporary file behind.
+pub(crate) fn zip_dirs_to_file(entries: &[(String, PathBuf)], dest: &Path) -> Result<(), AppError> {
+    let (Some(parent), Some(file_name)) = (dest.parent(), dest.file_name()) else {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid ZIP destination: {}",
+            dest.display()
+        )));
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = parent.join(format!(
+        ".{}.tmp-{}-{nanos}",
+        file_name.to_string_lossy(),
+        std::process::id()
+    ));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| AppError::io(&temp, e))?;
+
+    let written = write_dirs_zip(entries, file)
+        .and_then(|()| fs::rename(&temp, dest).map_err(|e| AppError::io(dest, e)));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+fn write_dirs_zip(entries: &[(String, PathBuf)], file: fs::File) -> Result<(), AppError> {
+    let mut writer = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .last_modified_time(DateTime::default());
+
+    for (name, dir) in entries {
+        let canonical = fs::canonicalize(dir).map_err(|e| AppError::io(dir, e))?;
+        let prefix = format!("{name}/");
+        writer
+            .add_directory(prefix.as_str(), options)
+            .map_err(|e| {
+                localized(
+                    "webdav.sync.zip_add_directory_failed",
+                    format!("写入 ZIP 目录失败: {e}"),
+                    format!("Failed to write ZIP directory entry: {e}"),
+                )
+            })?;
+        let mut dir_stack = HashSet::from([canonical.clone()]);
+        zip_dir_recursive(
+            &canonical,
+            &canonical,
+            &prefix,
+            &mut writer,
+            options,
+            &mut dir_stack,
+        )?;
+    }
+
+    let file = writer.finish().map_err(|e| {
+        localized(
+            "webdav.sync.zip_write_failed",
+            format!("写入 ZIP 文件失败: {e}"),
+            format!("Failed to write ZIP file: {e}"),
+        )
+    })?;
+    file.sync_all().map_err(|e| {
+        io_context_localized(
+            "webdav.sync.zip_write_failed",
+            "写入 ZIP 文件失败",
+            "Failed to write ZIP file",
+            e,
+        )
+    })
+}
+
 /// Replaces the skills SSOT with the archive's content. Top-level local entries
 /// whose lowercase name is in `keep_local` and that the archive does not
 /// contain are carried over into the restored SSOT instead of being deleted.
@@ -1159,6 +1241,94 @@ mod tests {
             zip_entry_names(&bytes),
             string_set(&["skill-a/", "skill-a/SKILL.md"])
         );
+    }
+
+    #[test]
+    fn zip_dirs_to_file_skips_dot_entries_and_leaves_no_temp_on_error() {
+        let src = tempdir().expect("source dir");
+        let skill = src.path().join("skill-a");
+        write_file(&skill.join("SKILL.md"), "a");
+        write_file(&skill.join("docs/guide.md"), "guide");
+        write_file(&skill.join(".hidden"), "hidden");
+        write_file(&skill.join(".git/config"), "git");
+
+        let out = tempdir().expect("output dir");
+        let dest = out.path().join("export.zip");
+        super::zip_dirs_to_file(&[("renamed".to_string(), skill.clone())], &dest)
+            .expect("zip dirs");
+        let bytes = fs::read(&dest).expect("read export zip");
+        let names: BTreeSet<String> = zip::ZipArchive::new(Cursor::new(bytes))
+            .expect("parse export zip")
+            .file_names()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            names,
+            string_set(&[
+                "renamed/",
+                "renamed/SKILL.md",
+                "renamed/docs/",
+                "renamed/docs/guide.md"
+            ])
+        );
+        assert_eq!(top_level_names(out.path()), string_set(&["export.zip"]));
+
+        let missing_parent = out.path().join("missing").join("export.zip");
+        super::zip_dirs_to_file(&[("skill-a".to_string(), skill.clone())], &missing_parent)
+            .expect_err("a destination in a missing directory must fail");
+
+        let failed = out.path().join("failed.zip");
+        super::zip_dirs_to_file(
+            &[
+                ("skill-a".to_string(), skill),
+                ("gone".to_string(), src.path().join("gone")),
+            ],
+            &failed,
+        )
+        .expect_err("a missing source directory must fail the export");
+        assert_eq!(
+            top_level_names(out.path()),
+            string_set(&["export.zip"]),
+            "a failed export must leave neither the destination nor a temporary file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_dirs_to_file_follows_linked_skill_dirs_and_inner_links() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempdir().expect("link target");
+        write_file(&outside.path().join("SKILL.md"), "linked");
+        write_file(&outside.path().join("AGENTS.md"), "agents");
+        symlink("AGENTS.md", outside.path().join("CLAUDE.md")).expect("inner link");
+        let ssot = tempdir().expect("ssot");
+        let entry = ssot.path().join("linked-skill");
+        symlink(outside.path(), &entry).expect("skill dir link");
+
+        let out = tempdir().expect("output dir");
+        let dest = out.path().join("export.zip");
+        super::zip_dirs_to_file(&[("linked-skill".to_string(), entry)], &dest).expect("zip dirs");
+
+        let mut archive =
+            zip::ZipArchive::new(fs::File::open(&dest).expect("open export")).expect("parse");
+        let names: BTreeSet<String> = archive.file_names().map(str::to_string).collect();
+        assert_eq!(
+            names,
+            string_set(&[
+                "linked-skill/",
+                "linked-skill/AGENTS.md",
+                "linked-skill/CLAUDE.md",
+                "linked-skill/SKILL.md"
+            ])
+        );
+        let mut content = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("linked-skill/CLAUDE.md").expect("entry"),
+            &mut content,
+        )
+        .expect("read entry");
+        assert_eq!(content, "agents");
     }
 
     #[test]

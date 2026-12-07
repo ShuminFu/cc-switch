@@ -3249,6 +3249,58 @@ impl SkillService {
         Ok(())
     }
 
+    // ========== 导出为 ZIP ==========
+
+    /// 将已安装的 Skills 导出为 ZIP，每个 Skill 一个顶层目录，可通过“从 ZIP 安装”重新导入。
+    ///
+    /// `directories` 中的每一项必须是已安装 Skill 的目录名（大小写不敏感，重复项只导出一次），
+    /// 且其 SSOT 目录含 SKILL.md。返回导出的 Skill 数量。
+    pub fn export_to_zip(db: &Arc<Database>, directories: &[String], dest: &Path) -> Result<usize> {
+        if directories.is_empty() {
+            return Err(anyhow!("未选择要导出的 Skill"));
+        }
+
+        let installed = db.get_all_installed_skills()?;
+        let ssot_dir = Self::get_ssot_dir()?;
+        let mut seen = HashSet::new();
+        let mut entries = Vec::new();
+        for directory in directories {
+            if Self::sanitize_install_name(directory).as_deref() != Some(directory.as_str()) {
+                return Err(anyhow!(format_skill_error(
+                    "INVALID_SKILL_DIRECTORY",
+                    &[("directory", directory.as_str())],
+                    None,
+                )));
+            }
+            let skill = installed
+                .values()
+                .find(|skill| skill.directory.eq_ignore_ascii_case(directory))
+                .ok_or_else(|| {
+                    anyhow!(format_skill_error(
+                        "SKILL_NOT_FOUND",
+                        &[("directory", directory.as_str())],
+                        None,
+                    ))
+                })?;
+            if !seen.insert(skill.directory.to_lowercase()) {
+                continue;
+            }
+            let source = ssot_dir.join(&skill.directory);
+            if !source.join("SKILL.md").is_file() {
+                return Err(anyhow!(format_skill_error(
+                    "SKILL_DIR_NOT_FOUND",
+                    &[("path", &source.display().to_string())],
+                    None,
+                )));
+            }
+            entries.push((skill.directory.clone(), source));
+        }
+
+        crate::services::webdav_sync::archive::zip_dirs_to_file(&entries, dest)?;
+        log::info!("已导出 {} 个 Skill 到 {}", entries.len(), dest.display());
+        Ok(entries.len())
+    }
+
     // ========== 仓库管理（保留原有逻辑）==========
 
     /// 列出仓库
@@ -4343,6 +4395,116 @@ mod tests {
             .await
             .expect_err("Content-Length above the limit");
         assert_eq!(skill_error_code(&err), "ARCHIVE_TOO_LARGE");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn export_then_install_from_zip_roundtrip() {
+        let home = tempdir().expect("tempdir");
+        let _guard = override_test_home(home.path());
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let ssot = SkillService::get_ssot_dir().expect("ssot dir");
+
+        write_skill(&ssot.join("alpha"), "Alpha");
+        fs::create_dir_all(ssot.join("alpha/docs/deep")).expect("create nested dir");
+        fs::write(ssot.join("alpha/docs/deep/notes.md"), "notes").expect("write nested file");
+        write_skill(&ssot.join("beta"), "Beta");
+        fs::write(ssot.join("beta/run.sh"), b"#!/bin/sh\necho hi\n").expect("write script");
+        for dir in ["alpha", "beta"] {
+            db.save_skill(&remote_skill(dir)).expect("save skill");
+        }
+        let before_alpha = snapshot_dir(&ssot.join("alpha"));
+        let before_beta = snapshot_dir(&ssot.join("beta"));
+
+        let out = home.path().join("export");
+        fs::create_dir_all(&out).expect("create export dir");
+        let dest = out.join("skills.zip");
+        let directories = ["alpha", "BETA", "Alpha"].map(String::from);
+        let count = SkillService::export_to_zip(&db, &directories, &dest).expect("export skills");
+        assert_eq!(count, 2, "case-insensitive duplicates are exported once");
+        assert_eq!(list_names(&out), vec!["skills.zip".to_string()]);
+
+        for dir in ["alpha", "beta"] {
+            fs::remove_dir_all(ssot.join(dir)).expect("remove ssot dir");
+            db.delete_skill(&remote_skill(dir).id)
+                .expect("delete skill row");
+        }
+
+        let installed = SkillService::install_from_zip(&db, &dest, &AppType::Claude)
+            .expect("the exported ZIP must install again");
+        let mut dirs: Vec<String> = installed.into_iter().map(|s| s.directory).collect();
+        dirs.sort();
+        assert_eq!(dirs, vec!["alpha".to_string(), "beta".to_string()]);
+        assert_eq!(snapshot_dir(&ssot.join("alpha")), before_alpha);
+        assert_eq!(snapshot_dir(&ssot.join("beta")), before_beta);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn export_rejects_unknown_directory() {
+        let home = tempdir().expect("tempdir");
+        let _guard = override_test_home(home.path());
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let ssot = SkillService::get_ssot_dir().expect("ssot dir");
+        write_skill(&ssot.join("alpha"), "Alpha");
+        db.save_skill(&remote_skill("alpha")).expect("save skill");
+        write_skill(&ssot.join("unmanaged"), "Unmanaged");
+        fs::create_dir_all(ssot.join("broken")).expect("create broken dir");
+        db.save_skill(&remote_skill("broken")).expect("save skill");
+
+        let out = home.path().join("export");
+        fs::create_dir_all(&out).expect("create export dir");
+        let dest = out.join("skills.zip");
+        for (directories, code) in [
+            (vec!["alpha", "ghost"], "SKILL_NOT_FOUND"),
+            (vec!["unmanaged"], "SKILL_NOT_FOUND"),
+            (vec!["broken"], "SKILL_DIR_NOT_FOUND"),
+        ] {
+            let directories: Vec<String> = directories.into_iter().map(String::from).collect();
+            let err = SkillService::export_to_zip(&db, &directories, &dest)
+                .expect_err("the export must be rejected");
+            assert_eq!(skill_error_code(&err), code, "{directories:?}");
+        }
+        SkillService::export_to_zip(&db, &[], &dest)
+            .expect_err("an empty selection must be rejected");
+
+        assert!(
+            list_names(&out).is_empty(),
+            "a rejected export must leave no file behind"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn export_rejects_traversal_name() {
+        let home = tempdir().expect("tempdir");
+        let _guard = override_test_home(home.path());
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let ssot = SkillService::get_ssot_dir().expect("ssot dir");
+        write_skill(&ssot.join("alpha"), "Alpha");
+        db.save_skill(&remote_skill("alpha")).expect("save skill");
+
+        let out = home.path().join("export");
+        fs::create_dir_all(&out).expect("create export dir");
+        let dest = out.join("skills.zip");
+        for name in [
+            "../x",
+            "../skills/alpha",
+            "alpha/..",
+            "a/b",
+            ".hidden",
+            " alpha",
+            "",
+        ] {
+            let err = SkillService::export_to_zip(&db, &[name.to_string()], &dest)
+                .expect_err("an unsafe directory name must be rejected");
+            assert_eq!(
+                skill_error_code(&err),
+                "INVALID_SKILL_DIRECTORY",
+                "{name:?}"
+            );
+        }
+        assert!(list_names(&out).is_empty());
     }
 
     #[test]
