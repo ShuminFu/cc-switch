@@ -1151,13 +1151,6 @@ pub fn run() {
                 // 检查 settings 表中的代理状态，自动恢复代理服务
                 restore_proxy_state_on_startup(&state).await;
 
-                // Periodic backup check (on startup)
-                let db_for_backup = state.db.clone();
-                run_blocking_step("Periodic backup on startup", move || {
-                    db_for_backup.periodic_backup_if_needed()
-                })
-                .await;
-
                 // Periodic maintenance timer: run once per day while the app is running
                 let db_for_timer = state.db.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1166,7 +1159,8 @@ pub fn run() {
                         PERIODIC_MAINTENANCE_INTERVAL_SECS,
                     ));
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    interval.tick().await; // skip immediate first tick (already checked above)
+                    // skip immediate first tick (the session-sync task below runs the startup pass)
+                    interval.tick().await;
                     loop {
                         interval.tick().await;
                         let db = db_for_timer.clone();
@@ -1199,6 +1193,15 @@ pub fn run() {
                             "OpenCode usage initial sync",
                         ],
                     )
+                    .await;
+
+                    // 启动时的备份与汇总剪枝放在首次会话同步之后：先导入应用关闭期间
+                    // CLI 写下的会话日志，再汇总旧日，避免这些用量所在的日子先被汇总、
+                    // 之后再也无法导入。
+                    let db_for_backup = db.clone();
+                    run_blocking_step("Periodic backup on startup", move || {
+                        db_for_backup.periodic_backup_if_needed()
+                    })
                     .await;
 
                     // 定期同步

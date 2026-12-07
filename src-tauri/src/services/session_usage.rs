@@ -15,8 +15,8 @@ use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::usage_stats::{
     effective_usage_log_filter, find_existing_row, find_model_pricing,
-    has_matching_proxy_usage_log, session_snapshot_supersedes, update_session_snapshot, DedupKey,
-    SessionCosts,
+    has_matching_proxy_usage_log, session_day_already_rolled_up, session_snapshot_supersedes,
+    update_session_snapshot, DedupKey, SessionCosts,
 };
 use rusqlite::Connection;
 use rust_decimal::Decimal;
@@ -416,15 +416,32 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     // 同步游标随最后一块一起提交：写入失败时游标不前进，下一轮同步重读本文件
     let synced_modified = synced_modified_nanos(file_modified, lines.stopped_early());
     let mut pricing_cache = PricingCache::new();
-    write_rows_in_chunks(
+    let mut rolled_up_skipped: u32 = 0;
+    let counts = write_rows_in_chunks(
         db,
         &rows,
         SESSION_WRITE_CHUNK_ROWS,
         Some((&file_path_str, synced_modified, line_offset)),
         |conn, (request_id, msg)| {
-            insert_session_log_entry(conn, request_id, msg, &mut pricing_cache)
+            insert_session_log_entry(
+                conn,
+                request_id,
+                msg,
+                &mut pricing_cache,
+                &mut rolled_up_skipped,
+            )
         },
-    )
+    );
+    log_rolled_up_skips("SESSION-SYNC", &file_path_str, rolled_up_skipped);
+    counts
+}
+
+/// 以 debug 级别汇总一次同步中因所属本地日已被汇总而跳过的行数（见
+/// [`session_day_already_rolled_up`]），避免逐行刷日志。
+pub(crate) fn log_rolled_up_skips(tag: &str, source: &str, count: u32) {
+    if count > 0 {
+        log::debug!("[{tag}] {source}: 跳过 {count} 条所属日期已汇总的用量记录");
+    }
 }
 
 /// 把一个会话文件的待写入行分块落库，并在最后一块的同一事务里推进该文件的同步游标
@@ -690,13 +707,14 @@ pub(crate) fn update_sync_state_on_conn(
 /// 在调用方的事务内插入单条会话日志到 proxy_request_logs，或用更完整的快照更新
 /// 已导入的同一消息。
 ///
-/// 返回 true 表示确实新插入或更新了一行，false 表示已存在（无需变更）或与 proxy
-/// 日志重复。
+/// 返回 true 表示确实新插入或更新了一行，false 表示已存在（无需变更）、与 proxy
+/// 日志重复，或所属本地日已被汇总（此时额外累加 `rolled_up_skipped`）。
 fn insert_session_log_entry(
     conn: &Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
     pricing_cache: &mut PricingCache,
+    rolled_up_skipped: &mut u32,
 ) -> Result<bool, AppError> {
     let created_at = session_created_at(msg.timestamp.as_deref());
 
@@ -717,6 +735,9 @@ fn insert_session_log_entry(
         if !session_snapshot_supersedes(row, &dedup_key, CLAUDE_SESSION_DATA_SOURCE) {
             return Ok(false);
         }
+    } else if session_day_already_rolled_up(conn, dedup_key.app_type, created_at)? {
+        *rolled_up_skipped += 1;
+        return Ok(false);
     } else if has_matching_proxy_usage_log(conn, &dedup_key)? {
         return Ok(false);
     }
@@ -819,6 +840,25 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
     Ok(summaries)
 }
 
+/// 测试用：`days_ago` 天前的本地正午。汇总按本地日划分，正午离日界足够远。
+#[cfg(test)]
+pub(crate) fn local_noon_days_ago(days_ago: i64) -> chrono::DateTime<chrono::Local> {
+    use chrono::TimeZone;
+    let day = chrono::Local::now().date_naive() - chrono::Duration::days(days_ago);
+    let noon = day.and_hms_opt(12, 0, 0).expect("valid noon");
+    chrono::Local
+        .from_local_datetime(&noon)
+        .earliest()
+        .expect("local noon exists")
+}
+
+/// 测试用：全时间范围的用量汇总（明细 + 日汇总），序列化后便于整体比较。
+#[cfg(test)]
+pub(crate) fn full_usage_summary(db: &Database) -> Result<serde_json::Value, AppError> {
+    let summary = db.get_usage_summary(None, None, None, None, None)?;
+    Ok(serde_json::to_value(summary).expect("serialize usage summary"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -873,7 +913,8 @@ mod tests {
     ) -> Result<bool, AppError> {
         let conn = lock_conn!(db.conn);
         let tx = conn.unchecked_transaction()?;
-        let written = insert_session_log_entry(&tx, request_id, msg, &mut PricingCache::new())?;
+        let written =
+            insert_session_log_entry(&tx, request_id, msg, &mut PricingCache::new(), &mut 0)?;
         tx.commit()?;
         Ok(written)
     }
@@ -1551,6 +1592,111 @@ mod tests {
         assert_eq!(log_writes(), 0);
         assert_eq!(written_notifications(), notifications);
         assert_eq!(session_row_count(&db)?, 10);
+
+        Ok(())
+    }
+
+    /// 带指定 token（input, output, cache_read, cache_creation）与时间的可计费 assistant 行。
+    fn usage_line(msg_id: &str, tokens: [u32; 4], at: chrono::DateTime<chrono::Local>) -> String {
+        let [input, output, cache_read, cache_creation] = tokens;
+        serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": msg_id,
+                "model": "claude-sonnet-4-5",
+                "usage": {
+                    "input_tokens": input,
+                    "output_tokens": output,
+                    "cache_read_input_tokens": cache_read,
+                    "cache_creation_input_tokens": cache_creation
+                },
+                "stop_reason": "end_turn"
+            },
+            "timestamp": at.to_rfc3339(),
+            "sessionId": "session-rollup"
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn claude_reimport_after_cursor_loss_does_not_double_count() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let (old_day, proxy_day, today) = (
+            local_noon_days_ago(40),
+            local_noon_days_ago(45),
+            local_noon_days_ago(0),
+        );
+
+        // proxy_day 的会话消息与这条 proxy 日志重复：那天只会有 proxy provider 的汇总行
+        lock_conn!(db.conn).execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at, data_source
+            ) VALUES ('proxy-twin', 'p1', 'claude', 'claude-sonnet-4-5', 'claude-sonnet-4-5',
+                      100, 20, 10, 5, '0.10', 100, 200, ?1, 'proxy')",
+            [proxy_day.timestamp()],
+        )?;
+        write_lines(
+            &file,
+            [
+                usage_line("msg_old", [3, 40, 5000, 10000], old_day),
+                usage_line("msg_proxy_twin", [100, 20, 10, 5], proxy_day),
+                usage_line("msg_today", [3, 77, 5000, 10000], today),
+            ],
+        );
+        assert_eq!(sync_single_file(&db, &file)?, (2, 1));
+
+        db.rollup_and_prune(30)?;
+        let before = full_usage_summary(&db)?;
+        assert_eq!(before["totalRequests"], 3);
+
+        // 游标丢失（例如配置目录改变）后整份重读
+        lock_conn!(db.conn).execute("DELETE FROM session_log_sync", [])?;
+        assert_eq!(sync_single_file(&db, &file)?, (0, 3));
+
+        assert_eq!(full_usage_summary(&db)?, before);
+        assert!(stored_output_tokens(&db, "session:msg_old")?.is_empty());
+        assert!(stored_output_tokens(&db, "session:msg_proxy_twin")?.is_empty());
+        assert_eq!(stored_output_tokens(&db, "session:msg_today")?, vec![77]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn first_import_of_old_history_still_counted() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let old_day = local_noon_days_ago(40);
+
+        // 同一天只有其他 app 的汇总行，不影响 Claude 的首次导入
+        lock_conn!(db.conn).execute(
+            "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, request_count)
+             VALUES (?1, 'codex', '_codex_session', 'gpt-5.6-sol', 1)",
+            [old_day.date_naive().to_string()],
+        )?;
+        write_lines(
+            &file,
+            [usage_line("msg_old", [3, 40, 5000, 10000], old_day)],
+        );
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let summary = db.get_usage_summary(None, None, Some("claude"), None, None)?;
+        assert_eq!(
+            (summary.total_requests, summary.total_output_tokens),
+            (1, 40)
+        );
+        let rolled_up: i64 = lock_conn!(db.conn).query_row(
+            "SELECT COUNT(*) FROM usage_daily_rollups
+             WHERE date = ?1 AND app_type = 'claude' AND provider_id = '_session'",
+            [old_day.date_naive().to_string()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(rolled_up, 1);
 
         Ok(())
     }

@@ -19,9 +19,9 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::CostCalculator;
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    cached_model_pricing, complete_lines, get_sync_state, metadata_modified_nanos,
-    session_created_at, synced_modified_nanos, update_sync_state, write_rows_in_chunks,
-    PricingCache, SessionSyncResult, SESSION_WRITE_CHUNK_ROWS,
+    cached_model_pricing, complete_lines, get_sync_state, log_rolled_up_skips,
+    metadata_modified_nanos, session_created_at, synced_modified_nanos, update_sync_state,
+    write_rows_in_chunks, PricingCache, SessionSyncResult, SESSION_WRITE_CHUNK_ROWS,
 };
 use crate::services::usage_stats::{should_skip_session_insert, DedupKey};
 use rusqlite::Connection;
@@ -589,24 +589,31 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     // 同步游标随最后一块一起提交：写入失败时游标不前进，下一轮同步重读本文件
     let synced_modified = synced_modified_nanos(file_modified, lines.stopped_early());
     let mut pricing_cache = PricingCache::new();
-    let (imported, skipped) = write_rows_in_chunks(
+    let mut rolled_up_skipped: u32 = 0;
+    let counts = write_rows_in_chunks(
         db,
         &rows,
         SESSION_WRITE_CHUNK_ROWS,
         Some((&file_path_str, synced_modified, line_offset)),
-        |conn, row| insert_codex_session_entry(conn, row, &mut pricing_cache),
-    )?;
+        |conn, row| {
+            insert_codex_session_entry(conn, row, &mut pricing_cache, &mut rolled_up_skipped)
+        },
+    );
+    log_rolled_up_skips("CODEX-SYNC", &file_path_str, rolled_up_skipped);
+    let (imported, skipped) = counts?;
 
     Ok((imported, skipped + replay_skipped))
 }
 
 /// 在调用方的事务内插入单条 Codex 会话记录到 proxy_request_logs。
 ///
-/// 返回 true 表示确实插入了新行，false 表示与已有行或 proxy 日志重复。
+/// 返回 true 表示确实插入了新行，false 表示与已有行或 proxy 日志重复，或所属本地日
+/// 已被汇总（此时额外累加 `rolled_up_skipped`）。
 fn insert_codex_session_entry(
     conn: &Connection,
     row: &CodexUsageRow,
     pricing_cache: &mut PricingCache,
+    rolled_up_skipped: &mut u32,
 ) -> Result<bool, AppError> {
     let CodexUsageRow {
         request_id,
@@ -626,7 +633,7 @@ fn insert_codex_session_entry(
         cache_creation_tokens: 0,
         created_at,
     };
-    if should_skip_session_insert(conn, request_id, &dedup_key)? {
+    if should_skip_session_insert(conn, request_id, &dedup_key, rolled_up_skipped)? {
         return Ok(false);
     }
 
@@ -1186,7 +1193,7 @@ mod tests {
         };
         let conn = lock_conn!(db.conn);
         let tx = conn.unchecked_transaction()?;
-        let inserted = insert_codex_session_entry(&tx, &row, &mut PricingCache::new())?;
+        let inserted = insert_codex_session_entry(&tx, &row, &mut PricingCache::new(), &mut 0)?;
         tx.commit()?;
         assert!(!inserted);
 
@@ -1298,6 +1305,59 @@ mod tests {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         assert_eq!(totals, (500, 250, 50));
+
+        Ok(())
+    }
+
+    #[test]
+    fn codex_reimport_after_cursor_loss_does_not_double_count() -> Result<(), AppError> {
+        use crate::services::session_usage::{full_usage_summary, local_noon_days_ago};
+
+        let token_count_at = |input: u64, cached: u64, output: u64, days_ago: i64| {
+            let mut event = token_count(input, cached, output);
+            event["timestamp"] = local_noon_days_ago(days_ago).to_rfc3339().into();
+            event
+        };
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-parent.jsonl");
+        // 每个事件的 delta：(100, 50, 10) 40 天前；(200, 70, 15) 45 天前；(300, 80, 15) 今天
+        write_jsonl(
+            &file,
+            &[
+                session_meta("parent", "parent"),
+                turn_context(),
+                token_count_at(100, 50, 10, 40),
+                token_count_at(300, 120, 25, 45),
+                token_count_at(600, 200, 40, 0),
+            ],
+        );
+        // 45 天前那次调用同时被代理记录：那天只会有 proxy provider 的汇总行
+        lock_conn!(db.conn).execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at, data_source
+            ) VALUES ('proxy-twin', 'openai', 'codex', 'gpt-5.6-sol', 'gpt-5.6-sol',
+                      200, 15, 70, 0, '0.01', 100, 200, ?1, 'proxy')",
+            [local_noon_days_ago(45).timestamp()],
+        )?;
+        assert_eq!(sync_single_codex_file(&db, &file)?, (2, 1));
+
+        db.rollup_and_prune(30)?;
+        let before = full_usage_summary(&db)?;
+        assert_eq!(before["totalRequests"], 3);
+
+        lock_conn!(db.conn).execute("DELETE FROM session_log_sync", [])?;
+        assert_eq!(sync_single_codex_file(&db, &file)?, (0, 3));
+
+        assert_eq!(full_usage_summary(&db)?, before);
+        let request_ids = lock_conn!(db.conn)
+            .prepare("SELECT request_id FROM proxy_request_logs ORDER BY request_id")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(request_ids, vec!["codex_session:thread-v1:parent:3"]);
 
         Ok(())
     }

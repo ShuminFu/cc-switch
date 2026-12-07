@@ -17,11 +17,13 @@ use crate::opencode_config::get_opencode_db_path;
 use crate::proxy::usage::calculator::CostCalculator;
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_state, log_rolled_up_skips, metadata_modified_nanos, update_sync_state,
+    SessionSyncResult,
 };
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
 use std::fs;
+use std::path::Path;
 use std::time::SystemTime;
 
 /// 从 opencode message.data JSON 中提取的 token 和费用数据
@@ -43,8 +45,11 @@ struct OpenCodeMessageQueryResult {
 
 /// 同步 OpenCode 使用数据
 pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError> {
-    let db_path = get_opencode_db_path();
+    sync_opencode_db(db, &get_opencode_db_path())
+}
 
+/// 同步指定 opencode.db 中的使用数据
+fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, AppError> {
     if !db_path.exists() {
         return Ok(SessionSyncResult {
             imported: 0,
@@ -60,7 +65,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
     // opencode 的数据库运行在 WAL 模式：新提交先落在 -wal 文件里，
     // 主库文件只有在 checkpoint 时才更新。因此必须同时考虑 -wal 的
     // mtime，否则会在 checkpoint 之前漏掉刚写入的会话。
-    let metadata = fs::metadata(&db_path)
+    let metadata = fs::metadata(db_path)
         .map_err(|e| AppError::Config(format!("无法读取 opencode.db 元数据: {e}")))?;
     let mut file_modified = metadata_modified_nanos(&metadata);
 
@@ -83,7 +88,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
 
     // 打开 opencode 的 SQLite 数据库（只读）
     let opencode_conn =
-        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| AppError::Database(format!("无法打开 opencode.db: {e}")))?;
 
     let mut result = SessionSyncResult {
@@ -93,6 +98,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
         errors: vec![],
     };
     let mut has_sync_errors = false;
+    let mut rolled_up_skipped: u32 = 0;
 
     // 查询所有会话
     let sessions = query_sessions(&opencode_conn)?;
@@ -115,7 +121,13 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
                 for (message_id, msg_data) in &query_result.messages {
                     let request_id = format!("opencode_session:{session_id}:{message_id}");
 
-                    match insert_opencode_message(db, &request_id, msg_data, session_id) {
+                    match insert_opencode_message(
+                        db,
+                        &request_id,
+                        msg_data,
+                        session_id,
+                        &mut rolled_up_skipped,
+                    ) {
                         Ok(true) => result.imported += 1,
                         Ok(false) => result.skipped += 1,
                         Err(e) => {
@@ -153,6 +165,8 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
             has_sync_errors = true;
         }
     }
+
+    log_rolled_up_skips("OPENCODE-SYNC", &db_path_str, rolled_up_skipped);
 
     // 仅在本轮完全成功时推进文件级状态；否则保留下次重试入口。
     if !has_sync_errors {
@@ -309,11 +323,14 @@ fn parse_message_data(value: &serde_json::Value) -> Option<OpenCodeMessageData> 
 }
 
 /// 插入单条 OpenCode 消息记录到 proxy_request_logs
+///
+/// 所属本地日已被汇总的消息不再导入，并累加 `rolled_up_skipped`。
 fn insert_opencode_message(
     db: &Database,
     request_id: &str,
     msg: &OpenCodeMessageData,
     session_id: &str,
+    rolled_up_skipped: &mut u32,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
 
@@ -339,7 +356,7 @@ fn insert_opencode_message(
         cache_creation_tokens: msg.cache_write_tokens,
         created_at,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
+    if should_skip_session_insert(&conn, request_id, &dedup_key, rolled_up_skipped)? {
         return Ok(false);
     }
 
@@ -570,5 +587,106 @@ mod tests {
 
         let sessions = query_sessions(&conn).unwrap();
         assert_eq!(sessions, vec![("s1".to_string(), 200)]);
+    }
+
+    /// 在 fixture opencode.db 中写入一条已完成的 assistant 消息（input/cache.read 固定为
+    /// 1000/200），并把会话与消息的更新水位设为 `watermark`。
+    fn add_opencode_message(
+        conn: &rusqlite::Connection,
+        message_id: &str,
+        days_ago: i64,
+        output: u64,
+        watermark: i64,
+    ) {
+        let created_ms =
+            crate::services::session_usage::local_noon_days_ago(days_ago).timestamp_millis();
+        let data = serde_json::json!({
+            "role": "assistant",
+            "cost": 0.0,
+            "tokens": { "input": 1000, "output": output, "reasoning": 0,
+                        "cache": { "read": 200, "write": 0 } },
+            "modelID": "deepseek-v4-pro",
+            "time": { "created": created_ms, "completed": created_ms + 1000 }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data)
+             VALUES (?1, 's1', ?2, ?3, ?4)",
+            rusqlite::params![message_id, created_ms, watermark, data],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session (id, time_updated) VALUES ('s1', ?1)
+             ON CONFLICT(id) DO UPDATE SET time_updated = excluded.time_updated",
+            [watermark],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn opencode_updated_session_does_not_reimport_rolled_up_messages() -> Result<(), AppError> {
+        use crate::services::session_usage::{full_usage_summary, local_noon_days_ago};
+
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let opencode_path = temp.path().join("opencode.db");
+        let opencode = rusqlite::Connection::open(&opencode_path).unwrap();
+        opencode
+            .execute_batch(
+                "CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);
+                 CREATE TABLE message (
+                     id TEXT PRIMARY KEY,
+                     session_id TEXT,
+                     time_created INTEGER,
+                     time_updated INTEGER,
+                     data TEXT
+                 );",
+            )
+            .unwrap();
+        add_opencode_message(&opencode, "m_old", 40, 40, 1);
+        add_opencode_message(&opencode, "m_twin", 45, 50, 2);
+        add_opencode_message(&opencode, "m_today", 0, 77, 3);
+        // m_twin 同时被代理记录：那天只会有 proxy provider 的汇总行
+        lock_conn!(db.conn).execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at, data_source
+            ) VALUES ('proxy-twin', 'deepseek', 'opencode', 'deepseek-v4-pro', 'deepseek-v4-pro',
+                      1000, 50, 200, 0, '0.01', 100, 200, ?1, 'proxy')",
+            [local_noon_days_ago(45).timestamp()],
+        )?;
+
+        let first = sync_opencode_db(&db, &opencode_path)?;
+        assert_eq!((first.imported, first.skipped), (2, 1));
+        assert!(first.errors.is_empty(), "{:?}", first.errors);
+
+        db.rollup_and_prune(30)?;
+        let before = full_usage_summary(&db)?;
+
+        // 会话被继续使用：新消息抬高水位，该会话的全部消息会被重新查询
+        add_opencode_message(&opencode, "m_new", 0, 33, 4);
+        fs::File::options()
+            .write(true)
+            .open(&opencode_path)
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(10))
+            .unwrap();
+
+        let second = sync_opencode_db(&db, &opencode_path)?;
+        assert_eq!((second.imported, second.skipped), (1, 3));
+        assert!(second.errors.is_empty(), "{:?}", second.errors);
+
+        let after = full_usage_summary(&db)?;
+        assert_eq!(
+            after["totalRequests"],
+            before["totalRequests"].as_u64().unwrap() + 1
+        );
+        assert_eq!(
+            after["totalOutputTokens"],
+            before["totalOutputTokens"].as_u64().unwrap() + 33
+        );
+
+        Ok(())
     }
 }

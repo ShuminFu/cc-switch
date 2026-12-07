@@ -2,7 +2,7 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
-use super::{lock_conn, Database, SCHEMA_VERSION};
+use super::{lock_conn, run_incremental_vacuum, Database, SCHEMA_VERSION};
 use crate::config::{ensure_private_dir, ensure_private_file, get_app_config_dir};
 use crate::error::AppError;
 use chrono::{Local, Utc};
@@ -470,7 +470,7 @@ impl Database {
         }
         if reclaimed_rows > 0 {
             let conn = lock_conn!(self.conn);
-            if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
+            if let Err(e) = run_incremental_vacuum(&conn) {
                 log::warn!("Periodic incremental vacuum failed: {e}");
             }
         }
@@ -1487,6 +1487,76 @@ mod tests {
             Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
             None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
+
+        Ok(())
+    }
+
+    /// Startup must not roll up and prune before the initial session-log sync: only
+    /// `periodic_backup_if_needed` (run after that sync) prunes, while `Database::init`
+    /// still reclaims free pages.
+    #[test]
+    #[serial]
+    fn init_does_not_prune_and_periodic_maintenance_does() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        // An on-disk database created by `Database::init` itself (incremental auto-vacuum).
+        fs::remove_file(home.dir.path().join(".cc-switch").join("cc-switch.db"))
+            .expect("remove placeholder db");
+        update_settings(AppSettings {
+            backup_interval_hours: Some(0),
+            ..AppSettings::default()
+        })
+        .expect("disable auto backup");
+
+        let old_noon = crate::services::session_usage::local_noon_days_ago(40).timestamp();
+        let freelist = |db: &Database| -> Result<i64, AppError> {
+            let conn = crate::database::lock_conn!(db.conn);
+            Ok(conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?)
+        };
+        let rollup_count = |db: &Database| -> Result<i64, AppError> {
+            let conn = crate::database::lock_conn!(db.conn);
+            Ok(
+                conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        };
+
+        {
+            let db = Database::init()?;
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model,
+                    input_tokens, output_tokens, total_cost_usd,
+                    latency_ms, status_code, created_at
+                ) VALUES ('old-req', 'p1', 'claude', 'claude-3', 100, 50, '0.01', 100, 200, ?1)",
+                [old_noon],
+            )?;
+            conn.execute_batch(
+                "CREATE TABLE scratch (payload BLOB);
+                 INSERT INTO scratch
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+                     SELECT randomblob(4096) FROM n;
+                 DROP TABLE scratch;",
+            )?;
+            drop(conn);
+            assert!(freelist(&db)? > 0, "dropping the scratch table frees pages");
+        }
+
+        let db = Database::init()?;
+        assert_eq!(freelist(&db)?, 0, "init still runs incremental_vacuum");
+        assert_eq!(
+            (request_log_ids(&db)?, rollup_count(&db)?),
+            (vec!["old-req".to_string()], 0),
+            "init must leave old request logs for the first session sync"
+        );
+
+        db.periodic_backup_if_needed()?;
+        assert_eq!(
+            (request_log_ids(&db)?, rollup_count(&db)?),
+            (Vec::<String>::new(), 1),
+            "startup maintenance rolls up and prunes the old request log"
+        );
 
         Ok(())
     }
