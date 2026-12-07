@@ -8,6 +8,7 @@
 //! - Skills
 //!
 
+mod cold_start;
 #[cfg(target_os = "linux")]
 mod linux_handler;
 mod mcp;
@@ -24,6 +25,10 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 // Re-export public API
+pub(crate) use cold_start::{
+    inherited_cold_start_marker, init_cold_start_marker, should_handle_cold_start,
+    strip_deeplink_args,
+};
 pub use mcp::import_mcp_from_deeplink;
 pub use parser::parse_deeplink_url;
 pub(crate) use pending::{drain_pending, push_pending};
