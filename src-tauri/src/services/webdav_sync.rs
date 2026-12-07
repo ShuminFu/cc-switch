@@ -15,15 +15,14 @@ use crate::services::webdav::{
     auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
     path_segments, put_bytes, test_connection, WebDavAuth,
 };
-use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
+use crate::settings::{update_webdav_sync_status, WebDavSyncSettings};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, decide_upload_from_remote_bytes,
-    effective_db_compat_version, localized, persist_sync_success_best_effort, remote_changed_error,
-    run_blocking, sha256_hex, validate_artifact_size_limit, validate_manifest_compat,
-    verify_artifact, ArtifactMeta, LocalSnapshot, RemoteLayout, SyncManifest, UploadDecision,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
+    persist_sync_success_best_effort, run_blocking, sha256_hex, upload_auto_with, upload_with,
+    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
+    RemoteLayout, RemoteStore, SyncManifest, SyncRecord, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 pub(crate) mod archive;
@@ -61,102 +60,37 @@ pub async fn upload(
     settings: &mut WebDavSyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
-    let auth = auth_for(settings);
-    let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
-    ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
-
-    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
-
-    put_snapshot(settings, &auth, snapshot).await
+    let store = WebDavStore::new(settings);
+    let snapshot = run_blocking(move || build_local_snapshot(&db));
+    upload_with(&store, snapshot, |record| {
+        persist_sync_success(settings, record)
+    })
+    .await
 }
 
 /// Automatic upload with a pull-before-push guard.
 ///
 /// Used by the auto-sync worker instead of [`upload`]: it first fetches the
 /// Current-layout remote manifest and only uploads when the remote is absent or
-/// is exactly what this device last synced (see `sync_protocol::decide_upload`).
-/// If another device uploaded in the meantime, nothing is written and a
-/// `sync.remote_changed` error tells the user to download first or upload
-/// manually. Manual uploads keep using [`upload`].
+/// is exactly what this device last synced (see `sync_protocol::decide_upload`
+/// and `sync_protocol::upload_auto_with`). If another device uploaded in the
+/// meantime, nothing is written and a `sync.remote_changed` error tells the
+/// user to download first or upload manually. Manual uploads keep using
+/// [`upload`].
 ///
 /// Must not take the sync lock: the caller (the auto-sync worker) already holds it.
-///
-/// Known limitation: there is a TOCTOU window between the manifest GET and the
-/// PUTs; another device uploading in that window can still be overwritten.
-/// Conditional (`If-Match`) PUTs are out of scope.
 pub async fn upload_auto(
     db: Arc<Database>,
     settings: &mut WebDavSyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
-    let auth = auth_for(settings);
-    // Same as `upload`: make sure the Current-layout directories exist (some
-    // servers answer GET below a missing collection with an error, not 404).
-    let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
-    ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
-
-    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
-
-    let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
-    let remote = get_bytes(&manifest_url, &auth, MAX_MANIFEST_BYTES).await?;
-    let decision = decide_upload_from_remote_bytes(
-        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
-        &snapshot.snapshot_id,
-        &settings.status,
-    );
-
-    match decision {
-        UploadDecision::Proceed => put_snapshot(settings, &auth, snapshot).await,
-        UploadDecision::SkipUnchanged { remote_hash } => {
-            let etag = remote.and_then(|(_, etag)| etag);
-            let _persisted =
-                persist_sync_success_best_effort(settings, remote_hash, etag, persist_sync_success);
-            Ok(serde_json::json!({ "status": "unchanged" }))
-        }
-        UploadDecision::RemoteChanged { device, created_at } => {
-            Err(remote_changed_error(&device, &created_at))
-        }
-    }
-}
-
-/// PUT a built snapshot to the Current layout and persist the sync status.
-async fn put_snapshot(
-    settings: &mut WebDavSyncSettings,
-    auth: &WebDavAuth,
-    snapshot: LocalSnapshot,
-) -> Result<Value, AppError> {
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
-    put_bytes(&db_url, auth, snapshot.db_sql, "application/sql").await?;
-
-    let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
-    put_bytes(&skills_url, auth, snapshot.skills_zip, "application/zip").await?;
-
-    let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
-    put_bytes(
-        &manifest_url,
-        auth,
-        snapshot.manifest_bytes,
-        "application/json",
-    )
-    .await?;
-
-    // Fetch etag (best-effort, don't fail the upload)
-    let etag = match head_etag(&manifest_url, auth).await {
-        Ok(e) => e,
-        Err(e) => {
-            log::debug!("[WebDAV] Failed to fetch ETag after upload: {e}");
-            None
-        }
-    };
-
-    let _persisted = persist_sync_success_best_effort(
-        settings,
-        snapshot.manifest_hash,
-        etag,
-        persist_sync_success,
-    );
-    Ok(serde_json::json!({ "status": "uploaded" }))
+    let store = WebDavStore::new(settings);
+    let status = settings.status.clone();
+    let snapshot = run_blocking(move || build_local_snapshot(&db));
+    upload_auto_with(&store, snapshot, &status, |record| {
+        persist_sync_success(settings, record)
+    })
+    .await
 }
 
 /// Download remote snapshot and apply to local database + skills.
@@ -200,13 +134,9 @@ pub async fn download(
     // swap is a rename)
     run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
-    let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
-    let _persisted = persist_sync_success_best_effort(
-        settings,
-        manifest_hash,
-        snapshot.manifest_etag,
-        persist_sync_success,
-    );
+    let record =
+        SyncRecord::downloaded(sha256_hex(&snapshot.manifest_bytes), snapshot.manifest_etag);
+    let _persisted = persist_sync_success_best_effort(settings, record, persist_sync_success);
     Ok(serde_json::json!({
         "status": "downloaded",
         "sourceLayout": snapshot.layout.as_str(),
@@ -244,17 +174,9 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
 
 fn persist_sync_success(
     settings: &mut WebDavSyncSettings,
-    manifest_hash: String,
-    etag: Option<String>,
+    record: SyncRecord,
 ) -> Result<(), AppError> {
-    let status = WebDavSyncStatus {
-        last_sync_at: Some(Utc::now().timestamp()),
-        last_error: None,
-        last_error_source: None,
-        last_local_manifest_hash: Some(manifest_hash.clone()),
-        last_remote_manifest_hash: Some(manifest_hash),
-        last_remote_etag: etag,
-    };
+    let status = record.into_status(Utc::now().timestamp());
     settings.status = status.clone();
     update_webdav_sync_status(status)
 }
@@ -327,6 +249,64 @@ async fn download_and_verify(
     Ok(bytes)
 }
 
+// ─── Remote store ────────────────────────────────────────────
+
+/// The Current-layout directory of a WebDAV remote, as a [`RemoteStore`].
+///
+/// Owns copies of what it needs, so the caller can keep `&mut` access to the
+/// settings (the persist closure writes the sync status).
+struct WebDavStore {
+    base_url: String,
+    dir_segs: Vec<String>,
+    auth: WebDavAuth,
+}
+
+impl WebDavStore {
+    fn new(settings: &WebDavSyncSettings) -> Self {
+        Self {
+            base_url: settings.base_url.clone(),
+            dir_segs: remote_dir_segments(settings, RemoteLayout::Current),
+            auth: auth_for(settings),
+        }
+    }
+
+    fn file_url(&self, name: &str) -> Result<String, AppError> {
+        let mut segs = self.dir_segs.clone();
+        segs.extend(path_segments(name).map(str::to_string));
+        build_remote_url(&self.base_url, &segs)
+    }
+}
+
+impl RemoteStore for WebDavStore {
+    fn label(&self) -> &'static str {
+        "WebDAV"
+    }
+
+    fn has_directories(&self) -> bool {
+        true
+    }
+
+    async fn prepare(&self) -> Result<(), AppError> {
+        ensure_remote_directories(&self.base_url, &self.dir_segs, &self.auth).await
+    }
+
+    async fn get(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+        get_bytes(&self.file_url(name)?, &self.auth, max_bytes).await
+    }
+
+    async fn put(&self, name: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {
+        put_bytes(&self.file_url(name)?, &self.auth, bytes, content_type).await
+    }
+
+    async fn head_etag(&self, name: &str) -> Result<Option<String>, AppError> {
+        head_etag(&self.file_url(name)?, &self.auth).await
+    }
+}
+
 // ─── Remote path helpers ─────────────────────────────────────
 
 fn remote_dir_segments(settings: &WebDavSyncSettings, layout: RemoteLayout) -> Vec<String> {
@@ -385,5 +365,29 @@ mod tests {
         };
         let segs = remote_dir_segments(&settings, RemoteLayout::Legacy);
         assert_eq!(segs, vec!["cc-switch-sync", "v2", "default"]);
+    }
+
+    #[test]
+    fn store_urls_match_current_layout_file_urls() {
+        let settings = WebDavSyncSettings {
+            base_url: "https://dav.example.com/dav/".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "a b/c".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        let store = WebDavStore::new(&settings);
+        for name in [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST] {
+            assert_eq!(
+                store.file_url(name).expect("store url"),
+                remote_file_url(&settings, RemoteLayout::Current, name).expect("file url"),
+            );
+        }
+        assert_eq!(
+            store.dir_segs,
+            remote_dir_segments(&settings, RemoteLayout::Current)
+        );
+        // WebDAV collections must exist before a write: an auto upload whose
+        // manifest GET finds nothing runs the directory check (SYNC-26).
+        assert!(store.has_directories());
     }
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
@@ -85,19 +85,28 @@ fn persist_auto_sync_error(settings: &mut WebDavSyncSettings, error: &AppError) 
     let _ = settings::update_webdav_sync_status(settings.status.clone());
 }
 
-fn emit_auto_sync_status_updated(app: &AppHandle, status: &str, error: Option<&str>) {
-    let payload = match error {
-        Some(message) => json!({
-            "source": "auto",
-            "status": status,
-            "error": message,
-        }),
-        None => json!({
-            "source": "auto",
-            "status": status,
-        }),
-    };
+/// Payload of the `webdav-sync-status-updated` / `s3-sync-status-updated`
+/// events the auto-sync workers emit.
+///
+/// Besides the error text, an error with a localized key (e.g.
+/// `sync.remote_changed`) carries it as `errorCode`, so the frontend can
+/// recognize repeats and show its own short, localized message.
+pub(crate) fn auto_status_payload(status: &str, error: Option<&AppError>) -> Value {
+    let mut payload = json!({
+        "source": "auto",
+        "status": status,
+    });
+    if let Some(error) = error {
+        payload["error"] = json!(error.to_string());
+        if let Some(code) = error.localized_key() {
+            payload["errorCode"] = json!(code);
+        }
+    }
+    payload
+}
 
+fn emit_auto_sync_status_updated(app: &AppHandle, status: &str, error: Option<&AppError>) {
+    let payload = auto_status_payload(status, error);
     if let Err(err) = app.emit("webdav-sync-status-updated", payload) {
         log::debug!("[WebDAV] failed to emit sync status update event: {err}");
     }
@@ -141,7 +150,7 @@ async fn run_auto_sync_upload(
             Ok(())
         }
         Err(err) => {
-            emit_auto_sync_status_updated(app, "error", Some(&err.to_string()));
+            emit_auto_sync_status_updated(app, "error", Some(&err));
             Err(err)
         }
     }
@@ -208,10 +217,11 @@ async fn run_worker_loop(
 #[cfg(test)]
 mod tests {
     use super::{
-        auto_sync_wait_duration, enqueue_change_signal, is_auto_sync_suppressed,
-        should_run_auto_sync, should_trigger_for_table, AutoSyncSuppressionGuard,
-        MAX_AUTO_SYNC_WAIT_MS,
+        auto_status_payload, auto_sync_wait_duration, enqueue_change_signal,
+        is_auto_sync_suppressed, should_run_auto_sync, should_trigger_for_table,
+        AutoSyncSuppressionGuard, MAX_AUTO_SYNC_WAIT_MS,
     };
+    use crate::error::AppError;
     use crate::settings::WebDavSyncSettings;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::channel;
@@ -272,6 +282,33 @@ mod tests {
             ..WebDavSyncSettings::default()
         };
         assert!(should_run_auto_sync(Some(&enabled)));
+    }
+
+    #[test]
+    fn auto_status_payload_includes_error_code() {
+        let err = crate::services::sync_protocol::remote_changed_error(
+            "Other Laptop",
+            "2026-03-01T08:00:00Z",
+        );
+        let payload = auto_status_payload("error", Some(&err));
+        assert_eq!(payload["source"], "auto");
+        assert_eq!(payload["status"], "error");
+        assert_eq!(payload["errorCode"], "sync.remote_changed");
+        assert_eq!(payload["error"], err.to_string());
+    }
+
+    #[test]
+    fn auto_status_payload_without_code() {
+        let err = AppError::Message("network down".to_string());
+        let payload = auto_status_payload("error", Some(&err));
+        assert_eq!(payload["error"], "network down");
+        assert!(payload.get("errorCode").is_none(), "{payload}");
+
+        let success = auto_status_payload("success", None);
+        assert_eq!(
+            success,
+            serde_json::json!({ "source": "auto", "status": "success" })
+        );
     }
 
     #[test]

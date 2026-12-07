@@ -91,6 +91,16 @@ impl AppError {
             en: en.into(),
         }
     }
+
+    /// The stable key of a [`AppError::Localized`] error (e.g.
+    /// `"sync.remote_changed"`), so callers can react to a specific error
+    /// without parsing its bilingual text. `None` for every other variant.
+    pub fn localized_key(&self) -> Option<&'static str> {
+        match self {
+            Self::Localized { key, .. } => Some(key),
+            _ => None,
+        }
+    }
 }
 
 impl<T> From<PoisonError<T>> for AppError {
@@ -143,4 +153,17 @@ pub fn format_skill_error(
         // 如果 JSON 序列化失败，返回简单格式
         format!("ERROR:{code}")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+
+    #[test]
+    fn localized_key_is_only_set_for_localized_errors() {
+        let err = AppError::localized("sync.remote_changed", "中文", "English");
+        assert_eq!(err.localized_key(), Some("sync.remote_changed"));
+        assert_eq!(AppError::Message("boom".to_string()).localized_key(), None);
+        assert_eq!(AppError::Config("boom".to_string()).localized_key(), None);
+    }
 }

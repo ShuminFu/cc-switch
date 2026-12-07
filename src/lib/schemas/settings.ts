@@ -56,6 +56,8 @@ export const settingsSchema = z.object({
           lastRemoteEtag: z.string().nullable().optional(),
           lastLocalManifestHash: z.string().nullable().optional(),
           lastRemoteManifestHash: z.string().nullable().optional(),
+          lastSkillsZipSha256: z.string().nullable().optional(),
+          lastSkillsZipEtag: z.string().nullable().optional(),
         })
         .optional(),
     })
