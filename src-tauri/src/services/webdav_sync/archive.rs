@@ -785,6 +785,7 @@ mod tests {
     // ---------- zip_dir_to ----------
 
     /// 读取 ZIP：条目名 → 文件内容（目录条目为 None）
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn zip_entries(zip_path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
         use std::io::Read;
         let file = fs::File::open(zip_path).expect("open zip");
@@ -804,12 +805,14 @@ mod tests {
         out
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn zip_tree(source: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
         let out = source.parent().expect("parent").join("out.zip");
         zip_dir_to(source, &out).expect("zip succeeds");
         zip_entries(&out)
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn file_entry(body: &str) -> Option<Vec<u8>> {
         Some(body.as_bytes().to_vec())
     }
