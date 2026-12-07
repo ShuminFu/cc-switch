@@ -35,11 +35,13 @@ import {
 import { settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
-import type {
-  RemoteSnapshotInfo,
-  S3SyncSettings,
-  WebDavSyncSettings,
-} from "@/types";
+import {
+  formatDbCompatVersion,
+  useRemoteSyncActions,
+  type RemoteSyncActionState,
+  type RemoteSyncApi,
+} from "@/hooks/useRemoteSyncActions";
+import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
 
 // ─── WebDAV service presets ─────────────────────────────────
 
@@ -153,10 +155,6 @@ function formatDate(rfc3339: string): string {
   return Number.isNaN(d.getTime()) ? rfc3339 : d.toLocaleString();
 }
 
-function formatDbCompatVersion(version?: number | null): string | null {
-  return typeof version === "number" ? `db-v${version}` : null;
-}
-
 function buildPasswordPreservationKey(values: {
   baseUrl?: string | null;
   username?: string | null;
@@ -173,17 +171,24 @@ function buildPasswordPreservationKey(values: {
 
 // ─── Types ──────────────────────────────────────────────────
 
-type ActionState =
-  | "idle"
-  | "testing"
-  | "saving"
-  | "uploading"
-  | "downloading"
-  | "fetching_remote";
+/** State of the test/save buttons; the transfer flow has its own. */
+type ConfigActionState = "idle" | "testing" | "saving";
+
+type ActionState = ConfigActionState | RemoteSyncActionState;
 
 type SyncType = "webdav" | "s3";
 
-type DialogType = "upload" | "download" | "mutual_exclusion" | null;
+const WEBDAV_SYNC_API: RemoteSyncApi = {
+  fetchRemoteInfo: () => settingsApi.webdavSyncFetchRemoteInfo(),
+  upload: () => settingsApi.webdavSyncUpload(),
+  download: () => settingsApi.webdavSyncDownload(),
+};
+
+const S3_SYNC_API: RemoteSyncApi = {
+  fetchRemoteInfo: () => settingsApi.s3SyncFetchRemoteInfo(),
+  upload: () => settingsApi.s3SyncUpload(),
+  download: () => settingsApi.s3SyncDownload(),
+};
 
 interface WebdavSyncSectionProps {
   config?: WebDavSyncSettings;
@@ -239,7 +244,8 @@ export function WebdavSyncSection({
 }: WebdavSyncSectionProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [actionState, setActionState] = useState<ActionState>("idle");
+  const [configActionState, setConfigActionState] =
+    useState<ConfigActionState>("idle");
   const [dirty, setDirty] = useState(false);
   const [passwordTouched, setPasswordTouched] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
@@ -295,11 +301,20 @@ export function WebdavSyncSection({
   const s3JustSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
-  const [s3ActionState, setS3ActionState] = useState<ActionState>("idle");
-  const [s3DialogType, setS3DialogType] = useState<DialogType>(null);
-  const [s3RemoteInfo, setS3RemoteInfo] = useState<RemoteSnapshotInfo | null>(
-    null,
-  );
+  const [s3ConfigActionState, setS3ConfigActionState] =
+    useState<ConfigActionState>("idle");
+
+  // Upload/download flows (fetch remote → confirm → transfer)
+  const webdavSync = useRemoteSyncActions({
+    api: WEBDAV_SYNC_API,
+    i18nPrefix: "settings.webdavSync",
+    dirty,
+  });
+  const s3Sync = useRemoteSyncActions({
+    api: S3_SYNC_API,
+    i18nPrefix: "settings.s3Sync",
+    dirty: s3Dirty,
+  });
 
   const activeS3Preset = S3_PRESETS.find((p) => p.id === s3Preset);
 
@@ -310,20 +325,7 @@ export function WebdavSyncSection({
 
   const activePreset = WEBDAV_PRESETS.find((p) => p.id === presetId);
 
-  // Confirmation dialog state
-  const [dialogType, setDialogType] = useState<DialogType>(null);
-  const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
   const [showAutoSyncConfirm, setShowAutoSyncConfirm] = useState(false);
-
-  const closeDialog = useCallback(() => {
-    setDialogType(null);
-    setRemoteInfo(null);
-  }, []);
-
-  const closeS3Dialog = useCallback(() => {
-    setS3DialogType(null);
-    setS3RemoteInfo(null);
-  }, []);
 
   // Cleanup justSaved timer on unmount
   useEffect(() => {
@@ -475,7 +477,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.missingUrl"));
       return;
     }
-    setActionState("testing");
+    setConfigActionState("testing");
     try {
       await settingsApi.webdavTestConnection(settings, !passwordTouched);
       toast.success(t("settings.webdavSync.testSuccess"));
@@ -486,7 +488,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setActionState("idle");
+      setConfigActionState("idle");
     }
   }, [buildSettings, passwordTouched, t]);
 
@@ -496,7 +498,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.missingUrl"));
       return;
     }
-    setActionState("saving");
+    setConfigActionState("saving");
     pendingPasswordPreservationRef.current = form.password
       ? {
           key: buildPasswordPreservationKey(settings),
@@ -522,12 +524,12 @@ export function WebdavSyncSection({
           error: (error as Error)?.message ?? String(error),
         }),
       );
-      setActionState("idle");
+      setConfigActionState("idle");
       return;
     }
 
     // Auto-test connection after save
-    setActionState("testing");
+    setConfigActionState("testing");
     try {
       await settingsApi.webdavTestConnection(settings, true);
       toast.success(t("settings.webdavSync.saveAndTestSuccess"));
@@ -538,116 +540,9 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setActionState("idle");
+      setConfigActionState("idle");
     }
   }, [buildSettings, form.password, passwordTouched, queryClient, t]);
-
-  /** Fetch remote info, then open upload confirmation dialog. */
-  const handleUploadClick = useCallback(async () => {
-    if (dirty) {
-      toast.error(t("settings.webdavSync.unsavedChanges"));
-      return;
-    }
-    setActionState("fetching_remote");
-    try {
-      const info = await settingsApi.webdavSyncFetchRemoteInfo();
-      if ("empty" in info) {
-        setRemoteInfo(null);
-      } else {
-        setRemoteInfo(info);
-      }
-      setDialogType("upload");
-    } catch {
-      setRemoteInfo(null);
-      toast.error(t("settings.webdavSync.fetchRemoteFailed"));
-      setActionState("idle");
-      return;
-    }
-    setActionState("idle");
-  }, [dirty, t]);
-
-  /** Actually perform the upload after user confirms. */
-  const handleUploadConfirm = useCallback(async () => {
-    if (dirty) {
-      toast.error(t("settings.webdavSync.unsavedChanges"));
-      return;
-    }
-    closeDialog();
-    setActionState("uploading");
-    try {
-      await settingsApi.webdavSyncUpload();
-      toast.success(t("settings.webdavSync.uploadSuccess"));
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(
-        t("settings.webdavSync.uploadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setActionState("idle");
-    }
-  }, [closeDialog, dirty, queryClient, t]);
-
-  /** Fetch remote info, then open download confirmation dialog. */
-  const handleDownloadClick = useCallback(async () => {
-    if (dirty) {
-      toast.error(t("settings.webdavSync.unsavedChanges"));
-      return;
-    }
-    setActionState("fetching_remote");
-    try {
-      const info = await settingsApi.webdavSyncFetchRemoteInfo();
-      if ("empty" in info) {
-        toast.info(t("settings.webdavSync.noRemoteData"));
-        return;
-      }
-      if (!info.compatible) {
-        toast.error(
-          t("settings.webdavSync.incompatibleVersion", {
-            protocolVersion: info.protocolVersion,
-            dbCompatVersion:
-              formatDbCompatVersion(info.dbCompatVersion) ??
-              t("common.unknown"),
-          }),
-        );
-        return;
-      }
-      setRemoteInfo(info);
-      setDialogType("download");
-    } catch (error) {
-      toast.error(
-        t("settings.webdavSync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setActionState("idle");
-    }
-  }, [dirty, t]);
-
-  /** Actually perform the download after user confirms. */
-  const handleDownloadConfirm = useCallback(async () => {
-    if (dirty) {
-      toast.error(t("settings.webdavSync.unsavedChanges"));
-      return;
-    }
-    closeDialog();
-    setActionState("downloading");
-    try {
-      await settingsApi.webdavSyncDownload();
-      toast.success(t("settings.webdavSync.downloadSuccess"));
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(
-        t("settings.webdavSync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setActionState("idle");
-    }
-  }, [closeDialog, dirty, queryClient, t]);
 
   // ─── S3 helpers ────────────────────────────────────────────
 
@@ -700,7 +595,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.s3Sync.missingBucket"));
       return;
     }
-    setS3ActionState("testing");
+    setS3ConfigActionState("testing");
     try {
       await settingsApi.s3TestConnection(s3Settings, !s3SecretTouched);
       toast.success(t("settings.s3Sync.testSuccess"));
@@ -711,7 +606,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setS3ActionState("idle");
+      setS3ConfigActionState("idle");
     }
   }, [buildS3Settings, s3SecretTouched, t]);
 
@@ -721,7 +616,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.s3Sync.missingBucket"));
       return;
     }
-    setS3ActionState("saving");
+    setS3ConfigActionState("saving");
     try {
       await settingsApi.s3SyncSaveSettings(s3Settings, s3SecretTouched);
       setS3Dirty(false);
@@ -740,12 +635,12 @@ export function WebdavSyncSection({
           error: (error as Error)?.message ?? String(error),
         }),
       );
-      setS3ActionState("idle");
+      setS3ConfigActionState("idle");
       return;
     }
 
     // Auto-test connection after save
-    setS3ActionState("testing");
+    setS3ConfigActionState("testing");
     try {
       await settingsApi.s3TestConnection(s3Settings, true);
       toast.success(t("settings.s3Sync.saveAndTestSuccess"));
@@ -756,109 +651,9 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setS3ActionState("idle");
+      setS3ConfigActionState("idle");
     }
   }, [buildS3Settings, s3SecretTouched, queryClient, t]);
-
-  const handleS3UploadClick = useCallback(async () => {
-    if (s3Dirty) {
-      toast.error(t("settings.s3Sync.unsavedChanges"));
-      return;
-    }
-    setS3ActionState("fetching_remote");
-    try {
-      const info = await settingsApi.s3SyncFetchRemoteInfo();
-      if ("empty" in info) {
-        setS3RemoteInfo(null);
-      } else {
-        setS3RemoteInfo(info);
-      }
-      setS3DialogType("upload");
-    } catch {
-      setS3RemoteInfo(null);
-      toast.error(t("settings.s3Sync.fetchRemoteFailed"));
-      setS3ActionState("idle");
-      return;
-    }
-    setS3ActionState("idle");
-  }, [s3Dirty, t]);
-
-  const handleS3UploadConfirm = useCallback(async () => {
-    if (s3Dirty) {
-      toast.error(t("settings.s3Sync.unsavedChanges"));
-      return;
-    }
-    closeS3Dialog();
-    setS3ActionState("uploading");
-    try {
-      await settingsApi.s3SyncUpload();
-      toast.success(t("settings.s3Sync.uploadSuccess"));
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(
-        t("settings.s3Sync.uploadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setS3ActionState("idle");
-    }
-  }, [closeS3Dialog, s3Dirty, queryClient, t]);
-
-  const handleS3DownloadClick = useCallback(async () => {
-    if (s3Dirty) {
-      toast.error(t("settings.s3Sync.unsavedChanges"));
-      return;
-    }
-    setS3ActionState("fetching_remote");
-    try {
-      const info = await settingsApi.s3SyncFetchRemoteInfo();
-      if ("empty" in info) {
-        toast.info(t("settings.s3Sync.noRemoteData"));
-        return;
-      }
-      if (!info.compatible) {
-        toast.error(
-          t("settings.s3Sync.incompatibleVersion", {
-            version: info.version,
-          }),
-        );
-        return;
-      }
-      setS3RemoteInfo(info);
-      setS3DialogType("download");
-    } catch (error) {
-      toast.error(
-        t("settings.s3Sync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setS3ActionState("idle");
-    }
-  }, [s3Dirty, t]);
-
-  const handleS3DownloadConfirm = useCallback(async () => {
-    if (s3Dirty) {
-      toast.error(t("settings.s3Sync.unsavedChanges"));
-      return;
-    }
-    closeS3Dialog();
-    setS3ActionState("downloading");
-    try {
-      await settingsApi.s3SyncDownload();
-      toast.success(t("settings.s3Sync.downloadSuccess"));
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(
-        t("settings.s3Sync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setS3ActionState("idle");
-    }
-  }, [closeS3Dialog, s3Dirty, queryClient, t]);
 
   // ─── Sync type switching with mutual exclusion ─────────────
 
@@ -874,8 +669,8 @@ export function WebdavSyncSection({
           : s3Config?.enabled === true;
 
       if (otherEnabled) {
+        // Opens the mutual exclusion confirmation dialog
         setPendingSyncType(next);
-        setDialogType("mutual_exclusion");
       } else {
         setSyncType(next);
       }
@@ -884,10 +679,11 @@ export function WebdavSyncSection({
   );
 
   const handleMutualExclusionConfirm = useCallback(async () => {
-    if (!pendingSyncType) return;
-    closeDialog();
+    const nextSyncType = pendingSyncType;
+    if (!nextSyncType) return;
+    setPendingSyncType(null);
     try {
-      if (pendingSyncType === "s3") {
+      if (nextSyncType === "s3") {
         // Disable WebDAV
         const disabledWebdav: WebDavSyncSettings = {
           ...config,
@@ -907,7 +703,7 @@ export function WebdavSyncSection({
         setS3AutoSync(false);
       }
       await queryClient.invalidateQueries();
-      setSyncType(pendingSyncType);
+      setSyncType(nextSyncType);
     } catch (error) {
       toast.error(
         t("settings.s3Sync.mutualExclusionFailed", {
@@ -915,16 +711,22 @@ export function WebdavSyncSection({
         }),
       );
     }
-    setPendingSyncType(null);
-  }, [pendingSyncType, closeDialog, config, s3Config, queryClient, t]);
+  }, [pendingSyncType, config, s3Config, queryClient, t]);
 
   const handleMutualExclusionCancel = useCallback(() => {
-    closeDialog();
     setPendingSyncType(null);
-  }, [closeDialog]);
+  }, []);
 
   // ─── Derived state ──────────────────────────────────────
 
+  // Test/save and the transfer flow never run at the same time: every button
+  // is disabled while either one is busy.
+  const actionState: ActionState =
+    configActionState !== "idle" ? configActionState : webdavSync.actionState;
+  const s3ActionState: ActionState =
+    s3ConfigActionState !== "idle" ? s3ConfigActionState : s3Sync.actionState;
+  const { remoteInfo } = webdavSync;
+  const s3RemoteInfo = s3Sync.remoteInfo;
   const isLoading = actionState !== "idle";
   const isS3Loading = s3ActionState !== "idle";
   const hasSavedConfig = Boolean(
@@ -1187,7 +989,7 @@ export function WebdavSyncSection({
             <ActionButton
               type="button"
               size="sm"
-              onClick={handleUploadClick}
+              onClick={webdavSync.onUploadClick}
               disabled={!hasSavedConfig}
               actionState={actionState}
               targetState="uploading"
@@ -1204,7 +1006,7 @@ export function WebdavSyncSection({
               type="button"
               variant="secondary"
               size="sm"
-              onClick={handleDownloadClick}
+              onClick={webdavSync.onDownloadClick}
               disabled={!hasSavedConfig}
               actionState={actionState}
               targetState="downloading"
@@ -1500,7 +1302,7 @@ export function WebdavSyncSection({
             <ActionButton
               type="button"
               size="sm"
-              onClick={handleS3UploadClick}
+              onClick={s3Sync.onUploadClick}
               disabled={!hasS3SavedConfig}
               actionState={s3ActionState}
               targetState="uploading"
@@ -1517,7 +1319,7 @@ export function WebdavSyncSection({
               type="button"
               variant="secondary"
               size="sm"
-              onClick={handleS3DownloadClick}
+              onClick={s3Sync.onDownloadClick}
               disabled={!hasS3SavedConfig}
               actionState={s3ActionState}
               targetState="downloading"
@@ -1541,9 +1343,9 @@ export function WebdavSyncSection({
 
       {/* ─── WebDAV Upload confirmation dialog ───────────── */}
       <Dialog
-        open={dialogType === "upload"}
+        open={webdavSync.dialogType === "upload"}
         onOpenChange={(open) => {
-          if (!open) closeDialog();
+          if (!open) webdavSync.closeDialog();
         }}
       >
         <DialogContent className="max-w-sm" zIndex="alert">
@@ -1617,10 +1419,10 @@ export function WebdavSyncSection({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="flex gap-2 border-t-0 bg-transparent pt-2 sm:justify-end">
-            <Button variant="outline" onClick={closeDialog}>
+            <Button variant="outline" onClick={webdavSync.closeDialog}>
               {t("common.cancel")}
             </Button>
-            <Button variant="destructive" onClick={handleUploadConfirm}>
+            <Button variant="destructive" onClick={webdavSync.onUploadConfirm}>
               {t("settings.webdavSync.confirmUpload.confirm")}
             </Button>
           </DialogFooter>
@@ -1629,9 +1431,9 @@ export function WebdavSyncSection({
 
       {/* ─── WebDAV Download confirmation dialog ─────────── */}
       <Dialog
-        open={dialogType === "download"}
+        open={webdavSync.dialogType === "download"}
         onOpenChange={(open) => {
-          if (!open) closeDialog();
+          if (!open) webdavSync.closeDialog();
         }}
       >
         <DialogContent className="max-w-sm" zIndex="alert">
@@ -1690,10 +1492,13 @@ export function WebdavSyncSection({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="flex gap-2 border-t-0 bg-transparent pt-2 sm:justify-end">
-            <Button variant="outline" onClick={closeDialog}>
+            <Button variant="outline" onClick={webdavSync.closeDialog}>
               {t("common.cancel")}
             </Button>
-            <Button variant="destructive" onClick={handleDownloadConfirm}>
+            <Button
+              variant="destructive"
+              onClick={webdavSync.onDownloadConfirm}
+            >
               {t("settings.webdavSync.confirmDownload.confirm")}
             </Button>
           </DialogFooter>
@@ -1702,9 +1507,9 @@ export function WebdavSyncSection({
 
       {/* ─── S3 Upload confirmation dialog ───────────────── */}
       <Dialog
-        open={s3DialogType === "upload"}
+        open={s3Sync.dialogType === "upload"}
         onOpenChange={(open) => {
-          if (!open) closeS3Dialog();
+          if (!open) s3Sync.closeDialog();
         }}
       >
         <DialogContent className="max-w-sm" zIndex="alert">
@@ -1757,10 +1562,10 @@ export function WebdavSyncSection({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="flex gap-2 border-t-0 bg-transparent pt-2 sm:justify-end">
-            <Button variant="outline" onClick={closeS3Dialog}>
+            <Button variant="outline" onClick={s3Sync.closeDialog}>
               {t("common.cancel")}
             </Button>
-            <Button variant="destructive" onClick={handleS3UploadConfirm}>
+            <Button variant="destructive" onClick={s3Sync.onUploadConfirm}>
               {t("settings.s3Sync.confirmUpload.confirm")}
             </Button>
           </DialogFooter>
@@ -1769,9 +1574,9 @@ export function WebdavSyncSection({
 
       {/* ─── S3 Download confirmation dialog ─────────────── */}
       <Dialog
-        open={s3DialogType === "download"}
+        open={s3Sync.dialogType === "download"}
         onOpenChange={(open) => {
-          if (!open) closeS3Dialog();
+          if (!open) s3Sync.closeDialog();
         }}
       >
         <DialogContent className="max-w-sm" zIndex="alert">
@@ -1809,10 +1614,10 @@ export function WebdavSyncSection({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="flex gap-2 border-t-0 bg-transparent pt-2 sm:justify-end">
-            <Button variant="outline" onClick={closeS3Dialog}>
+            <Button variant="outline" onClick={s3Sync.closeDialog}>
               {t("common.cancel")}
             </Button>
-            <Button variant="destructive" onClick={handleS3DownloadConfirm}>
+            <Button variant="destructive" onClick={s3Sync.onDownloadConfirm}>
               {t("settings.s3Sync.confirmDownload.confirm")}
             </Button>
           </DialogFooter>
@@ -1821,7 +1626,7 @@ export function WebdavSyncSection({
 
       {/* ─── Mutual exclusion confirmation dialog ────────── */}
       <Dialog
-        open={dialogType === "mutual_exclusion"}
+        open={pendingSyncType !== null}
         onOpenChange={(open) => {
           if (!open) handleMutualExclusionCancel();
         }}

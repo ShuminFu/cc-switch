@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ChevronDown, ChevronUp, X, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { EnvConflict } from "@/types/env";
-import { deleteEnvVars } from "@/lib/api/env";
+import { deleteEnvVars, restoreEnvBackup } from "@/lib/api/env";
+import { envConflictKey } from "@/hooks/useEnvConflicts";
+import { ENV_CONFLICT_STALE, parseEnvError } from "@/lib/errors/envErrorParser";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -18,13 +20,14 @@ import {
 interface EnvWarningBannerProps {
   conflicts: EnvConflict[];
   onDismiss: () => void;
-  onDeleted: () => void;
+  /** Re-check the conflicts and replace the list (after any delete attempt). */
+  onRefresh: () => void | Promise<void>;
 }
 
 export function EnvWarningBanner({
   conflicts,
   onDismiss,
-  onDeleted,
+  onRefresh,
 }: EnvWarningBannerProps) {
   const { t } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(false);
@@ -33,6 +36,15 @@ export function EnvWarningBanner({
   );
   const [isDeleting, setIsDeleting] = useState(false);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+
+  // Keep only selected keys that are still listed after a refresh.
+  useEffect(() => {
+    setSelectedConflicts((prev) => {
+      const listed = new Set(conflicts.map(envConflictKey));
+      const kept = new Set([...prev].filter((key) => listed.has(key)));
+      return kept.size === prev.size ? prev : kept;
+    });
+  }, [conflicts]);
 
   if (conflicts.length === 0) {
     return null;
@@ -52,44 +64,89 @@ export function EnvWarningBanner({
     if (selectedConflicts.size === conflicts.length) {
       setSelectedConflicts(new Set());
     } else {
-      setSelectedConflicts(
-        new Set(conflicts.map((c) => `${c.varName}:${c.sourcePath}`)),
-      );
+      setSelectedConflicts(new Set(conflicts.map(envConflictKey)));
     }
+  };
+
+  const refreshConflicts = async () => {
+    try {
+      await onRefresh();
+    } catch (error) {
+      console.error("[EnvWarningBanner] Failed to refresh conflicts:", error);
+    }
+  };
+
+  /**
+   * Undo action of the delete toast. The toast outlives the banner (which
+   * unmounts once no conflicts remain), so this must not touch banner state.
+   * Single use: a restore appends the lines again, so it is not idempotent.
+   */
+  const createUndoHandler = (backupPath: string) => {
+    let used = false;
+    return () => {
+      if (used) return;
+      used = true;
+      void (async () => {
+        try {
+          await restoreEnvBackup(backupPath);
+          toast.success(t("env.restore.success"), { closeButton: true });
+        } catch (error) {
+          console.error(
+            "[EnvWarningBanner] Failed to restore env backup:",
+            error,
+          );
+          toast.error(t("env.restore.error"), { description: String(error) });
+        }
+        // Lists the restored conflicts and shows the banner again (unless it
+        // was dismissed this session); after a partial failure it shows what
+        // is actually in the files.
+        await refreshConflicts();
+      })();
+    };
   };
 
   const handleDelete = async () => {
     setShowConfirmDialog(false);
+
+    const conflictsToDelete = conflicts.filter((c) =>
+      selectedConflicts.has(envConflictKey(c)),
+    );
+    if (conflictsToDelete.length === 0) {
+      toast.warning(t("env.error.noSelection"));
+      return;
+    }
+
     setIsDeleting(true);
-
     try {
-      const conflictsToDelete = conflicts.filter((c) =>
-        selectedConflicts.has(`${c.varName}:${c.sourcePath}`),
-      );
+      try {
+        const backupInfo = await deleteEnvVars(conflictsToDelete);
 
-      if (conflictsToDelete.length === 0) {
-        toast.warning(t("env.error.noSelection"));
-        return;
+        toast.success(t("env.delete.success"), {
+          description: t("env.backup.location", {
+            path: backupInfo.backupPath,
+          }),
+          duration: 15000,
+          closeButton: true,
+          action: {
+            label: t("env.delete.undo"),
+            onClick: createUndoHandler(backupInfo.backupPath),
+          },
+        });
+        setSelectedConflicts(new Set());
+      } catch (error) {
+        console.error("删除环境变量失败:", error);
+        const envError = parseEnvError(error);
+        toast.error(t("env.delete.error"), {
+          description:
+            envError?.code === ENV_CONFLICT_STALE
+              ? t("env.error.staleConflict")
+              : String(error),
+        });
       }
-
-      const backupInfo = await deleteEnvVars(conflictsToDelete);
-
-      toast.success(t("env.delete.success"), {
-        description: t("env.backup.location", {
-          path: backupInfo.backupPath,
-        }),
-        duration: 5000,
-        closeButton: true,
-      });
-
-      // 清空选择并通知父组件
-      setSelectedConflicts(new Set());
-      onDeleted();
-    } catch (error) {
-      console.error("删除环境变量失败:", error);
-      toast.error(t("env.delete.error"), {
-        description: String(error),
-      });
+      // Re-check after success and failure alike: a failed delete usually
+      // means the shell files changed since the last check, so the list (and,
+      // via the pruning effect, the selection) must be refreshed.
+      await refreshConflicts();
     } finally {
       setIsDeleting(false);
     }
@@ -177,7 +234,7 @@ export function EnvWarningBanner({
 
                   <div className="max-h-96 overflow-y-auto space-y-2">
                     {conflicts.map((conflict) => {
-                      const key = `${conflict.varName}:${conflict.sourcePath}`;
+                      const key = envConflictKey(conflict);
                       return (
                         <div
                           key={key}
@@ -249,13 +306,15 @@ export function EnvWarningBanner({
               <AlertTriangle className="h-5 w-5 text-destructive" />
               {t("env.confirm.title")}
             </DialogTitle>
-            <DialogDescription className="space-y-2">
-              <p>
-                {t("env.confirm.message", { count: selectedConflicts.size })}
-              </p>
-              <p className="text-sm text-muted-foreground">
-                {t("env.confirm.backupNotice")}
-              </p>
+            <DialogDescription asChild className="space-y-2">
+              <div>
+                <p>
+                  {t("env.confirm.message", { count: selectedConflicts.size })}
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  {t("env.confirm.backupNotice")}
+                </p>
+              </div>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

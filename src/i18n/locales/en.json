@@ -645,7 +645,7 @@
       "autoSyncLastErrorHint": "Please check network or S3 settings. Auto sync will retry on future changes.",
       "missingBucket": "Please enter the S3 bucket",
       "noRemoteData": "No sync data found in the S3 bucket",
-      "incompatibleVersion": "Remote data is incompatible (version {{version}}). This client supports protocol v2 / db-v6.",
+      "incompatibleVersion": "Remote data is incompatible (protocol v{{protocolVersion}}, database {{dbCompatVersion}}). This client supports protocol v2 / db-v6.",
       "unsaved": "Unsaved",
       "saved": "Saved",
       "unsavedChanges": "Please save config first",
@@ -2233,7 +2233,12 @@
     },
     "delete": {
       "success": "Environment variables deleted successfully",
-      "error": "Failed to delete environment variables"
+      "error": "Failed to delete environment variables",
+      "undo": "Undo"
+    },
+    "restore": {
+      "success": "Environment variables restored. Restart the terminal for changes to take effect.",
+      "error": "Failed to restore environment variables"
     },
     "backup": {
       "location": "Backup location: {{path}}"
@@ -2245,7 +2250,8 @@
       "confirm": "Confirm Delete"
     },
     "error": {
-      "noSelection": "Please select environment variables to delete"
+      "noSelection": "Please select environment variables to delete",
+      "staleConflict": "The shell file changed since the last check. The list has been refreshed; review it and try again."
     }
   },
   "skills": {

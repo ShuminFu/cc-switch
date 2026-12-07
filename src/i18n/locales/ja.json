@@ -645,7 +645,7 @@
       "autoSyncLastErrorHint": "ネットワークまたは S3 設定を確認してください。次回の変更時に自動再試行されます。",
       "missingBucket": "S3 バケットを入力してください",
       "noRemoteData": "S3 バケットに同期データが見つかりません",
-      "incompatibleVersion": "リモートデータに互換性がありません（バージョン {{version}}）。このクライアントは protocol v2 / db-v6 をサポートしています。",
+      "incompatibleVersion": "リモートデータに互換性がありません（プロトコル v{{protocolVersion}}、データベース {{dbCompatVersion}}）。このクライアントは protocol v2 / db-v6 をサポートしています。",
       "unsaved": "未保存",
       "saved": "保存済み",
       "unsavedChanges": "先に設定を保存してください",
@@ -2233,7 +2233,12 @@
     },
     "delete": {
       "success": "環境変数を削除しました",
-      "error": "環境変数の削除に失敗しました"
+      "error": "環境変数の削除に失敗しました",
+      "undo": "元に戻す"
+    },
+    "restore": {
+      "success": "環境変数を復元しました。変更はターミナルを再起動すると反映されます。",
+      "error": "環境変数の復元に失敗しました"
     },
     "backup": {
       "location": "バックアップ場所: {{path}}"
@@ -2245,7 +2250,8 @@
       "confirm": "削除を確認"
     },
     "error": {
-      "noSelection": "削除する環境変数を選択してください"
+      "noSelection": "削除する環境変数を選択してください",
+      "staleConflict": "前回の検出後にシェル設定ファイルが変更されました。一覧を更新しましたので、確認してからもう一度お試しください。"
     }
   },
   "skills": {

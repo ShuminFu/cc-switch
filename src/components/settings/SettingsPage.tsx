@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { settingsApi } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import { LanguageSettings } from "@/components/settings/LanguageSettings";
 import { ThemeSettings } from "@/components/settings/ThemeSettings";
 import { WindowSettings } from "@/components/settings/WindowSettings";
@@ -108,6 +109,11 @@ export function SettingsPage({
   const { data: installedSkills } = useInstalledSkills();
 
   const [activeTab, setActiveTab] = useState<string>("general");
+  // Tabs opened at least once. A visited Advanced tab stays mounted (hidden
+  // while inactive) so unsaved WebDAV/S3 form edits survive a tab switch.
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
   const tabScrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -117,6 +123,14 @@ export function SettingsPage({
       resetStatus();
     }
   }, [open, resetStatus, defaultTab]);
+
+  useEffect(() => {
+    setVisitedTabs((prev) =>
+      prev.has(activeTab) ? prev : new Set(prev).add(activeTab),
+    );
+  }, [activeTab]);
+
+  const keepAdvancedMounted = visitedTabs.has("advanced");
 
   useEffect(() => {
     if (requiresRestart) {
@@ -312,7 +326,15 @@ export function SettingsPage({
                 </motion.div>
               </TabsContent>
 
-              <TabsContent value="advanced" className="space-y-6 mt-0 pb-4">
+              <TabsContent
+                value="advanced"
+                forceMount={keepAdvancedMounted ? true : undefined}
+                className={cn(
+                  "space-y-6 mt-0 pb-4",
+                  // Radix never sets `hidden` on force-mounted tab content.
+                  keepAdvancedMounted && "data-[state=inactive]:hidden",
+                )}
+              >
                 {settings ? (
                   <motion.div
                     initial={{ opacity: 0, y: 10 }}
@@ -445,7 +467,12 @@ export function SettingsPage({
                             </div>
                           </div>
                         </AccordionTrigger>
-                        <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+                        {/* forceMount: the sync forms keep unsaved edits in
+                            local state, which a collapse must not discard. */}
+                        <AccordionContent
+                          forceMount
+                          className="px-6 pb-6 pt-4 border-t border-border/50"
+                        >
                           <WebdavSyncSection
                             config={settings?.webdavSync}
                             s3Config={settings?.s3Sync}
