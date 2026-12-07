@@ -47,6 +47,65 @@ export function useCircuitBreakerStats(
   });
 }
 
+/**
+ * 重置熔断器（健康记录 + 内存熔断器）
+ *
+ * 接管且开启自动故障转移时，后端可能切回优先级更高的供应商，
+ * 因此同时刷新队列、供应商列表与代理状态。
+ */
+export function useResetCircuitBreaker() {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation({
+    mutationFn: ({
+      providerId,
+      appType,
+    }: {
+      providerId: string;
+      appType: string;
+      providerName: string;
+    }) => failoverApi.resetCircuitBreaker(providerId, appType),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: ["providerHealth", variables.providerId, variables.appType],
+      });
+      queryClient.invalidateQueries({
+        queryKey: [
+          "circuitBreakerStats",
+          variables.providerId,
+          variables.appType,
+        ],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["failoverQueue", variables.appType],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["providers", variables.appType],
+      });
+      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+
+      toast.success(
+        t("proxy.failoverQueue.resetBreakerSuccess", {
+          name: variables.providerName,
+          defaultValue: "{{name}}：熔断器已重置",
+        }),
+        { closeButton: true },
+      );
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        t("proxy.failoverQueue.resetBreakerFailed", {
+          error:
+            extractErrorMessage(error) ||
+            t("common.unknown", { defaultValue: "未知错误" }),
+          defaultValue: "重置熔断器失败：{{error}}",
+        }),
+      );
+    },
+  });
+}
+
 // ========== 故障转移队列 Hooks（新） ==========
 
 /**
