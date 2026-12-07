@@ -197,7 +197,7 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
     } else {
         // 未设置全局代理时，让 reqwest 自动检测系统代理（环境变量）
         // 若系统代理指向本机，禁用系统代理避免自环
-        if system_proxy_points_to_loopback() {
+        if system_proxy_points_to_loopback(get_proxy_port()) {
             builder = builder.no_proxy();
             log::warn!(
                 "[GlobalProxy] System proxy points to localhost, bypassing to avoid recursion"
@@ -212,7 +212,11 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-fn system_proxy_points_to_loopback() -> bool {
+/// 系统代理环境变量是否指向本机上 CC Switch 自己的代理端口 `cc_switch_port`。
+///
+/// 端口由调用方传入而不是在此读取全局端口：代理服务器每次启动都会改写全局端口，
+/// 判定逻辑本身不依赖这份可变的全局状态。
+fn system_proxy_points_to_loopback(cc_switch_port: u16) -> bool {
     const KEYS: [&str; 6] = [
         "HTTP_PROXY",
         "http_proxy",
@@ -226,10 +230,10 @@ fn system_proxy_points_to_loopback() -> bool {
         .filter_map(|key| env::var(key).ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .any(|value| proxy_points_to_loopback(&value))
+        .any(|value| proxy_points_to_loopback(&value, cc_switch_port))
 }
 
-fn proxy_points_to_loopback(value: &str) -> bool {
+fn proxy_points_to_loopback(value: &str, cc_switch_port: u16) -> bool {
     fn host_is_loopback(host: &str) -> bool {
         if host.eq_ignore_ascii_case("localhost") {
             return true;
@@ -239,12 +243,8 @@ fn proxy_points_to_loopback(value: &str) -> bool {
             .unwrap_or(false)
     }
 
-    // 检查是否指向 CC Switch 自己的代理端口
-    // 只有指向自己的代理才需要跳过，避免递归
-    fn is_cc_switch_proxy_port(port: Option<u16>) -> bool {
-        let cc_switch_port = get_proxy_port();
-        port == Some(cc_switch_port)
-    }
+    // 只有指向 CC Switch 自己代理端口的 loopback 地址才需要跳过，避免递归
+    let is_cc_switch_proxy_port = |port: Option<u16>| port == Some(cc_switch_port);
 
     if let Ok(parsed) = url::Url::parse(value) {
         if let Some(host) = parsed.host_str() {
@@ -297,6 +297,7 @@ pub fn mask_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
     use std::sync::{Mutex, OnceLock};
 
     fn env_lock() -> &'static Mutex<()> {
@@ -402,29 +403,49 @@ mod tests {
 
     #[test]
     fn test_proxy_points_to_loopback() {
-        // 设置 CC Switch 代理端口为 15721（默认值）
-        set_proxy_port(15721);
+        // CC Switch 代理端口为 15721（默认值）
+        let port = 15721;
 
         // 只有指向 CC Switch 自己端口的 loopback 地址才返回 true
-        assert!(proxy_points_to_loopback("http://127.0.0.1:15721"));
-        assert!(proxy_points_to_loopback("socks5://localhost:15721"));
-        assert!(proxy_points_to_loopback("127.0.0.1:15721"));
+        assert!(proxy_points_to_loopback("http://127.0.0.1:15721", port));
+        assert!(proxy_points_to_loopback("socks5://localhost:15721", port));
+        assert!(proxy_points_to_loopback("127.0.0.1:15721", port));
 
         // 其他 loopback 端口不应该被跳过（允许使用其他本地代理工具）
-        assert!(!proxy_points_to_loopback("http://127.0.0.1:7890"));
-        assert!(!proxy_points_to_loopback("socks5://localhost:1080"));
+        assert!(!proxy_points_to_loopback("http://127.0.0.1:7890", port));
+        assert!(!proxy_points_to_loopback("socks5://localhost:1080", port));
 
         // 非 loopback 地址不应该被跳过
-        assert!(!proxy_points_to_loopback("http://192.168.1.10:7890"));
-        assert!(!proxy_points_to_loopback("http://192.168.1.10:15721"));
+        assert!(!proxy_points_to_loopback("http://192.168.1.10:7890", port));
+        assert!(!proxy_points_to_loopback("http://192.168.1.10:15721", port));
+
+        // 代理改用其他端口时，按传入的端口判定
+        assert!(proxy_points_to_loopback("http://127.0.0.1:40000", 40000));
+        assert!(!proxy_points_to_loopback("http://127.0.0.1:15721", 40000));
+    }
+
+    /// 代理服务器启动时会改写全局端口（见 `ProxyServer::start`），且与本模块的测试并行
+    /// 运行：环回判定必须只看传入的端口，不受同时被改写的全局端口影响。
+    #[test]
+    #[serial]
+    fn loopback_checks_ignore_global_proxy_port() {
+        let previous_port = get_proxy_port();
+        set_proxy_port(40000);
+
+        let own_port_detected = proxy_points_to_loopback("http://127.0.0.1:15721", 15721);
+        let global_port_ignored = !proxy_points_to_loopback("http://127.0.0.1:40000", 15721);
+        set_proxy_port(previous_port);
+
+        assert!(own_port_detected);
+        assert!(global_port_ignored);
     }
 
     #[test]
     fn test_system_proxy_points_to_loopback() {
         let _guard = env_lock().lock().unwrap();
 
-        // 设置 CC Switch 代理端口
-        set_proxy_port(15721);
+        // CC Switch 代理端口
+        let port = 15721;
 
         let keys = [
             "HTTP_PROXY",
@@ -441,15 +462,15 @@ mod tests {
 
         // 指向 CC Switch 端口的代理应该被跳过
         std::env::set_var("HTTP_PROXY", "http://127.0.0.1:15721");
-        assert!(system_proxy_points_to_loopback());
+        assert!(system_proxy_points_to_loopback(port));
 
         // 指向其他端口的本地代理不应该被跳过
         std::env::set_var("HTTP_PROXY", "http://127.0.0.1:7890");
-        assert!(!system_proxy_points_to_loopback());
+        assert!(!system_proxy_points_to_loopback(port));
 
         // 非 loopback 地址不应该被跳过
         std::env::set_var("HTTP_PROXY", "http://10.0.0.2:7890");
-        assert!(!system_proxy_points_to_loopback());
+        assert!(!system_proxy_points_to_loopback(port));
 
         for key in &keys {
             std::env::remove_var(key);
