@@ -11,7 +11,7 @@
 //!   → proxy_request_logs 表
 //! ```
 
-use crate::database::{lock_conn, session_reimport_cutoff, Database};
+use crate::database::{session_reimport_cutoff, Database};
 use crate::error::AppError;
 use crate::opencode_config::get_opencode_db_path;
 use crate::services::session_usage::{
@@ -19,7 +19,8 @@ use crate::services::session_usage::{
     SessionSyncResult,
 };
 use crate::services::session_usage_store::{
-    self, now_epoch_secs, write_session_row, SessionUsageRow,
+    self, notify_if_imported, now_epoch_secs, write_session_rows_batched, OwnedSessionUsageRow,
+    SessionUsageRow, SyncStateUpdate,
 };
 use chrono::Local;
 use rust_decimal::Decimal;
@@ -122,71 +123,66 @@ fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, 
         let has_prior_sync_state =
             sess_last_modified > 0 || sess_seen_marker >= SESSION_SEEN_MARKER;
 
-        let mut session_had_error = false;
-
         // 查询该会话的所有 assistant 消息
-        let mut session_has_incomplete_usage = false;
-        match query_assistant_messages(&opencode_conn, session_id) {
-            Ok(query_result) => {
-                session_has_incomplete_usage = query_result.has_incomplete_usage;
-                let queried = query_result.messages.len();
-                let messages = filter_pruned_reimports(
-                    query_result.messages,
-                    has_prior_sync_state,
-                    reimport_cutoff,
-                );
-                result.skipped += (queried - messages.len()) as u32;
-                for (message_id, msg_data) in &messages {
-                    let request_id = format!("opencode_session:{session_id}:{message_id}");
-
-                    match insert_opencode_message(db, &request_id, msg_data, session_id) {
-                        Ok(true) => result.imported += 1,
-                        Ok(false) => result.skipped += 1,
-                        Err(e) => {
-                            let msg = format!("OpenCode 消息插入失败 {request_id}: {e}");
-                            log::warn!("[OPENCODE-SYNC] {msg}");
-                            result.errors.push(msg);
-                            result.skipped += 1;
-                            session_had_error = true;
-                        }
-                    }
-                }
-            }
+        let query_result = match query_assistant_messages(&opencode_conn, session_id) {
+            Ok(query_result) => query_result,
             Err(e) => {
                 let msg = format!("OpenCode 会话消息查询失败 {session_id}: {e}");
                 log::warn!("[OPENCODE-SYNC] {msg}");
                 result.errors.push(msg);
-                session_had_error = true;
+                has_sync_errors = true;
+                continue;
             }
-        }
+        };
 
-        if session_had_error {
-            has_sync_errors = true;
-            continue;
-        }
+        let queried = query_result.messages.len();
+        let messages =
+            filter_pruned_reimports(query_result.messages, has_prior_sync_state, reimport_cutoff);
+        result.skipped += (queried - messages.len()) as u32;
+        let rows: Vec<OwnedSessionUsageRow> = messages
+            .iter()
+            .map(|(message_id, msg_data)| opencode_session_row(session_id, message_id, msg_data))
+            .collect();
+        let borrowed: Vec<SessionUsageRow> =
+            rows.iter().map(OwnedSessionUsageRow::as_row).collect();
 
-        if session_has_incomplete_usage {
+        // 会话级同步状态与最后一批行同事务提交。
+        let session_state = if query_result.has_incomplete_usage {
             // 未完成消息补全前不推进水位，下次仍会重查本会话。但本轮已处理了它的
             // 全部已完成消息：首次遇到时记下「已见过」标记，使之后的重查同样受
             // 剪枝守卫保护。否则一条永远停在未完成状态的消息（如 CLI 被强杀）会让
             // 该会话每次都被当作首次导入，已剪枝的旧消息被反复重新导入。
-            if !has_prior_sync_state {
-                if let Err(e) = update_sync_state(db, &sync_key, 0, SESSION_SEEN_MARKER) {
-                    let msg = format!("OpenCode 会话同步状态更新失败 {session_id}: {e}");
-                    log::warn!("[OPENCODE-SYNC] {msg}");
-                    result.errors.push(msg);
-                    has_sync_errors = true;
-                }
-            }
-            continue;
-        }
+            (!has_prior_sync_state).then_some(SyncStateUpdate {
+                file_path: &sync_key,
+                last_modified: 0,
+                last_offset: SESSION_SEEN_MARKER,
+            })
+        } else {
+            Some(SyncStateUpdate {
+                file_path: &sync_key,
+                last_modified: *time_updated,
+                last_offset: 0,
+            })
+        };
 
-        // 更新会话级同步状态。失败时不要推进文件级状态，确保下次可重试。
-        if let Err(e) = update_sync_state(db, &sync_key, *time_updated, 0) {
-            let msg = format!("OpenCode 会话同步状态更新失败 {session_id}: {e}");
-            log::warn!("[OPENCODE-SYNC] {msg}");
-            result.errors.push(msg);
-            has_sync_errors = true;
+        // 单行的确定性错误只跳过该行（会话照常推进）；瞬时数据库错误时会话与
+        // 文件级状态都不推进，确保下次可重试（已提交的行按 request_id 去重）。
+        match write_session_rows_batched(
+            db,
+            &session_usage_store::OPENCODE,
+            &borrowed,
+            session_state,
+        ) {
+            Ok(stats) => {
+                result.imported += stats.imported();
+                result.skipped += stats.skipped;
+            }
+            Err(e) => {
+                let msg = format!("OpenCode 会话写入失败 {session_id}: {e}");
+                log::warn!("[OPENCODE-SYNC] {msg}");
+                result.errors.push(msg);
+                has_sync_errors = true;
+            }
         }
     }
 
@@ -194,6 +190,8 @@ fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, 
     if !has_sync_errors {
         update_sync_state(db, &db_path_str, file_modified, 0)?;
     }
+
+    notify_if_imported(result.imported);
 
     if result.imported > 0 {
         log::info!(
@@ -365,35 +363,32 @@ fn parse_message_data(value: &serde_json::Value) -> Option<OpenCodeMessageData> 
     })
 }
 
-/// 写入单条 OpenCode 消息记录到 proxy_request_logs，返回是否确实写入了新行。
+/// 一条 OpenCode 已完成消息对应的会话用量行。
 ///
 /// 只导入已完成的消息，行一经写入不可变（[`session_usage_store::OPENCODE`]）。
-fn insert_opencode_message(
-    db: &Database,
-    request_id: &str,
-    msg: &OpenCodeMessageData,
+fn opencode_session_row(
     session_id: &str,
-) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
+    message_id: &str,
+    msg: &OpenCodeMessageData,
+) -> OwnedSessionUsageRow {
     let created_at = if msg.timestamp_ms > 0 {
         msg.timestamp_ms / 1000
     } else {
         now_epoch_secs()
     };
-    let row = SessionUsageRow {
-        request_id,
-        model: &msg.model_id,
+    OwnedSessionUsageRow {
+        request_id: format!("opencode_session:{session_id}:{message_id}"),
+        model: msg.model_id.clone(),
         // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计；
         // output 包含 reasoning tokens（按输出计费）
         input: msg.input_tokens,
         output: msg.output_tokens.saturating_add(msg.reasoning_tokens),
         cache_read: msg.cache_read_tokens,
         cache_creation: msg.cache_write_tokens,
-        session_id: Some(session_id),
+        session_id: Some(session_id.to_string()),
         created_at,
         cost_override: opencode_cost_override(msg.cost),
-    };
-    Ok(write_session_row(&conn, &session_usage_store::OPENCODE, &row)?.is_imported())
+    }
 }
 
 /// OpenCode 已算好的费用：> 0 时直接作为总价使用（它是聚合值，无法拆分到各费用列）；
@@ -412,6 +407,7 @@ fn opencode_cost_override(cost: f64) -> Option<Decimal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::lock_conn;
     use crate::services::session_usage::test_support::set_mtime_secs;
     use tempfile::tempdir;
 
@@ -600,8 +596,9 @@ mod tests {
 
         let result = sync_opencode_db(&db, &oc_path)?;
         assert_eq!((result.imported, result.skipped), (2, 0));
-        // DATA-18：与其他来源一致，写入了行就通知前端（此前 OpenCode 从不通知）
-        assert_eq!(take_notify_count(), 2);
+        // DATA-18：与其他来源一致，写入了行就通知前端（此前 OpenCode 从不通知）；
+        // DATA-06：每次数据库同步至多通知一次（此前逐行通知）
+        assert_eq!(take_notify_count(), 1);
 
         let rows = dump_request_log_rows(&db)?;
         assert_eq!(rows, OPENCODE_GOLDEN_ROWS, "actual rows:\n{rows}");
@@ -717,6 +714,74 @@ mod tests {
         );
         assert!(request_exists(&db, "opencode_session:s1:m_new")?);
         assert_eq!(rollup_sums(&db)?, rollups_before, "旧日 rollup 不得变化");
+        Ok(())
+    }
+
+    #[test]
+    fn test_opencode_deterministic_row_error_advances_state() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute_batch(
+                "CREATE TRIGGER fail_bad_row BEFORE INSERT ON proxy_request_logs
+                 WHEN NEW.request_id = 'opencode_session:s1:m_bad'
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )?;
+        }
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        let oc_key = oc_path.to_string_lossy().to_string();
+        create_opencode_db(&oc_path, "s1");
+        let created_ms = ms_days_ago(1);
+        add_opencode_message(&oc_path, "s1", "m_ok", created_ms);
+        add_opencode_message(&oc_path, "s1", "m_bad", created_ms + 1);
+        set_mtime_secs(&oc_path, 1_900_000_000);
+
+        // DATA-06 行为变化：确定性的单行错误只跳过该行，会话与文件级状态照常推进
+        // （此前任一行出错都不推进，该行每 60 秒重试一次、永远失败）
+        let result = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((result.imported, result.skipped), (1, 1));
+        assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+        assert!(request_exists(&db, "opencode_session:s1:m_ok")?);
+        assert!(!request_exists(&db, "opencode_session:s1:m_bad")?);
+        // 会话水位 = 最新消息的 time_updated（created + 1000）
+        assert_eq!(
+            get_sync_state(&db, &format!("{oc_key}:s1"))?,
+            (created_ms + 1 + 1000, 0)
+        );
+        assert!(get_sync_state(&db, &oc_key)?.0 > 0, "文件级状态必须推进");
+
+        // 下一轮：数据库未变化，不再重试失败的行
+        let again = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((again.imported, again.skipped), (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn test_opencode_transient_failure_keeps_session_and_file_state() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{clear_commit_hook, fail_nth_commit};
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let oc_path = tmp.path().join("opencode.db");
+        let oc_key = oc_path.to_string_lossy().to_string();
+        create_opencode_db(&oc_path, "s1");
+        add_opencode_message(&oc_path, "s1", "m1", ms_days_ago(1));
+        set_mtime_secs(&oc_path, 1_900_000_000);
+
+        // 会话批次（含会话级状态）提交失败：会话与文件级状态都不推进
+        fail_nth_commit(&db, 1)?;
+        let failed = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!(failed.imported, 0);
+        assert_eq!(failed.errors.len(), 1, "errors: {:?}", failed.errors);
+        assert_eq!(get_sync_state(&db, &format!("{oc_key}:s1"))?, (0, 0));
+        assert_eq!(get_sync_state(&db, &oc_key)?, (0, 0));
+
+        clear_commit_hook(&db)?;
+        let retried = sync_opencode_db(&db, &oc_path)?;
+        assert_eq!((retried.imported, retried.skipped), (1, 0));
+        assert!(retried.errors.is_empty());
+        assert!(get_sync_state(&db, &oc_key)?.0 > 0);
         Ok(())
     }
 
