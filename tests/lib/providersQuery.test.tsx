@@ -5,7 +5,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProvidersQuery } from "@/lib/query/queries";
 import { server } from "../msw/server";
-import { setCurrentProviderId } from "../msw/state";
+import { getProviders, setCurrentProviderId } from "../msw/state";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 const TAURI_ENDPOINT = "http://tauri.local";
@@ -109,5 +109,62 @@ describe("useProvidersQuery", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.data?.currentProviderId).toBe("");
     expect(Object.keys(result.current.data?.providers ?? {})).toHaveLength(2);
+  });
+});
+
+describe("useProvidersQuery freshness", () => {
+  let getProvidersCalls = 0;
+
+  beforeEach(() => {
+    getProvidersCalls = 0;
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_providers`, () => {
+        getProvidersCalls += 1;
+        return HttpResponse.json(getProviders("claude"));
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not poll get_providers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(
+      // The proxy-running poll option is gone; an old-style caller neither
+      // compiles nor re-enables polling.
+      // @ts-expect-error useProvidersQuery takes no options any more
+      () => useProvidersQuery("claude", { isProxyRunning: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getProvidersCalls).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    expect(getProvidersCalls).toBe(1);
+  });
+
+  it("still refetches on window focus", async () => {
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useProvidersQuery("claude"), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getProvidersCalls).toBe(1);
+
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    await waitFor(() => expect(getProvidersCalls).toBe(2));
   });
 });

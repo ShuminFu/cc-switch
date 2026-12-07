@@ -58,6 +58,19 @@ pub fn update_provider(
         .map_err(|e| e.to_string())
 }
 
+/// Save only a provider's usage-query script (meta column); never rewrites live config.
+#[tauri::command]
+pub fn update_provider_usage_script(
+    state: State<'_, AppState>,
+    app: String,
+    #[allow(non_snake_case)] providerId: String,
+    #[allow(non_snake_case)] usageScript: crate::provider::UsageScript,
+) -> Result<(), String> {
+    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    ProviderService::update_usage_script(state.inner(), app_type, &providerId, usageScript)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn delete_provider(
     state: State<'_, AppState>,

@@ -2524,6 +2524,7 @@
     "enabled": "{{app}} フェイルオーバーが有効になりました",
     "disabled": "{{app}} フェイルオーバーが無効になりました",
     "toggleFailed": "操作に失敗しました: {{detail}}",
+    "switchedToast": "自動フェイルオーバーにより {{app}} のプロバイダーを {{name}} に切り替えました",
     "inQueue": "キュー内",
     "addQueue": "追加",
     "priority": {
@@ -2676,6 +2677,8 @@
       "configSaved": "自動フェイルオーバー設定を保存しました",
       "configSaveFailed": "保存に失敗しました",
       "validationFailed": "以下のフィールドが有効範囲外です: {{fields}}",
+      "rangeError": "{{min}}〜{{max}} の範囲で入力してください",
+      "rangeErrorOrZero": "0 または {{min}}〜{{max}} の範囲で入力してください",
       "retrySettings": "リトライとタイムアウト設定",
       "failureThreshold": "失敗しきい値",
       "failureThresholdHint": "この回数連続で失敗するとサーキットブレーカーが開きます（推奨: 3-10）",

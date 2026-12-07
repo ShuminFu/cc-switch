@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Provider,
   UniversalProvider,
   UniversalProvidersMap,
+  UsageScript,
 } from "@/types";
 import type { AppId } from "./types";
 
@@ -12,9 +12,16 @@ export interface ProviderSortUpdate {
   sortIndex: number;
 }
 
+/** Payload of the backend `provider-switched` event. */
 export interface ProviderSwitchEvent {
   appType: AppId;
   providerId: string;
+  /** Who switched: "failover", "failoverEnabled", or absent (tray, profile). */
+  source?: string;
+  /** Display name of the new provider (failover events). */
+  providerName?: string;
+  /** Provider that was current before a failover switch, when known. */
+  previousProviderId?: string;
 }
 
 export interface SwitchResult {
@@ -75,6 +82,22 @@ export const providersApi = {
     });
   },
 
+  /**
+   * Save only the provider's usage-query script (meta column).
+   * Unlike `update`, never rewrites the live config file.
+   */
+  async updateUsageScript(
+    providerId: string,
+    appId: AppId,
+    usageScript: UsageScript,
+  ): Promise<void> {
+    await invoke("update_provider_usage_script", {
+      providerId,
+      app: appId,
+      usageScript,
+    });
+  },
+
   async delete(id: string, appId: AppId): Promise<boolean> {
     return await invoke("delete_provider", { id, app: appId });
   },
@@ -124,15 +147,6 @@ export const providersApi = {
     appId: AppId,
   ): Promise<boolean> {
     return await invoke("update_providers_sort_order", { updates, app: appId });
-  },
-
-  async onSwitched(
-    handler: (event: ProviderSwitchEvent) => void,
-  ): Promise<UnlistenFn> {
-    return await listen("provider-switched", (event) => {
-      const payload = event.payload as ProviderSwitchEvent;
-      handler(payload);
-    });
   },
 
   /**

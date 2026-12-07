@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useProviderActions } from "@/hooks/useProviderActions";
 import type { Provider, UsageScript } from "@/types";
+import { usageKeys } from "@/lib/query/usage";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -54,6 +55,7 @@ vi.mock("@/lib/query", () => ({
 }));
 
 const providersApiUpdateMock = vi.fn();
+const providersApiUpdateUsageScriptMock = vi.fn();
 const providersApiUpdateTrayMenuMock = vi.fn();
 const settingsApiGetMock = vi.fn();
 const settingsApiApplyMock = vi.fn();
@@ -64,6 +66,8 @@ const openclawApiSetDefaultModelMock = vi.fn();
 vi.mock("@/lib/api", () => ({
   providersApi: {
     update: (...args: unknown[]) => providersApiUpdateMock(...args),
+    updateUsageScript: (...args: unknown[]) =>
+      providersApiUpdateUsageScriptMock(...args),
     updateTrayMenu: (...args: unknown[]) =>
       providersApiUpdateTrayMenuMock(...args),
   },
@@ -112,6 +116,7 @@ beforeEach(() => {
   deleteProviderMutateAsync.mockReset();
   switchProviderMutateAsync.mockReset();
   providersApiUpdateMock.mockReset();
+  providersApiUpdateUsageScriptMock.mockReset();
   providersApiUpdateTrayMenuMock.mockReset();
   settingsApiGetMock.mockReset();
   settingsApiApplyMock.mockReset();
@@ -534,8 +539,8 @@ describe("useProviderActions", () => {
     expect(deleteProviderMutateAsync).toHaveBeenCalledWith("provider-2");
   });
 
-  it("should update provider and refresh cache when saveUsageScript succeeds", async () => {
-    providersApiUpdateMock.mockResolvedValueOnce(true);
+  it("should save the usage script and refresh cache when saveUsageScript succeeds", async () => {
+    providersApiUpdateUsageScriptMock.mockResolvedValueOnce(undefined);
     const { wrapper, queryClient } = createWrapper();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
@@ -564,24 +569,53 @@ describe("useProviderActions", () => {
       await result.current.saveUsageScript(provider, script);
     });
 
-    expect(providersApiUpdateMock).toHaveBeenCalledWith(
-      {
-        ...provider,
-        meta: {
-          ...provider.meta,
-          usage_script: script,
-        },
-      },
+    expect(providersApiUpdateUsageScriptMock).toHaveBeenCalledWith(
+      provider.id,
       "claude",
+      script,
     );
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ["providers", "claude"],
     });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: usageKeys.script(provider.id, "claude"),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["subscription", "quota", "claude"],
+    });
     expect(toastSuccessMock).toHaveBeenCalledTimes(1);
   });
 
+  it("saveUsageScript never calls providersApi.update", async () => {
+    providersApiUpdateUsageScriptMock.mockResolvedValueOnce(undefined);
+    const { wrapper } = createWrapper();
+    const provider = createProvider({
+      id: "current-provider",
+      settingsConfig: { env: { ANTHROPIC_AUTH_TOKEN: "stale-db-copy" } },
+    });
+    const script: UsageScript = {
+      enabled: true,
+      language: "javascript",
+      code: "return {}",
+    };
+
+    const { result } = renderHook(() => useProviderActions("claude"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.saveUsageScript(provider, script);
+    });
+
+    expect(providersApiUpdateUsageScriptMock).toHaveBeenCalledTimes(1);
+    expect(providersApiUpdateMock).not.toHaveBeenCalled();
+    expect(updateProviderMutateAsync).not.toHaveBeenCalled();
+  });
+
   it("should show error toast when saveUsageScript fails with error message", async () => {
-    providersApiUpdateMock.mockRejectedValueOnce(new Error("Save failed"));
+    providersApiUpdateUsageScriptMock.mockRejectedValueOnce(
+      new Error("Save failed"),
+    );
     const { wrapper } = createWrapper();
     const provider = createProvider();
     const script: UsageScript = {
@@ -603,7 +637,7 @@ describe("useProviderActions", () => {
   });
 
   it("should use default error message when saveUsageScript fails without error message", async () => {
-    providersApiUpdateMock.mockRejectedValueOnce(new Error(""));
+    providersApiUpdateUsageScriptMock.mockRejectedValueOnce(new Error(""));
     const { wrapper } = createWrapper();
     const provider = createProvider();
     const script: UsageScript = {

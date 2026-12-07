@@ -2525,6 +2525,7 @@
     "enabled": "{{app}} 故障轉移已啟用",
     "disabled": "{{app}} 故障轉移已關閉",
     "toggleFailed": "操作失敗：{{detail}}",
+    "switchedToast": "{{app}} 自動故障轉移已切換到供應商 {{name}}",
     "inQueue": "已加入",
     "addQueue": "加入",
     "priority": {
@@ -2677,6 +2678,8 @@
       "configSaved": "自動故障轉移設定已儲存",
       "configSaveFailed": "儲存失敗",
       "validationFailed": "以下欄位超出有效範圍：{{fields}}",
+      "rangeError": "必須介於 {{min}} 到 {{max}} 之間",
+      "rangeErrorOrZero": "必須為 0 或介於 {{min}} 到 {{max}} 之間",
       "retrySettings": "重試與逾時設定",
       "failureThreshold": "失敗閾值",
       "failureThresholdHint": "連續失敗多少次後打開斷路器（建議：3-10）",
