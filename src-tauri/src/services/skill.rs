@@ -1005,10 +1005,12 @@ impl SkillService {
                     && existing.repo_name.as_deref() == Some(&skill.repo_name);
                 if same_repo {
                     // 同一仓库的同名 skill，返回现有记录（可能需要更新启用状态）
+                    // 与 toggle_app 一致：先同步再写库。应用目录中的外来条目备份失败时
+                    // 返回错误，数据库中的启用状态保持不变
                     let mut updated = existing.clone();
                     updated.apps.set_enabled_for(current_app, true);
-                    db.save_skill(&updated)?;
                     Self::sync_to_app_dir(&updated, current_app)?;
+                    db.save_skill(&updated)?;
                     log::info!(
                         "Skill {} 已存在，更新 {:?} 启用状态",
                         updated.name,
@@ -4690,11 +4692,41 @@ mod tests {
         assert!(!root.exists(), "the extraction dir must be removed on drop");
     }
 
+    /// 用普通文件占住 `skill-backups`：创建备份目录必然失败（不依赖 chmod，root 下同样有效）。
+    ///
+    /// 先确认该路径位于测试 HOME 下，避免在真实配置目录中留下占位文件。
+    fn block_backup_dir(home: &TestHome) -> PathBuf {
+        let backup_dir = get_app_config_dir().join("skill-backups");
+        assert!(
+            backup_dir.starts_with(home.dir.path()),
+            "skill-backups must live under the test home, got {}",
+            backup_dir.display()
+        );
+        fs::create_dir_all(backup_dir.parent().expect("config dir")).expect("create config dir");
+        fs::write(&backup_dir, "not a directory").expect("block backup dir");
+        backup_dir
+    }
+
+    /// 在（测试 HOME 下的）Claude skills 目录中写入一个用户自己的同名目录（无复制标记）
+    fn foreign_claude_entry(home: &TestHome, directory: &str) -> PathBuf {
+        let app_entry = SkillService::get_app_skills_dir(&AppType::Claude)
+            .expect("claude skills dir")
+            .join(directory);
+        assert!(
+            app_entry.starts_with(home.dir.path()),
+            "the Claude skills dir must live under the test home, got {}",
+            app_entry.display()
+        );
+        write_skill(&app_entry, "Edited by user");
+        fs::write(app_entry.join("notes.md"), "keep me").expect("write notes");
+        app_entry
+    }
+
     #[test]
     #[serial_test::serial]
     fn replace_installed_skill_dir_aborts_when_backup_fails() {
-        let _home = TestHome::new();
-        let ssot = SkillService::get_ssot_dir().expect("resolve ssot");
+        let home = TestHome::new();
+        let (ssot, _, _) = ssot_under_test_home(&home);
         let dest = ssot.join("update-me");
         write_skill(&dest, "Installed");
         fs::write(dest.join("prompt.md"), "installed").expect("write prompt");
@@ -4705,10 +4737,7 @@ mod tests {
         write_skill(&source, "Remote");
         fs::write(source.join("prompt.md"), "remote").expect("write prompt");
 
-        // skill-backups 被一个普通文件占位：创建备份目录必然失败（不依赖 chmod，root 下同样有效）
-        let backup_dir = get_app_config_dir().join("skill-backups");
-        fs::create_dir_all(backup_dir.parent().unwrap()).expect("create config dir");
-        fs::write(&backup_dir, "not a directory").expect("block backup dir");
+        let backup_dir = block_backup_dir(&home);
 
         let skill = InstalledSkill {
             id: "owner/repo:update-me".to_string(),
@@ -4866,8 +4895,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn toggle_disable_keeps_entry_when_backup_fails() {
-        let _home = TestHome::new();
-        let ssot = SkillService::get_ssot_dir().expect("resolve ssot");
+        let home = TestHome::new();
+        let (ssot, _, _) = ssot_under_test_home(&home);
         write_skill(&ssot.join("foo"), "Managed");
 
         let db = Arc::new(Database::memory().expect("memory db"));
@@ -4888,17 +4917,10 @@ mod tests {
         .expect("save skill");
 
         // Claude 中的同名目录被用户改过（不同于 SSOT、无标记）
-        let app_entry = SkillService::get_app_skills_dir(&AppType::Claude)
-            .expect("claude skills dir")
-            .join("foo");
-        write_skill(&app_entry, "Edited by user");
-        fs::write(app_entry.join("notes.md"), "keep me").expect("write notes");
+        let app_entry = foreign_claude_entry(&home, "foo");
         let before = snapshot_tree(&app_entry);
 
-        // skill-backups 被普通文件占位：备份必然失败（不依赖 chmod）
-        let backup_dir = get_app_config_dir().join("skill-backups");
-        fs::create_dir_all(backup_dir.parent().unwrap()).expect("create config dir");
-        fs::write(&backup_dir, "not a directory").expect("block backup dir");
+        block_backup_dir(&home);
 
         for enabled in [false, true] {
             let err = SkillService::toggle_app(&db, "local:foo", &AppType::Claude, enabled)
@@ -4920,5 +4942,65 @@ mod tests {
             assert!(row.apps.claude, "DB apps must be unchanged");
             assert!(!row.apps.codex);
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn install_existing_skill_keeps_db_when_backup_fails() {
+        let home = TestHome::new();
+        let (ssot, _, _) = ssot_under_test_home(&home);
+        write_skill(&ssot.join("foo"), "Managed");
+
+        // 同一仓库已安装、仅对 Codex 启用：再次安装只会为 Claude 启用（不下载）
+        let db = Arc::new(Database::memory().expect("memory db"));
+        db.save_skill(&InstalledSkill {
+            id: "owner/repo:foo".to_string(),
+            name: "Managed".to_string(),
+            description: None,
+            directory: "foo".to_string(),
+            repo_owner: Some("owner".to_string()),
+            repo_name: Some("repo".to_string()),
+            repo_branch: Some("main".to_string()),
+            readme_url: None,
+            apps: SkillApps::only(&AppType::Codex),
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        })
+        .expect("save skill");
+
+        let app_entry = foreign_claude_entry(&home, "foo");
+        let before = snapshot_tree(&app_entry);
+        block_backup_dir(&home);
+
+        let discoverable = DiscoverableSkill {
+            key: "owner/repo:foo".to_string(),
+            name: "Managed".to_string(),
+            description: String::new(),
+            directory: "foo".to_string(),
+            readme_url: None,
+            repo_owner: "owner".to_string(),
+            repo_name: "repo".to_string(),
+            repo_branch: "main".to_string(),
+        };
+        let err = SkillService::new()
+            .install(&db, &discoverable, &AppType::Claude)
+            .await
+            .expect_err("a failed backup must abort the install");
+        assert!(
+            err.downcast_ref::<AppEntryBackupFailed>().is_some(),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            snapshot_tree(&app_entry),
+            before,
+            "the entry must be untouched"
+        );
+        let row = db
+            .get_installed_skill("owner/repo:foo")
+            .expect("query")
+            .expect("row");
+        assert!(!row.apps.claude, "Claude must not be marked enabled");
+        assert!(row.apps.codex);
     }
 }
