@@ -36,7 +36,9 @@ export function useUsageEventBridge() {
     const handleEvent = () => {
       if (disposed || trailingTimer !== undefined) return;
       const elapsed = Date.now() - lastRunAt;
-      if (elapsed >= USAGE_EVENT_THROTTLE_MS) {
+      // elapsed < 0：系统时钟被回拨。按窗口已过处理，否则尾随定时器会被推迟
+      // 回拨的整段时长，期间的事件全部被吞掉，实时刷新停摆。
+      if (elapsed >= USAGE_EVENT_THROTTLE_MS || elapsed < 0) {
         runInvalidation();
         return;
       }

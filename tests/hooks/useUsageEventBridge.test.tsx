@@ -88,6 +88,19 @@ describe("useUsageEventBridge", () => {
     expect(invalidateSpy).toHaveBeenCalledTimes(3);
   });
 
+  it("does not stall when the wall clock moves backwards", async () => {
+    const { invalidateSpy } = setup();
+    await flushListen();
+
+    act(() => emitTauriEvent(EVENT, null));
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+
+    // Clock set back by an hour: the next event must not wait an hour.
+    vi.setSystemTime(Date.now() - 60 * 60 * 1000);
+    act(() => emitTauriEvent(EVENT, null));
+    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+  });
+
   it("does not invalidate pricing, detail or usage scripts", async () => {
     const { queryClient } = setup();
     await flushListen();
