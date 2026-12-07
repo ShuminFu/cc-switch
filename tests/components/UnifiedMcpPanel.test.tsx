@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import UnifiedMcpPanel from "@/components/mcp/UnifiedMcpPanel";
@@ -156,6 +156,9 @@ describe("UnifiedMcpPanel search", () => {
 
     await user.type(searchBox(), "nothing-matches");
     expect(screen.getByText("mcp.noSearchResults")).toBeInTheDocument();
+    // Escape that only cancels an IME composition keeps the query.
+    fireEvent.keyDown(searchBox(), { key: "Escape", isComposing: true });
+    expect(searchBox()).toHaveValue("nothing-matches");
     await user.keyboard("{Escape}");
     expect(searchBox()).toHaveValue("");
     expectVisibleNames(ALL_NAMES);

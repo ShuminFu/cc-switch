@@ -33,7 +33,13 @@ export const ListSearchInput: React.FC<ListSearchInputProps> = ({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Escape" && value) {
+          // Escape while an IME composition is open only cancels the
+          // composition; it must not also wipe the query.
+          if (
+            event.key === "Escape" &&
+            value &&
+            !event.nativeEvent.isComposing
+          ) {
             event.preventDefault();
             event.stopPropagation();
             onChange("");
