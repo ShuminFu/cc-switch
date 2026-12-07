@@ -665,11 +665,11 @@ mod tests {
     };
     #[cfg(unix)]
     use super::{replace_ssot_root, resolve_ssot_root};
-    use crate::app_config::{InstalledSkill, SkillApps};
+    use crate::app_config::{AppType, InstalledSkill, SkillApps};
     use crate::database::Database;
     use crate::error::AppError;
     use crate::provider::Provider;
-    use crate::services::skill::SkillService;
+    use crate::services::skill::{SkillService, SyncMethod};
     use crate::services::sync_protocol::{apply_snapshot, unmanaged_top_level_entries};
     use crate::settings::{update_settings, AppSettings};
     use serial_test::serial;
@@ -678,6 +678,7 @@ mod tests {
     use std::fs;
     use std::io::{Cursor, Write};
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use tempfile::{tempdir, TempDir};
 
     /// Points the skills SSOT at `$CC_SWITCH_TEST_HOME/.cc-switch/skills` for the
@@ -957,6 +958,92 @@ mod tests {
         );
         assert_eq!(read_file(&ssot.join("managed-a/SKILL.md")), "managed a");
         assert_eq!(read_file(&ssot.join("foreign-x/SKILL.md")), "foreign x");
+    }
+
+    /// SSOT `foo` with prompt v1, enabled locally for Claude and Codex.
+    fn seed_foo_enabled_for_codex(ssot: &Path) -> Arc<Database> {
+        write_file(&ssot.join("foo/SKILL.md"), "foo");
+        write_file(&ssot.join("foo/prompt.md"), "v1");
+        let db = Arc::new(Database::memory().expect("local db"));
+        let mut skill = installed_skill("foo");
+        skill.apps = SkillApps {
+            claude: true,
+            codex: true,
+            ..Default::default()
+        };
+        db.save_skill(&skill).expect("save local skill");
+        db
+    }
+
+    /// Downloads a snapshot from a device where `foo` was updated to v2 and
+    /// is no longer enabled for any app, then runs the post-download Codex sync.
+    fn download_foo_v2_disabled_and_sync_codex(db: &Arc<Database>) {
+        let archive = zip_from_entries(&[("foo/SKILL.md", "foo"), ("foo/prompt.md", "v2")]);
+        apply_snapshot(db, remote_sql_managing("foo").as_bytes(), &archive)
+            .expect("apply snapshot");
+        SkillService::sync_to_app(db, &AppType::Codex).expect("post-download codex sync");
+    }
+
+    fn codex_foo() -> PathBuf {
+        SkillService::get_app_skills_dir(&AppType::Codex)
+            .expect("codex skills dir")
+            .join("foo")
+    }
+
+    #[test]
+    #[serial]
+    fn download_removes_copy_of_skill_disabled_on_other_device() {
+        let home = TestHome::new();
+        update_settings(AppSettings {
+            skill_sync_method: SyncMethod::Copy,
+            ..AppSettings::default()
+        })
+        .expect("switch to copy sync");
+        let db = seed_foo_enabled_for_codex(&home.ssot());
+        SkillService::sync_to_app(&db, &AppType::Codex).expect("copy foo into codex");
+        assert_eq!(read_file(&codex_foo().join("prompt.md")), "v1");
+
+        download_foo_v2_disabled_and_sync_codex(&db);
+
+        assert!(
+            fs::symlink_metadata(codex_foo()).is_err(),
+            "the stale v1 copy must not keep a skill disabled on another device loaded"
+        );
+        assert_eq!(read_file(&home.ssot().join("foo/prompt.md")), "v2");
+    }
+
+    #[test]
+    #[serial]
+    fn download_removes_unmarked_legacy_copy_of_skill_disabled_on_other_device() {
+        let home = TestHome::new();
+        let db = seed_foo_enabled_for_codex(&home.ssot());
+        // A copy made before copies carried an ownership marker.
+        write_file(&codex_foo().join("SKILL.md"), "foo");
+        write_file(&codex_foo().join("prompt.md"), "v1");
+
+        download_foo_v2_disabled_and_sync_codex(&db);
+
+        assert!(
+            fs::symlink_metadata(codex_foo()).is_err(),
+            "a legacy copy identical to the pre-download SSOT is CC Switch's and must be removed"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn download_keeps_edited_copy_of_skill_disabled_on_other_device() {
+        let home = TestHome::new();
+        let db = seed_foo_enabled_for_codex(&home.ssot());
+        write_file(&codex_foo().join("SKILL.md"), "foo");
+        write_file(&codex_foo().join("prompt.md"), "v1 edited by the user");
+
+        download_foo_v2_disabled_and_sync_codex(&db);
+
+        assert_eq!(
+            read_file(&codex_foo().join("prompt.md")),
+            "v1 edited by the user",
+            "a copy CC Switch cannot prove it placed must be kept"
+        );
     }
 
     #[cfg(unix)]

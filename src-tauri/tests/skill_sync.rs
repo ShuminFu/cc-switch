@@ -282,6 +282,95 @@ fn imported_openclaw_original_survives_sync_and_uninstall() {
 }
 
 #[test]
+fn imported_openclaw_symlink_original_survives_sync_and_uninstall() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    // The `skills` CLI layout: the real skill lives elsewhere, OpenClaw only links to it.
+    let real_foo = home.join("my-skills").join("foo");
+    write_skill(&real_foo, "Foo");
+    let openclaw_skills = home.join(".openclaw").join("skills");
+    fs::create_dir_all(&openclaw_skills).expect("create openclaw skills dir");
+    let openclaw_link = openclaw_skills.join("foo");
+    symlink_dir(&real_foo, &openclaw_link);
+
+    let state = create_test_state().expect("create test state");
+    let imported = SkillService::import_from_apps(
+        &state.db,
+        vec![ImportSkillSelection {
+            directory: "foo".to_string(),
+            apps: SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .expect("import skills");
+    assert_eq!(imported.len(), 1, "expected exactly one imported skill");
+
+    SkillService::sync_to_app(&state.db, &AppType::OpenClaw).expect("reconcile openclaw skills");
+    let metadata = fs::symlink_metadata(&openclaw_link)
+        .expect("the OpenClaw link must survive a sync of an app that cannot enable skills");
+    assert!(
+        metadata.file_type().is_symlink(),
+        "the link must stay a link"
+    );
+    assert!(
+        openclaw_link.join("SKILL.md").is_file(),
+        "the OpenClaw link must still resolve to the skill"
+    );
+
+    SkillService::uninstall(&state.db, &imported[0].id).expect("uninstall skill");
+    assert!(
+        fs::symlink_metadata(&openclaw_link).is_ok(),
+        "the OpenClaw link must survive uninstalling the imported skill"
+    );
+    assert!(
+        real_foo.join("SKILL.md").is_file(),
+        "the link target must never be touched"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn sync_to_app_removes_dangling_openclaw_link_of_managed_skill() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let ssot_foo = home.join(".cc-switch").join("skills").join("foo");
+    write_skill(&ssot_foo, "Foo");
+    let openclaw_skills = home.join(".openclaw").join("skills");
+    fs::create_dir_all(&openclaw_skills).expect("create openclaw skills dir");
+    let dangling = openclaw_skills.join("foo");
+    symlink_dir(&home.join("gone").join("foo"), &dangling);
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&local_skill(
+            "foo",
+            "Foo",
+            SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save managed skill");
+
+    SkillService::sync_to_app(&state.db, &AppType::OpenClaw).expect("reconcile openclaw skills");
+    assert!(
+        fs::symlink_metadata(&dangling).is_err(),
+        "a dangling link in an app that cannot enable skills is still cleaned up"
+    );
+    assert!(ssot_foo.join("SKILL.md").is_file(), "SSOT copy is kept");
+
+    reset_test_fs();
+}
+
+#[test]
 fn sync_to_app_removes_disabled_and_orphaned_ssot_symlinks() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
@@ -926,6 +1015,158 @@ fn sync_to_app_keeps_disabled_dir_with_self_referencing_links() {
     assert!(
         ssot_skill.join("prompt.md").is_file(),
         "SSOT contents must never be touched"
+    );
+
+    reset_test_fs();
+}
+
+fn use_copy_sync_method() {
+    let mut settings = serde_json::to_value(AppSettings::default()).expect("serialize settings");
+    settings["skillSyncMethod"] = serde_json::json!("copy");
+    update_settings(serde_json::from_value(settings).expect("deserialize settings"))
+        .expect("switch to copy sync");
+}
+
+/// Copy 模式下 `foo` 先对 Claude 和 Codex 启用并同步出 Codex 的复制副本（内容 v1，
+/// `edit_copy` 给出时随后被用户改写），然后 SSOT 内容变为 v2、Codex 被禁用
+/// （如同云同步下载了另一台设备的状态）。返回 Codex 中的副本路径。
+fn seed_codex_copy_then_disable_with_new_ssot_content(
+    home: &std::path::Path,
+    state: &cc_switch_lib::AppState,
+    edit_copy: Option<&str>,
+) -> std::path::PathBuf {
+    use_copy_sync_method();
+    let ssot_skill = home.join(".cc-switch").join("skills").join("foo");
+    write_skill(&ssot_skill, "Foo");
+    fs::write(ssot_skill.join("prompt.md"), "v1").expect("write SSOT prompt");
+    state
+        .db
+        .save_skill(&local_skill(
+            "foo",
+            "Foo",
+            SkillApps {
+                claude: true,
+                codex: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save skill enabled for claude and codex");
+
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("copy skill into codex");
+    let codex_foo = home.join(".codex").join("skills").join("foo");
+    let metadata = fs::symlink_metadata(&codex_foo).expect("codex copy exists");
+    assert!(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        "copy mode must place a real directory"
+    );
+    if let Some(content) = edit_copy {
+        fs::write(codex_foo.join("prompt.md"), content).expect("edit codex copy");
+    }
+
+    fs::write(ssot_skill.join("prompt.md"), "v2").expect("update SSOT prompt");
+    state
+        .db
+        .save_skill(&local_skill(
+            "foo",
+            "Foo",
+            SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        ))
+        .expect("disable skill for codex");
+
+    codex_foo
+}
+
+#[test]
+fn sync_to_app_removes_disabled_copy_after_ssot_content_changed() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let codex_foo = seed_codex_copy_then_disable_with_new_ssot_content(home, &state, None);
+
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("reconcile codex skills");
+
+    assert!(
+        fs::symlink_metadata(&codex_foo).is_err(),
+        "a stale CC Switch copy of a skill disabled for Codex must be removed"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn uninstall_removes_stale_copy_in_disabled_app() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let codex_foo = seed_codex_copy_then_disable_with_new_ssot_content(home, &state, None);
+
+    SkillService::uninstall(&state.db, "local:foo").expect("uninstall skill");
+
+    assert!(
+        fs::symlink_metadata(&codex_foo).is_err(),
+        "uninstall must remove a stale CC Switch copy in an app where the skill is disabled"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn sync_to_app_keeps_edited_copy_in_disabled_app() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let codex_foo =
+        seed_codex_copy_then_disable_with_new_ssot_content(home, &state, Some("edited"));
+
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("reconcile codex skills");
+
+    assert_eq!(
+        fs::read_to_string(codex_foo.join("prompt.md")).expect("read codex prompt"),
+        "edited",
+        "a copy the user edited after CC Switch placed it must be kept"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn import_from_app_copy_does_not_carry_ownership_marker_into_ssot() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let codex_foo = home.join(".codex").join("skills").join("foo");
+    write_skill(&codex_foo, "Foo");
+    fs::write(codex_foo.join(".cc-switch-managed"), "stale").expect("write marker");
+
+    let state = create_test_state().expect("create test state");
+    let imported = SkillService::import_from_apps(
+        &state.db,
+        vec![ImportSkillSelection {
+            directory: "foo".to_string(),
+            apps: SkillApps {
+                codex: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .expect("import skills");
+    assert_eq!(imported.len(), 1, "expected exactly one imported skill");
+
+    let ssot_foo = home.join(".cc-switch").join("skills").join("foo");
+    assert!(
+        ssot_foo.join("SKILL.md").is_file(),
+        "skill copied into SSOT"
+    );
+    assert!(
+        fs::symlink_metadata(ssot_foo.join(".cc-switch-managed")).is_err(),
+        "the ownership marker of an app copy must never reach the SSOT"
     );
 
     reset_test_fs();

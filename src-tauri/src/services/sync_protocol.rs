@@ -423,6 +423,12 @@ pub(crate) fn apply_snapshot(
     let keep_local = unmanaged_top_level_entries(&ssot_top_level_names()?, &managed_dirs);
     let skills_backup = backup_current_skills()?;
 
+    // Copies that predate the ownership marker are only recognisable while they
+    // still match the SSOT; mark them before the snapshot replaces its content.
+    if let Err(err) = crate::services::skill::SkillService::mark_legacy_app_copies(db) {
+        log::warn!("[Sync] Failed to mark existing skill copies before applying snapshot: {err:#}");
+    }
+
     // Replace skills first, then import database; roll back skills on DB failure.
     restore_skills_zip(skills_zip, &keep_local)?;
 
