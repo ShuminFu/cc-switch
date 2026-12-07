@@ -789,9 +789,15 @@ impl SkillService {
         let backup_path =
             Self::create_uninstall_backup(&skill)?.map(|path| path.to_string_lossy().to_string());
 
-        // 从所有应用目录删除
+        // 从所有应用目录删除：已启用的应用中条目由 CC Switch 放置，直接删除；
+        // 其余应用只删除 CC Switch 放置的条目，保留用户自己的同名目录。
+        // 此时 SSOT 副本尚未删除，所有权判断所需的哈希比对仍可进行。
         for app in AppType::all() {
-            let _ = Self::remove_from_app(&skill.directory, &app);
+            if skill.apps.is_enabled_for(&app) {
+                let _ = Self::remove_from_app(&skill.directory, &app);
+            } else {
+                let _ = Self::remove_from_app_if_owned(&skill.directory, &app);
+            }
         }
 
         // 从 SSOT 删除
@@ -1837,10 +1843,67 @@ impl SkillService {
         Ok(())
     }
 
+    /// 判断应用目录中的同名条目是否可视为 CC Switch 放置的（因而可以删除）。
+    ///
+    /// - 符号链接 / junction：始终可删（只删链接本身，不触及任何内容，
+    ///   也覆盖存储位置迁移后仍指向旧 SSOT 的链接）；
+    /// - 真实目录：仅当内容哈希与 SSOT 中的同名副本一致时才算（Copy 模式或
+    ///   Auto 回退复制产生的副本）；SSOT 副本缺失或哈希失败时一律视为外部内容；
+    /// - 其他（普通文件等）：CC Switch 从不创建，视为外部内容。
+    fn is_owned_app_entry(path: &Path, ssot_dir: &Path, directory: &str) -> bool {
+        if Self::is_symlink(path) {
+            return true;
+        }
+        if !path.is_dir() {
+            return false;
+        }
+
+        let ssot_path = ssot_dir.join(directory);
+        if !ssot_path.is_dir() {
+            return false;
+        }
+
+        match (
+            Self::compute_dir_hash(path),
+            Self::compute_dir_hash(&ssot_path),
+        ) {
+            (Ok(entry_hash), Ok(ssot_hash)) => entry_hash == ssot_hash,
+            _ => false,
+        }
+    }
+
+    /// 仅当应用目录中的同名条目归 CC Switch 所有时才删除（见 [`Self::is_owned_app_entry`]），
+    /// 外部内容保留并记录警告。返回是否删除了条目。
+    fn remove_from_app_if_owned(directory: &str, app: &AppType) -> Result<bool> {
+        if matches!(app, AppType::ClaudeDesktop) {
+            return Ok(false);
+        }
+
+        let skill_path = Self::get_app_skills_dir(app)?.join(directory);
+        if !skill_path.exists() && !Self::is_symlink(&skill_path) {
+            return Ok(false);
+        }
+
+        let ssot_dir = Self::get_ssot_dir()?;
+        if !Self::is_owned_app_entry(&skill_path, &ssot_dir, directory) {
+            log::warn!(
+                "保留 {app:?} 中与 Skill {directory} 同名但非 CC Switch 创建的条目: {}",
+                skill_path.display()
+            );
+            return Ok(false);
+        }
+
+        Self::remove_path(&skill_path)?;
+        log::debug!("Skill {directory} 已从 {app:?} 删除");
+        Ok(true)
+    }
+
     /// 同步所有已启用的 Skills 到指定应用
     ///
     /// 应用目录中的清理遵循 SSOT 所有权规则：
-    /// - 数据库中已知、但未对该应用启用的 Skill：两种存储模式下都会移除；
+    /// - 数据库中已知、但未对该应用启用的 Skill：仅移除 CC Switch 放置的条目
+    ///   （符号链接，或与 SSOT 副本内容一致的复制目录，见 [`Self::is_owned_app_entry`]），
+    ///   内容不同的同名真实目录属于用户或其他工具，保留并记录警告；
     /// - 指向 SSOT 但数据库中没有记录的符号链接：CcSwitch 模式下 SSOT
     ///   (`~/.cc-switch/skills`) 归 CC Switch 独占，直接移除；Unified 模式下 SSOT
     ///   (`~/.agents/skills`) 与 `skills` CLI 等其他工具共享，仅移除目标已不存在的悬空链接。
@@ -1881,7 +1944,18 @@ impl SkillService {
                 }
 
                 let should_remove = match indexed_skills.get(&dir_name.to_lowercase()) {
-                    Some(skill) => !skill.apps.is_enabled_for(app),
+                    Some(skill) if skill.apps.is_enabled_for(app) => false,
+                    Some(skill) => {
+                        let owned = Self::is_owned_app_entry(&path, &ssot_dir, &skill.directory);
+                        if !owned {
+                            log::warn!(
+                                "保留 {app:?} 中与 Skill {} 同名但非 CC Switch 创建的条目: {}",
+                                skill.directory,
+                                path.display()
+                            );
+                        }
+                        owned
+                    }
                     None => {
                         Self::is_symlink_to_ssot(&path, &ssot_dir)
                             && (!ssot_shared || !path.exists())

@@ -613,3 +613,131 @@ fn install_from_zip_replaces_existing_ssot_dir() {
 
     reset_test_fs();
 }
+
+/// SSOT 中的 `foo` 仅对 Claude 启用（以符号链接同步），Codex 目录里另有一个
+/// 用户自己维护、内容不同的同名真实目录。返回 (SSOT 目录, Claude 链接, Codex 目录)。
+fn seed_claude_only_skill_with_foreign_codex_dir(
+    home: &std::path::Path,
+    state: &cc_switch_lib::AppState,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let ssot_skill = home.join(".cc-switch").join("skills").join("foo");
+    write_skill(&ssot_skill, "Foo");
+    fs::write(ssot_skill.join("prompt.md"), "content A").expect("write SSOT prompt");
+
+    let claude_skills = home.join(".claude").join("skills");
+    fs::create_dir_all(&claude_skills).expect("create claude skills dir");
+    let claude_link = claude_skills.join("foo");
+    symlink_dir(&ssot_skill, &claude_link);
+
+    let codex_foo = home.join(".codex").join("skills").join("foo");
+    write_skill(&codex_foo, "Foo");
+    fs::write(codex_foo.join("prompt.md"), "content B").expect("write codex prompt");
+
+    state
+        .db
+        .save_skill(&local_skill(
+            "foo",
+            "Foo",
+            SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save claude-only skill");
+
+    (ssot_skill, claude_link, codex_foo)
+}
+
+#[test]
+fn uninstall_keeps_foreign_same_named_dir_in_other_apps() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let (ssot_skill, claude_link, codex_foo) =
+        seed_claude_only_skill_with_foreign_codex_dir(home, &state);
+
+    SkillService::uninstall(&state.db, "local:foo").expect("uninstall skill");
+
+    assert_eq!(
+        fs::read_to_string(codex_foo.join("prompt.md")).expect("read codex prompt"),
+        "content B",
+        "a same-named directory CC Switch did not create must survive uninstall"
+    );
+    assert!(
+        fs::symlink_metadata(&claude_link).is_err(),
+        "the Claude entry placed by CC Switch should be removed"
+    );
+    assert!(!ssot_skill.exists(), "the SSOT copy should be removed");
+
+    reset_test_fs();
+}
+
+#[test]
+fn sync_to_app_keeps_foreign_real_dir_for_disabled_skill() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let (ssot_skill, _claude_link, codex_foo) =
+        seed_claude_only_skill_with_foreign_codex_dir(home, &state);
+
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("reconcile codex skills");
+
+    assert_eq!(
+        fs::read_to_string(codex_foo.join("prompt.md")).expect("read codex prompt"),
+        "content B",
+        "a same-named directory whose content differs from the SSOT copy must be kept"
+    );
+    assert!(
+        ssot_skill.join("prompt.md").is_file(),
+        "SSOT contents must never be touched"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn sync_to_app_removes_disabled_identical_copy() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let (ssot_skill, _claude_link, codex_foo) =
+        seed_claude_only_skill_with_foreign_codex_dir(home, &state);
+    fs::write(codex_foo.join("prompt.md"), "content A").expect("make codex copy identical");
+
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("reconcile codex skills");
+
+    assert!(
+        fs::symlink_metadata(&codex_foo).is_err(),
+        "a disabled copy identical to the SSOT copy was placed by CC Switch and should be removed"
+    );
+    assert!(
+        ssot_skill.join("prompt.md").is_file(),
+        "SSOT contents must never be touched"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn toggle_app_off_removes_entry_from_app() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let (ssot_skill, claude_link, _codex_foo) =
+        seed_claude_only_skill_with_foreign_codex_dir(home, &state);
+
+    SkillService::toggle_app(&state.db, "local:foo", &AppType::Claude, false)
+        .expect("disable skill for claude");
+
+    assert!(
+        fs::symlink_metadata(&claude_link).is_err(),
+        "disabling a skill should remove its entry from that app"
+    );
+    assert!(ssot_skill.join("SKILL.md").is_file(), "SSOT copy is kept");
+
+    reset_test_fs();
+}
