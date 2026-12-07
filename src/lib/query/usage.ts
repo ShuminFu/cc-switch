@@ -1,8 +1,14 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
   LogFilters,
+  RequestLogStatusClass,
   UsageRangeSelection,
   UsageScopeFilters,
 } from "@/types/usage";
@@ -31,6 +37,7 @@ type RequestLogsKey = {
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusClass?: RequestLogStatusClass;
 };
 
 // Query keys
@@ -137,6 +144,7 @@ export const usageKeys = {
       key.providerName ?? "",
       key.model ?? "",
       key.statusCode ?? -1,
+      key.statusClass ?? "",
       page,
       pageSize,
     ] as const,
@@ -318,6 +326,7 @@ export function useRequestLogs({
     providerName: filters.providerName,
     model: filters.model,
     statusCode: filters.statusCode,
+    statusClass: filters.statusClass,
   };
 
   return useQuery({
@@ -326,6 +335,9 @@ export function useRequestLogs({
       const effectiveFilters = { ...filters, ...resolveUsageRange(range) };
       return usageApi.getRequestLogs(effectiveFilters, page, pageSize);
     },
+    // 翻页/改筛选时保留上一页数据（isPlaceholderData=true），表格只变暗而不
+    // 闪回骨架屏。
+    placeholderData: keepPreviousData,
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS, // 每30秒自动刷新
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
   });

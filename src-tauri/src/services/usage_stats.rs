@@ -106,6 +106,10 @@ pub struct LogFilters {
     pub provider_name: Option<String>,
     pub model: Option<String>,
     pub status_code: Option<u16>,
+    /// 状态类别：`success` (2xx) / `error` (非 2xx) / `4xx` / `5xx`；
+    /// 其余值由 [`request_log_where`] 以 `InvalidInput` 拒绝。
+    #[serde(default)]
+    pub status_class: Option<String>,
     pub start_date: Option<i64>,
     pub end_date: Option<i64>,
 }
@@ -414,6 +418,72 @@ pub(crate) fn has_matching_proxy_usage_log(
         |row| row.get::<_, bool>(0),
     )
     .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))
+}
+
+/// 与条件列表一一对应的动态 SQL 绑定参数。
+pub(crate) type SqlParams = Vec<Box<dyn rusqlite::ToSql>>;
+
+/// 请求日志「状态类别」筛选值 → SQL 谓词（`status_class` 的白名单）。
+///
+/// 未知值返回 `InvalidInput` 而不是忽略：忽略会静默返回全部行。
+fn status_class_sql(status_class: &str) -> Result<&'static str, AppError> {
+    match status_class {
+        "success" => Ok("l.status_code BETWEEN 200 AND 299"),
+        "error" => Ok("l.status_code NOT BETWEEN 200 AND 299"),
+        "4xx" => Ok("l.status_code BETWEEN 400 AND 499"),
+        "5xx" => Ok("l.status_code BETWEEN 500 AND 599"),
+        other => Err(AppError::InvalidInput(format!(
+            "未知的请求状态类别: {other}"
+        ))),
+    }
+}
+
+/// 请求日志列表（及其导出）共用的 WHERE 条件与参数。
+///
+/// 返回尚未拼接的条件列表（至少含去重条件，永不为空），调用方可在拼接
+/// `" AND "` 前追加自己的条件（如导出的 keyset）。条件在设置 Provider 筛选时
+/// 会引用 `p.`，调用方必须保留
+/// `LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type`。
+pub(crate) fn request_log_where(
+    filters: &LogFilters,
+) -> Result<(Vec<String>, SqlParams), AppError> {
+    let mut conditions = vec![effective_usage_log_filter("l")];
+    let mut params: SqlParams = Vec::new();
+
+    if let Some(ref app_type) = filters.app_type {
+        // 仅过滤口径折叠 claude-desktop→claude；行投影仍返回原始 app_type，
+        // 详情面板据此展示真实入口（路由接管账单审计需要）。
+        conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+        params.push(Box::new(app_type.clone()));
+    }
+    // 与 Dashboard 顶部下拉筛选同口径：Provider 按展示名精确匹配（会话占位
+    // 行如 "Claude (Session)" 也能命中），模型按有效计价模型匹配。
+    push_provider_model_filters(
+        &mut conditions,
+        &mut params,
+        "l",
+        "p",
+        filters.provider_name.as_deref(),
+        filters.model.as_deref(),
+    );
+    if let Some(status) = filters.status_code {
+        conditions.push("l.status_code = ?".to_string());
+        params.push(Box::new(status as i64));
+    }
+    // 状态类别与精确状态码可同时生效（AND）。
+    if let Some(ref status_class) = filters.status_class {
+        conditions.push(status_class_sql(status_class)?.to_string());
+    }
+    if let Some(start) = filters.start_date {
+        conditions.push("l.created_at >= ?".to_string());
+        params.push(Box::new(start));
+    }
+    if let Some(end) = filters.end_date {
+        conditions.push("l.created_at <= ?".to_string());
+        params.push(Box::new(end));
+    }
+
+    Ok((conditions, params))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1469,45 +1539,10 @@ impl Database {
         page: u32,
         page_size: u32,
     ) -> Result<PaginatedLogs, AppError> {
+        let (conditions, mut params) = request_log_where(filters)?;
+        let where_clause = format!("WHERE {}", conditions.join(" AND "));
+
         let conn = lock_conn!(self.conn);
-
-        let mut conditions = vec![effective_usage_log_filter("l")];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(ref app_type) = filters.app_type {
-            // 仅过滤口径折叠 claude-desktop→claude；行投影仍返回原始 app_type，
-            // 详情面板据此展示真实入口（路由接管账单审计需要）。
-            conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
-            params.push(Box::new(app_type.clone()));
-        }
-        // 与 Dashboard 顶部下拉筛选同口径：Provider 按展示名精确匹配（会话占位
-        // 行如 "Claude (Session)" 也能命中），模型按有效计价模型匹配。
-        push_provider_model_filters(
-            &mut conditions,
-            &mut params,
-            "l",
-            "p",
-            filters.provider_name.as_deref(),
-            filters.model.as_deref(),
-        );
-        if let Some(status) = filters.status_code {
-            conditions.push("l.status_code = ?".to_string());
-            params.push(Box::new(status as i64));
-        }
-        if let Some(start) = filters.start_date {
-            conditions.push("l.created_at >= ?".to_string());
-            params.push(Box::new(start));
-        }
-        if let Some(end) = filters.end_date {
-            conditions.push("l.created_at <= ?".to_string());
-            params.push(Box::new(end));
-        }
-
-        let where_clause = if conditions.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", conditions.join(" AND "))
-        };
 
         // 获取总数
         let count_sql = format!(
@@ -2510,6 +2545,115 @@ mod tests {
         assert_eq!(codex_summary.total_requests, 0);
 
         Ok(())
+    }
+
+    fn insert_status_code_rows(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        for (i, status) in [200, 404, 429, 500, 529].into_iter().enumerate() {
+            insert_usage_log(
+                &conn,
+                &format!("status-{status}"),
+                "claude",
+                "p1",
+                "claude-sonnet-4-5",
+                "proxy",
+                1_000 + i as i64,
+                10,
+                5,
+                0,
+                0,
+                status,
+                "0.01",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn status_class_filter(class: &str) -> LogFilters {
+        LogFilters {
+            status_class: Some(class.to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn sorted_request_ids(page: &PaginatedLogs) -> Vec<String> {
+        let mut ids: Vec<String> = page.data.iter().map(|r| r.request_id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn test_get_request_logs_status_class_filters() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        insert_status_code_rows(&db)?;
+
+        for (class, expected) in [
+            (
+                "error",
+                vec!["status-404", "status-429", "status-500", "status-529"],
+            ),
+            ("4xx", vec!["status-404", "status-429"]),
+            ("5xx", vec!["status-500", "status-529"]),
+            ("success", vec!["status-200"]),
+        ] {
+            let page = db.get_request_logs(&status_class_filter(class), 0, 50)?;
+            assert_eq!(page.total as usize, expected.len(), "total for {class}");
+            assert_eq!(sorted_request_ids(&page), expected, "rows for {class}");
+        }
+
+        // 精确状态码单独使用时行为不变。
+        let page = db.get_request_logs(
+            &LogFilters {
+                status_code: Some(429),
+                ..Default::default()
+            },
+            0,
+            50,
+        )?;
+        assert_eq!(page.total, 1);
+        assert_eq!(sorted_request_ids(&page), vec!["status-429"]);
+
+        // 状态码与状态类别同时设置时取交集（AND）。
+        let both = |code: u16, class: &str| LogFilters {
+            status_code: Some(code),
+            status_class: Some(class.to_string()),
+            ..Default::default()
+        };
+        let page = db.get_request_logs(&both(429, "4xx"), 0, 50)?;
+        assert_eq!(sorted_request_ids(&page), vec!["status-429"]);
+        let page = db.get_request_logs(&both(429, "5xx"), 0, 50)?;
+        assert_eq!(page.total, 0);
+        assert!(page.data.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_get_request_logs_rejects_unknown_status_class() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        insert_status_code_rows(&db)?;
+
+        for bogus in ["bogus", "", "ERROR", "2xx"] {
+            let result = db.get_request_logs(&status_class_filter(bogus), 0, 50);
+            assert!(
+                matches!(result, Err(AppError::InvalidInput(_))),
+                "status_class {bogus:?} must be rejected, got {result:?}",
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_log_filters_status_class_is_optional_on_ipc() {
+        let filters: LogFilters =
+            serde_json::from_value(serde_json::json!({ "statusCode": 500 })).unwrap();
+        assert_eq!(filters.status_code, Some(500));
+        assert_eq!(filters.status_class, None);
+
+        let filters: LogFilters =
+            serde_json::from_value(serde_json::json!({ "statusClass": "5xx" })).unwrap();
+        assert_eq!(filters.status_class.as_deref(), Some("5xx"));
     }
 
     #[test]

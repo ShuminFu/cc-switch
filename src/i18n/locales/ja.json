@@ -1562,6 +1562,12 @@
     "displayNamePlaceholder": "例: Claude 3.5 Sonnet",
     "appType": "アプリ種別",
     "statusCode": "ステータスコード",
+    "statusFilter": {
+      "success": "成功 (2xx)",
+      "errors": "エラー（2xx 以外）",
+      "clientErrors": "クライアントエラー (4xx)",
+      "serverErrors": "サーバーエラー (5xx)"
+    },
     "allSources": "すべてのソース",
     "allModels": "すべてのモデル",
     "filterBySource": "ソースで絞り込む",

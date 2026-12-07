@@ -1562,6 +1562,12 @@
     "displayNamePlaceholder": "e.g., Claude 3.5 Sonnet",
     "appType": "App Type",
     "statusCode": "Status Code",
+    "statusFilter": {
+      "success": "Success (2xx)",
+      "errors": "Errors (non-2xx)",
+      "clientErrors": "Client errors (4xx)",
+      "serverErrors": "Server errors (5xx)"
+    },
     "allSources": "All Sources",
     "allModels": "All Models",
     "filterBySource": "Filter by source",

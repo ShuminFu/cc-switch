@@ -1563,6 +1563,12 @@
     "displayNamePlaceholder": "例如: Claude 3.5 Sonnet",
     "appType": "應用程式類型",
     "statusCode": "狀態碼",
+    "statusFilter": {
+      "success": "成功 (2xx)",
+      "errors": "錯誤（非 2xx）",
+      "clientErrors": "用戶端錯誤 (4xx)",
+      "serverErrors": "伺服器錯誤 (5xx)"
+    },
     "allSources": "全部來源",
     "allModels": "全部模型",
     "filterBySource": "依來源篩選",
