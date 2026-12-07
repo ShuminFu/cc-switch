@@ -80,6 +80,9 @@ use tauri::RunEvent;
 use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
+/// 单个应用日志文件（`logs/cc-switch.log`）的大小上限，超过后由 tauri-plugin-log 轮转归档。
+const LOG_MAX_FILE_SIZE: u128 = 64 * 1024 * 1024;
+
 #[cfg(target_os = "windows")]
 fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
     let app_id = app.config().identifier.clone();
@@ -343,9 +346,9 @@ pub fn run() {
                     eprintln!("创建日志目录失败: {e}");
                 }
 
-                // 启动时删除旧日志文件，实现单文件覆盖效果
-                let log_file_path = log_dir.join("cc-switch.log");
-                let _ = std::fs::remove_file(&log_file_path);
+                // 启动时把上一次会话的日志保留为 cc-switch.prev.log（替换更早的那份），
+                // 便于崩溃或卡死后重启时仍能拿到诊断所需的日志
+                panic_hook::rotate_previous_log(&log_dir);
 
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -358,12 +361,15 @@ pub fn run() {
                                 file_name: Some("cc-switch".into()),
                             }),
                         ])
-                        // 单文件模式：启动时删除旧文件，达到大小时轮转
-                        // 注意：KeepSome(n) 内部会做 n-2 运算，n=1 会导致 usize 下溢
-                        // KeepSome(2) 是最小安全值，表示不保留轮转文件
-                        .rotation_strategy(RotationStrategy::KeepSome(2))
-                        // 单文件大小限制 1GB
-                        .max_file_size(1024 * 1024 * 1024)
+                        // 轮转策略（依据 tauri-plugin-log 2.8.0 的 RotatingFile，升级插件时需复核）：
+                        // - 打开文件时把 `cc-switch_<date>.log` 归档裁剪到 KeepSome(n) 的 n 个；
+                        // - 达到大小上限时先 remove_old_files(n - 1)，再把活动文件归档。
+                        //   KeepSome(1) 计算 1 - 1 = 0（不会下溢），因此最多保留 1 个归档。
+                        // - 不要改用 KeepOne：它在轮转时直接删除活动文件，会丢失长会话的日志尾部。
+                        // 最坏情况：64MB 活动文件 + 1 个 64MB 归档 + cc-switch.prev.log
+                        // （prev 日志名不以 `cc-switch_` 开头，插件既不计数也不清理它）。
+                        .rotation_strategy(RotationStrategy::KeepSome(1))
+                        .max_file_size(LOG_MAX_FILE_SIZE)
                         .timezone_strategy(TimezoneStrategy::UseLocal)
                         .build(),
                 )?;
@@ -1305,6 +1311,7 @@ pub fn run() {
             commands::check_app_update_available,
             commands::check_for_updates,
             commands::is_portable_mode,
+            commands::get_diagnostics_report,
             commands::copy_text_to_clipboard,
             commands::get_claude_plugin_status,
             commands::read_claude_plugin_config,

@@ -14,6 +14,7 @@ import {
   ArrowUpCircle,
   ChevronDown,
   Stethoscope,
+  ClipboardCopy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +39,7 @@ import appIcon from "@/assets/icons/app-icon.png";
 import { APP_ICON_MAP } from "@/config/appConfig";
 import type { AppId } from "@/lib/api/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { copyText } from "@/lib/clipboard";
 import { isWindows } from "@/lib/platform";
 import { isUpdateAvailable } from "@/lib/version";
 import { ToolUpgradeConfirmDialog } from "./ToolUpgradeConfirmDialog";
@@ -237,6 +239,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
     null,
   );
   const [showInstallCommands, setShowInstallCommands] = useState(false);
+  const [isCopyingDiagnostics, setIsCopyingDiagnostics] = useState(false);
 
   const { hasUpdate, updateInfo, checkUpdate, resetDismiss, isChecking } =
     useUpdate();
@@ -507,6 +510,26 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
     } catch (error) {
       console.error("[AboutSection] Failed to copy install commands", error);
       toast.error(t("settings.installCommandsCopyFailed"));
+    }
+  }, [t]);
+
+  // 复制脱敏后的诊断报告（版本、系统、代理与各应用状态；不含密钥/名称/地址），
+  // 供用户粘贴到问题反馈中。报告需先异步取回，因此走 copyText（原生剪贴板优先，
+  // 失败再回退 navigator.clipboard），避免 WebView 在 await 之后拒绝网页剪贴板写入。
+  const handleCopyDiagnostics = useCallback(async () => {
+    setIsCopyingDiagnostics(true);
+    try {
+      const report = await settingsApi.getDiagnosticsReport();
+      await copyText(report);
+      toast.success(t("settings.diagnosticsCopied"), { closeButton: true });
+    } catch (error) {
+      console.error("[AboutSection] Failed to copy diagnostics", error);
+      toast.error(t("settings.diagnosticsFailed"), {
+        description: extractErrorMessage(error) || undefined,
+        closeButton: true,
+      });
+    } finally {
+      setIsCopyingDiagnostics(false);
     }
   }, [t]);
 
@@ -862,7 +885,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -896,6 +919,22 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             >
               <ExternalLink className="h-3.5 w-3.5" />
               {t("settings.releaseNotes")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleCopyDiagnostics}
+              disabled={isCopyingDiagnostics}
+              title={t("settings.copyDiagnosticsHint")}
+              className="h-8 gap-1.5 text-xs"
+            >
+              {isCopyingDiagnostics ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ClipboardCopy className="h-3.5 w-3.5" />
+              )}
+              {t("settings.copyDiagnostics")}
             </Button>
             <Button
               type="button"
