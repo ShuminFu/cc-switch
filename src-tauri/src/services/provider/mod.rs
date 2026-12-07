@@ -2693,6 +2693,42 @@ requires_openai_auth = true
         assert_eq!(script.api_key.as_deref(), Some("usage-key"));
         assert_eq!(script.base_url.as_deref(), Some("https://usage.example"));
     }
+
+    #[test]
+    fn update_sort_order_applies_new_order() {
+        let state = AppState::new(Arc::new(Database::memory().expect("in-memory database")));
+        for id in ["first", "second", "third"] {
+            let provider = Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                json!({ "env": { "ANTHROPIC_AUTH_TOKEN": format!("key-{id}") } }),
+                None,
+            );
+            state
+                .db
+                .save_provider(AppType::Claude.as_str(), &provider)
+                .expect("save provider");
+        }
+
+        let updates = [("third", 0), ("first", 1), ("second", 2), ("unknown", 3)]
+            .into_iter()
+            .map(|(id, sort_index)| ProviderSortUpdate {
+                id: id.to_string(),
+                sort_index,
+            })
+            .collect();
+        let result = ProviderService::update_sort_order(&state, AppType::Claude, updates)
+            .expect("update sort order");
+        assert!(result);
+
+        let providers = ProviderService::list(&state, AppType::Claude).expect("list providers");
+        let order: Vec<&str> = providers.keys().map(String::as_str).collect();
+        assert_eq!(order, vec!["third", "first", "second"]);
+        assert_eq!(
+            providers["first"].settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!("key-first")
+        );
+    }
 }
 
 impl ProviderService {
@@ -4011,15 +4047,11 @@ impl ProviderService {
         app_type: AppType,
         updates: Vec<ProviderSortUpdate>,
     ) -> Result<bool, AppError> {
-        let mut providers = state.db.get_all_providers(app_type.as_str())?;
-
-        for update in updates {
-            if let Some(provider) = providers.get_mut(&update.id) {
-                provider.sort_index = Some(update.sort_index);
-                state.db.save_provider(app_type.as_str(), provider)?;
-            }
-        }
-
+        let updates: Vec<(String, usize)> = updates
+            .into_iter()
+            .map(|update| (update.id, update.sort_index))
+            .collect();
+        state.db.update_sort_indices(app_type.as_str(), &updates)?;
         Ok(true)
     }
 

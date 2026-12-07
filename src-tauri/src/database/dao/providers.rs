@@ -341,6 +341,31 @@ impl Database {
         Ok(())
     }
 
+    /// 批量更新供应商排序（单个事务，仅写 sort_index 列）。
+    ///
+    /// 不存在的 id（或属于其他 app_type 的 id）会被忽略；任一更新失败则整体回滚。
+    pub fn update_sort_indices(
+        &self,
+        app_type: &str,
+        updates: &[(String, usize)],
+    ) -> Result<(), AppError> {
+        let mut conn = lock_conn!(self.conn);
+        let tx = conn
+            .transaction()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE providers SET sort_index = ?1 WHERE id = ?2 AND app_type = ?3")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for (id, sort_index) in updates {
+                stmt.execute(params![sort_index, id, app_type])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn add_custom_endpoint(
         &self,
         app_type: &str,
