@@ -13,7 +13,14 @@ import {
   type CSSProperties,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, RefreshCw, Search, X } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  Loader2,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -30,7 +37,10 @@ import {
   useHermesModelConfig,
 } from "@/hooks/useHermes";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
-import { useLatestStreamChecks } from "@/lib/query/streamCheck";
+import {
+  useCheckAllProviders,
+  useLatestStreamChecks,
+} from "@/lib/query/streamCheck";
 import type { StreamCheckLogEntry } from "@/lib/api/connectivity-check";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
@@ -109,6 +119,7 @@ export function ProviderList({
     }
     return map;
   }, [latestChecks]);
+  const checkAll = useCheckAllProviders(appId);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
     providers,
     appId,
@@ -311,6 +322,12 @@ export function ProviderList({
       (searchTextById.get(provider.id) ?? "").includes(keyword),
     );
   }, [searchTerm, sortedProviders, searchTextById]);
+
+  // Same rule as the card's test action: official providers are never probed.
+  const hasCheckableProviders = useMemo(
+    () => sortedProviders.some((provider) => provider.category !== "official"),
+    [sortedProviders],
+  );
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -579,6 +596,26 @@ export function ProviderList({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {hasCheckableProviders && (
+        <div className="flex items-center justify-end">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+            onClick={() => checkAll.mutate()}
+            disabled={checkAll.isPending}
+            aria-busy={checkAll.isPending}
+          >
+            {checkAll.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Activity className="h-3.5 w-3.5" />
+            )}
+            {t("streamCheck.checkAll", { defaultValue: "Check all" })}
+          </Button>
+        </div>
+      )}
 
       {filteredProviders.length === 0 ? (
         <div className="px-6 py-8 text-sm text-center border border-dashed rounded-lg border-border text-muted-foreground">

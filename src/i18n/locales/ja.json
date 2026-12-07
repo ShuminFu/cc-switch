@@ -2736,7 +2736,10 @@
     "error": "{{providerName}} のチェックでエラーが発生しました: {{error}}",
     "lastCheckReachable": "接続可能 · {{responseTimeMs}} ms · {{time}}",
     "lastCheckSlow": "接続可能だが低速 · {{responseTimeMs}} ms · {{time}}",
-    "lastCheckFailed": "接続できません · {{message}} · {{time}}"
+    "lastCheckFailed": "接続できません · {{message}} · {{time}}",
+    "checkAll": "すべてチェック",
+    "allSummary": "接続可能 {{ok}} 件、低速 {{slow}} 件、接続不可 {{failed}} 件",
+    "checkAllFailed": "一括チェックに失敗しました: {{error}}"
   },
   "proxyConfig": {
     "proxyEnabled": "ルーティング総スイッチ",

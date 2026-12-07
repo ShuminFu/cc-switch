@@ -2736,7 +2736,10 @@
     "error": "{{providerName}} check error: {{error}}",
     "lastCheckReachable": "Reachable · {{responseTimeMs}} ms · {{time}}",
     "lastCheckSlow": "Slow · {{responseTimeMs}} ms · {{time}}",
-    "lastCheckFailed": "Unreachable · {{message}} · {{time}}"
+    "lastCheckFailed": "Unreachable · {{message}} · {{time}}",
+    "checkAll": "Check all",
+    "allSummary": "{{ok}} reachable, {{slow}} slow, {{failed}} unreachable",
+    "checkAllFailed": "Check all failed: {{error}}"
   },
   "proxyConfig": {
     "proxyEnabled": "Routing Master Switch",

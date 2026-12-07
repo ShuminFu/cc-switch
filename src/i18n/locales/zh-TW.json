@@ -2737,7 +2737,10 @@
     "error": "{{providerName}} 檢查出錯：{{error}}",
     "lastCheckReachable": "連通正常 · {{responseTimeMs}} ms · {{time}}",
     "lastCheckSlow": "連通但較慢 · {{responseTimeMs}} ms · {{time}}",
-    "lastCheckFailed": "無法連通 · {{message}} · {{time}}"
+    "lastCheckFailed": "無法連通 · {{message}} · {{time}}",
+    "checkAll": "全部檢測",
+    "allSummary": "{{ok}} 個連通正常，{{slow}} 個較慢，{{failed}} 個無法連通",
+    "checkAllFailed": "全部檢測失敗：{{error}}"
   },
   "proxyConfig": {
     "proxyEnabled": "路由總開關",
