@@ -5,7 +5,9 @@
 //! Content-Type). These aggregators fold such a body back into the single JSON
 //! response the existing non-streaming converters expect.
 
-use super::codex_chat_common::{chat_tool_arguments_text, extract_reasoning_field_text};
+use super::codex_chat_common::{
+    chat_sse_error, chat_tool_arguments_text, extract_reasoning_field_text,
+};
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use crate::proxy::ProxyError;
 use serde_json::{json, Value};
@@ -118,19 +120,6 @@ pub(crate) fn body_looks_like_sse(body: &str) -> bool {
         .any(|prefix| trimmed.starts_with(prefix))
 }
 
-/// 从 SSE chunk 的 error 字段提取可报告的错误消息。占位形状（空对象、空消息、
-/// false、空字符串等，常见于 OpenAI 兼容网关每 chunk 附带的 error 字段）返回
-/// None——不应据此判定整条流失败（否则会把成功流误杀成 422，C12/C2234 目标人群）。
-fn error_event_message(error: &Value) -> Option<String> {
-    if let Some(msg) = error.get("message").and_then(|m| m.as_str()) {
-        return (!msg.is_empty()).then(|| msg.to_string());
-    }
-    if let Some(s) = error.as_str() {
-        return (!s.is_empty()).then(|| s.to_string());
-    }
-    None
-}
-
 /// 解析单个 SSE 块的 event 名与 data 负载（多行 data 按规范以 \n 连接）。
 /// 行首允许前导空白后再匹配字段名——与 body_looks_like_sse 的 trim 宽容度对齐，
 /// 否则缩进的 `  data:` 行被嗅探接受却在此静默丢失（C4）。返回 None 表示无 data 行。
@@ -202,26 +191,15 @@ pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError
                 }
             };
 
-            // `event: error` 事件：错误由事件名标记，data 体未必有 error 键（直接是
-            // 错误对象）。即便此前已聚合完整 choice 也要据此判失败，否则会把网关的
-            // 配额/限流错误伪装成成功（C18）。
-            if event_name.eq_ignore_ascii_case("error") {
-                let message = chunk
-                    .get("error")
-                    .and_then(error_event_message)
-                    .or_else(|| error_event_message(&chunk))
-                    .unwrap_or_else(|| "upstream error event in SSE stream".to_string());
-                return Err(ProxyError::TransformError(message));
-            }
-            // 网关把错误作为普通 data chunk 下发（{"error":{...}}）：仅在 error 含
-            // 可报告消息时判失败。空对象 / 空消息 / null / false 等占位形状（部分
-            // OpenAI 兼容网关每 chunk 都带）不能据此误杀成功流（C12）。
-            if let Some(message) = chunk
-                .get("error")
-                .filter(|e| !e.is_null())
-                .and_then(error_event_message)
-            {
-                return Err(ProxyError::TransformError(message));
+            // 与流式转换器共用同一检测器（codex_chat_common::chat_sse_error）：
+            // `event: error` 块即便跟在完整 choice 后也判失败（C18）；普通 data chunk
+            // 仅在 error 含可报告消息（message / detail）时判失败，null / {} / 空消息
+            // 等占位形状（部分 OpenAI 兼容网关每 chunk 都带）不能误杀成功流（C12）。
+            if let Some((message, error_type)) = chat_sse_error(Some(event_name), &chunk) {
+                return Err(ProxyError::TransformError(match error_type {
+                    Some(error_type) => format!("{message} ({error_type})"),
+                    None => message,
+                }));
             }
 
             // 首个"有意义"的值锁定 envelope。Azure 的 content-filter 前置块带
@@ -468,8 +446,10 @@ fn merge_tool_call_delta(
         // 快照常把 arguments 作对象回传（OpenAI 兼容偏差），只认 string 会丢参数
         // 致工具空输入执行（C16）
         if let Some(args) = func.get("arguments").and_then(chat_tool_arguments_text) {
-            if let Some(existing) = target["function"]["arguments"].as_str() {
-                target["function"]["arguments"] = json!(format!("{existing}{args}"));
+            if let Some(Value::String(existing)) = target.pointer_mut("/function/arguments") {
+                existing.push_str(&args);
+            } else {
+                target["function"]["arguments"] = Value::String(args);
             }
         }
     }
@@ -1004,5 +984,80 @@ data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"upstr
 data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n\n";
 
         assert!(responses_sse_to_response_value(sse).is_err());
+    }
+
+    fn transform_error_message(result: Result<Value, ProxyError>) -> String {
+        match result {
+            Err(ProxyError::TransformError(msg)) => msg,
+            other => panic!("expected TransformError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chat_sse_detail_only_error_fails() {
+        // Some gateways put the reason in `detail` only; the stream converters
+        // already fail on it through the shared detector.
+        let sse = "data: {\"error\":{\"detail\":\"quota\"}}\n\n";
+
+        let msg = transform_error_message(chat_sse_to_response_value(sse));
+        assert!(msg.contains("quota"), "{msg}");
+
+        let sse = "data: {\"error\":{\"message\":\"\",\"detail\":\"quota\",\"type\":\"insufficient_quota\"}}\n\n";
+        let msg = transform_error_message(chat_sse_to_response_value(sse));
+        assert!(msg.contains("quota"), "{msg}");
+        assert!(msg.contains("insufficient_quota"), "{msg}");
+    }
+
+    #[test]
+    fn chat_sse_placeholder_errors_still_pass() {
+        for placeholder in [
+            "null",
+            "{}",
+            "{\"message\":\"\"}",
+            "{\"message\":\"\",\"detail\":\"\"}",
+            "false",
+            "\"\"",
+        ] {
+            let sse = format!(
+                "data: {{\"id\":\"c1\",\"model\":\"m\",\"error\":{placeholder},\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}},\"finish_reason\":\"stop\"}}]}}\n\n"
+            );
+            let response = chat_sse_to_response_value(&sse)
+                .unwrap_or_else(|e| panic!("placeholder {placeholder} failed the stream: {e}"));
+            assert_eq!(response["choices"][0]["message"]["content"], "hi");
+        }
+
+        // `event: error` still fails whatever the payload carries.
+        let sse = "event: error\ndata: {\"error\":{\"message\":\"rate limited\"}}\n\n";
+        let msg = transform_error_message(chat_sse_to_response_value(sse));
+        assert!(msg.contains("rate limited"), "{msg}");
+
+        let sse = "event: error\ndata: {}\n\n";
+        let msg = transform_error_message(chat_sse_to_response_value(sse));
+        assert!(msg.contains("upstream error event"), "{msg}");
+    }
+
+    #[test]
+    fn merge_tool_call_delta_appends_many_fragments() {
+        let mut tool_calls = std::collections::BTreeMap::new();
+        merge_tool_call_delta(
+            &mut tool_calls,
+            &json!({"index": 0, "id": "call_1", "function": {"name": "write", "arguments": ""}}),
+            0,
+        );
+        let mut expected = String::new();
+        for n in 0..2_000 {
+            let fragment = format!("{n},");
+            expected.push_str(&fragment);
+            merge_tool_call_delta(
+                &mut tool_calls,
+                &json!({"index": 0, "function": {"arguments": fragment}}),
+                0,
+            );
+        }
+
+        assert_eq!(tool_calls.len(), 1);
+        assert_eq!(tool_calls[&0]["id"], "call_1");
+        assert_eq!(tool_calls[&0]["function"]["name"], "write");
+        assert_eq!(tool_calls[&0]["function"]["arguments"], expected.as_str());
     }
 }
