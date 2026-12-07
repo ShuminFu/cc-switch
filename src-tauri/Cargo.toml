@@ -12,7 +12,10 @@ rust-version = "1.85.0"
 
 [lib]
 name = "cc_switch_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# The desktop bin (src/main.rs) and the integration tests only link the rlib.
+# "staticlib" (iOS) and "cdylib" (Android) are only needed by Tauri mobile
+# builds; re-add them if a mobile target is ever introduced.
+crate-type = ["rlib"]
 doctest = false
 
 [features]

@@ -1,5 +1,6 @@
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cc_switch_lib::{update_settings, AppSettings, AppState, Database, MultiAppConfig};
 
@@ -83,10 +84,27 @@ pub fn enable_codex_official_auth_preservation() {
     .expect("enable Codex official auth preservation");
 }
 
+/// 串行化访问共享测试 HOME 目录的锁。
+///
+/// 与普通 `Mutex` 不同：某个测试持锁期间 panic 后，后续测试仍能正常拿到锁，
+/// 而不是全部以 `PoisonError` 失败、把真正的失败淹没在连锁失败中。
+/// 忽略中毒状态是安全的：锁本身不保护任何数据，每个测试拿到锁后都会调用
+/// `reset_test_fs()` 重置测试 HOME 与设置缓存，不依赖上一个测试留下的状态。
+pub struct TestMutex(Mutex<()>);
+
+impl TestMutex {
+    /// 获取锁；若上一个持锁的测试 panic 导致锁中毒，则直接恢复。
+    ///
+    /// 返回 `Result` 只为兼容现有的 `.lock().expect(..)` 调用，永远不会是 `Err`。
+    pub fn lock(&self) -> Result<MutexGuard<'_, ()>, Infallible> {
+        Ok(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 /// 全局互斥锁，避免多测试并发写入相同的 HOME 目录。
-pub fn test_mutex() -> &'static Mutex<()> {
-    static MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
-    MUTEX.get_or_init(|| Mutex::new(()))
+pub fn test_mutex() -> &'static TestMutex {
+    static MUTEX: OnceLock<TestMutex> = OnceLock::new();
+    MUTEX.get_or_init(|| TestMutex(Mutex::new(())))
 }
 
 /// 创建测试用的 AppState，包含一个空的数据库
