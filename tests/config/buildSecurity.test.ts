@@ -4,6 +4,12 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import { REPO_ROOT, readRepoJson } from "./sourceFiles";
+import {
+  listWorkflowFiles,
+  readWorkflow,
+  stepsMatching,
+  workflowLocation,
+} from "./workflowFiles";
 
 /**
  * Static checks that keep build and release secrets out of places they could
@@ -11,8 +17,6 @@ import { REPO_ROOT, readRepoJson } from "./sourceFiles";
  * and logs, long-lived workflow tokens, and an unused Tauri asset protocol.
  * Files are read as text; nothing here imports the configs.
  */
-
-const WORKFLOWS_DIR = path.join(REPO_ROOT, ".github", "workflows");
 
 /** Variables the release workflow writes to $GITHUB_ENV before the renderer build. */
 const RELEASE_SECRET_ENV_VARS = [
@@ -30,13 +34,6 @@ const SECRET_MAP_ENTRY =
 
 function readRepoText(...segments: string[]): string {
   return fs.readFileSync(path.join(REPO_ROOT, ...segments), "utf8");
-}
-
-function listWorkflowFiles(): string[] {
-  return fs
-    .readdirSync(WORKFLOWS_DIR)
-    .filter((name) => /\.ya?ml$/.test(name))
-    .sort();
 }
 
 /** Parses the string entries of `envPrefix: [...]` from vite.config.ts. */
@@ -81,33 +78,6 @@ function readTopLevelPermissions(
   return entries;
 }
 
-/**
- * Returns the text of each step that uses `actions/checkout`, from its `uses:`
- * line up to the next step or job (the next line indented at most as far as
- * the step's leading `- `).
- */
-function readCheckoutSteps(source: string): string[] {
-  const lines = source.split(/\r?\n/);
-  const steps: string[] = [];
-  lines.forEach((line, index) => {
-    if (!/^\s*(-\s+)?uses:\s*actions\/checkout@/.test(line)) return;
-    // Find the line that opens this step ("- name:" or "- uses:").
-    let open = index;
-    while (open > 0 && !/^\s*-\s/.test(lines[open])) open -= 1;
-    const stepIndent = /^(\s*)-/.exec(lines[open])?.[1].length ?? 0;
-    const body = [lines[open]];
-    for (const next of lines.slice(open + 1)) {
-      if (!/^\s*(#.*)?$/.test(next)) {
-        const indent = /^(\s*)/.exec(next)?.[1].length ?? 0;
-        if (indent <= stepIndent) break;
-      }
-      body.push(next);
-    }
-    steps.push(body.join("\n"));
-  });
-  return steps;
-}
-
 describe("Vite env exposure", () => {
   const prefixes = readViteEnvPrefixes();
 
@@ -133,11 +103,11 @@ describe("workflow secrets", () => {
   it("secrets are only referenced as whole env:/with: map values", () => {
     const offenders: string[] = [];
     for (const file of listWorkflowFiles()) {
-      readRepoText(".github", "workflows", file)
+      readWorkflow(file)
         .split(/\r?\n/)
         .forEach((line, index) => {
           if (line.includes("${{ secrets.") && !SECRET_MAP_ENTRY.test(line)) {
-            offenders.push(`.github/workflows/${file}:${index + 1}: ${line}`);
+            offenders.push(`${workflowLocation(file, index)}: ${line}`);
           }
         });
     }
@@ -145,7 +115,7 @@ describe("workflow secrets", () => {
   });
 
   it("release.yml masks the derived signing key and never prints a key prefix", () => {
-    const release = readRepoText(".github", "workflows", "release.yml");
+    const release = readWorkflow("release.yml");
     expect(release).toContain('echo "::add-mask::$KEY_B64"');
     expect(release).toContain('echo "::add-mask::$TAURI_KEY_PASSWORD"');
     expect(release).not.toMatch(/\bhead\s+-c\b/);
@@ -155,15 +125,14 @@ describe("workflow secrets", () => {
 describe("workflow token permissions", () => {
   for (const file of ["ci.yml", "release.yml"]) {
     it(`${file} defaults to a read-only contents token`, () => {
-      const permissions = readTopLevelPermissions(
-        readRepoText(".github", "workflows", file),
-      );
+      const permissions = readTopLevelPermissions(readWorkflow(file));
       expect(permissions).toEqual({ contents: "read" });
     });
 
     it(`${file} does not persist the token in .git/config`, () => {
-      const steps = readCheckoutSteps(
-        readRepoText(".github", "workflows", file),
+      const steps = stepsMatching(
+        readWorkflow(file),
+        /^\s*(-\s+)?uses:\s*actions\/checkout@/,
       );
       expect(steps.length).toBeGreaterThan(0);
       for (const step of steps) {
@@ -173,9 +142,7 @@ describe("workflow token permissions", () => {
   }
 
   it("only the publishing jobs of release.yml request contents: write", () => {
-    const lines = readRepoText(".github", "workflows", "release.yml").split(
-      /\r?\n/,
-    );
+    const lines = readWorkflow("release.yml").split(/\r?\n/);
     const writers: string[] = [];
     let job = "";
     for (const line of lines) {

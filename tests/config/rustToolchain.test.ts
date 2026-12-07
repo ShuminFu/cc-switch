@@ -4,6 +4,7 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import { REPO_ROOT } from "./sourceFiles";
+import { readWorkflow, stepsMatching } from "./workflowFiles";
 
 /**
  * CI and release build with the toolchain pinned in rust-toolchain.toml, and
@@ -32,13 +33,6 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** Text of each `- name:` step in a workflow that contains `needle`. */
-function stepsContaining(source: string, needle: string): string[] {
-  return source
-    .split(/\n(?=\s*- name:)/)
-    .filter((step) => step.includes(needle));
-}
-
 const channel = (
   parseToml(readRepoText("rust-toolchain.toml")) as {
     toolchain?: { channel?: string };
@@ -65,17 +59,17 @@ describe("Rust toolchain", () => {
 
   for (const file of ["ci.yml", "release.yml"]) {
     it(`${file} installs the channel from rust-toolchain.toml`, () => {
-      const source = readRepoText(".github", "workflows", file);
+      const source = readWorkflow(file);
       expect(source).not.toMatch(/dtolnay\/rust-toolchain@(stable|master)\b/);
 
-      const readSteps = stepsContaining(source, "id: rust-toolchain");
+      const readSteps = stepsMatching(source, /^\s+id:\s*rust-toolchain\s*$/);
       expect(readSteps).toHaveLength(1);
       expect(readSteps[0]).toContain("rust-toolchain.toml");
       expect(readSteps[0]).toContain('"$GITHUB_OUTPUT"');
 
-      const setupSteps = stepsContaining(
+      const setupSteps = stepsMatching(
         source,
-        "uses: dtolnay/rust-toolchain@",
+        /^\s*(-\s+)?uses:\s*dtolnay\/rust-toolchain@/,
       );
       expect(setupSteps).toHaveLength(1);
       expect(setupSteps[0]).toMatch(
@@ -88,7 +82,7 @@ describe("Rust toolchain", () => {
   }
 
   it("CI runs clippy on all targets and both cargo gates against Cargo.lock", () => {
-    const ci = readRepoText(".github", "workflows", "ci.yml");
+    const ci = readWorkflow("ci.yml");
     const clippy = ci.match(/^\s+run:\s*cargo clippy\b.*$/gm) ?? [];
     expect(clippy).toHaveLength(1);
     expect(clippy[0]).toContain("--all-targets");
@@ -101,7 +95,7 @@ describe("Rust toolchain", () => {
   });
 
   it("the CI cargo cache is keyed by the toolchain channel", () => {
-    const ci = readRepoText(".github", "workflows", "ci.yml");
+    const ci = readWorkflow("ci.yml");
     expect(ci).toMatch(
       /key:\s*\$\{\{\s*runner\.os\s*\}\}-cargo-\$\{\{\s*steps\.rust-toolchain\.outputs\.channel\s*\}\}-/,
     );
