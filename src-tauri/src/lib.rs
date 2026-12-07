@@ -154,25 +154,8 @@ fn handle_deeplink_url(
     // 无论解析成功与否都显示窗口：失败时的错误提示也需要可见
     // 与托盘“显示主窗口”一致：静默启动 / 最小化到托盘时窗口已被移出任务栏（Windows）
     // 或隐藏了 Dock 图标（macOS），这里一并恢复（冷启动深链接会在静默启动之后显示窗口）。
-    if focus_main_window {
-        if let Some(window) = app.get_webview_window("main") {
-            #[cfg(target_os = "windows")]
-            {
-                let _ = window.set_skip_taskbar(false);
-            }
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-            #[cfg(target_os = "linux")]
-            {
-                linux_fix::nudge_main_window(window.clone());
-            }
-            #[cfg(target_os = "macos")]
-            {
-                tray::apply_tray_policy(app, true);
-            }
-            log::info!("✓ Window shown and focused");
-        }
+    if focus_main_window && tray::show_main_window(app) {
+        log::info!("✓ Window shown and focused");
     }
 
     true
@@ -252,16 +235,9 @@ pub fn run() {
                 log::info!("ℹ No deep link URL found in args (this is expected on macOS when launched via system)");
             }
 
-            // Show and focus window regardless
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-                #[cfg(target_os = "linux")]
-                {
-                    linux_fix::nudge_main_window(window.clone());
-                }
-            }
+            // Show and focus window regardless. 关闭到托盘 / 静默启动后窗口处于“隐藏但非轻量”
+            // 状态，必须一并恢复任务栏按钮（Windows）与 Dock 图标（macOS）。
+            tray::show_main_window(app);
         }));
     }
 
@@ -1651,12 +1627,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         {
             if let RunEvent::Reopen { .. } = event {
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    tray::apply_tray_policy(app_handle, true);
-                } else if crate::lightweight::is_lightweight_mode() {
+                if !tray::show_main_window(app_handle) && crate::lightweight::is_lightweight_mode()
+                {
                     if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
                         log::error!("退出轻量模式重建窗口失败: {e}");
                     }

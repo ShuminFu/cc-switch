@@ -872,29 +872,44 @@ pub fn apply_tray_policy(app: &tauri::AppHandle, dock_visible: bool) {
     }
 }
 
+/// 将主窗口带到用户面前，返回主窗口是否存在（轻量模式下窗口已销毁时为 `false`，
+/// 此时不做任何事，由调用方决定是否 `exit_lightweight_mode`）。
+///
+/// 所有“显示主窗口”的路径（托盘、single-instance 回调、深链接、退出轻量模式、
+/// macOS Reopen）共用这一序列，避免某条路径漏掉其中一步：
+/// 1. Windows：恢复任务栏按钮（关闭到托盘 / 静默启动 / 轻量模式会移除它）；
+/// 2. 取消最小化、显示并聚焦；
+/// 3. Linux：focus + surface 重激活补丁（见 `linux_fix`）；
+/// 4. macOS：恢复 Dock 图标与常规激活策略。
+pub(crate) fn show_main_window(app: &tauri::AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.set_skip_taskbar(false);
+    }
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_fix::nudge_main_window(window.clone());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        apply_tray_policy(app, true);
+    }
+    true
+}
+
 /// 处理托盘菜单事件
 pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
     log::info!("处理托盘菜单事件: {event_id}");
 
     match parse_tray_menu_event(event_id) {
         TrayMenuAction::ShowMain => {
-            if let Some(window) = app.get_webview_window("main") {
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = window.set_skip_taskbar(false);
-                }
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-                #[cfg(target_os = "linux")]
-                {
-                    crate::linux_fix::nudge_main_window(window.clone());
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    apply_tray_policy(app, true);
-                }
-            } else if crate::lightweight::is_lightweight_mode() {
+            if !show_main_window(app) && crate::lightweight::is_lightweight_mode() {
                 if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
                     log::error!("退出轻量模式重建窗口失败: {e}");
                 }
