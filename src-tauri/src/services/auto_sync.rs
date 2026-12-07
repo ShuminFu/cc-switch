@@ -20,6 +20,38 @@ use crate::settings::{S3SyncSettings, WebDavSyncSettings, WebDavSyncStatus};
 const AUTO_SYNC_DEBOUNCE_MS: u64 = 1000;
 pub(crate) const MAX_AUTO_SYNC_WAIT_MS: u64 = 10_000;
 
+/// Waits before re-trying an auto upload that failed with a transient error;
+/// the attempt after the last wait is the final one.
+pub(crate) const AUTO_SYNC_RETRY_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+];
+
+/// Error keys of network failures and retryable HTTP statuses (5xx, 408,
+/// 429) that an automatic retry may recover from.
+const TRANSIENT_SYNC_ERROR_KEYS: &[&str] = &[
+    "webdav.connection_failed",
+    "webdav.mkcol_failed",
+    "webdav.put_failed",
+    "webdav.get_failed",
+    "webdav.head_failed",
+    "webdav.response_read_failed",
+    "webdav.http.status_transient",
+    "s3.connection_failed",
+    "s3.put_failed",
+    "s3.get_failed",
+    "s3.head_failed",
+    "s3.response_read_failed",
+    "s3.http.status_transient",
+];
+
+/// Whether a failed upload is worth retrying automatically. Divergence,
+/// authentication, configuration and size-limit errors are not.
+pub(crate) fn is_transient_sync_error(err: &AppError) -> bool {
+    matches!(err, AppError::Localized { key, .. } if TRANSIENT_SYNC_ERROR_KEYS.contains(key))
+}
+
 // ─── Change signals ──────────────────────────────────────────
 
 /// Change-signal channel and suppression counter of one transport's worker.
@@ -196,13 +228,21 @@ fn auto_sync_error_payload(status: &WebDavSyncStatus, error: &AppError) -> Value
     }
 }
 
+/// Whether the worker retries a failed auto upload, in which case the failure
+/// is reported as `retrying` and not persisted as the last error.
+fn will_retry_auto_upload(error: &AppError, final_attempt: bool) -> bool {
+    !final_attempt && is_transient_sync_error(error)
+}
+
 /// Reports the outcome of an auto upload to the frontend and persists
-/// failures with source `auto`.
+/// failures with source `auto`, except transient failures of a non-final
+/// attempt, which the worker retries.
 pub(crate) fn finish_auto_upload(
     app: &AppHandle,
     target: &AutoSyncTarget,
     status: &mut WebDavSyncStatus,
     result: Result<Value, AppError>,
+    final_attempt: bool,
 ) -> Result<(), AppError> {
     match result {
         Ok(_) => {
@@ -212,6 +252,14 @@ pub(crate) fn finish_auto_upload(
                 json!({ "source": "auto", "status": "success" }),
             );
             Ok(())
+        }
+        Err(err) if will_retry_auto_upload(&err, final_attempt) => {
+            emit_auto_sync_status_updated(
+                app,
+                target,
+                json!({ "source": "auto", "status": "retrying", "error": err.to_string() }),
+            );
+            Err(err)
         }
         Err(err) => {
             let payload = auto_sync_error_payload(status, &err);
@@ -225,12 +273,28 @@ pub(crate) fn finish_auto_upload(
 // ─── Worker ──────────────────────────────────────────────────
 
 /// Debounces change signals from `rx` and calls `flush` once per burst.
-pub(crate) async fn run_worker_loop<F, Fut>(mut rx: Receiver<String>, tag: &'static str, flush: F)
-where
-    F: Fn() -> Fut,
+///
+/// A transient failure is retried after each wait in `backoff`; `flush`
+/// receives `true` for the last allowed attempt. A change signal arriving
+/// during a wait abandons the retry and starts a new debounced upload.
+pub(crate) async fn run_worker_loop<F, Fut>(
+    mut rx: Receiver<String>,
+    tag: &'static str,
+    backoff: &[Duration],
+    flush: F,
+) where
+    F: Fn(bool) -> Fut,
     Fut: Future<Output = Result<(), AppError>>,
 {
-    while let Some(first_table) = rx.recv().await {
+    let mut pending_signal: Option<String> = None;
+    loop {
+        let first_table = match pending_signal.take() {
+            Some(table) => table,
+            None => match rx.recv().await {
+                Some(table) => table,
+                None => return,
+            },
+        };
         let started_at = Instant::now();
         let mut merged_count = 1usize;
 
@@ -248,8 +312,28 @@ where
             "[{tag}][AutoSync] Triggered by table={first_table}, merged_changes={merged_count}"
         );
 
-        if let Err(err) = flush().await {
-            log::warn!("[{tag}][AutoSync] Upload failed: {err}");
+        for attempt in 0..=backoff.len() {
+            let final_attempt = attempt == backoff.len();
+            let Err(err) = flush(final_attempt).await else {
+                break;
+            };
+            log::warn!(
+                "[{tag}][AutoSync] Upload failed (attempt {}): {err}",
+                attempt + 1
+            );
+            if final_attempt || !is_transient_sync_error(&err) {
+                break;
+            }
+
+            match tokio::time::timeout(backoff[attempt], rx.recv()).await {
+                Ok(Some(table)) => {
+                    log::debug!("[{tag}][AutoSync] Retry superseded by a new change");
+                    pending_signal = Some(table);
+                    break;
+                }
+                Ok(None) => return,
+                Err(_) => {}
+            }
         }
     }
 }
@@ -258,14 +342,17 @@ where
 mod tests {
     use super::{
         auto_sync_error_payload, auto_sync_wait_duration, enqueue_change_signal,
-        persist_auto_sync_error, should_run_auto_sync, should_trigger_for_table, AutoSyncChannel,
-        AutoSyncTarget, SuppressionGuard, MAX_AUTO_SYNC_WAIT_MS,
+        is_transient_sync_error, persist_auto_sync_error, run_worker_loop, should_run_auto_sync,
+        should_trigger_for_table, will_retry_auto_upload, AutoSyncChannel, AutoSyncTarget,
+        SuppressionGuard, AUTO_SYNC_DEBOUNCE_MS, MAX_AUTO_SYNC_WAIT_MS,
     };
     use crate::error::AppError;
     use crate::services::sync_protocol::remote_diverged_error;
     use crate::settings::{S3SyncSettings, WebDavSyncSettings, WebDavSyncStatus};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
-    use tokio::sync::mpsc::channel;
+    use tokio::sync::mpsc::{channel, Sender};
 
     #[test]
     fn should_trigger_sync_for_config_tables_only() {
@@ -395,6 +482,207 @@ mod tests {
         assert_eq!(payload["status"], "error");
         assert!(payload.get("firstOccurrence").is_none());
         assert!(payload.get("deviceName").is_none());
+    }
+
+    // ── Worker retries ──
+
+    const FAST_BACKOFF: [Duration; 3] = [Duration::from_millis(5); 3];
+    /// Longer than any remaining fast backoff, so a wrongful retry shows up.
+    const SETTLE: Duration = Duration::from_millis(150);
+    const TEST_DEADLINE: Duration = Duration::from_secs(20);
+
+    fn transient_error() -> AppError {
+        AppError::localized("webdav.put_failed", "PUT 失败", "PUT failed")
+    }
+
+    /// Scripted flush: records `(final_attempt, time)` per call and returns
+    /// the next scripted result (`Ok` once the script is exhausted).
+    #[derive(Clone)]
+    struct ScriptedFlush {
+        calls: Arc<Mutex<Vec<(bool, Instant)>>>,
+        results: Arc<Mutex<VecDeque<Result<(), AppError>>>>,
+    }
+
+    impl ScriptedFlush {
+        fn new(results: Vec<Result<(), AppError>>) -> Self {
+            Self {
+                calls: Arc::default(),
+                results: Arc::new(Mutex::new(results.into())),
+            }
+        }
+
+        fn flush(&self, final_attempt: bool) -> std::future::Ready<Result<(), AppError>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((final_attempt, Instant::now()));
+            std::future::ready(self.results.lock().unwrap().pop_front().unwrap_or(Ok(())))
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+
+        fn flags(&self) -> Vec<bool> {
+            self.calls.lock().unwrap().iter().map(|c| c.0).collect()
+        }
+
+        fn call_time(&self, index: usize) -> Instant {
+            self.calls.lock().unwrap()[index].1
+        }
+
+        async fn wait_for_calls(&self, count: usize) {
+            while self.call_count() < count {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+    }
+
+    /// Runs the worker with `backoff` until `drive` finishes and closes the
+    /// channel by dropping the sender; fails if the worker does not return.
+    async fn run_worker_with<D, DFut>(backoff: &[Duration], flush: &ScriptedFlush, drive: D)
+    where
+        D: FnOnce(Sender<String>) -> DFut,
+        DFut: std::future::Future<Output = ()>,
+    {
+        let (tx, rx) = channel::<String>(1);
+        let worker = run_worker_loop(rx, "Test", backoff, |final_attempt| {
+            flush.flush(final_attempt)
+        });
+        tokio::time::timeout(TEST_DEADLINE, async { tokio::join!(worker, drive(tx)) })
+            .await
+            .expect("worker must return once the channel is closed");
+    }
+
+    /// Sends one change signal, waits for `expected_calls` flushes plus a
+    /// settle period, then closes the channel.
+    async fn run_single_burst(flush: &ScriptedFlush, expected_calls: usize) {
+        run_worker_with(&FAST_BACKOFF, flush, |tx| async move {
+            tx.send("providers".to_string()).await.unwrap();
+            flush.wait_for_calls(expected_calls).await;
+            tokio::time::sleep(SETTLE).await;
+            drop(tx);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn worker_retries_transient_error_then_succeeds() {
+        let flush =
+            ScriptedFlush::new(vec![Err(transient_error()), Err(transient_error()), Ok(())]);
+        run_single_burst(&flush, 3).await;
+        assert_eq!(flush.flags(), vec![false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn worker_does_not_retry_remote_diverged() {
+        let flush = ScriptedFlush::new(vec![Err(remote_diverged_error(
+            "Laptop",
+            "2026-12-01T10:00:00Z",
+        ))]);
+        run_single_burst(&flush, 1).await;
+        assert_eq!(flush.flags(), vec![false]);
+    }
+
+    #[tokio::test]
+    async fn worker_does_not_retry_auth_status() {
+        let flush = ScriptedFlush::new(vec![Err(AppError::localized(
+            "webdav.http.status",
+            "WebDAV PUT 失败: 401 Unauthorized",
+            "WebDAV PUT failed: 401 Unauthorized",
+        ))]);
+        run_single_burst(&flush, 1).await;
+        assert_eq!(flush.flags(), vec![false]);
+    }
+
+    #[tokio::test]
+    async fn worker_gives_up_after_schedule() {
+        let flush = ScriptedFlush::new((0..10).map(|_| Err(transient_error())).collect());
+        run_single_burst(&flush, 4).await;
+        assert_eq!(flush.flags(), vec![false, false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn new_signal_cancels_backoff() {
+        let backoff = [Duration::from_millis(200); 3];
+        let flush = ScriptedFlush::new(vec![Err(transient_error()), Ok(())]);
+        let mut signal_at = None;
+        run_worker_with(&backoff, &flush, |tx| {
+            let signal_at = &mut signal_at;
+            let flush = &flush;
+            async move {
+                tx.send("providers".to_string()).await.unwrap();
+                flush.wait_for_calls(1).await;
+                *signal_at = Some(Instant::now());
+                tx.send("mcp_servers".to_string()).await.unwrap();
+                flush.wait_for_calls(2).await;
+                tokio::time::sleep(SETTLE).await;
+                drop(tx);
+            }
+        })
+        .await;
+
+        assert_eq!(flush.flags(), vec![false, false]);
+        let waited = flush
+            .call_time(1)
+            .duration_since(signal_at.expect("second signal sent"));
+        assert!(
+            waited >= Duration::from_millis(AUTO_SYNC_DEBOUNCE_MS),
+            "the new signal must start a debounced upload instead of the 200 ms retry (waited {waited:?})"
+        );
+    }
+
+    #[test]
+    fn is_transient_sync_error_table() {
+        for key in [
+            "webdav.connection_failed",
+            "webdav.mkcol_failed",
+            "webdav.put_failed",
+            "webdav.get_failed",
+            "webdav.head_failed",
+            "webdav.response_read_failed",
+            "webdav.http.status_transient",
+            "s3.connection_failed",
+            "s3.put_failed",
+            "s3.get_failed",
+            "s3.head_failed",
+            "s3.response_read_failed",
+            "s3.http.status_transient",
+        ] {
+            assert!(
+                is_transient_sync_error(&AppError::localized(key, "zh", "en")),
+                "{key} should be transient"
+            );
+        }
+
+        for key in [
+            "webdav.http.status",
+            "s3.http.status",
+            "webdav.response_too_large",
+            "s3.response_too_large",
+            "webdav.base_url.invalid",
+            "s3.url.invalid",
+        ] {
+            assert!(
+                !is_transient_sync_error(&AppError::localized(key, "zh", "en")),
+                "{key} should not be transient"
+            );
+        }
+        assert!(!is_transient_sync_error(&remote_diverged_error(
+            "Laptop",
+            "2026-12-01T10:00:00Z"
+        )));
+        assert!(!is_transient_sync_error(&AppError::Config(
+            "webdav.put_failed".to_string()
+        )));
+    }
+
+    #[test]
+    fn only_non_final_transient_failures_are_reported_as_retrying() {
+        assert!(will_retry_auto_upload(&transient_error(), false));
+        assert!(!will_retry_auto_upload(&transient_error(), true));
+        let conflict = remote_diverged_error("Laptop", "2026-12-01T10:00:00Z");
+        assert!(!will_retry_auto_upload(&conflict, false));
     }
 
     #[test]

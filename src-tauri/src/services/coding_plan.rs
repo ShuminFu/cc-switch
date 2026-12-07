@@ -6,6 +6,9 @@
 use super::subscription::{
     CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
 };
+use super::usage_http::{
+    read_body_capped, read_error_body, truncate_error_body, ERROR_BODY_MAX_CHARS,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── 供应商检测 ──────────────────────────────────────────────
@@ -130,7 +133,7 @@ async fn query_kimi(api_key: &str) -> Result<SubscriptionQuota, String> {
     }
 
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -349,7 +352,7 @@ async fn query_zhipu(base_url: &str, api_key: &str) -> Result<SubscriptionQuota,
     }
 
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -445,7 +448,7 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
     }
 
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -523,7 +526,7 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
     }
 
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -936,7 +939,7 @@ async fn volcengine_openapi_call(
         // 火山 OpenAPI 网关对签名/凭据类错误常返 4xx（多为 HTTP 400）并携带与 200
         // 路径相同的 ResponseMetadata.Error 信封，而非 401/403。这里也解析信封，让
         // Bearer 被拒时仍能给出 AK/SK 引导并标记凭据失效，而不是当成普通 API 错误。
-        let raw = resp.text().await.unwrap_or_default();
+        let raw = read_body_capped(resp).await;
         if let Ok(body) = serde_json::from_str::<serde_json::Value>(&raw) {
             if let Some((code, msg)) = volcengine_response_error(&body) {
                 if volcengine_is_auth_error_code(&code) {
@@ -947,7 +950,8 @@ async fn volcengine_openapi_call(
                 return VolcCall::Soft(format!("API error (HTTP {status}, {code}): {msg}"));
             }
         }
-        return VolcCall::Soft(format!("API error (HTTP {status}): {raw}"));
+        let excerpt = truncate_error_body(&raw, ERROR_BODY_MAX_CHARS);
+        return VolcCall::Soft(format!("API error (HTTP {status}): {excerpt}"));
     }
 
     // 同 Bearer 路径：先 bytes() 再解析——读体失败是瞬时（Transient），解析失败
@@ -1244,7 +1248,7 @@ async fn query_zhipu_team_at(
     }
 
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 

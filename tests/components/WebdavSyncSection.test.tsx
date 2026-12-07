@@ -4,7 +4,7 @@ import "@testing-library/jest-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
-import type { WebDavSyncSettings } from "@/types";
+import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -79,6 +79,8 @@ const { settingsApiMock } = vi.hoisted(() => ({
     webdavSyncFetchRemoteInfo: vi.fn(),
     webdavSyncUpload: vi.fn(),
     webdavSyncDownload: vi.fn(),
+    s3SyncFetchRemoteInfo: vi.fn(),
+    s3SyncDownload: vi.fn(),
   },
 }));
 
@@ -112,6 +114,32 @@ function renderSection(config?: WebDavSyncSettings) {
   return { ...view, client };
 }
 
+const baseS3Config: S3SyncSettings = {
+  enabled: true,
+  region: "us-east-1",
+  bucket: "cc-switch-bucket",
+  accessKeyId: "AKIDEXAMPLE",
+  secretAccessKey: "secret",
+  remoteRoot: "cc-switch-sync",
+  profile: "default",
+  autoSync: false,
+  status: {},
+};
+
+function renderS3Section(s3Config: S3SyncSettings = baseS3Config) {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <WebdavSyncSection s3Config={s3Config} />
+    </QueryClientProvider>,
+  );
+}
+
 describe("WebdavSyncSection", () => {
   beforeEach(() => {
     toastSuccessMock.mockReset();
@@ -123,6 +151,8 @@ describe("WebdavSyncSection", () => {
     settingsApiMock.webdavSyncFetchRemoteInfo.mockReset();
     settingsApiMock.webdavSyncUpload.mockReset();
     settingsApiMock.webdavSyncDownload.mockReset();
+    settingsApiMock.s3SyncFetchRemoteInfo.mockReset();
+    settingsApiMock.s3SyncDownload.mockReset();
 
     settingsApiMock.webdavSyncSaveSettings.mockResolvedValue({ success: true });
     settingsApiMock.webdavTestConnection.mockResolvedValue({
@@ -139,6 +169,15 @@ describe("WebdavSyncSection", () => {
     });
     settingsApiMock.webdavSyncUpload.mockResolvedValue({ status: "uploaded" });
     settingsApiMock.webdavSyncDownload.mockResolvedValue({ status: "downloaded" });
+    settingsApiMock.s3SyncFetchRemoteInfo.mockResolvedValue({
+      deviceName: "My MacBook",
+      createdAt: "2026-02-01T10:00:00Z",
+      snapshotId: "snapshot-1",
+      version: 2,
+      compatible: true,
+      artifacts: ["db.sql", "skills.zip"],
+    });
+    settingsApiMock.s3SyncDownload.mockResolvedValue({ status: "downloaded" });
   });
 
   it("shows auto sync error callout when last auto sync failed", () => {
@@ -460,6 +499,91 @@ describe("WebdavSyncSection", () => {
     });
     expect(toastSuccessMock).toHaveBeenCalledWith(
       "settings.webdavSync.downloadSuccess",
+    );
+    expect(toastWarningMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a warning instead of success when the download carries a warning", async () => {
+    settingsApiMock.webdavSyncDownload.mockResolvedValueOnce({
+      status: "downloaded",
+      warning: "boom",
+    });
+    renderSection(baseConfig);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.download" }),
+    );
+    await waitFor(() => {
+      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "settings.webdavSync.confirmDownload.confirm",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        "settings.webdavSync.downloadPartialSuccess",
+        { closeButton: true },
+      );
+    });
+    expect(toastSuccessMock).not.toHaveBeenCalledWith(
+      "settings.webdavSync.downloadSuccess",
+    );
+  });
+
+  it("shows a plain success after an S3 download without a warning", async () => {
+    renderS3Section();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.s3Sync.download" }),
+    );
+    await waitFor(() => {
+      expect(settingsApiMock.s3SyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "settings.s3Sync.confirmDownload.confirm",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(settingsApiMock.s3SyncDownload).toHaveBeenCalledTimes(1);
+    });
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      "settings.s3Sync.downloadSuccess",
+    );
+    expect(toastWarningMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a warning when an S3 download carries a warning", async () => {
+    settingsApiMock.s3SyncDownload.mockResolvedValueOnce({
+      status: "downloaded",
+      warning: "boom",
+    });
+    renderS3Section();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.s3Sync.download" }),
+    );
+    await waitFor(() => {
+      expect(settingsApiMock.s3SyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "settings.s3Sync.confirmDownload.confirm",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        "settings.s3Sync.downloadPartialSuccess",
+        { closeButton: true },
+      );
+    });
+    expect(toastSuccessMock).not.toHaveBeenCalledWith(
+      "settings.s3Sync.downloadSuccess",
     );
   });
 

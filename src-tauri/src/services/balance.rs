@@ -10,6 +10,8 @@
 //!   立即透出错误文案。判定按 reqwest 错误种类在折叠点完成，不依赖错误文案匹配。
 
 use crate::provider::{UsageData, UsageResult};
+use crate::services::usage_http::read_error_body;
+use serde_json::Value;
 use std::time::Duration;
 
 // ── 供应商检测 ──────────────────────────────────────────────
@@ -92,7 +94,7 @@ async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
         return Ok(make_auth_error(status));
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -102,11 +104,15 @@ async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
         Ok(b) => b,
         Err(e) => return Err(format!("Failed to read response: {e}")),
     };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
+    let body: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
     };
 
+    Ok(parse_deepseek_balance(&body))
+}
+
+fn parse_deepseek_balance(body: &Value) -> UsageResult {
     let is_available = body
         .get("is_available")
         .and_then(|v| v.as_bool())
@@ -138,11 +144,11 @@ async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
         }
     }
 
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: if data.is_empty() { None } else { Some(data) },
         error: None,
-    })
+    }
 }
 
 // ── StepFun ─────────────────────────────────────────────────
@@ -170,7 +176,7 @@ async fn query_stepfun(api_key: &str) -> Result<UsageResult, String> {
         return Ok(make_auth_error(status));
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -180,14 +186,18 @@ async fn query_stepfun(api_key: &str) -> Result<UsageResult, String> {
         Ok(b) => b,
         Err(e) => return Err(format!("Failed to read response: {e}")),
     };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
+    let body: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
     };
 
-    let balance = parse_f64_field(&body, "balance").unwrap_or(0.0);
+    Ok(parse_stepfun_balance(&body))
+}
 
-    Ok(UsageResult {
+fn parse_stepfun_balance(body: &Value) -> UsageResult {
+    let balance = parse_f64_field(body, "balance").unwrap_or(0.0);
+
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("StepFun".to_string()),
@@ -200,7 +210,7 @@ async fn query_stepfun(api_key: &str) -> Result<UsageResult, String> {
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── SiliconFlow ─────────────────────────────────────────────
@@ -235,7 +245,7 @@ async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, St
         return Ok(make_auth_error(status));
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -245,14 +255,18 @@ async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, St
         Ok(b) => b,
         Err(e) => return Err(format!("Failed to read response: {e}")),
     };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
+    let body: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
     };
 
+    Ok(parse_siliconflow_balance(&body, is_cn))
+}
+
+fn parse_siliconflow_balance(body: &Value, is_cn: bool) -> UsageResult {
     let data = match body.get("data") {
         Some(d) => d,
-        None => return Ok(make_error("Missing 'data' field in response".to_string())),
+        None => return make_error("Missing 'data' field in response".to_string()),
     };
 
     let total_balance = parse_f64_field(data, "totalBalance").unwrap_or(0.0);
@@ -264,7 +278,7 @@ async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, St
         "SiliconFlow (EN)"
     };
 
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some(plan_name.to_string()),
@@ -277,7 +291,7 @@ async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, St
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── OpenRouter ──────────────────────────────────────────────
@@ -305,7 +319,7 @@ async fn query_openrouter(api_key: &str) -> Result<UsageResult, String> {
         return Ok(make_auth_error(status));
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -315,17 +329,21 @@ async fn query_openrouter(api_key: &str) -> Result<UsageResult, String> {
         Ok(b) => b,
         Err(e) => return Err(format!("Failed to read response: {e}")),
     };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
+    let body: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
     };
 
-    let data = body.get("data").unwrap_or(&body);
+    Ok(parse_openrouter_balance(&body))
+}
+
+fn parse_openrouter_balance(body: &Value) -> UsageResult {
+    let data = body.get("data").unwrap_or(body);
     let total_credits = parse_f64_field(data, "total_credits").unwrap_or(0.0);
     let total_usage = parse_f64_field(data, "total_usage").unwrap_or(0.0);
     let remaining = total_credits - total_usage;
 
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("OpenRouter".to_string()),
@@ -342,7 +360,7 @@ async fn query_openrouter(api_key: &str) -> Result<UsageResult, String> {
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── Novita AI ───────────────────────────────────────────────
@@ -371,7 +389,7 @@ async fn query_novita(api_key: &str) -> Result<UsageResult, String> {
         return Ok(make_auth_error(status));
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_body(resp).await;
         return Ok(make_error(format!("API error (HTTP {status}): {body}")));
     }
 
@@ -381,15 +399,19 @@ async fn query_novita(api_key: &str) -> Result<UsageResult, String> {
         Ok(b) => b,
         Err(e) => return Err(format!("Failed to read response: {e}")),
     };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
+    let body: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
     };
 
-    // Novita 金额单位为 0.0001 USD，需除以 10000 转为 USD
-    let available = parse_f64_field(&body, "availableBalance").unwrap_or(0.0) / 10000.0;
+    Ok(parse_novita_balance(&body))
+}
 
-    Ok(UsageResult {
+fn parse_novita_balance(body: &Value) -> UsageResult {
+    // Novita 金额单位为 0.0001 USD，需除以 10000 转为 USD
+    let available = parse_f64_field(body, "availableBalance").unwrap_or(0.0) / 10000.0;
+
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("Novita AI".to_string()),
@@ -406,13 +428,13 @@ async fn query_novita(api_key: &str) -> Result<UsageResult, String> {
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── 工具函数 ────────────────────────────────────────────────
 
 /// 解析 JSON 字段为 f64，兼容数字和字符串格式
-fn parse_f64_field(obj: &serde_json::Value, field: &str) -> Option<f64> {
+fn parse_f64_field(obj: &Value, field: &str) -> Option<f64> {
     obj.get(field).and_then(|v| {
         v.as_f64()
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
@@ -450,5 +472,174 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
         BalanceProvider::SiliconFlowEn => query_siliconflow(api_key, false).await,
         BalanceProvider::OpenRouter => query_openrouter(api_key).await,
         BalanceProvider::NovitaAI => query_novita(api_key).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn single(result: &UsageResult) -> &UsageData {
+        let data = result.data.as_ref().expect("usage data");
+        assert_eq!(data.len(), 1);
+        &data[0]
+    }
+
+    #[test]
+    fn parse_deepseek_balance_ok() {
+        let result = parse_deepseek_balance(&json!({
+            "is_available": true,
+            "balance_infos": [
+                { "currency": "CNY", "total_balance": "110.00", "granted_balance": "10.00", "topped_up_balance": "100.00" },
+                { "currency": "USD", "total_balance": 3.5 }
+            ]
+        }));
+        assert!(result.success);
+        assert!(result.error.is_none());
+        let data = result.data.expect("balances");
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0].plan_name.as_deref(), Some("CNY"));
+        assert_eq!(data[0].unit.as_deref(), Some("CNY"));
+        assert_eq!(data[0].remaining, Some(110.0));
+        assert_eq!(data[0].is_valid, Some(true));
+        assert!(data[0].invalid_message.is_none());
+        assert_eq!(data[1].unit.as_deref(), Some("USD"));
+        assert_eq!(data[1].remaining, Some(3.5));
+    }
+
+    #[test]
+    fn parse_deepseek_balance_missing_balance_infos() {
+        let result = parse_deepseek_balance(&json!({ "is_available": true }));
+        assert!(result.success);
+        assert!(result.data.is_none());
+
+        let result = parse_deepseek_balance(&json!({ "balance_infos": [{}] }));
+        let info = single(&result);
+        assert_eq!(
+            info.unit.as_deref(),
+            Some("CNY"),
+            "currency defaults to CNY"
+        );
+        assert_eq!(info.remaining, None, "missing total_balance stays unknown");
+        assert_eq!(info.is_valid, Some(true), "is_available defaults to true");
+    }
+
+    #[test]
+    fn parse_deepseek_balance_unavailable() {
+        let result = parse_deepseek_balance(&json!({
+            "is_available": false,
+            "balance_infos": [{ "currency": "CNY", "total_balance": "0.00" }]
+        }));
+        assert!(result.success);
+        let info = single(&result);
+        assert_eq!(info.remaining, Some(0.0));
+        assert_eq!(info.is_valid, Some(false));
+        assert_eq!(
+            info.invalid_message.as_deref(),
+            Some("Insufficient balance")
+        );
+    }
+
+    #[test]
+    fn parse_stepfun_balance_reads_number_or_string() {
+        let result = parse_stepfun_balance(&json!({
+            "object": "account", "balance": 42.5, "total_cash_balance": 40, "total_voucher_balance": 2.5
+        }));
+        assert!(result.success);
+        let info = single(&result);
+        assert_eq!(info.plan_name.as_deref(), Some("StepFun"));
+        assert_eq!(info.unit.as_deref(), Some("CNY"));
+        assert_eq!(info.remaining, Some(42.5));
+
+        let result = parse_stepfun_balance(&json!({ "balance": "7.25" }));
+        assert_eq!(single(&result).remaining, Some(7.25));
+
+        let result = parse_stepfun_balance(&json!({}));
+        assert_eq!(single(&result).remaining, Some(0.0));
+    }
+
+    #[test]
+    fn parse_siliconflow_balance_accepts_string_numbers() {
+        let body = json!({
+            "code": 20000,
+            "data": { "balance": "0.88", "chargeBalance": "88.00", "totalBalance": "88.88", "status": "normal" }
+        });
+        let cn = parse_siliconflow_balance(&body, true);
+        assert!(cn.success);
+        let info = single(&cn);
+        assert_eq!(info.plan_name.as_deref(), Some("SiliconFlow"));
+        assert_eq!(info.unit.as_deref(), Some("CNY"));
+        assert_eq!(info.remaining, Some(88.88));
+
+        let en = parse_siliconflow_balance(&json!({ "data": { "totalBalance": 5 } }), false);
+        let info = single(&en);
+        assert_eq!(info.plan_name.as_deref(), Some("SiliconFlow (EN)"));
+        assert_eq!(info.unit.as_deref(), Some("USD"));
+        assert_eq!(info.remaining, Some(5.0));
+
+        let unparsable =
+            parse_siliconflow_balance(&json!({ "data": { "totalBalance": "n/a" } }), true);
+        assert_eq!(single(&unparsable).remaining, Some(0.0));
+    }
+
+    #[test]
+    fn parse_siliconflow_balance_requires_data() {
+        let result = parse_siliconflow_balance(&json!({ "code": 401, "message": "denied" }), true);
+        assert!(!result.success);
+        assert!(result.data.is_none());
+        assert_eq!(
+            result.error.as_deref(),
+            Some("Missing 'data' field in response")
+        );
+    }
+
+    #[test]
+    fn parse_openrouter_balance_computes_remaining() {
+        let result = parse_openrouter_balance(&json!({
+            "data": { "total_credits": 20, "total_usage": "4.5" }
+        }));
+        assert!(result.success);
+        let info = single(&result);
+        assert_eq!(info.plan_name.as_deref(), Some("OpenRouter"));
+        assert_eq!(info.total, Some(20.0));
+        assert_eq!(info.used, Some(4.5));
+        assert_eq!(info.remaining, Some(15.5));
+        assert_eq!(info.is_valid, Some(true));
+        assert!(info.invalid_message.is_none());
+
+        let top_level = parse_openrouter_balance(&json!({ "total_credits": 1, "total_usage": 1 }));
+        let info = single(&top_level);
+        assert_eq!(info.remaining, Some(0.0));
+        assert_eq!(info.is_valid, Some(false));
+        assert_eq!(
+            info.invalid_message.as_deref(),
+            Some("No credits remaining")
+        );
+
+        let missing = parse_openrouter_balance(&json!({ "data": {} }));
+        assert_eq!(single(&missing).remaining, Some(0.0));
+    }
+
+    #[test]
+    fn parse_novita_balance_converts_units() {
+        let result = parse_novita_balance(&json!({
+            "availableBalance": "125000", "cashBalance": "125000", "creditLimit": "0"
+        }));
+        assert!(result.success);
+        let info = single(&result);
+        assert_eq!(info.plan_name.as_deref(), Some("Novita AI"));
+        assert_eq!(info.unit.as_deref(), Some("USD"));
+        assert_eq!(info.remaining, Some(12.5));
+        assert_eq!(info.is_valid, Some(true));
+
+        let empty = parse_novita_balance(&json!({}));
+        let info = single(&empty);
+        assert_eq!(info.remaining, Some(0.0));
+        assert_eq!(info.is_valid, Some(false));
+        assert_eq!(
+            info.invalid_message.as_deref(),
+            Some("No balance remaining")
+        );
     }
 }
