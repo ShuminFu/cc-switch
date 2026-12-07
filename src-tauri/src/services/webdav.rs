@@ -397,7 +397,17 @@ pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError 
         }
     }
 
-    AppError::localized("webdav.http.status", zh, en)
+    // Retryable statuses get their own key so auto-sync can retry them.
+    let key = if status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        ) {
+        "webdav.http.status_transient"
+    } else {
+        "webdav.http.status"
+    };
+    AppError::localized(key, zh, en)
 }
 
 fn redact_url(raw: &str) -> String {
@@ -550,5 +560,38 @@ mod tests {
             err.to_string().contains("too large") || err.to_string().contains("超过"),
             "unexpected error: {err}"
         );
+    }
+
+    fn status_error_key(err: &AppError) -> &'static str {
+        match err {
+            AppError::Localized { key, .. } => key,
+            other => panic!("expected a localized error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn status_error_marks_503_408_429_transient() {
+        for status in [
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            let err = webdav_status_error("PUT", status, "https://dav.example.com/dav/a.json");
+            assert_eq!(status_error_key(&err), "webdav.http.status_transient");
+            assert!(err.to_string().contains(status.as_str()));
+        }
+    }
+
+    #[test]
+    fn status_error_keeps_401_key() {
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::CONFLICT,
+        ] {
+            let err = webdav_status_error("MKCOL", status, "https://dav.example.com/dav/a/");
+            assert_eq!(status_error_key(&err), "webdav.http.status");
+        }
     }
 }

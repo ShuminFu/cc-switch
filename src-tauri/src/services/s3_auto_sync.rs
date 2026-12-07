@@ -36,6 +36,7 @@ impl AutoSyncSuppressionGuard {
 async fn run_auto_sync_upload(
     db: &crate::database::Database,
     app: &AppHandle,
+    final_attempt: bool,
 ) -> Result<(), AppError> {
     // Settings are read under the lock so the divergence check sees the remote
     // hash recorded by a manual sync that finished while this flush was waiting.
@@ -48,7 +49,13 @@ async fn run_auto_sync_upload(
         }
 
         let result = s3_sync::upload(db, &mut sync_settings, UploadMode::IfRemoteUnchanged).await;
-        auto_sync::finish_auto_upload(app, &TARGET, &mut sync_settings.status, result)
+        auto_sync::finish_auto_upload(
+            app,
+            &TARGET,
+            &mut sync_settings.status,
+            result,
+            final_attempt,
+        )
     })
     .await
 }
@@ -63,6 +70,12 @@ pub fn start_worker(db: Arc<crate::database::Database>, app: AppHandle) {
     };
 
     tauri::async_runtime::spawn(async move {
-        auto_sync::run_worker_loop(rx, TARGET.tag, || run_auto_sync_upload(&db, &app)).await;
+        auto_sync::run_worker_loop(
+            rx,
+            TARGET.tag,
+            &auto_sync::AUTO_SYNC_RETRY_BACKOFF,
+            |final_attempt| run_auto_sync_upload(&db, &app, final_attempt),
+        )
+        .await;
     });
 }

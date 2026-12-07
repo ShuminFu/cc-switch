@@ -283,7 +283,17 @@ fn s3_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
         en.push_str(". Please check the bucket name and region.");
     }
 
-    AppError::localized("s3.http.status", zh, en)
+    // Retryable statuses get their own key so auto-sync can retry them.
+    let key = if status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        ) {
+        "s3.http.status_transient"
+    } else {
+        "s3.http.status"
+    };
+    AppError::localized(key, zh, en)
 }
 
 fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
@@ -848,6 +858,41 @@ mod tests {
 
         let empty = HeaderMap::new();
         assert!(ensure_content_length_within_limit(&empty, 1024, "https://example.com").is_ok());
+    }
+
+    // ── Status errors ──
+
+    fn status_error_key(err: &AppError) -> &'static str {
+        match err {
+            AppError::Localized { key, .. } => key,
+            other => panic!("expected a localized error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn status_error_marks_503_408_429_transient() {
+        for status in [
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            let err = s3_status_error("PUT", status, "https://minio.local:9000/bucket/a.json");
+            assert_eq!(status_error_key(&err), "s3.http.status_transient");
+            assert!(err.to_string().contains(status.as_str()));
+        }
+    }
+
+    #[test]
+    fn status_error_keeps_401_key() {
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+        ] {
+            let err = s3_status_error("PUT", status, "https://minio.local:9000/bucket/a.json");
+            assert_eq!(status_error_key(&err), "s3.http.status");
+        }
     }
 
     // ── Helper ──
