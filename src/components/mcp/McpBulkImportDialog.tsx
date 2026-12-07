@@ -49,7 +49,10 @@ const McpBulkImportDialog: React.FC<McpBulkImportDialogProps> = ({
 
   const [text, setText] = useState("");
   // 用户手动勾选/取消的行（按 id 记录）；未记录的行使用默认勾选状态
-  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  // 使用 Map 而非普通对象，避免 "constructor" 等 id 命中原型属性
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
   const [targetApps, setTargetApps] = useState<Set<AppId>>(
     () => new Set(DEFAULT_MCP_ENABLED_APPS),
   );
@@ -63,7 +66,7 @@ const McpBulkImportDialog: React.FC<McpBulkImportDialogProps> = ({
     existing.has(entry.id) || !entry.issue;
   const isChecked = (entry: McpBundleEntry) =>
     isSelectable(entry) &&
-    (overrides[entry.id] ?? (!entry.issue && !existing.has(entry.id)));
+    (overrides.get(entry.id) ?? (!entry.issue && !existing.has(entry.id)));
 
   const selectedEntries = parsed.servers.filter(isChecked);
   const selectedCount = selectedEntries.length;
@@ -220,10 +223,9 @@ const McpBulkImportDialog: React.FC<McpBulkImportDialogProps> = ({
                         checked={isChecked(entry)}
                         disabled={!selectable}
                         onCheckedChange={(checked) =>
-                          setOverrides((prev) => ({
-                            ...prev,
-                            [entry.id]: checked === true,
-                          }))
+                          setOverrides((prev) =>
+                            new Map(prev).set(entry.id, checked === true),
+                          )
                         }
                         className="mt-0.5"
                       />

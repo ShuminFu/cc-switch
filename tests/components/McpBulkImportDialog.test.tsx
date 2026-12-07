@@ -103,6 +103,21 @@ describe("McpBulkImportDialog", () => {
     expect(toastMock.warning).not.toHaveBeenCalled();
   });
 
+  it("handles ids that collide with Object prototype names", () => {
+    renderDialog(["constructor"]);
+    paste(
+      JSON.stringify({
+        mcpServers: {
+          constructor: { command: "uvx" },
+          toString: { command: "uvx" },
+        },
+      }),
+    );
+
+    expect(rowCheckbox("constructor")).toHaveAttribute("aria-checked", "false");
+    expect(rowCheckbox("toString")).toHaveAttribute("aria-checked", "true");
+  });
+
   it("disables rows with an issue and shows the reason", () => {
     renderDialog();
     paste(
