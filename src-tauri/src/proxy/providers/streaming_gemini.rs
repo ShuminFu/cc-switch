@@ -93,9 +93,19 @@ fn gemini_error_message(error: &Value) -> String {
     }
 }
 
-/// Top-level `error` object of a parsed Gemini stream chunk, if any.
+/// Top-level `error` of a parsed Gemini stream chunk when it reports a real
+/// failure: a reportable Chat-style error (see
+/// [`super::codex_chat_common::chat_error_is_reportable`]) or an object with a
+/// non-empty string `status`. Placeholders such as `null`, `{}` or `false`
+/// that some relays attach to every chunk are ignored.
 fn extract_gemini_stream_error(chunk: &Value) -> Option<&Value> {
-    chunk.get("error").filter(|error| !error.is_null())
+    chunk.get("error").filter(|error| {
+        super::codex_chat_common::chat_error_is_reportable(error)
+            || error
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| !status.trim().is_empty())
+    })
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
@@ -1578,6 +1588,69 @@ mod tests {
             gemini_error_message(&json!({"code": 500})),
             "{\"code\":500}"
         );
+    }
+
+    #[test]
+    fn placeholder_error_object_is_not_fatal() {
+        for placeholder in ["null", "{}", "false", "{\"message\":\"\"}", "{\"code\":0}"] {
+            let output = collect_items_all_ok(
+                ok_chunks(&[
+                    &format!("data: {{\"error\":{placeholder},\"responseId\":\"resp_p\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"Hel\"}}]}}}}]}}\n\n"),
+                    &format!("data: {{\"error\":{placeholder},\"responseId\":\"resp_p\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{{\"finishReason\":\"STOP\",\"content\":{{\"parts\":[{{\"text\":\"lo\"}}]}}}}]}}\n\n"),
+                ]),
+                None,
+            );
+            let events = parse_events(&output);
+            let names = event_names(&events);
+
+            assert!(!names.contains(&"error"), "{placeholder}: {names:?}");
+            assert_eq!(names.last(), Some(&"message_stop"), "{placeholder}");
+            assert!(output.contains("\"text\":\"Hel\""), "{placeholder}");
+            assert!(output.contains("\"text\":\"lo\""), "{placeholder}");
+            assert!(
+                output.contains("\"stop_reason\":\"end_turn\""),
+                "{placeholder}"
+            );
+        }
+    }
+
+    #[test]
+    fn real_error_object_still_maps_to_rate_limit() {
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "data: {\"error\":{\"code\":429,\"message\":\"x\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n",
+            ]),
+            None,
+        );
+        let events = parse_events(&output);
+        assert_eq!(event_names(&events), vec!["error"]);
+        assert_eq!(events[0].1["error"]["type"], "rate_limit_error");
+        assert_eq!(events[0].1["error"]["message"], "RESOURCE_EXHAUSTED: x");
+
+        // A status alone, a code alone or a bare message is still fatal.
+        for (error, expected) in [
+            ("{\"status\":\"RESOURCE_EXHAUSTED\"}", "rate_limit_error"),
+            ("{\"code\":429}", "rate_limit_error"),
+            ("{\"message\":\"boom\"}", "api_error"),
+            ("\"plain failure\"", "api_error"),
+        ] {
+            let output = collect_items_all_ok(
+                ok_chunks(&[
+                    TEXT_CHUNK_NO_FINISH,
+                    &format!("data: {{\"error\":{error}}}\n\n"),
+                ]),
+                None,
+            );
+            let events = parse_events(&output);
+            let names = event_names(&events);
+            assert_eq!(names.last(), Some(&"error"), "{error}: {names:?}");
+            assert_eq!(names.iter().filter(|name| **name == "error").count(), 1);
+            assert_eq!(
+                events.last().unwrap().1["error"]["type"],
+                expected,
+                "{error}"
+            );
+        }
     }
 
     #[test]

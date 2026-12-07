@@ -3,7 +3,8 @@
 use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
-        extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
+        chat_stream_error_signal, extract_reasoning_field_text, split_leading_think_block,
+        strip_leading_think_open_tag,
     },
     transform_codex_chat::{
         chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
@@ -114,6 +115,10 @@ impl ChatToResponsesState {
 
     fn handle_chat_chunk(&mut self, chunk: &Value) -> Vec<Bytes> {
         let mut events = Vec::new();
+        // Nothing may follow `response.completed` / `response.failed`.
+        if self.completed {
+            return events;
+        }
 
         if let Some(id) = chunk.get("id").and_then(|v| v.as_str()) {
             self.response_id = response_id_from_chat_id(Some(id));
@@ -733,13 +738,25 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
         let mut utf8_remainder: Vec<u8> = Vec::new();
         let mut state = ChatToResponsesState::with_tool_context(tool_context);
         let mut stream_failed = false;
+        let mut saw_done = false;
 
+        // Append an EOF sentinel so a final SSE event without its trailing blank
+        // line is still parsed before the EOF decision below. The boolean
+        // distinguishes the sentinel from a legitimate empty upstream chunk.
+        let stream = stream
+            .map(|result| (result, false))
+            .chain(futures::stream::once(async {
+                (Ok::<Bytes, E>(Bytes::new()), true)
+            }));
         tokio::pin!(stream);
 
-        while let Some(chunk) = stream.next().await {
+        while let Some((chunk, is_eof)) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
                     crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    if is_eof && !buffer.trim().is_empty() {
+                        buffer.push_str("\n\n");
+                    }
 
                     while let Some(block) = take_sse_block(&mut buffer) {
                         if block.trim().is_empty() {
@@ -766,7 +783,9 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                             for event in state.finalize() {
                                 yield Ok(event);
                             }
-                            continue;
+                            // `[DONE]` ends the response: later input is ignored.
+                            saw_done = true;
+                            break;
                         }
 
                         let chunk: Value = match serde_json::from_str(&data) {
@@ -774,9 +793,14 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                             Err(_) => continue,
                         };
 
-                        if event_name.as_deref() == Some("error") || chunk.get("error").is_some() {
-                            let (message, error_type) = extract_chat_sse_error(&chunk);
-                            yield Ok(state.failed_event(message, error_type));
+                        // Placeholder `error` fields (`null`, `{}`, `false`, …) that
+                        // some gateways attach to every chunk are ignored; a real
+                        // error or OpenRouter's finish_reason "error" fails the
+                        // response, exactly like the Claude Chat converter.
+                        if let Some((source, message)) =
+                            chat_stream_error_signal(event_name.as_deref(), &chunk)
+                        {
+                            yield Ok(state.failed_event(message, chat_sse_error_type(source)));
                             stream_failed = true;
                             break;
                         }
@@ -786,7 +810,7 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                         }
                     }
 
-                    if stream_failed {
+                    if stream_failed || saw_done {
                         break;
                     }
                 }
@@ -821,26 +845,14 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     }
 }
 
-fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
-    let error = value.get("error").unwrap_or(value);
-    let message = error
-        .as_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            error
-                .get("message")
-                .or_else(|| error.get("detail"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| error.to_string());
-    let error_type = error
+/// Responses error type for the error source returned by
+/// [`chat_stream_error_signal`]: its `type`, else a string `code`.
+fn chat_sse_error_type(source: &Value) -> Option<String> {
+    source
         .get("type")
-        .or_else(|| error.get("code"))
+        .or_else(|| source.get("code"))
         .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-
-    (message, error_type)
+        .map(ToString::to_string)
 }
 
 #[cfg(test)]
@@ -1252,5 +1264,151 @@ mod tests {
         assert!(output.contains("quota exceeded"));
         assert!(output.contains("rate_limit_exceeded"));
         assert!(!output.contains("event: response.completed"));
+    }
+
+    fn event_types(output: &str) -> Vec<String> {
+        parse_sse_events(output)
+            .iter()
+            .filter_map(|event| event["type"].as_str().map(ToString::to_string))
+            .collect()
+    }
+
+    fn completed_text(output: &str) -> Option<String> {
+        let events = parse_sse_events(output);
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")?;
+        Some(
+            completed["response"]["output"]
+                .as_array()?
+                .iter()
+                .filter(|item| item["type"] == "message")
+                .flat_map(|item| item["content"].as_array().cloned().unwrap_or_default())
+                .filter_map(|part| part["text"].as_str().map(ToString::to_string))
+                .collect(),
+        )
+    }
+
+    #[tokio::test]
+    async fn placeholder_error_fields_are_ignored() {
+        for placeholder in ["null", "{}", "false", "{\"message\":\"\"}"] {
+            let first = format!(
+                "data: {{\"id\":\"chatcmpl_p\",\"model\":\"gpt-5.4\",\"error\":{placeholder},\"choices\":[{{\"delta\":{{\"content\":\"Hel\"}}}}]}}\n\n"
+            );
+            let last = format!(
+                "data: {{\"id\":\"chatcmpl_p\",\"model\":\"gpt-5.4\",\"error\":{placeholder},\"choices\":[{{\"delta\":{{\"content\":\"lo\"}},\"finish_reason\":\"stop\"}}]}}\n\n"
+            );
+            let output = collect(vec![&first, &last, "data: [DONE]\n\n"]).await;
+
+            assert!(
+                !output.contains("event: response.failed"),
+                "{placeholder}: {output}"
+            );
+            assert!(
+                output.contains("event: response.completed"),
+                "{placeholder}"
+            );
+            assert!(output.contains("\"status\":\"completed\""), "{placeholder}");
+            assert_eq!(
+                completed_text(&output).as_deref(),
+                Some("Hello"),
+                "{placeholder}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reportable_error_still_fails() {
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_e\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"error\":{\"code\":429}}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        assert!(output.contains("event: response.failed"));
+        assert!(output.contains("{\\\"code\\\":429}"), "{output}");
+        assert!(!output.contains("event: response.completed"));
+
+        // `event: error` fails even with a placeholder payload.
+        let output = collect(vec!["event: error\ndata: {\"error\":{}}\n\n"]).await;
+        assert!(output.contains("event: response.failed"));
+        assert!(!output.contains("event: response.completed"));
+    }
+
+    #[tokio::test]
+    async fn finish_reason_error_fails_response() {
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_or\",\"model\":\"moonshotai/kimi-k2\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_or\",\"model\":\"moonshotai/kimi-k2\",\"error\":{},\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let types = event_types(&output);
+        assert_eq!(
+            types
+                .iter()
+                .filter(|kind| *kind == "response.failed")
+                .count(),
+            1,
+            "{types:?}"
+        );
+        assert_eq!(types.last().map(String::as_str), Some("response.failed"));
+        assert!(!output.contains("event: response.completed"));
+        assert!(output.contains("finish_reason \\\"error\\\""), "{output}");
+    }
+
+    #[tokio::test]
+    async fn final_event_without_blank_line_is_processed() {
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_tail\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_tail\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}",
+        ])
+        .await;
+
+        assert!(output.contains("event: response.completed"));
+        assert!(output.contains("\"status\":\"completed\""), "{output}");
+        assert!(!output.contains("\"status\":\"incomplete\""));
+        assert!(!output.contains("event: response.failed"));
+        assert_eq!(completed_text(&output).as_deref(), Some("Hello"));
+
+        // A final `[DONE]` without its blank line still finalizes normally.
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_tail\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]",
+        ])
+        .await;
+        assert_eq!(
+            event_types(&output)
+                .iter()
+                .filter(|kind| *kind == "response.completed")
+                .count(),
+            1
+        );
+        assert!(output.contains("\"status\":\"completed\""));
+    }
+
+    #[tokio::test]
+    async fn chunks_after_done_are_ignored() {
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_done\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\ndata: {\"id\":\"chatcmpl_done\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\" late\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_done\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\" later\"}}]}\n\n",
+            "data: {\"error\":{\"message\":\"after done\"}}\n\n",
+        ])
+        .await;
+
+        assert!(!output.contains("late"), "{output}");
+        assert!(!output.contains("after done"));
+        assert!(!output.contains("event: response.failed"));
+        let types = event_types(&output);
+        assert_eq!(types.last().map(String::as_str), Some("response.completed"));
+        assert_eq!(
+            types
+                .iter()
+                .filter(|kind| *kind == "response.completed")
+                .count(),
+            1
+        );
+        assert_eq!(completed_text(&output).as_deref(), Some("Hello"));
     }
 }

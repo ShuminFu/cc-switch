@@ -248,6 +248,44 @@ pub(crate) fn chat_error_text(error: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Detect an in-band error carried by one Chat Completions SSE payload.
+///
+/// An error is signalled by an `event: error` SSE block, a reportable
+/// top-level `error` (see [`chat_error_is_reportable`]; placeholder shapes
+/// such as `null`, `{}` or `false` that some gateways attach to every chunk
+/// are ignored), or OpenRouter's `choices[0].finish_reason == "error"`.
+///
+/// Returns the error source (the reportable `error` value, else the payload
+/// itself) and its message: [`chat_error_text`] of the source, else a fixed
+/// finish_reason message, else the source as compact JSON. Shared by the
+/// Claude (Anthropic SSE) and Codex (Responses SSE) Chat converters, which map
+/// the source to their own error types, so both fail on the same shapes.
+pub(crate) fn chat_stream_error_signal<'a>(
+    event_name: Option<&str>,
+    value: &'a Value,
+) -> Option<(&'a Value, String)> {
+    let error = value
+        .get("error")
+        .filter(|error| chat_error_is_reportable(error));
+    let finish_error = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("error");
+    if event_name != Some("error") && error.is_none() && !finish_error {
+        return None;
+    }
+
+    let source = error.unwrap_or(value);
+    let message = chat_error_text(source).unwrap_or_else(|| {
+        if error.is_none() && finish_error {
+            "Upstream stream finished with finish_reason \"error\"".to_string()
+        } else {
+            serde_json::to_string(source).unwrap_or_default()
+        }
+    });
+    Some((source, message))
+}
+
 pub(crate) fn is_empty_value(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -489,6 +527,62 @@ mod tests {
         );
         assert_eq!(chat_error_text(&json!("plain")).as_deref(), Some("plain"));
         assert_eq!(chat_error_text(&json!({"code": 429})), None);
+    }
+
+    #[test]
+    fn chat_stream_error_signal_cases() {
+        // No signal: a normal chunk, and placeholder `error` fields.
+        let normal = json!({"choices": [{"delta": {"content": "hi"}}]});
+        assert!(chat_stream_error_signal(None, &normal).is_none());
+        for placeholder in [
+            json!(null),
+            json!({}),
+            json!(false),
+            json!({"message": ""}),
+            json!({"code": 0}),
+        ] {
+            let chunk = json!({"error": placeholder, "choices": [{"delta": {"content": "hi"}}]});
+            assert!(
+                chat_stream_error_signal(None, &chunk).is_none(),
+                "{chunk} must not signal an error"
+            );
+        }
+
+        // A reportable error: the source is the `error` value.
+        let chunk = json!({"error": {"message": "quota", "code": 429}});
+        let (source, message) = chat_stream_error_signal(None, &chunk).unwrap();
+        assert_eq!(source, &json!({"message": "quota", "code": 429}));
+        assert_eq!(message, "quota");
+
+        // A code-only error falls back to the compact JSON of the source.
+        let chunk = json!({"error": {"code": 429}});
+        let (source, message) = chat_stream_error_signal(None, &chunk).unwrap();
+        assert_eq!(source, &json!({"code": 429}));
+        assert_eq!(message, "{\"code\":429}");
+
+        // A string error is its own message.
+        let chunk = json!({"error": "upstream failed"});
+        let (_, message) = chat_stream_error_signal(None, &chunk).unwrap();
+        assert_eq!(message, "upstream failed");
+
+        // finish_reason "error" with a placeholder error: the source is the chunk.
+        let chunk = json!({"error": {}, "choices": [{"delta": {}, "finish_reason": "error"}]});
+        let (source, message) = chat_stream_error_signal(None, &chunk).unwrap();
+        assert_eq!(source, &chunk);
+        assert_eq!(
+            message,
+            "Upstream stream finished with finish_reason \"error\""
+        );
+
+        // `event: error` always signals, even with a placeholder payload.
+        let chunk = json!({"error": {}});
+        let (source, message) = chat_stream_error_signal(Some("error"), &chunk).unwrap();
+        assert_eq!(source, &chunk);
+        assert_eq!(message, "{\"error\":{}}");
+        let chunk = json!({"message": "bad request"});
+        let (_, message) = chat_stream_error_signal(Some("error"), &chunk).unwrap();
+        assert_eq!(message, "bad request");
+        assert!(chat_stream_error_signal(Some("message"), &normal).is_none());
     }
 
     /// Concatenate the splitter output into `(reasoning, text)` and check that

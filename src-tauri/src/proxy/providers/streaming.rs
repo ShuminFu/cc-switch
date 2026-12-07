@@ -3,8 +3,7 @@
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
 use super::codex_chat_common::{
-    chat_error_is_reportable, chat_error_text, extract_reasoning_field_text, InlineThinkSplitter,
-    ThinkSegment,
+    chat_stream_error_signal, extract_reasoning_field_text, InlineThinkSplitter, ThinkSegment,
 };
 use super::streaming_responses::message_json_to_events;
 use super::transform::{
@@ -93,33 +92,11 @@ fn anthropic_error_type_for_status(code: u64) -> &'static str {
     }
 }
 
-/// Detect an in-band error carried by a Chat Completions SSE payload.
-///
-/// An error is signalled by an `event: error` SSE block, a reportable
-/// top-level `error` (see [`chat_error_is_reportable`]; placeholder shapes such
-/// as `{}` or `false` that some gateways attach to every chunk are ignored), or
-/// OpenRouter's `choices[0].finish_reason == "error"`. Returns the Anthropic
-/// `(error_type, message)` pair.
+/// Detect an in-band error carried by a Chat Completions SSE payload (see
+/// [`chat_stream_error_signal`] for the shapes that count) and return the
+/// Anthropic `(error_type, message)` pair.
 fn detect_chat_stream_error(event_name: Option<&str>, value: &Value) -> Option<(String, String)> {
-    let error = value
-        .get("error")
-        .filter(|error| chat_error_is_reportable(error));
-    let finish_error = value
-        .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str)
-        == Some("error");
-    if event_name != Some("error") && error.is_none() && !finish_error {
-        return None;
-    }
-
-    let source = error.unwrap_or(value);
-    let message = chat_error_text(source).unwrap_or_else(|| {
-        if error.is_none() && finish_error {
-            "Upstream stream finished with finish_reason \"error\"".to_string()
-        } else {
-            serde_json::to_string(source).unwrap_or_default()
-        }
-    });
+    let (source, message) = chat_stream_error_signal(event_name, value)?;
 
     let code = source.get("code");
     let error_type = source
