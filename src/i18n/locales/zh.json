@@ -1583,6 +1583,20 @@
     "displayNamePlaceholder": "例如: Claude 3.5 Sonnet",
     "appType": "应用类型",
     "statusCode": "状态码",
+    "statusFilter": {
+      "success": "成功 (2xx)",
+      "errors": "错误（非 2xx）",
+      "clientErrors": "客户端错误 (4xx)",
+      "serverErrors": "服务端错误 (5xx)"
+    },
+    "export": {
+      "button": "导出 CSV",
+      "hint": "将符合当前筛选条件和时间范围的请求导出为 CSV（按时间倒序，最多 100,000 行）。请求明细仅保留 30 天，更早的日期只保留每日汇总，不会被导出。",
+      "success": "已导出 {{rows}} 条请求记录",
+      "truncated": "已导出最新的 {{rows}} 条请求记录。匹配的记录更多，请缩小时间范围后导出其余部分。",
+      "failed": "CSV 导出失败：{{message}}",
+      "invalidExtension": "请选择以 .csv 结尾的文件名"
+    },
     "allSources": "全部来源",
     "allModels": "全部模型",
     "filterBySource": "按来源筛选",

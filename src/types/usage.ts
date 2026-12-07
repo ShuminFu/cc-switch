@@ -49,6 +49,12 @@ export interface DataSourceSummary {
   totalCostUsd: string;
 }
 
+/** Result of `export_request_logs_csv`: rows written and whether the cap cut it. */
+export interface RequestLogCsvExport {
+  rows: number;
+  truncated: boolean;
+}
+
 export interface PaginatedLogs {
   data: RequestLog[];
   total: number;
@@ -113,11 +119,18 @@ export interface ModelStats {
   avgCostPerRequest: string;
 }
 
+/**
+ * Status-class filter of the request log: `success` = 2xx, `error` = any
+ * non-2xx, `4xx` / `5xx` = that range. The backend rejects any other value.
+ */
+export type RequestLogStatusClass = "success" | "error" | "4xx" | "5xx";
+
 export interface LogFilters {
   appType?: string;
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusClass?: RequestLogStatusClass;
   startDate?: number;
   endDate?: number;
 }

@@ -2,6 +2,9 @@
 
 use crate::database::Database;
 use crate::error::AppError;
+use crate::services::request_log_csv::{
+    export_request_logs_csv_to_path, resolve_csv_export_path, RequestLogCsvExport,
+};
 use crate::services::usage_stats::*;
 use crate::store::AppState;
 use rust_decimal::Decimal;
@@ -143,6 +146,23 @@ pub async fn get_request_logs(
 ) -> Result<PaginatedLogs, AppError> {
     run_db(state.db.clone(), move |db| {
         db.get_request_logs(&filters, page, page_size)
+    })
+    .await
+}
+
+/// 把符合筛选条件的请求日志导出为 CSV 文件。
+///
+/// CSV 内容不经过 IPC：只传入保存路径（必须是绝对路径且以 .csv 结尾），
+/// 返回写入行数与是否被截断。
+#[tauri::command]
+pub async fn export_request_logs_csv(
+    state: State<'_, AppState>,
+    filters: LogFilters,
+    file_path: String,
+) -> Result<RequestLogCsvExport, AppError> {
+    let path = resolve_csv_export_path(&file_path)?;
+    run_db(state.db.clone(), move |db| {
+        export_request_logs_csv_to_path(db, &filters, &path)
     })
     .await
 }

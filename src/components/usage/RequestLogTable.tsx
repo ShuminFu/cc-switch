@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { save } from "@tauri-apps/plugin-dialog";
+import { toast } from "sonner";
 import {
   Table,
   TableBody,
@@ -14,21 +16,37 @@ import {
   Select,
   SelectContent,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { usageApi } from "@/lib/api/usage";
 import { useRequestLogs } from "@/lib/query/usage";
+import { resolveUsageRange } from "@/lib/usageRange";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   getFreshInputTokens,
   isUnpricedUsage,
   type LogFilters,
   type RequestLog,
+  type RequestLogStatusClass,
   type UsageRangeSelection,
 } from "@/types/usage";
-import { AlertCircle, ChevronLeft, ChevronRight, Info } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Info,
+} from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { RequestDetailPanel } from "./RequestDetailPanel";
 import { UsageQueryError, UsageStaleDataNote } from "./UsageQueryError";
+import {
+  isCsvPath,
+  REQUEST_LOG_CSV_DIALOG_FILTERS,
+  requestLogCsvFileName,
+} from "./requestLogExport";
 import {
   fmtInt,
   fmtUsd,
@@ -44,6 +62,39 @@ function errorPreview(message: string): string {
   return chars.length > ERROR_PREVIEW_MAX_CHARS
     ? `${chars.slice(0, ERROR_PREVIEW_MAX_CHARS).join("")}…`
     : chars.join("");
+}
+
+const STATUS_CLASSES: readonly RequestLogStatusClass[] = [
+  "success",
+  "error",
+  "4xx",
+  "5xx",
+];
+
+/** Exact codes offered by the status filter, below the class options. */
+const STATUS_CODE_OPTIONS = [
+  200, 400, 401, 403, 404, 429, 500, 502, 503, 504, 529,
+] as const;
+
+/**
+ * Map a status-filter select value (`all`, `class:<class>` or `code:<n>`) to
+ * the log filter fields. A class and a code are never returned together, and
+ * an unknown value means "no status filter".
+ */
+export function parseStatusFilter(
+  value: string,
+): Pick<LogFilters, "statusCode" | "statusClass"> {
+  if (value.startsWith("class:")) {
+    const statusClass = value.slice("class:".length);
+    return (STATUS_CLASSES as readonly string[]).includes(statusClass)
+      ? { statusClass: statusClass as RequestLogStatusClass }
+      : {};
+  }
+  if (value.startsWith("code:")) {
+    const raw = value.slice("code:".length);
+    return /^[1-5]\d\d$/.test(raw) ? { statusCode: Number(raw) } : {};
+  }
+  return {};
 }
 
 interface RequestLogTableProps {
@@ -68,11 +119,12 @@ export function RequestLogTable({
   const { t, i18n } = useTranslation();
 
   // 应用/Provider/模型筛选已上移到 Dashboard 顶栏（全局生效）；
-  // 这里只保留日志特有的状态码筛选。
-  const [statusCode, setStatusCode] = useState<number | undefined>(undefined);
+  // 这里只保留日志特有的状态筛选（状态类别或精确状态码，二选一）。
+  const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(0);
   const [pageInput, setPageInput] = useState("");
   const [detailLog, setDetailLog] = useState<RequestLog | null>(null);
+  const [exporting, setExporting] = useState(false);
   const pageSize = 20;
 
   const effectiveFilters: LogFilters = {
@@ -82,12 +134,13 @@ export function RequestLogTable({
         : undefined,
     providerName,
     model,
-    statusCode,
+    ...parseStatusFilter(statusFilter),
   };
 
   const {
     data: result,
     isLoading,
+    isPlaceholderData,
     isError,
     error,
     refetch,
@@ -128,31 +181,77 @@ export function RequestLogTable({
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const locale = getLocaleFromLanguage(language);
 
+  const handleExportCsv = async () => {
+    if (exporting) return;
+    // Disable the button before the dialog opens, so a second click cannot
+    // open a second dialog while the first one (or the export) is pending.
+    setExporting(true);
+    try {
+      const path = await save({
+        defaultPath: requestLogCsvFileName(new Date()),
+        filters: REQUEST_LOG_CSV_DIALOG_FILTERS,
+      });
+      if (!path) return;
+      if (!isCsvPath(path)) {
+        toast.error(t("usage.export.invalidExtension"));
+        return;
+      }
+      // Resolve the range now (after the dialog closed), exactly as
+      // useRequestLogs does at fetch time, so a live end time is current.
+      const result = await usageApi.exportRequestLogsCsv(
+        { ...effectiveFilters, ...resolveUsageRange(range) },
+        path,
+      );
+      const rows = fmtInt(result.rows, locale);
+      if (result.truncated) {
+        toast.warning(t("usage.export.truncated", { rows }));
+      } else {
+        toast.success(t("usage.export.success", { rows }));
+      }
+    } catch (e) {
+      toast.error(
+        t("usage.export.failed", { message: extractErrorMessage(e) }),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-sm">
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Status code */}
+          {/* Status class / exact status code */}
           <Select
-            value={statusCode?.toString() || "all"}
+            value={statusFilter}
             onValueChange={(v) => {
-              const parsed = Number.parseInt(v, 10);
-              setStatusCode(
-                v === "all" || !Number.isFinite(parsed) ? undefined : parsed,
-              );
+              setStatusFilter(v);
               setPage(0);
             }}
           >
-            <SelectTrigger className="h-8 w-[100px] bg-background text-xs">
+            <SelectTrigger className="h-8 w-auto min-w-[120px] bg-background text-xs">
               <SelectValue placeholder={t("usage.statusCode")} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("common.all")}</SelectItem>
-              <SelectItem value="200">200 OK</SelectItem>
-              <SelectItem value="400">400</SelectItem>
-              <SelectItem value="401">401</SelectItem>
-              <SelectItem value="429">429</SelectItem>
-              <SelectItem value="500">500</SelectItem>
+              <SelectItem value="class:success">
+                {t("usage.statusFilter.success")}
+              </SelectItem>
+              <SelectItem value="class:error">
+                {t("usage.statusFilter.errors")}
+              </SelectItem>
+              <SelectItem value="class:4xx">
+                {t("usage.statusFilter.clientErrors")}
+              </SelectItem>
+              <SelectItem value="class:5xx">
+                {t("usage.statusFilter.serverErrors")}
+              </SelectItem>
+              <SelectSeparator />
+              {STATUS_CODE_OPTIONS.map((code) => (
+                <SelectItem key={code} value={`code:${code}`}>
+                  {code === 200 ? "200 OK" : String(code)}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
 
@@ -163,11 +262,27 @@ export function RequestLogTable({
               onApply={onRangeChange}
             />
           )}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="ml-auto h-8 gap-1.5 text-xs"
+            title={t("usage.export.hint")}
+            disabled={exporting}
+            onClick={() => void handleExportCsv()}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("usage.export.button")}
+          </Button>
         </div>
       </div>
 
-      {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-muted" />
+      {isLoading && !result ? (
+        <div
+          className="h-[400px] animate-pulse rounded bg-muted"
+          data-testid="request-log-skeleton"
+        />
       ) : isError && !result ? (
         <UsageQueryError
           error={error}
@@ -177,7 +292,13 @@ export function RequestLogTable({
       ) : (
         <>
           {isError && <UsageStaleDataNote error={error} />}
-          <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">
+          <div
+            className={`rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto transition-opacity ${
+              isPlaceholderData ? "opacity-60" : ""
+            }`}
+            aria-busy={isPlaceholderData ? "true" : undefined}
+            data-testid="request-log-table"
+          >
             <Table>
               <TableHeader>
                 <TableRow>

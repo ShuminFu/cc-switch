@@ -1583,6 +1583,20 @@
     "displayNamePlaceholder": "e.g., Claude 3.5 Sonnet",
     "appType": "App Type",
     "statusCode": "Status Code",
+    "statusFilter": {
+      "success": "Success (2xx)",
+      "errors": "Errors (non-2xx)",
+      "clientErrors": "Client errors (4xx)",
+      "serverErrors": "Server errors (5xx)"
+    },
+    "export": {
+      "button": "Export CSV",
+      "hint": "Export every request that matches the current filters and range as CSV (newest first, up to 100,000 rows). Request details are kept for 30 days; older days only exist as daily totals and are not exported.",
+      "success": "Exported {{rows}} requests",
+      "truncated": "Exported the newest {{rows}} requests. More rows matched — narrow the range to export the rest.",
+      "failed": "CSV export failed: {{message}}",
+      "invalidExtension": "Choose a file name that ends in .csv"
+    },
     "allSources": "All Sources",
     "allModels": "All Models",
     "filterBySource": "Filter by source",

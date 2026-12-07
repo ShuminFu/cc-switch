@@ -1584,6 +1584,20 @@
     "displayNamePlaceholder": "例如: Claude 3.5 Sonnet",
     "appType": "應用程式類型",
     "statusCode": "狀態碼",
+    "statusFilter": {
+      "success": "成功 (2xx)",
+      "errors": "錯誤（非 2xx）",
+      "clientErrors": "用戶端錯誤 (4xx)",
+      "serverErrors": "伺服器錯誤 (5xx)"
+    },
+    "export": {
+      "button": "匯出 CSV",
+      "hint": "將符合目前篩選條件與時間範圍的請求匯出為 CSV（依時間由新到舊，最多 100,000 列）。請求明細僅保留 30 天，更早的日期只保留每日彙總，不會匯出。",
+      "success": "已匯出 {{rows}} 筆請求記錄",
+      "truncated": "已匯出最新的 {{rows}} 筆請求記錄。符合的記錄更多，請縮小時間範圍後再匯出其餘部分。",
+      "failed": "CSV 匯出失敗：{{message}}",
+      "invalidExtension": "請選擇以 .csv 結尾的檔案名稱"
+    },
     "allSources": "全部來源",
     "allModels": "全部模型",
     "filterBySource": "依來源篩選",

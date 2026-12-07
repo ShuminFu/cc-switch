@@ -106,6 +106,10 @@ pub struct LogFilters {
     pub provider_name: Option<String>,
     pub model: Option<String>,
     pub status_code: Option<u16>,
+    /// 状态类别：`success` (2xx) / `error` (非 2xx) / `4xx` / `5xx`；
+    /// 其余值由 [`request_log_where`] 以 `InvalidInput` 拒绝。
+    #[serde(default)]
+    pub status_class: Option<String>,
     pub start_date: Option<i64>,
     pub end_date: Option<i64>,
 }
@@ -159,6 +163,22 @@ pub struct RequestLogDetail {
     pub pricing_model: Option<String>,
 }
 
+/// CSV 导出的一行：表格口径的详情（已做成本回填）+ 表格投影之外的两列。
+#[derive(Debug, Clone)]
+pub(crate) struct RequestLogExportRow {
+    pub(crate) detail: RequestLogDetail,
+    pub(crate) session_id: Option<String>,
+    /// 与 Dashboard 同口径的 fresh input（[`fresh_input_sql`]）。
+    pub(crate) input_tokens_fresh: i64,
+}
+
+/// keyset 分页游标：上一页最后一行的排序键 `(created_at, request_id)`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RequestLogCursor {
+    pub(crate) created_at: i64,
+    pub(crate) request_id: String,
+}
+
 /// 把 26 列的查询结果映射为 `RequestLogDetail`。
 ///
 /// 调用方的 SELECT **必须**按以下顺序返回 26 列：
@@ -202,6 +222,28 @@ fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         input_token_semantics: row.get::<_, i64>(25)?,
     })
 }
+
+/// 请求日志列表与导出共用的 26 列 SELECT 列表（顺序即
+/// [`row_to_request_log_detail`] 要求的顺序，不可调整）。
+///
+/// `provider_name` 经 [`provider_name_coalesce`] 解析，调用方必须
+/// `LEFT JOIN providers p`（见 [`providers_join`]）。
+fn request_log_select_columns() -> String {
+    let provider_name = provider_name_coalesce("l", "p");
+    format!(
+        "l.request_id, l.provider_id, {provider_name} AS provider_name, l.app_type, l.model,
+         l.request_model, l.cost_multiplier,
+         l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+         l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd,
+         l.total_cost_usd, l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
+         l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
+         l.input_token_semantics"
+    )
+}
+
+/// 请求日志的全序排序：`created_at` 只精确到秒，同秒多行按主键 `request_id`
+/// 决出先后，表格分页与 CSV 导出（keyset 分页）因此顺序一致且稳定。
+const REQUEST_LOG_ORDER: &str = "ORDER BY l.created_at DESC, l.request_id DESC";
 
 /// SQL fragment: resolve provider_name with fallback for session-based entries.
 /// Session logs use placeholder provider_ids (e.g., `_session`, `_<app>_session`)
@@ -413,6 +455,72 @@ pub(crate) fn has_matching_proxy_usage_log(
         ],
         |row| row.get::<_, bool>(0),
     )
+}
+
+/// 与条件列表一一对应的动态 SQL 绑定参数。
+pub(crate) type SqlParams = Vec<Box<dyn rusqlite::ToSql>>;
+
+/// 请求日志「状态类别」筛选值 → SQL 谓词（`status_class` 的白名单）。
+///
+/// 未知值返回 `InvalidInput` 而不是忽略：忽略会静默返回全部行。
+fn status_class_sql(status_class: &str) -> Result<&'static str, AppError> {
+    match status_class {
+        "success" => Ok("l.status_code BETWEEN 200 AND 299"),
+        "error" => Ok("l.status_code NOT BETWEEN 200 AND 299"),
+        "4xx" => Ok("l.status_code BETWEEN 400 AND 499"),
+        "5xx" => Ok("l.status_code BETWEEN 500 AND 599"),
+        other => Err(AppError::InvalidInput(format!(
+            "未知的请求状态类别: {other}"
+        ))),
+    }
+}
+
+/// 请求日志列表（及其导出）共用的 WHERE 条件与参数。
+///
+/// 返回尚未拼接的条件列表（至少含去重条件，永不为空），调用方可在拼接
+/// `" AND "` 前追加自己的条件（如导出的 keyset）。条件在设置 Provider 筛选时
+/// 会引用 `p.`，调用方必须保留
+/// `LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type`。
+pub(crate) fn request_log_where(
+    filters: &LogFilters,
+) -> Result<(Vec<String>, SqlParams), AppError> {
+    let mut conditions = vec![effective_usage_log_filter("l")];
+    let mut params: SqlParams = Vec::new();
+
+    if let Some(ref app_type) = filters.app_type {
+        // 仅过滤口径折叠 claude-desktop→claude；行投影仍返回原始 app_type，
+        // 详情面板据此展示真实入口（路由接管账单审计需要）。
+        conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+        params.push(Box::new(app_type.clone()));
+    }
+    // 与 Dashboard 顶部下拉筛选同口径：Provider 按展示名精确匹配（会话占位
+    // 行如 "Claude (Session)" 也能命中），模型按有效计价模型匹配。
+    push_provider_model_filters(
+        &mut conditions,
+        &mut params,
+        "l",
+        "p",
+        filters.provider_name.as_deref(),
+        filters.model.as_deref(),
+    );
+    if let Some(status) = filters.status_code {
+        conditions.push("l.status_code = ?".to_string());
+        params.push(Box::new(status as i64));
+    }
+    // 状态类别与精确状态码可同时生效（AND）。
+    if let Some(ref status_class) = filters.status_class {
+        conditions.push(status_class_sql(status_class)?.to_string());
+    }
+    if let Some(start) = filters.start_date {
+        conditions.push("l.created_at >= ?".to_string());
+        params.push(Box::new(start));
+    }
+    if let Some(end) = filters.end_date {
+        conditions.push("l.created_at <= ?".to_string());
+        params.push(Box::new(end));
+    }
+
+    Ok((conditions, params))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1468,45 +1576,10 @@ impl Database {
         page: u32,
         page_size: u32,
     ) -> Result<PaginatedLogs, AppError> {
+        let (conditions, mut params) = request_log_where(filters)?;
+        let where_clause = format!("WHERE {}", conditions.join(" AND "));
+
         let conn = lock_conn!(self.conn);
-
-        let mut conditions = vec![effective_usage_log_filter("l")];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(ref app_type) = filters.app_type {
-            // 仅过滤口径折叠 claude-desktop→claude；行投影仍返回原始 app_type，
-            // 详情面板据此展示真实入口（路由接管账单审计需要）。
-            conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
-            params.push(Box::new(app_type.clone()));
-        }
-        // 与 Dashboard 顶部下拉筛选同口径：Provider 按展示名精确匹配（会话占位
-        // 行如 "Claude (Session)" 也能命中），模型按有效计价模型匹配。
-        push_provider_model_filters(
-            &mut conditions,
-            &mut params,
-            "l",
-            "p",
-            filters.provider_name.as_deref(),
-            filters.model.as_deref(),
-        );
-        if let Some(status) = filters.status_code {
-            conditions.push("l.status_code = ?".to_string());
-            params.push(Box::new(status as i64));
-        }
-        if let Some(start) = filters.start_date {
-            conditions.push("l.created_at >= ?".to_string());
-            params.push(Box::new(start));
-        }
-        if let Some(end) = filters.end_date {
-            conditions.push("l.created_at <= ?".to_string());
-            params.push(Box::new(end));
-        }
-
-        let where_clause = if conditions.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", conditions.join(" AND "))
-        };
 
         // 获取总数
         let count_sql = format!(
@@ -1524,19 +1597,13 @@ impl Database {
         params.push(Box::new(page_size as i64));
         params.push(Box::new(offset as i64));
 
-        let logs_pname = provider_name_coalesce("l", "p");
+        let columns = request_log_select_columns();
         let sql = format!(
-            "SELECT l.request_id, l.provider_id, {logs_pname} as provider_name, l.app_type, l.model,
-                    l.request_model, l.cost_multiplier,
-                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
-                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
-                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics
+            "SELECT {columns}
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
              {where_clause}
-             ORDER BY l.created_at DESC
+             {REQUEST_LOG_ORDER}
              LIMIT ? OFFSET ?"
         );
 
@@ -1559,6 +1626,78 @@ impl Database {
             page,
             page_size,
         })
+    }
+
+    /// 按 keyset 读取一页请求日志（CSV 导出用），口径与 [`Self::get_request_logs`]
+    /// 一致：同一 WHERE、同一排序、同样的成本回填。
+    ///
+    /// 每页自行持锁并返回自有数据，锁在返回前释放，调用方格式化/写文件时
+    /// 不占用数据库锁，代理日志写入可在页间插入。`after` 为上一页最后一行；
+    /// 只用 keyset 不用 OFFSET，页间插入的行不会导致重复或跳行。
+    pub(crate) fn fetch_request_log_page(
+        &self,
+        filters: &LogFilters,
+        after: Option<&RequestLogCursor>,
+        limit: u32,
+    ) -> Result<Vec<RequestLogExportRow>, AppError> {
+        let (mut conditions, mut params) = request_log_where(filters)?;
+        if let Some(cursor) = after {
+            // 单独的 `<=` 让 SQLite 能走 created_at 索引范围扫描；OR 本身不能。
+            conditions.push("l.created_at <= ?".to_string());
+            params.push(Box::new(cursor.created_at));
+            conditions.push("(l.created_at < ? OR l.request_id < ?)".to_string());
+            params.push(Box::new(cursor.created_at));
+            params.push(Box::new(cursor.request_id.clone()));
+        }
+        params.push(Box::new(i64::from(limit)));
+
+        let sql = format!(
+            "SELECT {columns}, l.session_id, {fresh_input}
+             FROM proxy_request_logs l
+             {join}
+             WHERE {where_clause}
+             {REQUEST_LOG_ORDER}
+             LIMIT ?",
+            columns = request_log_select_columns(),
+            fresh_input = fresh_input_sql("l"),
+            join = providers_join("l", "p"),
+            where_clause = conditions.join(" AND "),
+        );
+
+        let conn = lock_conn!(self.conn);
+
+        // 先完整收集本页再回填：不能在 SELECT 仍在步进时执行 UPDATE。
+        let mut rows = {
+            let mut stmt = conn.prepare(&sql)?;
+            let params_refs: Vec<&dyn rusqlite::ToSql> =
+                params.iter().map(|p| p.as_ref()).collect();
+            let mapped = stmt.query_map(params_refs.as_slice(), |row| {
+                Ok(RequestLogExportRow {
+                    detail: row_to_request_log_detail(row)?,
+                    session_id: row.get::<_, Option<String>>(26)?,
+                    input_tokens_fresh: row.get::<_, i64>(27)?,
+                })
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+
+        // 与 backfill_missing_usage_costs_on_conn 相同：一页一个事务，回填写入
+        // 至多一次提交，而不是每行一次自动提交。
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("启动导出成本回填事务失败: {e}")))?;
+        let mut pricing_cache = HashMap::new();
+        for row in &mut rows {
+            Self::maybe_backfill_log_costs(&tx, &mut row.detail, &mut pricing_cache)?;
+        }
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交导出成本回填事务失败: {e}")))?;
+
+        Ok(rows)
     }
 
     /// 获取单个请求详情
@@ -1872,7 +2011,7 @@ impl Database {
     fn maybe_backfill_log_costs(
         conn: &Connection,
         log: &mut RequestLogDetail,
-        pricing_cache: &mut HashMap<String, PricingInfo>,
+        pricing_cache: &mut HashMap<String, Option<PricingInfo>>,
     ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
@@ -1962,15 +2101,19 @@ impl Database {
 
     fn get_model_pricing_cached(
         conn: &Connection,
-        cache: &mut HashMap<String, PricingInfo>,
+        cache: &mut HashMap<String, Option<PricingInfo>>,
         model: &str,
     ) -> Result<Option<PricingInfo>, AppError> {
-        if let Some(info) = cache.get(model) {
-            return Ok(Some(info.clone()));
+        // 命中与未命中都缓存：真实但未定价的模型（本地/中转模型如 my-local-llm）
+        // 的行永远拿不到成本，每次回填都会重查；不缓存 miss 时每行都要重复
+        // 全部 candidates 的精确 + 前缀查询。
+        if let Some(cached) = cache.get(model) {
+            return Ok(cached.clone());
         }
 
         let row = find_model_pricing_row(conn, model)?;
         let Some((input, output, cache_read, cache_creation)) = row else {
+            cache.insert(model.to_string(), None);
             return Ok(None);
         };
 
@@ -1985,13 +2128,13 @@ impl Database {
                 .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
         };
 
-        cache.insert(model.to_string(), pricing.clone());
+        cache.insert(model.to_string(), Some(pricing.clone()));
         Ok(Some(pricing))
     }
 
     fn get_log_model_pricing_cached(
         conn: &Connection,
-        cache: &mut HashMap<String, PricingInfo>,
+        cache: &mut HashMap<String, Option<PricingInfo>>,
         log: &RequestLogDetail,
     ) -> Result<Option<PricingInfo>, AppError> {
         // 写入时的计价基准已落库（v11+）：回填只按它重算，找不到就保持 0 成本
@@ -2044,6 +2187,9 @@ pub(crate) fn find_model_pricing_row(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
+    #[cfg(test)]
+    pricing_test_support::record_lookup();
+
     let candidates = model_pricing_candidates(model_id);
     if candidates.is_empty() {
         return Ok(None);
@@ -2064,6 +2210,28 @@ pub(crate) fn find_model_pricing_row(
     }
 
     Ok(None)
+}
+
+/// 测试辅助：统计当前线程上 [`find_model_pricing_row`] 的调用次数，
+/// 用于断言按调用缓存的定价查询（含 miss）不会逐行重复查库。
+///
+/// 单元测试各自跑在独立线程上，计数为线程局部，不会被并行测试互相干扰。
+#[cfg(test)]
+pub(crate) mod pricing_test_support {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOOKUP_COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_lookup() {
+        LOOKUP_COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// 返回当前线程自上次调用以来的查价次数，并清零。
+    pub(crate) fn take_lookup_count() -> u64 {
+        LOOKUP_COUNT.with(|count| count.replace(0))
+    }
 }
 
 /// 精准回填的行筛选：log 的任一模型字段归一化后与目标模型的 candidates 相交，
@@ -2099,22 +2267,23 @@ fn query_model_pricing_exact(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
          WHERE model_id = ?1",
-        [model_id],
-        |row| {
+    )
+    .and_then(|mut stmt| {
+        stmt.query_row([model_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
             ))
-        },
-    )
-    .optional()
+        })
+        .optional()
+    })
     .map_err(|e| AppError::Database(format!("查询模型定价失败: {e}")))
 }
 
@@ -2122,26 +2291,41 @@ fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    let pattern = format!("{model_id}-%");
-    conn.query_row(
+    // 前缀按字面匹配（与 log_pricing_scope_matches 的 strip_prefix 一致）：
+    // 转义 LIKE 通配符，避免含 `_`/`%` 的模型名误命中无关定价。
+    let pattern = format!("{}-%", escape_like_literal(model_id));
+    conn.prepare_cached(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
-         WHERE model_id LIKE ?1
+         WHERE model_id LIKE ?1 ESCAPE '\\'
          ORDER BY LENGTH(model_id) ASC
          LIMIT 1",
-        [pattern],
-        |row| {
+    )
+    .and_then(|mut stmt| {
+        stmt.query_row([pattern], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
             ))
-        },
-    )
-    .optional()
+        })
+        .optional()
+    })
     .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
+}
+
+/// 转义 LIKE 模式中的 `\`、`%`、`_`，配合 `ESCAPE '\'` 使用，使其按字面匹配。
+fn escape_like_literal(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 fn model_pricing_candidates(model_id: &str) -> Vec<String> {
@@ -2552,6 +2736,232 @@ mod tests {
         // ④ 折叠不外溢：codex 过滤为空。
         let codex_summary = db.get_usage_summary(None, None, Some("codex"), None, None)?;
         assert_eq!(codex_summary.total_requests, 0);
+
+        Ok(())
+    }
+
+    fn insert_status_code_rows(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        for (i, status) in [200, 404, 429, 500, 529].into_iter().enumerate() {
+            insert_usage_log(
+                &conn,
+                &format!("status-{status}"),
+                "claude",
+                "p1",
+                "claude-sonnet-4-5",
+                "proxy",
+                1_000 + i as i64,
+                10,
+                5,
+                0,
+                0,
+                status,
+                "0.01",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn status_class_filter(class: &str) -> LogFilters {
+        LogFilters {
+            status_class: Some(class.to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn sorted_request_ids(page: &PaginatedLogs) -> Vec<String> {
+        let mut ids: Vec<String> = page.data.iter().map(|r| r.request_id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn test_get_request_logs_status_class_filters() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        insert_status_code_rows(&db)?;
+
+        for (class, expected) in [
+            (
+                "error",
+                vec!["status-404", "status-429", "status-500", "status-529"],
+            ),
+            ("4xx", vec!["status-404", "status-429"]),
+            ("5xx", vec!["status-500", "status-529"]),
+            ("success", vec!["status-200"]),
+        ] {
+            let page = db.get_request_logs(&status_class_filter(class), 0, 50)?;
+            assert_eq!(page.total as usize, expected.len(), "total for {class}");
+            assert_eq!(sorted_request_ids(&page), expected, "rows for {class}");
+        }
+
+        // 精确状态码单独使用时行为不变。
+        let page = db.get_request_logs(
+            &LogFilters {
+                status_code: Some(429),
+                ..Default::default()
+            },
+            0,
+            50,
+        )?;
+        assert_eq!(page.total, 1);
+        assert_eq!(sorted_request_ids(&page), vec!["status-429"]);
+
+        // 状态码与状态类别同时设置时取交集（AND）。
+        let both = |code: u16, class: &str| LogFilters {
+            status_code: Some(code),
+            status_class: Some(class.to_string()),
+            ..Default::default()
+        };
+        let page = db.get_request_logs(&both(429, "4xx"), 0, 50)?;
+        assert_eq!(sorted_request_ids(&page), vec!["status-429"]);
+        let page = db.get_request_logs(&both(429, "5xx"), 0, 50)?;
+        assert_eq!(page.total, 0);
+        assert!(page.data.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_get_request_logs_rejects_unknown_status_class() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        insert_status_code_rows(&db)?;
+
+        for bogus in ["bogus", "", "ERROR", "2xx"] {
+            let result = db.get_request_logs(&status_class_filter(bogus), 0, 50);
+            assert!(
+                matches!(result, Err(AppError::InvalidInput(_))),
+                "status_class {bogus:?} must be rejected, got {result:?}",
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_log_filters_status_class_is_optional_on_ipc() {
+        let filters: LogFilters =
+            serde_json::from_value(serde_json::json!({ "statusCode": 500 })).unwrap();
+        assert_eq!(filters.status_code, Some(500));
+        assert_eq!(filters.status_class, None);
+
+        let filters: LogFilters =
+            serde_json::from_value(serde_json::json!({ "statusClass": "5xx" })).unwrap();
+        assert_eq!(filters.status_class.as_deref(), Some("5xx"));
+    }
+
+    fn insert_ordered_log(conn: &Connection, request_id: &str, created_at: i64) {
+        insert_usage_log(
+            conn,
+            request_id,
+            "claude",
+            "p1",
+            "claude-sonnet-4-5",
+            "proxy",
+            created_at,
+            10,
+            5,
+            0,
+            0,
+            200,
+            "0.01",
+        )
+        .expect("insert log");
+    }
+
+    fn page_ids(rows: &[RequestLogExportRow]) -> Vec<String> {
+        rows.iter().map(|r| r.detail.request_id.clone()).collect()
+    }
+
+    #[test]
+    fn get_request_logs_orders_ties_by_request_id() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            // 插入顺序故意打乱：同秒行必须按 request_id DESC 排序，而不是 rowid。
+            insert_ordered_log(&conn, "t-1", 500);
+            insert_ordered_log(&conn, "t-3", 500);
+            insert_ordered_log(&conn, "older", 400);
+            insert_ordered_log(&conn, "t-2", 500);
+        }
+
+        let expected = vec!["t-3", "t-2", "t-1", "older"];
+        let all = db.get_request_logs(&LogFilters::default(), 0, 10)?;
+        let ids: Vec<&str> = all.data.iter().map(|r| r.request_id.as_str()).collect();
+        assert_eq!(ids, expected);
+
+        // 逐页翻（page_size=1）得到同一顺序：同秒行不会在页间重复或丢失。
+        let mut paged = Vec::new();
+        for page in 0..4 {
+            let logs = db.get_request_logs(&LogFilters::default(), page, 1)?;
+            paged.extend(logs.data.into_iter().map(|r| r.request_id));
+        }
+        assert_eq!(paged, expected);
+
+        // keyset 分页与表格顺序一致。
+        let mut keyset = Vec::new();
+        let mut cursor: Option<RequestLogCursor> = None;
+        loop {
+            let rows = db.fetch_request_log_page(&LogFilters::default(), cursor.as_ref(), 1)?;
+            let Some(last) = rows.last() else { break };
+            cursor = Some(RequestLogCursor {
+                created_at: last.detail.created_at,
+                request_id: last.detail.request_id.clone(),
+            });
+            keyset.extend(page_ids(&rows));
+        }
+        assert_eq!(keyset, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn fetch_request_log_page_keyset_skips_rows_inserted_above_cursor() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_ordered_log(&conn, "b", 200);
+            insert_ordered_log(&conn, "d", 200);
+            insert_ordered_log(&conn, "x", 150);
+            insert_ordered_log(&conn, "m", 100);
+        }
+
+        let page1 = db.fetch_request_log_page(&LogFilters::default(), None, 2)?;
+        assert_eq!(page_ids(&page1), vec!["d", "b"]);
+        let last = page1.last().expect("page 1 has rows");
+        let cursor = RequestLogCursor {
+            created_at: last.detail.created_at,
+            request_id: last.detail.request_id.clone(),
+        };
+        assert_eq!(
+            cursor,
+            RequestLogCursor {
+                created_at: 200,
+                request_id: "b".to_string()
+            }
+        );
+
+        // 页间插入（fetch 已释放锁，这里能拿到锁即证明不会死锁）。
+        {
+            let conn = lock_conn!(db.conn);
+            insert_ordered_log(&conn, "z-newer", 300); // 比游标新
+            insert_ordered_log(&conn, "c", 200); // 同秒，request_id 更大：在游标之前
+            insert_ordered_log(&conn, "a", 200); // 同秒，request_id 更小：在游标之后
+        }
+
+        let page2 = db.fetch_request_log_page(&LogFilters::default(), Some(&cursor), 10)?;
+        let ids2 = page_ids(&page2);
+        assert_eq!(ids2, vec!["a", "x", "m"]);
+
+        let mut seen = std::collections::HashSet::new();
+        for id in page_ids(&page1).into_iter().chain(ids2) {
+            assert!(seen.insert(id.clone()), "{id} appeared twice");
+        }
+        assert!(!seen.contains("z-newer"));
+        assert!(!seen.contains("c"));
+
+        // 导出行带 session_id 与 fresh input 两列。
+        assert_eq!(page2[0].session_id, None);
+        assert_eq!(page2[0].input_tokens_fresh, 10);
 
         Ok(())
     }
@@ -4118,6 +4528,121 @@ mod tests {
         assert!(
             result.is_none(),
             "缺少 gpt-5 基础定价时，不应前缀误匹配到 gpt-5-mini/gpt-5-pro"
+        );
+
+        Ok(())
+    }
+
+    fn insert_unpriced_local_model_rows(
+        conn: &Connection,
+        prefix: &str,
+        count: usize,
+    ) -> Result<(), AppError> {
+        let tx = conn.unchecked_transaction()?;
+        for i in 0..count {
+            insert_usage_log(
+                &tx,
+                &format!("{prefix}-{i}"),
+                "claude",
+                "p-local",
+                "my-local-llm",
+                "proxy",
+                1_000 + i as i64,
+                1_000,
+                100,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_caches_pricing_misses() -> Result<(), AppError> {
+        use super::pricing_test_support::take_lookup_count;
+
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_unpriced_local_model_rows(&conn, "local-miss", 5_000)?;
+        }
+
+        take_lookup_count();
+        assert_eq!(db.backfill_missing_usage_costs()?, 0);
+        assert_eq!(
+            take_lookup_count(),
+            1,
+            "同一未定价模型的 5000 行只应查价一次（miss 也要缓存）"
+        );
+
+        let conn = lock_conn!(db.conn);
+        let still_zero: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs
+             WHERE model = 'my-local-llm' AND total_cost_usd = '0'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(still_zero, 5_000);
+
+        Ok(())
+    }
+
+    #[test]
+    fn request_logs_page_caches_misses() -> Result<(), AppError> {
+        use super::pricing_test_support::take_lookup_count;
+
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_unpriced_local_model_rows(&conn, "local-page", 20)?;
+        }
+
+        take_lookup_count();
+        let page = db.get_request_logs(&LogFilters::default(), 0, 20)?;
+        assert_eq!(page.data.len(), 20);
+        assert_eq!(
+            take_lookup_count(),
+            1,
+            "一页 20 行同一未定价模型只应查价一次"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_pricing_match_is_literal() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+
+        conn.execute(
+            "INSERT INTO model_pricing (
+                model_id, display_name, input_cost_per_million, output_cost_per_million
+            ) VALUES ('gptX4-foo', 'Wildcard Bait', '9', '9')",
+            [],
+        )?;
+        assert!(
+            query_model_pricing_prefix(&conn, "gpt_4")?.is_none(),
+            "`_` 必须按字面匹配，不能命中 gptX4-foo"
+        );
+        assert!(
+            query_model_pricing_prefix(&conn, "gpt%")?.is_none(),
+            "`%` 必须按字面匹配，不能命中 gptX4-foo"
+        );
+
+        conn.execute(
+            "INSERT INTO model_pricing (
+                model_id, display_name, input_cost_per_million, output_cost_per_million
+            ) VALUES ('gpt_4-foo', 'Literal Underscore', '1', '2')",
+            [],
+        )?;
+        let row = query_model_pricing_prefix(&conn, "gpt_4")?;
+        assert_eq!(
+            row.map(|(input, output, ..)| (input, output)),
+            Some(("1".to_string(), "2".to_string())),
+            "字面前缀 gpt_4- 应命中 gpt_4-foo"
         );
 
         Ok(())
