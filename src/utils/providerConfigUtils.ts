@@ -10,55 +10,181 @@ const isPlainObject = (value: unknown): value is Record<string, any> => {
   return Object.prototype.toString.call(value) === "[object Object]";
 };
 
+// 与后端 `services/provider/live.rs`（CONFIG-04）的通用配置合并/剥离规则保持一致：
+// - 普通数组按多重集（multiset）处理：合并时保留目标顺序，仅追加没有「完全相等且
+//   尚未配对」目标项的片段项；剥离时先移除完全相等的项，再回退到子集匹配。
+// - 位置敏感的 argv 类数组（ATOMIC_ARRAY_KEYS）整体替换，仅在完全相等时移除。
+const ATOMIC_ARRAY_KEYS: ReadonlySet<string> = new Set([
+  "notify",
+  "args",
+  "command",
+]);
+
+const hasOwn = (obj: Record<string, any>, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
+
+// 与键顺序无关的稳定深比较（对应 serde_json `Value` 的 `==`）
+const jsonDeepEqual = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => jsonDeepEqual(item, b[index]));
+  }
+  if (isPlainObject(a)) {
+    if (!isPlainObject(b)) return false;
+    const aKeys = Object.keys(a);
+    if (aKeys.length !== Object.keys(b).length) return false;
+    return aKeys.every(
+      (key) => hasOwn(b, key) && jsonDeepEqual(a[key], b[key]),
+    );
+  }
+  return false;
+};
+
+// 对应 Rust `json_is_subset`：对象递归，数组按多重集子集匹配，标量严格相等
+const jsonIsSubset = (target: unknown, source: unknown): boolean => {
+  if (isPlainObject(source)) {
+    if (!isPlainObject(target)) return false;
+    return Object.entries(source).every(
+      ([key, value]) => hasOwn(target, key) && jsonIsSubset(target[key], value),
+    );
+  }
+  if (Array.isArray(source)) {
+    return Array.isArray(target) && jsonArrayContainsSubset(target, source);
+  }
+  return target === source;
+};
+
+// 每个片段项都能子集匹配到一个不同的目标项（对应 Rust `json_array_contains_subset`）
+const jsonArrayContainsSubset = (
+  targetArr: unknown[],
+  sourceArr: unknown[],
+): boolean => {
+  const matched = new Array<boolean>(targetArr.length).fill(false);
+  return sourceArr.every((sourceItem) => {
+    const index = targetArr.findIndex(
+      (targetItem, i) => !matched[i] && jsonIsSubset(targetItem, sourceItem),
+    );
+    if (index < 0) return false;
+    matched[index] = true;
+    return true;
+  });
+};
+
+// 多重集并集：保留目标顺序，片段项若没有完全相等且尚未配对的目标项则按序追加；
+// 重复应用不会再追加（对应 Rust `json_array_union`）
+const jsonArrayUnion = (targetArr: unknown[], sourceArr: unknown[]): void => {
+  const originalLength = targetArr.length;
+  const matched = new Array<boolean>(originalLength).fill(false);
+  sourceArr.forEach((sourceItem) => {
+    let index = -1;
+    for (let i = 0; i < originalLength; i++) {
+      if (!matched[i] && jsonDeepEqual(targetArr[i], sourceItem)) {
+        index = i;
+        break;
+      }
+    }
+    if (index >= 0) {
+      matched[index] = true;
+    } else {
+      targetArr.push(deepClone(sourceItem));
+    }
+  });
+};
+
+// 剥离片段数组项：每个片段项优先移除完全相等的目标项，没有时才回退到子集匹配，
+// 避免误删更丰富的供应商自有项（对应 Rust `json_remove_array_items`）
+const jsonRemoveArrayItems = (
+  targetArr: unknown[],
+  sourceArr: unknown[],
+): void => {
+  sourceArr.forEach((sourceItem) => {
+    let index = targetArr.findIndex((targetItem) =>
+      jsonDeepEqual(targetItem, sourceItem),
+    );
+    if (index < 0) {
+      index = targetArr.findIndex((targetItem) =>
+        jsonIsSubset(targetItem, sourceItem),
+      );
+    }
+    if (index >= 0) {
+      targetArr.splice(index, 1);
+    }
+  });
+};
+
+// 应用片段（对应 Rust `json_deep_merge`）：对象递归合并，数组取多重集并集，
+// argv 类数组与标量由片段值覆盖（"片段优先"）
 const deepMerge = (
   target: Record<string, any>,
   source: Record<string, any>,
 ): Record<string, any> => {
   Object.entries(source).forEach(([key, value]) => {
-    if (isPlainObject(value)) {
-      if (!isPlainObject(target[key])) {
-        target[key] = {};
-      }
-      deepMerge(target[key], value);
+    if (!hasOwn(target, key)) {
+      target[key] = deepClone(value);
+      return;
+    }
+    const current = target[key];
+    if (ATOMIC_ARRAY_KEYS.has(key) && Array.isArray(value)) {
+      target[key] = deepClone(value);
+    } else if (isPlainObject(current) && isPlainObject(value)) {
+      deepMerge(current, value);
+    } else if (Array.isArray(current) && Array.isArray(value)) {
+      jsonArrayUnion(current, value);
     } else {
-      // 直接覆盖非对象字段（数组/基础类型）
-      target[key] = value;
+      target[key] = deepClone(value);
     }
   });
   return target;
 };
 
+// 剥离片段（对应 Rust `json_deep_remove`）：数组移除片段项、清空后删除键；
+// argv 类数组仅在与片段完全相等时整体删除
 const deepRemove = (
   target: Record<string, any>,
   source: Record<string, any>,
 ) => {
   Object.entries(source).forEach(([key, value]) => {
-    if (!(key in target)) return;
+    if (!hasOwn(target, key)) return;
 
-    if (isPlainObject(value) && isPlainObject(target[key])) {
-      // 只移除完全匹配的嵌套属性
-      deepRemove(target[key], value);
-      if (Object.keys(target[key]).length === 0) {
-        delete target[key];
+    const current = target[key];
+    let removeKey = false;
+    if (isPlainObject(value) && isPlainObject(current)) {
+      deepRemove(current, value);
+      removeKey = Object.keys(current).length === 0;
+    } else if (Array.isArray(current) && Array.isArray(value)) {
+      if (ATOMIC_ARRAY_KEYS.has(key)) {
+        removeKey = jsonDeepEqual(current, value);
+      } else {
+        jsonRemoveArrayItems(current, value);
+        removeKey = current.length === 0;
       }
-    } else if (isSubset(target[key], value)) {
-      // 只有当值完全匹配时才删除
+    } else {
+      removeKey = jsonIsSubset(current, value);
+    }
+
+    if (removeKey) {
       delete target[key];
     }
   });
 };
 
-const isSubset = (target: any, source: any): boolean => {
+// 判断片段是否已应用到配置中：数组按多重集匹配；argv 类数组要求完全相等。
+// 故意比 Rust `json_is_subset` 更严格，确保开关只在「关闭时确实会移除」时显示为已应用。
+const isSubset = (target: unknown, source: unknown): boolean => {
   if (isPlainObject(source)) {
     if (!isPlainObject(target)) return false;
-    return Object.entries(source).every(([key, value]) =>
-      isSubset(target[key], value),
-    );
+    return Object.entries(source).every(([key, value]) => {
+      if (!hasOwn(target, key)) return false;
+      if (ATOMIC_ARRAY_KEYS.has(key) && Array.isArray(value)) {
+        return jsonDeepEqual(target[key], value);
+      }
+      return isSubset(target[key], value);
+    });
   }
 
   if (Array.isArray(source)) {
-    if (!Array.isArray(target) || target.length !== source.length) return false;
-    return source.every((item, index) => isSubset(target[index], item));
+    return Array.isArray(target) && jsonArrayContainsSubset(target, source);
   }
 
   return target === source;

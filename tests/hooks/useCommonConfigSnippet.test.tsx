@@ -121,6 +121,43 @@ describe("useCommonConfigSnippet", () => {
     });
   });
 
+  it("edit init keeps provider-only array items", async () => {
+    // Opted-in Claude provider as stored in the DB after backend normalization:
+    // only its own array item; the snippet item lives in the snippet.
+    getCommonConfigSnippetMock.mockResolvedValue(
+      pretty({ permissions: { allow: ["Read"] } }),
+    );
+    const stored = { permissions: { allow: ["Bash(ls)"] } };
+    let current = pretty(stored);
+    const onConfigChange = vi.fn((next: string) => {
+      current = next;
+    });
+
+    const { result, rerender } = renderHook(() =>
+      useCommonConfigSnippet({
+        settingsConfig: current,
+        getSettingsConfig: () => current,
+        onConfigChange,
+        initialData: { settingsConfig: stored },
+        initialEnabled: true,
+      }),
+    );
+
+    await waitFor(() => expect(onConfigChange).toHaveBeenCalled());
+    expect(JSON.parse(current).permissions.allow).toEqual(["Bash(ls)", "Read"]);
+
+    // Re-render with the merged config once the update guard has reset: the
+    // subset check keeps the toggle on (meta.commonConfigEnabled stays true).
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    rerender();
+    expect(result.current.useCommonConfig).toBe(true);
+    expect(JSON.parse(current).permissions.allow).toEqual(["Bash(ls)", "Read"]);
+    expect(onConfigChange).toHaveBeenCalledTimes(1);
+    expect(setCommonConfigSnippetMock).not.toHaveBeenCalled();
+  });
+
   it("keeps the toggle state while the config is transiently invalid JSON", async () => {
     const valid = pretty({ env: { COMMON_FLAG: "1" } });
 
