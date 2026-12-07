@@ -784,15 +784,7 @@ impl Database {
     /// Restore database from a backup file. Returns the safety backup ID.
     pub fn restore_from_backup(&self, filename: &str) -> Result<String, AppError> {
         // Security: validate filename to prevent path traversal
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid backup filename".to_string(),
-            ));
-        }
+        validate_backup_file_name(filename, NameRules::EXISTING)?;
 
         let backup_dir = get_app_config_dir().join("backups");
         let backup_path = backup_dir.join(filename);
@@ -913,45 +905,14 @@ impl Database {
 
     /// Rename a backup file. Returns the new filename.
     pub fn rename_backup(old_filename: &str, new_name: &str) -> Result<String, AppError> {
-        // Validate old filename (path traversal + .db suffix)
-        if old_filename.contains("..")
-            || old_filename.contains('/')
-            || old_filename.contains('\\')
-            || !old_filename.ends_with(".db")
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid backup filename".to_string(),
-            ));
-        }
+        // Validate old filename (single plain file name + .db suffix)
+        validate_backup_file_name(old_filename, NameRules::EXISTING)?;
 
-        // Clean new name
+        // Clean new name; the .db suffix is optional in the input
         let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::InvalidInput(
-                "New name cannot be empty".to_string(),
-            ));
-        }
-
-        // Length limit (without .db suffix)
-        let name_part = trimmed.strip_suffix(".db").unwrap_or(trimmed);
-        if name_part.len() > 100 {
-            return Err(AppError::InvalidInput(
-                "Name too long (max 100 characters)".to_string(),
-            ));
-        }
-
-        // Prevent path traversal in new name
-        if name_part.contains("..")
-            || name_part.contains('/')
-            || name_part.contains('\\')
-            || name_part.contains('\0')
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid characters in new name".to_string(),
-            ));
-        }
-
-        let new_filename = format!("{name_part}.db");
+        let name_part = trimmed.strip_suffix(BACKUP_FILE_SUFFIX).unwrap_or(trimmed);
+        let new_filename = format!("{name_part}{BACKUP_FILE_SUFFIX}");
+        validate_backup_file_name(&new_filename, NameRules::NEW_NAME)?;
 
         let backup_dir = get_app_config_dir().join("backups");
         let old_path = backup_dir.join(old_filename);
@@ -976,16 +937,8 @@ impl Database {
 
     /// Delete a backup file permanently.
     pub fn delete_backup(filename: &str) -> Result<(), AppError> {
-        // Validate filename (path traversal + .db suffix)
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid backup filename".to_string(),
-            ));
-        }
+        // Validate filename (single plain file name + .db suffix)
+        validate_backup_file_name(filename, NameRules::EXISTING)?;
 
         let backup_path = get_app_config_dir().join("backups").join(filename);
         if !backup_path.exists() {
@@ -998,6 +951,121 @@ impl Database {
         log::info!("Deleted backup: {filename}");
         Ok(())
     }
+}
+
+/// Which rules [`validate_backup_file_name`] applies.
+#[derive(Debug, Clone, Copy)]
+struct NameRules {
+    /// Rules for a new rename target typed by the user: on top of the basic
+    /// rules, reject characters and names that are invalid on Windows and
+    /// enforce the length limits, on every platform (portable names).
+    strict: bool,
+    /// Reject `:` anywhere: on Windows it can only appear as a drive prefix
+    /// (`C:evil.db`, which makes `Path::join` replace the backups dir) or an
+    /// NTFS stream, never in a real file name.
+    windows_paths: bool,
+}
+
+impl NameRules {
+    /// Names of backups that already exist (restore, delete, rename source).
+    /// On Unix `:` stays allowed so `before 10:30.db` remains manageable.
+    const EXISTING: Self = Self {
+        strict: false,
+        windows_paths: cfg!(windows),
+    };
+    /// A new rename target.
+    const NEW_NAME: Self = Self {
+        strict: true,
+        windows_paths: cfg!(windows),
+    };
+}
+
+/// Maximum length of a backup name without the `.db` suffix, in characters.
+const MAX_BACKUP_NAME_CHARS: usize = 100;
+/// Maximum length of a whole backup file name, in bytes (common FS limit).
+const MAX_BACKUP_FILE_NAME_BYTES: usize = 255;
+
+const BACKUP_FILE_SUFFIX: &str = ".db";
+
+/// Windows reserved device names; compared case-insensitively with the part
+/// of the file name before the first `.`.
+fn is_windows_reserved_device_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    match upper.as_bytes() {
+        [b'C', b'O', b'M', digit] | [b'L', b'P', b'T', digit] => digit.is_ascii_digit(),
+        _ => false,
+    }
+}
+
+/// Validate a backup file name (including its `.db` suffix) before it is
+/// joined to the backups directory.
+///
+/// Basic rules (every name): non-empty; no `/`, `\` or NUL; `Path::components`
+/// yields exactly one normal component equal to the name (no `.`/`..`, no root
+/// or drive prefix); ends with `.db`; with `windows_paths`, no `:` at all.
+///
+/// Strict rules (new rename targets): additionally no `:<>"|?*` or control
+/// characters, no Windows reserved device stem (`CON`, `PRN`, `AUX`, `NUL`,
+/// `COM0-9`, `LPT0-9`), no trailing `.` or space before `.db`, at most 100
+/// characters before `.db` and at most 255 bytes in total.
+fn validate_backup_file_name(name: &str, rules: NameRules) -> Result<(), AppError> {
+    let invalid = || {
+        AppError::InvalidInput(if rules.strict {
+            "Invalid characters in new name".to_string()
+        } else {
+            "Invalid backup filename".to_string()
+        })
+    };
+
+    let Some(name_part) = name.strip_suffix(BACKUP_FILE_SUFFIX) else {
+        return Err(invalid());
+    };
+
+    if rules.strict {
+        if name_part.is_empty() {
+            return Err(AppError::InvalidInput(
+                "New name cannot be empty".to_string(),
+            ));
+        }
+        if name_part.chars().count() > MAX_BACKUP_NAME_CHARS
+            || name.len() > MAX_BACKUP_FILE_NAME_BYTES
+        {
+            return Err(AppError::InvalidInput(format!(
+                "Name too long (max {MAX_BACKUP_NAME_CHARS} characters)"
+            )));
+        }
+    }
+
+    if name.contains(['/', '\\', '\0']) || (rules.windows_paths && name.contains(':')) {
+        return Err(invalid());
+    }
+
+    let mut components = Path::new(name).components();
+    let single_normal = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(part)), None) if part == std::ffi::OsStr::new(name)
+    );
+    if !single_normal {
+        return Err(invalid());
+    }
+
+    if rules.strict {
+        let has_invalid_char = name
+            .chars()
+            .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') || (c as u32) < 0x20);
+        let device_stem = name.split('.').next().unwrap_or_default();
+        if has_invalid_char
+            || is_windows_reserved_device_stem(device_stem)
+            || name_part.ends_with(['.', ' '])
+        {
+            return Err(invalid());
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1421,6 +1489,251 @@ mod tests {
             conn.query_row("SELECT COUNT(*) FROM model_pricing", [], |row| row.get(0))?
         };
         assert!(pricing_rows > 0, "restored DB should have seeded pricing");
+        Ok(())
+    }
+
+    fn name_rules(strict: bool, windows_paths: bool) -> super::NameRules {
+        super::NameRules {
+            strict,
+            windows_paths,
+        }
+    }
+
+    #[test]
+    fn backup_file_name_validation_table() {
+        let cjk = |n: usize| "备".repeat(n);
+        // (file name, strict, accepted without windows_paths, accepted with windows_paths)
+        let cases: Vec<(String, bool, bool, bool)> = vec![
+            // Existing names (restore, delete, rename source).
+            ("../x.db".into(), false, false, false),
+            ("a/b.db".into(), false, false, false),
+            ("a\\b.db".into(), false, false, false),
+            ("/abs.db".into(), false, false, false),
+            ("".into(), false, false, false),
+            ("x.txt".into(), false, false, false),
+            ("x.db.txt".into(), false, false, false),
+            ("x\0.db".into(), false, false, false),
+            ("C:evil.db".into(), false, true, false),
+            ("a:b.db".into(), false, true, false),
+            ("before 10:30.db".into(), false, true, false),
+            // Strict-only rules do not strand existing backups.
+            ("x?.db".into(), false, true, true),
+            ("con.db".into(), false, true, true),
+            ("db_backup_20250101_120000.db".into(), false, true, true),
+            ("备份 2025.db".into(), false, true, true),
+            // New rename targets (as `rename_backup` builds them: name + ".db").
+            ("C:x.db".into(), true, false, false),
+            ("x?.db".into(), true, false, false),
+            ("a:b.db".into(), true, false, false),
+            ("NUL.db".into(), true, false, false),
+            ("con.backup.db".into(), true, false, false),
+            ("Com1.db".into(), true, false, false),
+            ("lpt9.db".into(), true, false, false),
+            ("name..db".into(), true, false, false),
+            ("trailing .db".into(), true, false, false),
+            ("x<y.db".into(), true, false, false),
+            ("x>y.db".into(), true, false, false),
+            ("x\"y.db".into(), true, false, false),
+            ("x|y.db".into(), true, false, false),
+            ("x*y.db".into(), true, false, false),
+            ("tab\there.db".into(), true, false, false),
+            ("a/b.db".into(), true, false, false),
+            ("..\\x.db".into(), true, false, false),
+            ("".into(), true, false, false),
+            (".db".into(), true, false, false),
+            ("my backup.db".into(), true, true, true),
+            ("console.db".into(), true, true, true),
+            ("COM.db".into(), true, true, true),
+            ("a..b.db".into(), true, true, true),
+            ("备份 2025.db".into(), true, true, true),
+            // Length: 100 characters (not bytes) and 255 bytes in total.
+            (format!("{}.db", "a".repeat(100)), true, true, true),
+            (format!("{}.db", "a".repeat(101)), true, false, false),
+            (format!("{}.db", cjk(34)), true, true, true),
+            (
+                format!("{}{}.db", cjk(50), "a".repeat(50)),
+                true,
+                true,
+                true,
+            ),
+            (
+                format!("{}{}.db", cjk(50), "a".repeat(51)),
+                true,
+                false,
+                false,
+            ),
+            (format!("{}.db", cjk(84)), true, true, true),
+            (format!("{}.db", cjk(85)), true, false, false),
+            (format!("{}.db", cjk(100)), true, false, false),
+        ];
+
+        for (name, strict, accepted_unix, accepted_windows) in cases {
+            for (windows_paths, expected) in [(false, accepted_unix), (true, accepted_windows)] {
+                let result =
+                    super::validate_backup_file_name(&name, name_rules(strict, windows_paths));
+                assert_eq!(
+                    result.is_ok(),
+                    expected,
+                    "{name:?} strict={strict} windows_paths={windows_paths}: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn backup_file_name_validation_keeps_existing_messages() {
+        let message = |name: &str, strict: bool| match super::validate_backup_file_name(
+            name,
+            name_rules(strict, true),
+        ) {
+            Err(AppError::InvalidInput(message)) => message,
+            other => panic!("expected InvalidInput for {name:?}, got {other:?}"),
+        };
+
+        assert_eq!(message("../x.db", false), "Invalid backup filename");
+        assert_eq!(message("C:evil.db", false), "Invalid backup filename");
+        assert_eq!(message(".db", true), "New name cannot be empty");
+        assert_eq!(
+            message(&format!("{}.db", "a".repeat(101)), true),
+            "Name too long (max 100 characters)"
+        );
+        assert_eq!(message("C:x.db", true), "Invalid characters in new name");
+        assert_eq!(message("NUL.db", true), "Invalid characters in new name");
+    }
+
+    #[test]
+    #[serial]
+    fn rename_backup_rejects_drive_prefixed_new_name() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+        std::fs::write(env.backups_dir().join("a.db"), b"backup").expect("write backup");
+
+        for new_name in [
+            "C:x",
+            "C:x.db",
+            "x?",
+            "a:b",
+            "NUL",
+            "con.backup",
+            "name.",
+            "x<y",
+        ] {
+            let result = Database::rename_backup("a.db", new_name);
+            assert!(
+                matches!(result, Err(AppError::InvalidInput(_))),
+                "renaming to {new_name:?} must be rejected, got {result:?}"
+            );
+            assert_eq!(
+                env.backup_files(),
+                vec!["a.db".to_string()],
+                "a rejected rename to {new_name:?} must not touch the backups dir"
+            );
+        }
+        assert!(
+            !env.dir.path().join("x.db").exists() && !env.dir.path().join("C:x.db").exists(),
+            "nothing may be written outside the backups dir"
+        );
+
+        // The character (not byte) limit: a 34-character CJK name used to be
+        // rejected because it is longer than 100 bytes.
+        let cjk_name = "备".repeat(34);
+        let renamed = Database::rename_backup("a.db", &cjk_name)?;
+        assert_eq!(renamed, format!("{cjk_name}.db"));
+        assert_eq!(env.backup_files(), vec![renamed.clone()]);
+
+        // Existing names that only the strict rules reject (here a trailing
+        // space before `.db`) stay manageable as rename source and for delete.
+        std::fs::write(env.backups_dir().join("legacy .db"), b"backup").expect("write backup");
+        assert!(Database::rename_backup(&renamed, "legacy.").is_err());
+        let renamed_back = Database::rename_backup("legacy .db", "plain")?;
+        assert_eq!(renamed_back, "plain.db");
+        Database::delete_backup(&renamed_back)?;
+        Database::delete_backup(&renamed)?;
+        assert!(env.backup_files().is_empty());
+        Ok(())
+    }
+
+    /// Creates a backup holding provider "from-backup", then replaces the live
+    /// rows with "after-backup". Returns the backup file name.
+    fn backup_then_diverge(db: &Database) -> Result<String, AppError> {
+        insert_provider(db, "from-backup")?;
+        let backup = db.backup_database_file()?.expect("backup created");
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+        }
+        insert_provider(db, "after-backup")?;
+        Ok(file_name(&backup))
+    }
+
+    #[test]
+    #[serial]
+    fn restore_and_sync_runs_sync_after_restore() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = std::sync::Arc::new(Database::memory()?);
+        let backup = backup_then_diverge(&db)?;
+
+        let mut synced_providers = None;
+        let payload = crate::commands::restore_and_sync(db.clone(), &backup, |synced_db| {
+            synced_providers = Some(provider_ids(&synced_db)?);
+            Ok(())
+        })?;
+
+        assert_eq!(
+            synced_providers,
+            Some(vec!["from-backup".to_string()]),
+            "the sync must run once, after the restore, on the restored DB"
+        );
+        assert_eq!(payload["success"], serde_json::json!(true));
+        let safety_id = payload["backupId"].as_str().expect("backupId");
+        assert!(env.backups_dir().join(format!("{safety_id}.db")).exists());
+        assert!(payload.get("warning").is_none(), "no warning on success");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_and_sync_reports_sync_failure_as_warning() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        let db = std::sync::Arc::new(Database::memory()?);
+        let backup = backup_then_diverge(&db)?;
+
+        let payload = crate::commands::restore_and_sync(db.clone(), &backup, |_| {
+            Err(AppError::Message("live sync boom".to_string()))
+        })?;
+
+        assert_eq!(payload["success"], serde_json::json!(true));
+        assert!(payload["backupId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        let warning = payload["warning"].as_str().expect("warning field");
+        assert!(warning.contains("live sync boom"), "warning: {warning}");
+        assert_eq!(
+            provider_ids(&db)?,
+            vec!["from-backup".to_string()],
+            "a failed sync must not roll the restore back"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_and_sync_skips_sync_when_restore_fails() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = std::sync::Arc::new(Database::memory()?);
+        insert_provider(&db, "live")?;
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+
+        for filename in ["../evil.db", "missing.db"] {
+            let mut sync_called = false;
+            let result = crate::commands::restore_and_sync(db.clone(), filename, |_| {
+                sync_called = true;
+                Ok(())
+            });
+            assert!(result.is_err(), "restoring {filename} must fail");
+            assert!(!sync_called, "no sync after a failed restore of {filename}");
+        }
+        assert_eq!(provider_ids(&db)?, vec!["live".to_string()]);
         Ok(())
     }
 

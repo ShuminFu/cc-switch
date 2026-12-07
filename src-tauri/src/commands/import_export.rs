@@ -2,11 +2,13 @@
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::Arc;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::sync_support::{
-    post_sync_warning_from_result, run_post_import_sync, success_payload_with_warning,
+    post_sync_warning_from_result, restore_payload_with_warning, run_post_import_sync,
+    success_payload_with_warning,
 };
 use crate::database::backup::BackupEntry;
 use crate::database::Database;
@@ -45,10 +47,12 @@ pub async fn import_config_from_file(
 ) -> Result<Value, String> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
+    let switch_locks = state.proxy_service.switch_locks();
     tauri::async_runtime::spawn_blocking(move || {
         let path_buf = PathBuf::from(&filePath);
         let backup_id = db.import_sql(&path_buf)?;
-        let warning = post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync)));
+        let warning =
+            post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync, switch_locks)));
         if let Some(msg) = warning.as_ref() {
             log::warn!("[Import] post-import sync warning: {msg}");
         }
@@ -62,8 +66,9 @@ pub async fn import_config_from_file(
 #[tauri::command]
 pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, String> {
     let db = state.db.clone();
+    let switch_locks = state.proxy_service.switch_locks();
     tauri::async_runtime::spawn_blocking(move || {
-        let app_state = AppState::new(db);
+        let app_state = AppState::new_with_switch_locks(db, switch_locks);
         ProviderService::sync_current_to_live(&app_state)?;
         Ok::<_, AppError>(json!({
             "success": true,
@@ -147,17 +152,44 @@ pub fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
     Database::list_backups().map_err(|e| e.to_string())
 }
 
+/// Restore the database from a backup file, then project the restored state
+/// (current providers, MCP servers, skills) to the live configs, like a SQL
+/// import does.
+///
+/// A failed restore returns `Err` without syncing. A failed sync does not roll
+/// the restore back: it is reported as `warning` in the success payload
+/// `{ success, backupId, warning? }`.
+pub(crate) fn restore_and_sync(
+    db: Arc<Database>,
+    filename: &str,
+    sync: impl FnOnce(Arc<Database>) -> Result<(), AppError>,
+) -> Result<Value, AppError> {
+    let safety_id = db.restore_from_backup(filename)?;
+    let warning = post_sync_warning_from_result(Ok(sync(db)));
+    if let Some(msg) = warning.as_ref() {
+        log::warn!("[Restore] post-restore sync warning: {msg}");
+    }
+    Ok(restore_payload_with_warning(safety_id, warning))
+}
+
 /// Restore database from a backup file
 #[tauri::command]
 pub async fn restore_db_backup(
     state: State<'_, AppState>,
     filename: String,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.restore_from_backup(&filename))
-        .await
-        .map_err(|e| format!("Restore failed: {e}"))?
-        .map_err(|e: AppError| e.to_string())
+    // The post-restore live sync must serialize with the main state's provider
+    // switches and takeover toggles, so it shares their switch locks.
+    let switch_locks = state.proxy_service.switch_locks();
+    tauri::async_runtime::spawn_blocking(move || {
+        restore_and_sync(db, &filename, move |db| {
+            run_post_import_sync(db, switch_locks)
+        })
+    })
+    .await
+    .map_err(|e| format!("Restore failed: {e}"))?
+    .map_err(|e: AppError| e.to_string())
 }
 
 /// Rename a database backup file

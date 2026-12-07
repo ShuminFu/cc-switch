@@ -8,6 +8,7 @@ import { UniversalProviderFormModal } from "./UniversalProviderFormModal";
 import { universalProvidersApi } from "@/lib/api";
 import type { UniversalProvider, UniversalProvidersMap } from "@/types";
 import { deepClone } from "@/utils/deepClone";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 export function UniversalProviderPanel() {
   const { t } = useTranslation();
@@ -79,6 +80,7 @@ export function UniversalProviderPanel() {
           t("universalProvider.saveError", {
             defaultValue: "保存统一供应商失败",
           }),
+          { description: extractErrorMessage(error) || undefined },
         );
       }
     },
@@ -104,6 +106,7 @@ export function UniversalProviderPanel() {
           t("universalProvider.saveAndSyncError", {
             defaultValue: "保存并同步失败",
           }),
+          { description: extractErrorMessage(error) || undefined },
         );
       }
     },
@@ -126,6 +129,7 @@ export function UniversalProviderPanel() {
         t("universalProvider.deleteError", {
           defaultValue: "删除统一供应商失败",
         }),
+        { description: extractErrorMessage(error) || undefined },
       );
     } finally {
       setDeleteConfirm({ open: false, id: "", name: "" });
@@ -147,6 +151,7 @@ export function UniversalProviderPanel() {
         t("universalProvider.syncError", {
           defaultValue: "同步统一供应商失败",
         }),
+        { description: extractErrorMessage(error) || undefined },
       );
     } finally {
       setSyncConfirm({ open: false, id: "", name: "" });
@@ -190,6 +195,7 @@ export function UniversalProviderPanel() {
           t("universalProvider.duplicateError", {
             defaultValue: "复制统一供应商失败",
           }),
+          { description: extractErrorMessage(error) || undefined },
         );
       }
     },

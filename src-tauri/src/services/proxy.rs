@@ -72,12 +72,28 @@ pub struct HotSwitchOutcome {
 
 impl ProxyService {
     pub fn new(db: Arc<Database>) -> Self {
+        Self::new_with_switch_locks(db, SwitchLockManager::new())
+    }
+
+    /// Build a service that shares an existing set of per-app switch locks, so
+    /// live writes through it serialize with the main state's switches and
+    /// takeover toggles.
+    pub(crate) fn new_with_switch_locks(
+        db: Arc<Database>,
+        switch_locks: SwitchLockManager,
+    ) -> Self {
         Self {
             db,
             server: Arc::new(RwLock::new(None)),
             app_handle: Arc::new(RwLock::new(None)),
-            switch_locks: SwitchLockManager::new(),
+            switch_locks,
         }
+    }
+
+    /// The per-app switch locks of this service (a cheap handle to the same
+    /// locks, not a copy of them).
+    pub(crate) fn switch_locks(&self) -> SwitchLockManager {
+        self.switch_locks.clone()
     }
 
     #[cfg(test)]
@@ -2294,7 +2310,7 @@ impl ProxyService {
     }
 
     /// 仅供已持有 per-app 切换锁的调用方使用。
-    async fn update_live_backup_from_provider_inner(
+    pub(crate) async fn update_live_backup_from_provider_inner(
         &self,
         app_type: &str,
         provider: &Provider,

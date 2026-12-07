@@ -3,12 +3,23 @@ use std::sync::Arc;
 
 use crate::database::Database;
 use crate::error::AppError;
+use crate::proxy::switch_lock::SwitchLockManager;
 use crate::services::provider::ProviderService;
 use crate::settings;
 use crate::store::AppState;
 
-pub(crate) fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
-    let app_state = AppState::new(db);
+/// Project the freshly imported/restored DB to the live configs, then reload
+/// the settings.
+///
+/// `switch_locks` must be the main state's locks
+/// (`state.proxy_service.switch_locks()`): the sync runs on a secondary state
+/// built here, and its live writes have to serialize with provider switches
+/// and takeover toggles of the running app.
+pub(crate) fn run_post_import_sync(
+    db: Arc<Database>,
+    switch_locks: SwitchLockManager,
+) -> Result<(), AppError> {
+    let app_state = AppState::new_with_switch_locks(db, switch_locks);
     // The live sync is best-effort and may report partial failures; the restored
     // settings must be reloaded regardless, then the sync result is returned.
     let sync_result = ProviderService::sync_current_to_live(&app_state);
@@ -56,10 +67,46 @@ pub(crate) fn success_payload_with_warning(backup_id: String, warning: Option<St
     )
 }
 
+/// Payload of a database-backup restore: `{ success, backupId, warning? }`,
+/// where `backupId` is the safety backup taken before the restore and
+/// `warning` reports a failed post-restore live sync.
+pub(crate) fn restore_payload_with_warning(backup_id: String, warning: Option<String>) -> Value {
+    attach_warning(
+        json!({
+            "success": true,
+            "backupId": backup_id
+        }),
+        warning,
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{attach_warning, post_sync_warning_from_result};
+    use super::{attach_warning, post_sync_warning_from_result, restore_payload_with_warning};
     use serde_json::json;
+
+    #[test]
+    fn restore_payload_with_warning_includes_warning_only_when_present() {
+        let payload = restore_payload_with_warning("safety-1".to_string(), None);
+        assert_eq!(
+            payload,
+            json!({ "success": true, "backupId": "safety-1" }),
+            "no warning field without a warning"
+        );
+
+        let payload = restore_payload_with_warning(
+            "safety-2".to_string(),
+            Some("live sync failed".to_string()),
+        );
+        assert_eq!(
+            payload,
+            json!({
+                "success": true,
+                "backupId": "safety-2",
+                "warning": "live sync failed"
+            })
+        );
+    }
 
     #[test]
     fn post_sync_warning_from_result_returns_none_on_success() {

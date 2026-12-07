@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { backupsApi } from "@/lib/api";
+import { backupsApi, providersApi } from "@/lib/api";
 
 export function useBackupManager() {
   const queryClient = useQueryClient();
@@ -25,6 +25,13 @@ export function useBackupManager() {
       await queryClient.invalidateQueries();
       // Refetch backup list
       await refetch();
+      // The restored DB may have different current providers: refresh the tray
+      // (best-effort, the restore itself already succeeded).
+      try {
+        await providersApi.updateTrayMenu();
+      } catch (error) {
+        console.error("[useBackupManager] Failed to refresh tray menu", error);
+      }
     },
   });
 

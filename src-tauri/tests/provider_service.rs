@@ -1,8 +1,9 @@
 use serde_json::json;
 
 use cc_switch_lib::{
-    get_claude_settings_path, read_json_file, write_codex_live_atomic, AppError, AppType, McpApps,
-    McpServer, MultiAppConfig, Provider, ProviderMeta, ProviderService,
+    get_claude_settings_path, read_json_file, write_codex_live_atomic, AppError, AppState, AppType,
+    McpApps, McpServer, MultiAppConfig, Provider, ProviderMeta, ProviderService, UniversalProvider,
+    UniversalProviderApps,
 };
 
 #[path = "support.rs"]
@@ -3322,6 +3323,321 @@ fn recover_from_crash_without_backup_cleans_placeholder_instead_of_writing_it_ba
             .map(|url| !url.starts_with("http://127.0.0.1"))
             .unwrap_or(true),
         "recovery must drop the local proxy base URL"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Universal provider sync / delete
+// ---------------------------------------------------------------------------
+
+const UNIVERSAL_ID: &str = "uni";
+const UNIVERSAL_CLAUDE_CHILD: &str = "universal-claude-uni";
+
+fn claude_only_universal(api_key: &str) -> UniversalProvider {
+    let mut provider = UniversalProvider::new(
+        UNIVERSAL_ID.to_string(),
+        "Universal".to_string(),
+        "newapi".to_string(),
+        "https://universal.example".to_string(),
+        api_key.to_string(),
+    );
+    provider.apps = UniversalProviderApps {
+        claude: true,
+        codex: false,
+        gemini: false,
+    };
+    provider
+}
+
+fn upsert_and_sync_universal(state: &AppState, provider: UniversalProvider) {
+    ProviderService::upsert_universal(state, provider).expect("upsert universal provider");
+    ProviderService::sync_universal_to_apps(state, UNIVERSAL_ID).expect("sync universal provider");
+}
+
+fn read_claude_live_token() -> Option<String> {
+    let live: serde_json::Value =
+        read_json_file(&get_claude_settings_path()).expect("read claude live settings");
+    live.get("env")
+        .and_then(|env| env.get("ANTHROPIC_AUTH_TOKEN"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+fn stored_claude_child(state: &AppState) -> Option<Provider> {
+    state
+        .db
+        .get_provider_by_id(UNIVERSAL_CLAUDE_CHILD, AppType::Claude.as_str())
+        .expect("read universal claude child")
+}
+
+/// Universal provider whose Claude child is created by a sync and then selected,
+/// so it is the current provider and owns `~/.claude/settings.json`.
+fn state_with_current_universal_claude_child(api_key: &str) -> AppState {
+    let state = create_test_state().expect("create test state");
+    upsert_and_sync_universal(&state, claude_only_universal(api_key));
+    ProviderService::switch(&state, AppType::Claude, UNIVERSAL_CLAUDE_CHILD)
+        .expect("switch to universal claude child");
+    assert_eq!(read_claude_live_token().as_deref(), Some(api_key));
+    state
+}
+
+#[test]
+fn universal_sync_rewrites_live_for_current_child() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("old-key");
+
+    upsert_and_sync_universal(&state, claude_only_universal("new-key"));
+
+    assert_eq!(
+        read_claude_live_token().as_deref(),
+        Some("new-key"),
+        "syncing the universal provider must refresh live for the current child"
+    );
+}
+
+#[test]
+fn universal_sync_then_switch_keeps_new_key() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("old-key");
+    state
+        .db
+        .save_provider(
+            AppType::Claude.as_str(),
+            &Provider::with_id(
+                "other".to_string(),
+                "Other".to_string(),
+                json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "other-key" } }),
+                None,
+            ),
+        )
+        .expect("save other provider");
+
+    upsert_and_sync_universal(&state, claude_only_universal("new-key"));
+    ProviderService::switch(&state, AppType::Claude, "other").expect("switch away");
+
+    let child = stored_claude_child(&state).expect("child still exists");
+    assert_eq!(
+        child
+            .settings_config
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_AUTH_TOKEN"))
+            .and_then(|v| v.as_str()),
+        Some("new-key"),
+        "the backfill on switch-away must not revert the synced key"
+    );
+    assert_eq!(read_claude_live_token().as_deref(), Some("other-key"));
+}
+
+#[test]
+fn universal_sync_under_takeover_updates_backup_only() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("old-key");
+
+    let taken_over_live = json!({
+        "env": {
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:5000",
+            "ANTHROPIC_AUTH_TOKEN": "PROXY_MANAGED"
+        }
+    });
+    let settings_path = get_claude_settings_path();
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&taken_over_live).expect("serialize taken over live"),
+    )
+    .expect("write taken over live");
+    futures::executor::block_on(state.db.save_live_backup("claude", "{\"env\":{}}"))
+        .expect("seed live backup");
+
+    upsert_and_sync_universal(&state, claude_only_universal("new-key"));
+
+    let live_after: serde_json::Value =
+        read_json_file(&settings_path).expect("read live settings after sync");
+    assert_eq!(
+        live_after, taken_over_live,
+        "sync must not overwrite live while takeover owns it"
+    );
+
+    let backup = futures::executor::block_on(state.db.get_live_backup("claude"))
+        .expect("get live backup")
+        .expect("backup exists");
+    let backup_value: serde_json::Value =
+        serde_json::from_str(&backup.original_config).expect("parse backup value");
+    assert_eq!(
+        backup_value
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_AUTH_TOKEN"))
+            .and_then(|v| v.as_str()),
+        Some("new-key"),
+        "the restore backup should receive the synced key"
+    );
+}
+
+#[test]
+fn universal_sync_non_current_child_does_not_touch_live() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_provider(
+            AppType::Claude.as_str(),
+            &Provider::with_id(
+                "other".to_string(),
+                "Other".to_string(),
+                json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "other-key" } }),
+                None,
+            ),
+        )
+        .expect("save other provider");
+    ProviderService::switch(&state, AppType::Claude, "other").expect("switch to other");
+    let settings_path = get_claude_settings_path();
+    let live_before = std::fs::read_to_string(&settings_path).expect("read live before");
+
+    upsert_and_sync_universal(&state, claude_only_universal("first-key"));
+    upsert_and_sync_universal(&state, claude_only_universal("second-key"));
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read live after"),
+        live_before,
+        "syncing a non-current child must not write live"
+    );
+    let child = stored_claude_child(&state).expect("child exists");
+    assert_eq!(
+        child
+            .settings_config
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_AUTH_TOKEN"))
+            .and_then(|v| v.as_str()),
+        Some("second-key")
+    );
+}
+
+#[test]
+fn universal_sync_preserves_child_meta_and_sort_index() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    let mut universal = claude_only_universal("key");
+    universal.icon = Some("universal-icon".to_string());
+    upsert_and_sync_universal(&state, universal.clone());
+
+    let mut child = stored_claude_child(&state).expect("child exists");
+    let created_at = child.created_at;
+    child.meta = Some(ProviderMeta {
+        common_config_enabled: Some(true),
+        ..Default::default()
+    });
+    child.sort_index = Some(7);
+    child.icon_color = Some("#123456".to_string());
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &child)
+        .expect("save child-owned state");
+
+    universal.notes = Some("edited notes".to_string());
+    universal.name = "Universal Renamed".to_string();
+    universal.sort_index = Some(1);
+    universal.created_at = Some(1);
+    upsert_and_sync_universal(&state, universal);
+
+    let child = stored_claude_child(&state).expect("child exists");
+    assert_eq!(
+        child.meta.as_ref().and_then(|m| m.common_config_enabled),
+        Some(true),
+        "the child's commonConfigEnabled must survive a sync"
+    );
+    assert_eq!(child.sort_index, Some(7), "drag-sorted position survives");
+    assert_eq!(child.created_at, created_at, "created_at survives");
+    assert_eq!(child.notes.as_deref(), Some("edited notes"));
+    assert_eq!(child.name, "Universal Renamed");
+    assert_eq!(child.icon.as_deref(), Some("universal-icon"));
+    assert_eq!(
+        child.icon_color.as_deref(),
+        Some("#123456"),
+        "the child's icon color is kept while the universal provider has none"
+    );
+}
+
+#[test]
+fn delete_universal_refuses_when_child_is_current() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("key");
+
+    let err = ProviderService::delete_universal(&state, UNIVERSAL_ID)
+        .expect_err("deleting a universal provider with a current child must fail");
+    match err {
+        AppError::Localized { key, .. } => assert_eq!(key, "provider.delete_current_forbidden"),
+        other => panic!("expected a localized error, got {other:?}"),
+    }
+
+    assert!(
+        ProviderService::get_universal(&state, UNIVERSAL_ID)
+            .expect("read universal provider")
+            .is_some(),
+        "the universal provider must still exist"
+    );
+    assert!(
+        stored_claude_child(&state).is_some(),
+        "the current child must still exist"
+    );
+}
+
+#[test]
+fn delete_universal_removes_non_current_children() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    upsert_and_sync_universal(&state, claude_only_universal("key"));
+    assert!(stored_claude_child(&state).is_some());
+
+    ProviderService::delete_universal(&state, UNIVERSAL_ID).expect("delete universal provider");
+
+    assert!(ProviderService::get_universal(&state, UNIVERSAL_ID)
+        .expect("read universal provider")
+        .is_none());
+    assert!(stored_claude_child(&state).is_none());
+}
+
+#[test]
+fn universal_sync_disabling_app_keeps_current_child() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("key");
+    let settings_path = get_claude_settings_path();
+    let live_before = std::fs::read_to_string(&settings_path).expect("read live before");
+
+    let mut universal = claude_only_universal("key");
+    universal.apps.claude = false;
+    upsert_and_sync_universal(&state, universal);
+
+    assert!(
+        stored_claude_child(&state).is_some(),
+        "a current child must not be deleted when its app is disabled"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).expect("read live after"),
+        live_before,
+        "live must stay unchanged"
     );
 }
 

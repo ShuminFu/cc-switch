@@ -87,8 +87,9 @@ export function BackupListSection({
   const handleRestore = async () => {
     if (!confirmFilename) return;
     try {
-      const safetyId = await restore(confirmFilename);
+      const result = await restore(confirmFilename);
       setConfirmFilename(null);
+      const safetyId = result.backupId;
       toast.success(
         t("settings.backupManager.restoreSuccess", {
           defaultValue: "Restore successful! Safety backup created",
@@ -101,6 +102,19 @@ export function BackupListSection({
           closeButton: true,
         },
       );
+      if (result.warning) {
+        toast.warning(
+          t("settings.backupManager.restorePartialSuccess", {
+            defaultValue:
+              "Backup restored, but syncing the live configuration failed. Switch providers once to retry.",
+          }),
+          {
+            description: result.warning,
+            duration: 8000,
+            closeButton: true,
+          },
+        );
+      }
     } catch (error) {
       const detail =
         extractErrorMessage(error) ||
@@ -423,7 +437,7 @@ export function BackupListSection({
             <DialogDescription>
               {t("settings.backupManager.confirmMessage", {
                 defaultValue:
-                  "Restoring this backup will overwrite the current database. A safety backup will be created first.",
+                  "Restoring this backup will overwrite the current database. A safety backup will be created first. The live configuration of the current providers, MCP servers and skills will then be rewritten from the restored data.",
               })}
             </DialogDescription>
           </DialogHeader>
