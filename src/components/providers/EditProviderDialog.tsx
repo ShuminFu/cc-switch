@@ -247,10 +247,11 @@ export function EditProviderDialog({
         <div
           role="status"
           aria-label={t("common.loading")}
-          className="flex items-center justify-center py-16"
+          // Fades in, so the usual few-ms local read shows no flash (the
+          // fade sits on the wrapper: both are `animation` utilities)
+          className="flex items-center justify-center py-16 animate-fade-in"
         >
-          {/* Fades in, so the usual few-ms local read shows no flash */}
-          <Loader2 className="h-6 w-6 animate-spin animate-fade-in text-muted-foreground" />
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
       ) : (
         <ProviderForm
