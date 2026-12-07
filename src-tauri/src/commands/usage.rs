@@ -224,9 +224,8 @@ pub async fn update_model_pricing(
     cache_creation_cost: String,
 ) -> Result<(), AppError> {
     run_db(state.db.clone(), move |db| {
-        let model_id = model_id.trim().to_string();
         let display_name = display_name.trim().to_string();
-        if model_id.is_empty() {
+        if model_id.trim().is_empty() {
             return Err(AppError::localized(
                 "usage.modelIdRequired",
                 "模型 ID 不能为空",
@@ -263,6 +262,8 @@ pub async fn update_model_pricing(
             }
         }
 
+        // 传原样 ID（不 trim）：编辑早期未 trim 保存的定价行时，DAO 要按原样 ID
+        // 删除旧行，否则旧行会作为重复项一直留着。DAO 自己负责 trim 和归一化。
         let stored_id = db.upsert_model_pricing(
             &model_id,
             &display_name,
@@ -271,7 +272,7 @@ pub async fn update_model_pricing(
             cache_read_cost.trim(),
             cache_creation_cost.trim(),
         )?;
-        if stored_id != model_id {
+        if stored_id != model_id.trim() {
             log::info!("模型定价 ID 已归一化保存: {model_id} -> {stored_id}");
         }
 
