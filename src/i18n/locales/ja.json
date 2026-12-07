@@ -987,7 +987,13 @@
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
-    "collapseContent": "折りたたむ"
+    "collapseContent": "折りたたむ",
+    "usage": {
+      "summary": "{{requests}} リクエスト · 入力 {{input}} / 出力 {{output}} · キャッシュ {{cache}} · {{cost}}",
+      "models": "モデル: {{models}}",
+      "unpricedNote": "料金未設定のリクエストを含む",
+      "retentionNote": "記録済みの使用量ログからの推定値です。詳細ログの保持期間を過ぎたリクエストはセッション ID のない日次集計としてのみ残るため、含まれません。"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

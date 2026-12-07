@@ -1,11 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
 import { resolveUsageRange } from "@/lib/usageRange";
-import type {
-  LogFilters,
-  RequestLog,
-  UsageRangeSelection,
-  UsageScopeFilters,
+import {
+  supportsSessionUsage,
+  type LogFilters,
+  type RequestLog,
+  type UsageRangeSelection,
+  type UsageScopeFilters,
 } from "@/types/usage";
 
 const DEFAULT_REFETCH_INTERVAL_MS = 30000;
@@ -127,6 +128,8 @@ export const usageKeys = {
     [...usageKeys.all, "detail", requestId] as const,
   pricing: () => [...usageKeys.all, "pricing"] as const,
   unpricedModels: () => [...usageKeys.all, "unpriced-models"] as const,
+  session: (providerId: string, sessionId: string) =>
+    [...usageKeys.all, "session", providerId, sessionId] as const,
   script: (providerId: string, appType: string) =>
     [...usageKeys.all, providerId, appType] as const,
 };
@@ -308,6 +311,16 @@ export function useUnpricedModels() {
   return useQuery({
     queryKey: usageKeys.unpricedModels(),
     queryFn: usageApi.getUnpricedModels,
+  });
+}
+
+/** Usage of one Session Manager session; idle for providers without session ids. */
+export function useSessionUsage(providerId: string, sessionId: string) {
+  return useQuery({
+    queryKey: usageKeys.session(providerId, sessionId),
+    queryFn: () => usageApi.getSessionUsage(providerId, sessionId),
+    enabled: supportsSessionUsage(providerId) && sessionId !== "",
+    staleTime: 30_000,
   });
 }
 

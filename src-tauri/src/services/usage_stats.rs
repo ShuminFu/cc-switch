@@ -2327,6 +2327,176 @@ impl Database {
     }
 }
 
+/// 一个 Claude Code / Codex / Gemini CLI 会话的用量汇总（会话管理详情头部展示）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsageSummary {
+    pub request_count: u64,
+    /// 缓存归一化后的 fresh input（与 Dashboard 同口径）。
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub total_cost_usd: String,
+    /// 用到的模型，按 tokens 降序，最多 [`SESSION_USAGE_MAX_MODELS`] 个。
+    pub models: Vec<String>,
+    pub first_at: Option<i64>,
+    pub last_at: Option<i64>,
+    /// 有成功且有用量、倍率非 0、回填后成本仍为 0 的请求（与前端
+    /// `isUnpricedUsage` 同口径）：总成本因此偏低。
+    pub has_unpriced: bool,
+}
+
+const SESSION_ID_MAX_LEN: usize = 200;
+const SESSION_USAGE_MAX_MODELS: usize = 5;
+
+/// 会话管理的 providerId -> 用量日志的 app_type。只有这些应用的用量行带着与
+/// 会话管理相同的会话 ID（会话日志导入与代理请求头都取自同一个 ID）。
+fn session_usage_app_type(provider_id: &str) -> Option<&'static str> {
+    match provider_id {
+        "claude" => Some("claude"),
+        "codex" => Some("codex"),
+        "gemini" => Some("gemini"),
+        _ => None,
+    }
+}
+
+/// 一行用量是否“有用量却没算出成本”，镜像前端 `isUnpricedUsage`。
+fn is_unpriced_usage(log: &RequestLogDetail) -> bool {
+    let has_usage = log.input_tokens > 0
+        || log.output_tokens > 0
+        || log.cache_read_tokens > 0
+        || log.cache_creation_tokens > 0;
+    let zero_multiplier = rust_decimal::Decimal::from_str(log.cost_multiplier.trim())
+        .is_ok_and(|multiplier| multiplier.is_zero());
+    (200..300).contains(&log.status_code)
+        && has_usage
+        && !zero_multiplier
+        && rust_decimal::Decimal::from_str(&log.total_cost_usd).is_ok_and(|cost| cost.is_zero())
+}
+
+impl Database {
+    /// 汇总一个会话的用量与估算成本；该会话没有任何用量行时返回 `None`。
+    ///
+    /// Codex 代理行的会话 ID 带 `codex_` 前缀（见 `proxy::session`），会话日志行
+    /// 是原始 thread id，两者合并；与 proxy 行重复的会话日志行只计一次。零成本行
+    /// 先按当前定价补算（与请求日志列表相同，会写回数据库）。超出明细保留期的
+    /// 请求已汇总进日表、不带会话 ID，不计入。
+    pub fn get_session_usage(
+        &self,
+        app_type: &str,
+        session_id: &str,
+    ) -> Result<Option<SessionUsageSummary>, AppError> {
+        let Some(app_type) = session_usage_app_type(app_type) else {
+            return Err(AppError::InvalidInput(format!(
+                "不支持按会话统计用量的应用: {app_type}"
+            )));
+        };
+        if session_id.trim().is_empty() || session_id.len() > SESSION_ID_MAX_LEN {
+            return Err(AppError::InvalidInput(format!(
+                "会话 ID 无效: 不能为空且不超过 {SESSION_ID_MAX_LEN} 个字符"
+            )));
+        }
+        let proxy_session_id = if app_type == "codex" {
+            format!("codex_{session_id}")
+        } else {
+            session_id.to_string()
+        };
+
+        let conn = lock_conn!(self.conn);
+        let effective = effective_usage_log_filter("l");
+        let mut logs = {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT l.request_id, l.provider_id, NULL AS provider_name, l.app_type, l.model,
+                        l.request_model, l.cost_multiplier,
+                        l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+                        l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd,
+                        l.cache_creation_cost_usd, l.total_cost_usd, l.is_streaming, l.latency_ms,
+                        l.first_token_ms, l.duration_ms, l.status_code, l.error_message, l.created_at,
+                        l.data_source, l.pricing_model, l.input_token_semantics
+                 FROM proxy_request_logs l
+                 WHERE l.app_type = ?1
+                   AND l.session_id IN (?2, ?3)
+                   AND {effective}"
+            ))?;
+            let rows = stmt.query_map(
+                params![app_type, session_id, proxy_session_id],
+                row_to_request_log_detail,
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if logs.is_empty() {
+            return Ok(None);
+        }
+
+        // 补算可能写回多行：放进一个事务，避免逐行提交。
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("启动会话用量补算事务失败: {e}")))?;
+        let mut pricing_cache = PricingCache::new();
+        for log in &mut logs {
+            Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)?;
+        }
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交会话用量补算事务失败: {e}")))?;
+        drop(conn);
+
+        let mut total_cost = rust_decimal::Decimal::ZERO;
+        let mut model_tokens: HashMap<&str, u64> = HashMap::new();
+        let mut summary = SessionUsageSummary {
+            request_count: logs.len() as u64,
+            first_at: logs.iter().map(|log| log.created_at).min(),
+            last_at: logs.iter().map(|log| log.created_at).max(),
+            has_unpriced: logs.iter().any(is_unpriced_usage),
+            ..Default::default()
+        };
+        for log in &logs {
+            let input = billable_input_tokens(
+                &log.app_type,
+                log.input_token_semantics,
+                log.input_tokens as u64,
+                log.cache_read_tokens as u64,
+                log.cache_creation_tokens as u64,
+            );
+            let output = log.output_tokens as u64;
+            let cache_read = log.cache_read_tokens as u64;
+            let cache_creation = log.cache_creation_tokens as u64;
+            summary.input_tokens += input;
+            summary.output_tokens += output;
+            summary.cache_read_tokens += cache_read;
+            summary.cache_creation_tokens += cache_creation;
+            total_cost += rust_decimal::Decimal::from_str(&log.total_cost_usd)
+                .unwrap_or(rust_decimal::Decimal::ZERO);
+
+            let model = [
+                log.pricing_model.as_deref(),
+                Some(log.model.as_str()),
+                log.request_model.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|model| !is_placeholder_pricing_model(model));
+            if let Some(model) = model {
+                *model_tokens.entry(model).or_default() +=
+                    input + output + cache_read + cache_creation;
+            }
+        }
+
+        let mut models: Vec<(&str, u64)> = model_tokens.into_iter().collect();
+        models.sort_by(|(a_model, a_tokens), (b_model, b_tokens)| {
+            b_tokens.cmp(a_tokens).then_with(|| a_model.cmp(b_model))
+        });
+        summary.models = models
+            .into_iter()
+            .take(SESSION_USAGE_MAX_MODELS)
+            .map(|(model, _)| model.to_string())
+            .collect();
+        summary.total_cost_usd = total_cost.normalize().to_string();
+
+        Ok(Some(summary))
+    }
+}
+
 pub(crate) fn find_model_pricing(conn: &Connection, model_id: &str) -> Option<ModelPricing> {
     find_model_pricing_row(conn, model_id)
         .ok()
@@ -5218,3 +5388,7 @@ mod query_tests;
 #[cfg(test)]
 #[path = "usage_stats_unpriced_tests.rs"]
 mod unpriced_tests;
+
+#[cfg(test)]
+#[path = "usage_stats_session_tests.rs"]
+mod session_tests;

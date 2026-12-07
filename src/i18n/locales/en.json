@@ -987,7 +987,13 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "usage": {
+      "summary": "{{requests}} req · {{input}} in / {{output}} out · cache {{cache}} · {{cost}}",
+      "models": "Models: {{models}}",
+      "unpricedNote": "includes unpriced requests",
+      "retentionNote": "Estimated from recorded usage logs. Requests older than the detailed-log retention are kept only as daily summaries without session IDs and are not included."
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

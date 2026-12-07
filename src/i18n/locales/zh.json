@@ -987,7 +987,13 @@
     "messageCopied": "已复制消息内容",
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "usage": {
+      "summary": "{{requests}} 次请求 · 输入 {{input}} / 输出 {{output}} · 缓存 {{cache}} · {{cost}}",
+      "models": "模型：{{models}}",
+      "unpricedNote": "含未定价请求",
+      "retentionNote": "根据已记录的用量日志估算。超过明细日志保留期的请求只保留按日汇总、不带会话 ID，不计入此处。"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

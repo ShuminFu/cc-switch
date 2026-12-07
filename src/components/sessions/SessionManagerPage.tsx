@@ -59,6 +59,7 @@ import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
+import { SessionUsageSummary } from "./SessionUsageSummary";
 import {
   extractCodexPromptPreview,
   formatSessionMessagePreview,
@@ -1513,6 +1514,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               </TooltipContent>
                             </Tooltip>
                           )}
+                          <SessionUsageSummary
+                            providerId={selectedSession.providerId}
+                            sessionId={selectedSession.sessionId}
+                          />
                         </div>
                       </div>
 

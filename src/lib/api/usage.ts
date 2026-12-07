@@ -9,6 +9,7 @@ import type {
   LogFilters,
   ModelPricing,
   UnpricedModel,
+  SessionUsageSummary,
   ProviderLimitStatus,
   PaginatedLogs,
   SessionSyncResult,
@@ -179,6 +180,13 @@ export const usageApi = {
 
   getUnpricedModels: async (): Promise<UnpricedModel[]> => {
     return invoke("get_unpriced_models");
+  },
+
+  getSessionUsage: async (
+    appType: string,
+    sessionId: string,
+  ): Promise<SessionUsageSummary | null> => {
+    return invoke("get_session_usage", { appType, sessionId });
   },
 
   checkProviderLimits: async (

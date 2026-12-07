@@ -8,10 +8,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import { sessionsApi } from "@/lib/api/sessions";
 import type { SessionMessage, SessionMeta } from "@/types";
+import type { SessionUsageSummary } from "@/types/usage";
+import { server } from "../msw/server";
 import { setSessionFixtures } from "../msw/state";
 
 const toastSuccessMock = vi.fn();
@@ -634,6 +637,78 @@ describe("SessionManagerPage", () => {
       screen.getByRole("checkbox", { name: /选择 codex 目录分组内会话/ }),
     ).toHaveAttribute("aria-checked", "mixed");
     expect(screen.getByText("已选 1 项")).toBeInTheDocument();
+  });
+
+  it("shows the recorded usage of a Claude session in the detail header", async () => {
+    const usage: SessionUsageSummary = {
+      requestCount: 3,
+      inputTokens: 1200,
+      outputTokens: 300,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalCostUsd: "0.42",
+      models: ["claude-sonnet-4-5"],
+      firstAt: 1,
+      lastAt: 2,
+      hasUnpriced: false,
+    };
+    const requests: unknown[] = [];
+    server.use(
+      http.post("http://tauri.local/get_session_usage", async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json(usage);
+      }),
+    );
+
+    renderPage("claude");
+
+    await screen.findByRole("heading", { name: "Claude Session" });
+    expect(
+      await screen.findByTestId("session-usage-summary"),
+    ).toBeInTheDocument();
+    expect(requests).toEqual([
+      { appType: "claude", sessionId: "claude-session-1" },
+    ]);
+  });
+
+  it("never requests session usage for an OpenCode session", async () => {
+    const usageRequests = vi.fn();
+    const messageRequests = vi.fn();
+    server.use(
+      http.post("http://tauri.local/get_session_usage", () => {
+        usageRequests();
+        return HttpResponse.json(null);
+      }),
+      http.post("http://tauri.local/get_session_messages", () => {
+        messageRequests();
+        return HttpResponse.json([]);
+      }),
+    );
+    setSessionFixtures(
+      [
+        {
+          providerId: "opencode",
+          sessionId: "opencode-session-1",
+          title: "OpenCode Session",
+          projectDir: "/mock/opencode",
+          createdAt: 1,
+          lastActiveAt: 2,
+          sourcePath: "/mock/opencode/session-1.json",
+        },
+      ],
+      {},
+    );
+
+    renderPage("opencode");
+
+    await screen.findByRole("heading", { name: "OpenCode Session" });
+    // The detail header's queries start together; once the messages request
+    // went out, a usage request would have too.
+    await waitFor(() => expect(messageRequests).toHaveBeenCalled());
+    expect(usageRequests).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId("session-usage-summary"),
+    ).not.toBeInTheDocument();
   });
 
   it("batch deletes only sessions selected from a grouped directory", async () => {

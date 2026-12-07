@@ -987,7 +987,13 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "usage": {
+      "summary": "{{requests}} 次請求 · 輸入 {{input}} / 輸出 {{output}} · 快取 {{cache}} · {{cost}}",
+      "models": "模型：{{models}}",
+      "unpricedNote": "含未定價請求",
+      "retentionNote": "根據已記錄的用量日誌估算。超過明細日誌保留期的請求僅保留每日彙總、不帶工作階段 ID，不計入此處。"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
