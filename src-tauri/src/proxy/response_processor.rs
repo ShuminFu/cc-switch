@@ -380,9 +380,12 @@ type UsageCallbackWithTiming = Arc<dyn Fn(Vec<Value>, Option<u64>) + Send + Sync
 pub enum UsageRetention {
     /// 保留全部命中的事件（Claude：用量分散在 message_start 与 message_delta 中）。
     All,
-    /// 只保留首个与最近一个命中的事件。用量取自最后一个带 usage 的事件（OpenAI
-    /// 末尾 chunk、Responses 终止事件、Gemini 累计 usageMetadata），模型名可能
-    /// 取自首个事件（Gemini modelVersion、模型提取器的回退），中间事件都用不到。
+    /// 只保留首个 data 事件与最近一个命中的事件。用量取自最后一个带 usage 的事件
+    /// （OpenAI 末尾 chunk、Responses 终止事件、Gemini 累计 usageMetadata），模型名
+    /// 可能取自首个事件（Gemini modelVersion、模型提取器的回退），中间事件都用不到。
+    /// 首个 data 事件即使未命中预过滤器也会保留：OpenAI 兼容流常在内容 chunk 带
+    /// `"model"` 与 `"usage":null`、末尾 usage chunk 却不带 model，只留 usage chunk
+    /// 会让归因模型退回出站/请求模型。
     FirstAndLast,
 }
 
@@ -433,9 +436,24 @@ impl SseUsageCollector {
     }
 
     /// 记录首个 SSE data 事件的到达时间（`first_token_ms` 的来源），与该事件是否
-    /// 携带 usage 无关；只有第一次调用生效。
-    pub(crate) fn mark_first_data_event(&self) {
-        self.inner.first_data_event_time.get_or_init(Instant::now);
+    /// 携带 usage 无关；只有第一次调用生效，返回本次调用是否就是首个 data 事件。
+    fn mark_first_data_event(&self) -> bool {
+        let first_data_event_time = &self.inner.first_data_event_time;
+        first_data_event_time.get().is_none() && first_data_event_time.set(Instant::now()).is_ok()
+    }
+
+    /// 处理一个非 `[DONE]` 的 SSE data 行：记录首个 data 事件；命中预过滤器的事件
+    /// 解析后推入，FirstAndLast 下首个 data 事件无论是否命中也推入（见
+    /// [`UsageRetention::FirstAndLast`]）。All 模式（Claude）只认过滤器。
+    /// 返回事件是否被保留。
+    pub(crate) fn observe_data(&self, data: &str) -> bool {
+        let is_first_data_event = !data.trim().is_empty() && self.mark_first_data_event();
+        let keep_as_first =
+            is_first_data_event && self.inner.retention == UsageRetention::FirstAndLast;
+        (keep_as_first || self.should_collect(data))
+            && serde_json::from_str::<Value>(data)
+                .map(|event| self.push(event))
+                .is_ok()
     }
 
     fn events(&self) -> MutexGuard<'_, Vec<Value>> {
@@ -1026,18 +1044,9 @@ pub fn create_logged_passthrough_stream(
                                     if let Some(data) = strip_sse_field(line, "data") {
                                         let data_trimmed = data.trim();
                                         if data_trimmed != "[DONE]" {
-                                            let collected = match &collector {
-                                                Some(c) => {
-                                                    if !data_trimmed.is_empty() {
-                                                        c.mark_first_data_event();
-                                                    }
-                                                    c.should_collect(data)
-                                                        && serde_json::from_str::<Value>(data)
-                                                            .map(|json_value| c.push(json_value))
-                                                            .is_ok()
-                                                }
-                                                None => false,
-                                            };
+                                            let collected = collector
+                                                .as_ref()
+                                                .is_some_and(|c| c.observe_data(data));
                                             if collected {
                                                 log::debug!("[{tag}] <<< SSE 事件: {data}");
                                             } else {
@@ -2021,6 +2030,16 @@ mod tests {
         "data: [DONE]\n\n",
     );
 
+    /// OpenAI 兼容上游：内容 chunk 带 `"model"` 与 `"usage":null`，末尾 usage chunk
+    /// 不带 `"model"`。
+    const OPENAI_STREAM_FINAL_CHUNK_WITHOUT_MODEL_FIXTURE: &str = concat!(
+        "data: {\"id\":\"chatcmpl-nomodel\",\"object\":\"chat.completion.chunk\",\"model\":\"upstream-real-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}],\"usage\":null}\n\n",
+        "data: {\"id\":\"chatcmpl-nomodel\",\"object\":\"chat.completion.chunk\",\"model\":\"upstream-real-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":null}],\"usage\":null}\n\n",
+        "data: {\"id\":\"chatcmpl-nomodel\",\"object\":\"chat.completion.chunk\",\"model\":\"upstream-real-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n",
+        "data: [DONE]\n\n",
+    );
+
     const CODEX_RESPONSES_STREAM_FIXTURE: &str = concat!(
         "event: response.created\n",
         "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"created_at\":1735689600,\"status\":\"in_progress\",\"model\":\"gpt-5-codex\",\"output\":[],\"usage\":null}}\n\n",
@@ -2170,9 +2189,48 @@ mod tests {
                     "gpt-4o-2024-08-06".to_string()
                 )
             );
-            // `"usage":null` 的 chunk 不解析，只留下末尾的 usage chunk
-            assert_eq!(collected.events.len(), 1);
+            // 中间 `"usage":null` 的 chunk 不解析，只留下首个 data 事件与末尾的 usage chunk
+            assert_eq!(collected.events.len(), 2);
+            assert!(collected.events[1]["usage"].is_object());
         }
+    }
+
+    #[tokio::test]
+    async fn openai_stream_model_falls_back_to_first_chunk_when_usage_chunk_has_no_model() {
+        use crate::proxy::handler_config::OPENAI_PARSER_CONFIG;
+
+        let collected = collect_usage(
+            sse_chunks(OPENAI_STREAM_FINAL_CHUNK_WITHOUT_MODEL_FIXTURE),
+            &OPENAI_PARSER_CONFIG,
+        )
+        .await;
+
+        assert_eq!(
+            collected.parsed(&OPENAI_PARSER_CONFIG),
+            (10, 2, 0, 0, None, "upstream-real-model".to_string())
+        );
+        assert!(collected.events.len() <= 2, "{:?}", collected.events);
+    }
+
+    #[test]
+    fn all_retention_keeps_only_events_matching_the_filter() {
+        use crate::proxy::handler_config::claude_stream_usage_event_filter;
+
+        let collector = SseUsageCollector::new(
+            Instant::now(),
+            Some(claude_stream_usage_event_filter),
+            UsageRetention::All,
+            |_, _| {},
+        );
+
+        assert!(!collector.observe_data(r#"{"type":"ping"}"#));
+        assert!(collector.observe_data(r#"{"type":"message_start","message":{}}"#));
+        assert!(!collector.observe_data(r#"{"type":"content_block_stop","index":0}"#));
+        assert_eq!(
+            *collector.events(),
+            [serde_json::json!({"type": "message_start", "message": {}})]
+        );
+        assert!(collector.inner.first_data_event_time.get().is_some());
     }
 
     #[tokio::test]
@@ -2196,7 +2254,16 @@ mod tests {
                 "gpt-5-codex".to_string()
             )
         );
-        assert_eq!(collected.events.len(), 1);
+        // 首个 data 事件（response.created）与终止事件
+        let types: Vec<_> = collected
+            .events
+            .iter()
+            .map(|event| event["type"].as_str())
+            .collect();
+        assert_eq!(
+            types,
+            [Some("response.created"), Some("response.completed")]
+        );
     }
 
     #[tokio::test]

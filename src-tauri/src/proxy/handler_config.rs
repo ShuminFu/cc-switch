@@ -17,7 +17,8 @@ pub type StreamModelExtractor = fn(&[Value], &str) -> String;
 /// 流式 usage 事件预过滤器类型别名。
 ///
 /// 参数是 SSE `data:` 原始字符串。返回 false 时跳过 JSON parse，避免在
-/// token/chunk 高频路径上解析与 usage 无关的事件。
+/// token/chunk 高频路径上解析与 usage 无关的事件（`UsageRetention::FirstAndLast`
+/// 下的首个 data 事件例外，见其文档）。
 pub type StreamUsageEventFilter = fn(&str) -> bool;
 
 /// 各 API 的使用量解析配置
