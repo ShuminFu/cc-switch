@@ -288,6 +288,26 @@ fn macos_tray_icon() -> Option<Image<'static>> {
     }
 }
 
+/// 构建日志插件；输出目标由调用方传入，以便文件目标初始化失败时用更少的目标重试。
+fn build_log_plugin<R: tauri::Runtime>(
+    targets: Vec<tauri_plugin_log::Target>,
+) -> tauri::plugin::TauriPlugin<R> {
+    use tauri_plugin_log::{RotationStrategy, TimezoneStrategy};
+
+    tauri_plugin_log::Builder::default()
+        // 初始化为 Trace，允许后续通过 log::set_max_level() 动态调整级别
+        .level(log::LevelFilter::Trace)
+        .targets(targets)
+        // 单文件模式：启动时删除旧文件，达到大小时轮转
+        // 注意：KeepSome(n) 内部会做 n-2 运算，n=1 会导致 usize 下溢
+        // KeepSome(2) 是最小安全值，表示不保留轮转文件
+        .rotation_strategy(RotationStrategy::KeepSome(2))
+        // 单文件大小限制 1GB
+        .max_file_size(1024 * 1024 * 1024)
+        .timezone_strategy(TimezoneStrategy::UseLocal)
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 必须先于任何线程启动：读取并移除重启标记（移除环境变量在多线程下不安全）
@@ -345,32 +365,32 @@ pub fn run() {
         // 拦截窗口关闭：根据设置决定是否最小化到托盘
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // 数据库版本过新的恢复模式下没有托盘可唤回，关闭即退出，避免应用隐身后台
                 let in_db_recovery = crate::init_status::get_init_error()
                     .map(|p| p.kind.as_deref() == Some("db_version_too_new"))
                     .unwrap_or(false);
-                if in_db_recovery {
-                    api.prevent_close();
-                    window.app_handle().exit(0);
-                    return;
-                }
-
                 let settings = crate::settings::get_settings();
 
-                if settings.minimize_to_tray_on_close {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    #[cfg(target_os = "windows")]
-                    {
-                        let _ = window.set_skip_taskbar(true);
+                match close_action(
+                    in_db_recovery,
+                    settings.minimize_to_tray_on_close,
+                    tray::is_tray_available(),
+                ) {
+                    CloseAction::HideToTray => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        #[cfg(target_os = "windows")]
+                        {
+                            let _ = window.set_skip_taskbar(true);
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            tray::apply_tray_policy(window.app_handle(), false);
+                        }
                     }
-                    #[cfg(target_os = "macos")]
-                    {
-                        tray::apply_tray_policy(window.app_handle(), false);
+                    CloseAction::Exit => {
+                        api.prevent_close();
+                        window.app_handle().exit(0);
                     }
-                } else {
-                    api.prevent_close();
-                    window.app_handle().exit(0);
                 }
             }
         })
@@ -405,7 +425,7 @@ pub fn run() {
             }
             // 初始化日志（单文件输出到 <app_config_dir>/logs/cc-switch.log）
             {
-                use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
+                use tauri_plugin_log::{Target, TargetKind};
 
                 let log_dir = panic_hook::get_log_dir();
 
@@ -418,26 +438,27 @@ pub fn run() {
                 let log_file_path = log_dir.join("cc-switch.log");
                 let _ = std::fs::remove_file(&log_file_path);
 
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        // 初始化为 Trace，允许后续通过 log::set_max_level() 动态调整级别
-                        .level(log::LevelFilter::Trace)
-                        .targets([
-                            Target::new(TargetKind::Stdout),
-                            Target::new(TargetKind::Folder {
-                                path: log_dir,
-                                file_name: Some("cc-switch".into()),
-                            }),
-                        ])
-                        // 单文件模式：启动时删除旧文件，达到大小时轮转
-                        // 注意：KeepSome(n) 内部会做 n-2 运算，n=1 会导致 usize 下溢
-                        // KeepSome(2) 是最小安全值，表示不保留轮转文件
-                        .rotation_strategy(RotationStrategy::KeepSome(2))
-                        // 单文件大小限制 1GB
-                        .max_file_size(1024 * 1024 * 1024)
-                        .timezone_strategy(TimezoneStrategy::UseLocal)
-                        .build(),
-                )?;
+                // 日志文件不可写（只读目录、配额、权限）不应阻止启动：先退回仅 Stdout，
+                // 仍失败则在无日志的情况下继续。插件只在初始化成功后才注册，重试是安全的。
+                let file_targets = vec![
+                    Target::new(TargetKind::Stdout),
+                    Target::new(TargetKind::Folder {
+                        path: log_dir,
+                        file_name: Some("cc-switch".into()),
+                    }),
+                ];
+                if let Err(file_err) = app.handle().plugin(build_log_plugin(file_targets)) {
+                    eprintln!("初始化文件日志失败，回退为仅输出到 Stdout: {file_err}");
+                    match app
+                        .handle()
+                        .plugin(build_log_plugin(vec![Target::new(TargetKind::Stdout)]))
+                    {
+                        Ok(()) => log::error!(
+                            "日志文件目标初始化失败，本次运行日志仅输出到 Stdout: {file_err}"
+                        ),
+                        Err(e) => eprintln!("初始化日志插件失败，将在无日志的情况下继续运行: {e}"),
+                    }
+                }
 
                 // 持久化的日志级别要等数据库就绪后才能读取；在此之前先限制为 Info，
                 // 避免启动早期的 debug/trace 日志（可能包含敏感细节）写入日志文件
@@ -999,8 +1020,14 @@ pub fn run() {
                 _ => false,
             };
 
-            // 创建动态托盘菜单
-            let menu = tray::create_tray_menu(app.handle(), &app_state)?;
+            // 创建动态托盘菜单；失败时退回仅含“打开主界面/退出”的最小菜单，保证托盘仍可用
+            let menu = match tray::create_tray_menu(app.handle(), &app_state) {
+                Ok(menu) => menu,
+                Err(e) => {
+                    log::error!("创建托盘菜单失败，改用最小托盘菜单: {e}");
+                    tray::create_minimal_tray_menu(app.handle())?
+                }
+            };
 
             // 构建托盘
             let mut tray_builder = TrayIconBuilder::with_id(tray::TRAY_ID)
@@ -1045,7 +1072,11 @@ pub fn run() {
                 }
             }
 
-            let _tray = tray_builder.build(app)?;
+            // 托盘创建失败不中断启动；此时关闭主窗口会直接退出（见 close_action）
+            match tray_builder.build(app) {
+                Ok(_) => tray::mark_tray_available(),
+                Err(e) => log::error!("创建系统托盘失败，将在无托盘的情况下继续运行: {e}"),
+            }
             crate::services::webdav_auto_sync::start_worker(
                 app_state.db.clone(),
                 app.handle().clone(),
@@ -1245,8 +1276,13 @@ pub fn run() {
                 // 仅 Linux 生效：解决 Wayland 下系统窗口按钮不可用的问题
                 #[cfg(target_os = "linux")]
                 let _ = window.set_decorations(!settings.use_app_window_controls);
-                // 由深链接启动时即使开启了静默启动也要显示窗口，让用户看到导入确认框
-                if settings.silent_startup && !launched_by_deeplink {
+                // 由深链接启动时即使开启了静默启动也要显示窗口，让用户看到导入确认框；
+                // 托盘创建失败时同样显示，否则窗口隐藏后没有入口可以唤回
+                let tray_available = tray::is_tray_available();
+                if settings.silent_startup && !tray_available {
+                    log::warn!("系统托盘不可用，忽略静默启动并显示主窗口");
+                }
+                if settings.silent_startup && !launched_by_deeplink && tray_available {
                     // 静默启动模式：保持窗口隐藏
                     let _ = window.hide();
                     #[cfg(target_os = "windows")]
@@ -2081,6 +2117,32 @@ fn classify_exit_request(code: Option<i32>) -> ExitRequestAction {
     }
 }
 
+/// 主窗口 `CloseRequested` 的处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseAction {
+    /// 退出应用。
+    Exit,
+    /// 隐藏主窗口，应用留在托盘后台运行。
+    HideToTray,
+}
+
+/// 决定关闭主窗口时是退出还是隐藏到托盘。
+///
+/// 只有托盘真实存在时才允许隐藏，否则用户找不到唤回窗口的入口：
+/// - 数据库版本过新的恢复模式在建托盘前就结束了 setup，始终退出；
+/// - 托盘创建失败（`tray_available == false`）时即使开启了“关闭时最小化到托盘”也退出。
+pub(crate) fn close_action(
+    in_db_recovery: bool,
+    minimize_to_tray: bool,
+    tray_available: bool,
+) -> CloseAction {
+    if !in_db_recovery && minimize_to_tray && tray_available {
+        CloseAction::HideToTray
+    } else {
+        CloseAction::Exit
+    }
+}
+
 // ============================================================
 // 在应用主动退出前显式持久化窗口状态
 // ============================================================
@@ -2129,9 +2191,9 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_exit_request, enabled_proxy_apps_on_startup, handle_cold_start_deeplinks,
-        mark_argv_deeplink_consumed_for_restart, redact_url_for_log, run_blocking_step,
-        ExitRequestAction,
+        classify_exit_request, close_action, enabled_proxy_apps_on_startup,
+        handle_cold_start_deeplinks, mark_argv_deeplink_consumed_for_restart, redact_url_for_log,
+        run_blocking_step, CloseAction, ExitRequestAction,
     };
     use crate::database::Database;
     use crate::error::AppError;
@@ -2266,6 +2328,29 @@ mod tests {
         let redacted = redact_url_for_log("ccswitch://v1/import#apiKey=sk");
         assert!(!redacted.contains("sk"), "fragment leaked: {redacted}");
         assert!(!redacted.contains('#'), "fragment leaked: {redacted}");
+    }
+
+    #[test]
+    fn close_action_matrix() {
+        // (in_db_recovery, minimize_to_tray, tray_available, expected)
+        let cases = [
+            (false, false, false, CloseAction::Exit),
+            (false, false, true, CloseAction::Exit),
+            (false, true, false, CloseAction::Exit),
+            (false, true, true, CloseAction::HideToTray),
+            (true, false, false, CloseAction::Exit),
+            (true, false, true, CloseAction::Exit),
+            (true, true, false, CloseAction::Exit),
+            (true, true, true, CloseAction::Exit),
+        ];
+
+        for (in_db_recovery, minimize_to_tray, tray_available, expected) in cases {
+            assert_eq!(
+                close_action(in_db_recovery, minimize_to_tray, tray_available),
+                expected,
+                "recovery={in_db_recovery} minimize={minimize_to_tray} tray={tray_available}"
+            );
+        }
     }
 
     #[test]
