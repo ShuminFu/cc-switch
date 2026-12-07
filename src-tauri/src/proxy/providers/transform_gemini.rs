@@ -2209,6 +2209,35 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tool_with_integer_enum_builds_json_schema_declaration() {
+        // FastMCP / pydantic schema: no additionalProperties, `Literal[1, 2, 3]`
+        // and `Optional[Literal["asc", "desc"]]`.
+        let input_schema = json!({
+            "type": "object",
+            "properties": {
+                "level": { "type": "integer", "enum": [1, 2, 3], "title": "Level" },
+                "order": { "enum": ["asc", "desc", null], "default": null, "title": "Order" }
+            },
+            "required": ["level"],
+            "title": "set_levelArguments"
+        });
+        let input = json!({
+            "tools": [{
+                "name": "mcp__levels__set_level",
+                "description": "Set level",
+                "input_schema": input_schema.clone()
+            }]
+        });
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let declaration = &result["tools"][0]["functionDeclarations"][0];
+
+        assert_eq!(declaration["name"], "mcp__levels__set_level");
+        assert!(declaration.get("parameters").is_none());
+        assert_eq!(declaration["parametersJsonSchema"], input_schema);
+    }
+
+    #[test]
     fn gemini_to_anthropic_maps_text_and_usage() {
         let input = json!({
             "responseId": "resp_1",
