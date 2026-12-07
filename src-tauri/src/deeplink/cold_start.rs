@@ -25,10 +25,17 @@
 //! re-executes ([`strip_deeplink_args`]), so the key does not reappear in the new
 //! process's command line either.
 //!
-//! Known gap: the Windows updater forwards the original argv to the NSIS installer
-//! (`/ARGS`; the updater plugin has no public API to override it), and the installer
-//! relaunches the app without this process's environment, so a cold-start link can
-//! still be offered once more after a Windows in-app update.
+//! Known gaps:
+//! - The Windows updater forwards the original argv to the installer (the shipped MSI
+//!   gets it as `LAUNCHAPPARGS` for its `LaunchApplication` action, an NSIS build as
+//!   `/ARGS`; the updater plugin has no public API to override it), and the installer
+//!   may relaunch the app without this process's environment, so a cold-start link can
+//!   still be offered once more after a Windows in-app update.
+//! - The marker is inherited by every descendant of a process that was started with a
+//!   deep link (terminals, a browser the app had to start). If the very same link is
+//!   later launched from such a descendant after the app has quit, the import is not
+//!   offered on that start; clicking the link again reaches the running instance
+//!   through the single-instance path and is handled.
 
 use std::ffi::{OsStr, OsString};
 use std::sync::OnceLock;
@@ -240,18 +247,25 @@ mod tests {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
                 .expect("recorder script should be executable");
 
-            let status = std::process::Command::new(
+            // Capture the child's output instead of mixing its libtest banner into ours.
+            let child = std::process::Command::new(
                 std::env::current_exe().expect("test binary path should be known"),
             )
-            .args(["--exact", TEST_NAME, "--test-threads=1", "--nocapture"])
+            .args(["--exact", TEST_NAME, "--test-threads=1"])
             .env(SCRIPT_ENV, &script)
             .env(MODE_ENV, mode)
             .env_remove(COLD_START_MARKER_ENV)
             .env_remove("APPIMAGE")
             .env_remove("APPDIR")
-            .status()
+            .output()
             .expect("child test process should run");
-            assert!(status.success(), "{mode}: child exited with {status:?}");
+            assert!(
+                child.status.success(),
+                "{mode}: child exited with {:?}\nstdout:\n{}\nstderr:\n{}",
+                child.status,
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
+            );
 
             let start = std::time::Instant::now();
             while !out.exists() {
