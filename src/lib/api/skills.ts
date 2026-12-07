@@ -282,4 +282,12 @@ export const skillsApi = {
   ): Promise<InstalledSkill[]> {
     return await invoke("install_skills_from_zip", { filePath, currentApp });
   },
+
+  /**
+   * 将已安装的 Skills 导出为 ZIP（保存位置由原生对话框选择）。
+   * 返回保存路径；用户取消对话框时返回 null。
+   */
+  async exportZip(directories: string[]): Promise<string | null> {
+    return await invoke("export_skills_zip", { directories });
+  },
 };

@@ -15,6 +15,7 @@ use crate::store::AppState;
 use std::str::FromStr;
 use std::sync::Arc;
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 
 /// SkillService 状态包装
 pub struct SkillServiceState(pub Arc<SkillService>);
@@ -386,9 +387,51 @@ pub async fn install_skills_from_zip(
     .await
 }
 
+/// 导出 ZIP 时保存对话框的默认文件名：单个 Skill 用其目录名，多个用带日期的通用名。
+fn default_export_file_name(directories: &[String], today: chrono::NaiveDate) -> String {
+    match directories {
+        [single] => format!("{single}.zip"),
+        _ => format!("cc-switch-skills-{}.zip", today.format("%Y%m%d")),
+    }
+}
+
+/// 将选中的 Skills 导出为 ZIP（可通过“从 ZIP 安装”重新导入）
+///
+/// 保存路径始终来自原生保存对话框，不接受前端传入；对话框取消时返回 `Ok(None)`。
+/// 对话框在锁外等待用户选择，只有打包过程持有 [`SKILL_FS_LOCK`]。
+#[tauri::command]
+pub async fn export_skills_zip<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    directories: Vec<String>,
+    app_state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let default_name = default_export_file_name(&directories, chrono::Local::now().date_naive());
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("ZIP", &["zip"])
+            .set_file_name(&default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("Export failed: {e}"))?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .simplified()
+        .into_path()
+        .map_err(|e| format!("invalid save path: {e}"))?;
+
+    let db = app_state.db.clone();
+    let dest = path.clone();
+    run_skill_fs_task(move || SkillService::export_to_zip(&db, &directories, &dest)).await?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{run_skill_fs_task, skill_error_message, SKILL_FS_LOCK};
+    use super::{default_export_file_name, run_skill_fs_task, skill_error_message, SKILL_FS_LOCK};
     use crate::error::format_skill_error;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -448,6 +491,19 @@ mod tests {
         assert_eq!(
             result,
             Err("移走旧 Skill 目录失败: file is locked".to_string())
+        );
+    }
+
+    #[test]
+    fn default_export_file_name_uses_skill_name_or_dated_name() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 3, 7).expect("valid date");
+        assert_eq!(
+            default_export_file_name(&["my-skill".to_string()], today),
+            "my-skill.zip"
+        );
+        assert_eq!(
+            default_export_file_name(&["a".to_string(), "b".to_string()], today),
+            "cc-switch-skills-20260307.zip"
         );
     }
 

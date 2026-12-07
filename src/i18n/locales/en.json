@@ -2434,6 +2434,12 @@
       "successSingle": "Skill {{name}} installed",
       "successMultiple": "Successfully installed {{count}} skills",
       "noSkillsFound": "No skills found in ZIP file (requires SKILL.md file)"
+    },
+    "export": {
+      "button": "Export as ZIP",
+      "all": "Export all",
+      "success": "Exported {{count}} skill(s) to {{path}}",
+      "failed": "Failed to export skills"
     }
   },
   "deeplink": {

@@ -2434,6 +2434,12 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
+    },
+    "export": {
+      "button": "ZIP としてエクスポート",
+      "all": "すべてエクスポート",
+      "success": "{{count}} 件のスキルを {{path}} にエクスポートしました",
+      "failed": "スキルのエクスポートに失敗しました"
     }
   },
   "deeplink": {
