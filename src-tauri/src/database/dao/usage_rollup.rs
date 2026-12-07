@@ -250,9 +250,11 @@ mod tests {
         Ok(())
     }
 
-    /// Holds in every time zone: the result is the first second whose local date is the
-    /// given day. Where a DST change skips midnight (e.g. `TZ=America/Santiago`, where
-    /// 2010-10-10 starts at 01:00), that second is 01:00, as in the rollup cutoff.
+    /// Holds in every time zone that skips at most an hour at midnight (not in one that
+    /// skipped a whole day, like `Pacific/Apia` on 2011-12-30): the result is the first
+    /// second whose local date is the given day. Where a DST change skips midnight (e.g.
+    /// `TZ=America/Santiago`, where 2010-10-10 starts at 01:00), that second is 01:00, as
+    /// in the rollup cutoff.
     #[test]
     fn local_midnight_ts_is_the_first_second_of_the_local_day() -> Result<(), AppError> {
         let midnight = NaiveTime::from_hms_opt(0, 0, 0).expect("valid time");
