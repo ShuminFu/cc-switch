@@ -1012,6 +1012,111 @@ command = "legacy-cmd"
         );
     }
 
+    #[test]
+    fn gemini_extract_strips_credentials_and_model() {
+        let settings = json!({
+            "env": {
+                "GEMINI_API_KEY": "k",
+                "GOOGLE_API_KEY": "g",
+                "GOOGLE_APPLICATION_CREDENTIALS": "/p",
+                "GEMINI_MODEL": "m",
+                "GOOGLE_GEMINI_BASE_URL": "u",
+                "HTTPS_PROXY": "http://p"
+            }
+        });
+        let snippet = ProviderService::extract_gemini_common_config(&settings)
+            .expect("extract should succeed");
+        let value: Value = serde_json::from_str(&snippet).expect("snippet is valid JSON");
+        assert_eq!(value, json!({ "HTTPS_PROXY": "http://p" }));
+
+        // Other credential shapes and the Vertex routing keys are dropped too.
+        let settings = json!({
+            "env": {
+                "GOOGLE_CLOUD_ACCESS_TOKEN": "t",
+                "VERTEX_AUTH_TOKEN": "t2",
+                "SOME_CLIENT_SECRET": "s",
+                "GOOGLE_CLOUD_PROJECT": "proj",
+                "GOOGLE_CLOUD_LOCATION": "us-central1",
+                "GOOGLE_GENAI_USE_VERTEXAI": "true"
+            }
+        });
+        let snippet = ProviderService::extract_gemini_common_config(&settings)
+            .expect("extract should succeed");
+        assert_eq!(snippet, "{}");
+    }
+
+    #[test]
+    fn gemini_extract_keeps_shareable_keys() {
+        let settings = json!({
+            "env": {
+                "GEMINI_API_KEY": "k",
+                "HTTPS_PROXY": "  http://proxy:8080  ",
+                "NO_PROXY": "localhost",
+                "GEMINI_CLI_SYSTEM_SETTINGS_PATH": "/etc/gemini.json",
+                // Plural `_TOKENS` is a limit, not a credential.
+                "GEMINI_MAX_OUTPUT_TOKENS": "8192",
+                "EMPTY_VALUE": "   ",
+                "NOT_A_STRING": 1
+            }
+        });
+        let snippet = ProviderService::extract_gemini_common_config(&settings)
+            .expect("extract should succeed");
+        let value: Value = serde_json::from_str(&snippet).expect("snippet is valid JSON");
+        assert_eq!(
+            value,
+            json!({
+                "HTTPS_PROXY": "http://proxy:8080",
+                "NO_PROXY": "localhost",
+                "GEMINI_CLI_SYSTEM_SETTINGS_PATH": "/etc/gemini.json",
+                "GEMINI_MAX_OUTPUT_TOKENS": "8192"
+            })
+        );
+    }
+
+    #[test]
+    fn gemini_extract_from_settings_uses_same_filter() {
+        // The startup auto-extract path (`initialize_common_config_snippets`) goes
+        // through `extract_common_config_snippet_from_settings`.
+        let settings = json!({
+            "env": {
+                "GEMINI_API_KEY": "k",
+                "GOOGLE_API_KEY": "g",
+                "GOOGLE_APPLICATION_CREDENTIALS": "/p",
+                "AWS_SESSION_TOKEN": "s",
+                "GEMINI_MODEL": "m",
+                "GOOGLE_GEMINI_BASE_URL": "u",
+                "GOOGLE_CLOUD_PROJECT": "proj",
+                "HTTPS_PROXY": "http://p"
+            },
+            "config": { "ui": { "theme": "dark" } }
+        });
+        let snippet = ProviderService::extract_common_config_snippet_from_settings(
+            AppType::Gemini,
+            &settings,
+        )
+        .expect("extract should succeed");
+        let value: Value = serde_json::from_str(&snippet).expect("snippet is valid JSON");
+        assert_eq!(value, json!({ "HTTPS_PROXY": "http://p" }));
+        assert_eq!(
+            snippet,
+            ProviderService::extract_gemini_common_config(&settings).unwrap()
+        );
+    }
+
+    #[test]
+    fn gemini_snippet_excluded_keys_lists_names_only() {
+        let stored =
+            r#"{"GEMINI_MODEL":"m","GOOGLE_API_KEY":"secret-value","HTTPS_PROXY":"http://p"}"#;
+        let mut dropped = ProviderService::gemini_snippet_excluded_keys(stored);
+        dropped.sort();
+        assert_eq!(dropped, vec!["GEMINI_MODEL", "GOOGLE_API_KEY"]);
+        assert!(!dropped.iter().any(|k| k.contains("secret-value")));
+
+        assert!(ProviderService::gemini_snippet_excluded_keys("{}").is_empty());
+        assert!(ProviderService::gemini_snippet_excluded_keys("not json").is_empty());
+        assert!(ProviderService::gemini_snippet_excluded_keys("[1]").is_empty());
+    }
+
     #[tokio::test]
     #[serial]
     async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_without_backup()
@@ -3376,18 +3481,58 @@ impl ProviderService {
         Ok(cleaned.trim().to_string())
     }
 
+    /// Gemini `.env` keys that are provider-specific but not secret (endpoint,
+    /// model, Vertex routing). They never enter the shared common config snippet.
+    ///
+    /// `GOOGLE_CLOUD_PROJECT` is excluded conservatively: it is account-scoped, so
+    /// sharing it would route every opted-in provider to the same GCP project.
+    const GEMINI_PROVIDER_SPECIFIC_EXCLUDES: &'static [&'static str] = &[
+        "GOOGLE_GEMINI_BASE_URL",
+        "GEMINI_MODEL",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+    ];
+
+    /// Whether a Gemini `.env` key must be kept out of the shared common config
+    /// snippet: any credential (`is_sensitive_config_key`, e.g. `GEMINI_API_KEY`,
+    /// `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `*_TOKEN`) or a
+    /// provider-specific key from `GEMINI_PROVIDER_SPECIFIC_EXCLUDES`.
+    fn is_gemini_common_config_excluded_key(key: &str) -> bool {
+        Self::is_sensitive_config_key(key) || Self::GEMINI_PROVIDER_SPECIFIC_EXCLUDES.contains(&key)
+    }
+
+    /// Names (never values) of the keys in a stored Gemini common config snippet
+    /// that the current extractor would drop. Used only to warn at startup about
+    /// snippets saved before the extractor stripped credentials and model keys;
+    /// stored snippets are never migrated (the user may have added them on purpose).
+    pub(crate) fn gemini_snippet_excluded_keys(snippet: &str) -> Vec<String> {
+        serde_json::from_str::<Value>(snippet)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .map(|obj| {
+                obj.keys()
+                    .filter(|k| Self::is_gemini_common_config_excluded_key(k))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Extract common config for Gemini (JSON format)
     ///
-    /// Extracts `.env` values while excluding provider-specific credentials:
-    /// - GOOGLE_GEMINI_BASE_URL
-    /// - GEMINI_API_KEY
+    /// Extracts non-empty `.env` string values, excluding every credential
+    /// (`is_sensitive_config_key`: `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+    /// `GOOGLE_APPLICATION_CREDENTIALS`, `*_TOKEN`, ...) and the provider-specific
+    /// endpoint/model/Vertex keys in `GEMINI_PROVIDER_SPECIFIC_EXCLUDES`
+    /// (`GOOGLE_CLOUD_PROJECT` conservatively, since it is account-scoped).
     fn extract_gemini_common_config(settings: &Value) -> Result<String, AppError> {
         let env = settings.get("env").and_then(|v| v.as_object());
 
         let mut snippet = serde_json::Map::new();
         if let Some(env) = env {
             for (key, value) in env {
-                if key == "GOOGLE_GEMINI_BASE_URL" || key == "GEMINI_API_KEY" {
+                if Self::is_gemini_common_config_excluded_key(key) {
                     continue;
                 }
                 let Value::String(v) = value else {
