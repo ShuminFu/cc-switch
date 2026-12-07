@@ -3,12 +3,23 @@ use std::sync::Arc;
 
 use crate::database::Database;
 use crate::error::AppError;
+use crate::proxy::switch_lock::SwitchLockManager;
 use crate::services::provider::ProviderService;
 use crate::settings;
 use crate::store::AppState;
 
-pub(crate) fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
-    let app_state = AppState::new(db);
+/// Project the freshly imported/restored DB to the live configs, then reload
+/// the settings.
+///
+/// `switch_locks` must be the main state's locks
+/// (`state.proxy_service.switch_locks()`): the sync runs on a secondary state
+/// built here, and its live writes have to serialize with provider switches
+/// and takeover toggles of the running app.
+pub(crate) fn run_post_import_sync(
+    db: Arc<Database>,
+    switch_locks: SwitchLockManager,
+) -> Result<(), AppError> {
+    let app_state = AppState::new_with_switch_locks(db, switch_locks);
     // The live sync is best-effort and may report partial failures; the restored
     // settings must be reloaded regardless, then the sync result is returned.
     let sync_result = ProviderService::sync_current_to_live(&app_state);

@@ -1352,6 +1352,177 @@ fn sync_all_providers_to_live(
     Ok(failures)
 }
 
+// ---------------------------------------------------------------------------
+// Proxy takeover ownership and the per-app switch lock
+// ---------------------------------------------------------------------------
+
+/// Apps whose provider writes and takeover toggles are serialized per app by
+/// the proxy service's switch lock (the apps that support proxy takeover).
+fn uses_switch_lock(app_type: &AppType) -> bool {
+    matches!(
+        app_type,
+        AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
+    )
+}
+
+/// Take the app's switch lock (shared with `set_takeover_for_app`, hot switch
+/// and failover) when the app supports takeover; other apps run unlocked.
+///
+/// Lock order: the switch lock (tokio) is always taken before the std file
+/// locks (`openclaw_write_lock`, `hermes_write_lock`, `opencode_write_lock`),
+/// never while holding one of them. The switch lock is not reentrant: code
+/// running under it must use the `_locked` / `_inner` helpers, never
+/// `ProxyService::update_live_backup_from_provider` or another locking path.
+pub(crate) fn lock_switch_if_needed(
+    state: &AppState,
+    app_type: &AppType,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    uses_switch_lock(app_type).then(|| {
+        futures::executor::block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()))
+    })
+}
+
+/// Run `f` while holding the app's switch lock (see [`lock_switch_if_needed`]).
+pub(crate) fn with_switch_lock<T>(
+    state: &AppState,
+    app_type: &AppType,
+    f: impl FnOnce() -> T,
+) -> T {
+    let _guard = lock_switch_if_needed(state, app_type);
+    f()
+}
+
+/// How proxy takeover currently relates to an app's live config.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiveTakeoverState {
+    /// A restore backup row exists for the app.
+    pub has_live_backup: bool,
+    /// The live config carries takeover placeholders (local proxy URL / token).
+    pub live_taken_over: bool,
+}
+
+impl LiveTakeoverState {
+    /// A backup or live placeholders mean the live file is owned by proxy
+    /// takeover, even while the proxy server is stopped or during the activation
+    /// window before `proxy_config.enabled` is committed.
+    pub fn owned_by_takeover(self) -> bool {
+        self.has_live_backup || self.live_taken_over
+    }
+}
+
+/// Whether the app's live config carries proxy takeover placeholders.
+pub(crate) fn live_has_takeover_placeholders(state: &AppState, app_type: &AppType) -> bool {
+    state
+        .proxy_service
+        .detect_takeover_in_live_config_for_app(app_type)
+}
+
+pub(crate) fn live_takeover_state(state: &AppState, app_type: &AppType) -> LiveTakeoverState {
+    let has_live_backup = futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
+        .ok()
+        .flatten()
+        .is_some();
+    LiveTakeoverState {
+        has_live_backup,
+        live_taken_over: live_has_takeover_placeholders(state, app_type),
+    }
+}
+
+/// The single ownership check: does proxy takeover own the app's live config?
+pub(crate) fn live_owned_by_takeover(state: &AppState, app_type: &AppType) -> bool {
+    live_takeover_state(state, app_type).owned_by_takeover()
+}
+
+/// What [`write_current_provider_live_locked`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveWriteOutcome {
+    /// Live was rewritten from the provider; callers re-project MCP as needed.
+    WroteLive,
+    /// Takeover owns live: the restore backup was updated instead (Claude
+    /// Desktop writes its profile directly).
+    TakeoverOwned,
+}
+
+/// Project the current provider of a switch-mode app to live, respecting proxy
+/// takeover. The caller must already hold the app's switch lock (see
+/// [`with_switch_lock`]); nothing in here takes it again.
+///
+/// - Takeover owns live: update the restore backup (Claude Desktop writes its
+///   profile directly), then, while the proxy is running, refresh the
+///   proxy-safe live fields for Claude (and for Codex when live carries the
+///   takeover placeholders).
+/// - Otherwise: rewrite live with the common config. MCP is not re-projected.
+pub(crate) fn write_current_provider_live_locked(
+    state: &AppState,
+    app_type: &AppType,
+    provider: &Provider,
+) -> Result<LiveWriteOutcome, AppError> {
+    let takeover = live_takeover_state(state, app_type);
+    if !takeover.owned_by_takeover() {
+        write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
+        return Ok(LiveWriteOutcome::WroteLive);
+    }
+
+    if matches!(app_type, AppType::ClaudeDesktop) {
+        write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
+    } else {
+        futures::executor::block_on(
+            state
+                .proxy_service
+                .update_live_backup_from_provider_inner(app_type.as_str(), provider),
+        )
+        .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+    }
+
+    if futures::executor::block_on(state.proxy_service.is_running()) {
+        if matches!(app_type, AppType::Claude) {
+            futures::executor::block_on(
+                state
+                    .proxy_service
+                    .sync_claude_live_from_provider_while_proxy_active(provider),
+            )
+            .map_err(|e| AppError::Message(format!("同步 Claude Live 配置失败: {e}")))?;
+        } else if takeover.live_taken_over && matches!(app_type, AppType::Codex) {
+            // Codex model mappings are projected into a generated
+            // model_catalog_json file. Refresh takeover-owned Live
+            // immediately so adding/removing mappings cannot leave
+            // the previous catalog pointer and capabilities active.
+            futures::executor::block_on(
+                state
+                    .proxy_service
+                    .sync_codex_live_from_provider_while_proxy_active(provider),
+            )
+            .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
+        }
+    }
+
+    Ok(LiveWriteOutcome::TakeoverOwned)
+}
+
+/// Load the effective current provider of a switch-mode app by id (local
+/// settings first, validated against the DB, then the DB `is_current` flag).
+pub(crate) fn load_effective_current_provider(
+    state: &AppState,
+    app_type: &AppType,
+) -> Result<Option<Provider>, AppError> {
+    let Some(current_id) = crate::settings::get_effective_current_provider(&state.db, app_type)?
+    else {
+        return Ok(None);
+    };
+    state.db.get_provider_by_id(&current_id, app_type.as_str())
+}
+
+/// Sync one app's provider state to live, then re-project that app's MCP.
+///
+/// - Additive apps: every live-managed provider is written (per-provider
+///   failures are only logged).
+/// - Switch-mode apps: under the app's switch lock, the effective current
+///   provider is loaded by id and written takeover-aware. When takeover owns
+///   live only the restore backup is updated and MCP is not re-projected.
+///
+/// 本函数语义是"把这个应用同步到 live"，MCP 重投影也只针对该应用；
+/// 全量 sync_all_enabled 会把无关应用的 live 损坏牵连进来。投影失败
+/// 上抛（不降级）：这里没有已变更的 DB 状态需要保护，调用方重试即可。
 pub(crate) fn sync_current_provider_for_app_to_live(
     state: &AppState,
     app_type: &AppType,
@@ -1359,25 +1530,22 @@ pub(crate) fn sync_current_provider_for_app_to_live(
     if app_type.is_additive_mode() {
         // Per-provider failures are already logged; keep this path non-fatal.
         let _failures = sync_all_providers_to_live(state, app_type)?;
-    } else {
-        let current_id = match crate::settings::get_effective_current_provider(&state.db, app_type)?
-        {
-            Some(id) => id,
-            None => return Ok(()),
-        };
-
-        let providers = state.db.get_all_providers(app_type.as_str())?;
-        if let Some(provider) = providers.get(&current_id) {
-            write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
-        }
+        return McpService::sync_enabled_for_app(state, app_type);
     }
 
-    // 本函数语义是"把这个应用同步到 live"，MCP 重投影也只针对该应用；
-    // 全量 sync_all_enabled 会把无关应用的 live 损坏牵连进来。投影失败
-    // 上抛（不降级）：这里没有已变更的 DB 状态需要保护，调用方重试即可。
-    McpService::sync_enabled_for_app(state, app_type)?;
-
-    Ok(())
+    // Codex keeps its MCP tables in the rewritten config.toml, so the
+    // re-projection stays under the lock together with the live write.
+    with_switch_lock(state, app_type, || {
+        let Some(provider) = load_effective_current_provider(state, app_type)? else {
+            return Ok(());
+        };
+        if write_current_provider_live_locked(state, app_type, &provider)?
+            == LiveWriteOutcome::WroteLive
+        {
+            McpService::sync_enabled_for_app(state, app_type)?;
+        }
+        Ok(())
+    })
 }
 
 fn sync_current_provider_for_app_respecting_takeover(
@@ -1394,42 +1562,15 @@ fn sync_current_provider_for_app_respecting_takeover(
         return Ok(());
     }
 
-    let current_id = match crate::settings::get_effective_current_provider(&state.db, app_type)? {
-        Some(id) => id,
-        None => return Ok(()),
-    };
-
-    let providers = state.db.get_all_providers(app_type.as_str())?;
-    let Some(provider) = providers.get(&current_id) else {
-        return Ok(());
-    };
-
-    let has_live_backup = futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-        .ok()
-        .flatten()
-        .is_some();
-    let live_taken_over = state
-        .proxy_service
-        .detect_takeover_in_live_config_for_app(app_type);
-
-    // `enabled` is set only after takeover writes complete. During that
-    // activation window, backup/live placeholders are the authoritative signal
-    // that normal provider sync must not rewrite the managed live file.
-    if has_live_backup || live_taken_over {
-        if matches!(app_type, AppType::ClaudeDesktop) {
-            write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
-        } else {
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .update_live_backup_from_provider(app_type.as_str(), provider),
-            )
-            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
-        }
-        return Ok(());
-    }
-
-    write_live_with_common_config(state.db.as_ref(), app_type, provider)
+    // Decide and write under the app's switch lock so a concurrent takeover
+    // toggle cannot be overwritten with direct credentials. MCP is left to
+    // `sync_current_to_live`.
+    with_switch_lock(state, app_type, || {
+        let Some(provider) = load_effective_current_provider(state, app_type)? else {
+            return Ok(());
+        };
+        write_current_provider_live_locked(state, app_type, &provider).map(|_| ())
+    })
 }
 
 /// Sync current provider to live configuration
@@ -1635,10 +1776,7 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
     // 它会成为 current provider（SSOT），后续"无备份恢复"路径会把占位符
     // 当真实配置写回 Live，永久卡在已失效的本地代理上。
     // 典型触发场景：代理接管开启时切换 app_config_dir 并重启，新数据库首启导入。
-    if state
-        .proxy_service
-        .detect_takeover_in_live_config_for_app(&app_type)
-    {
+    if live_has_takeover_placeholders(state, &app_type) {
         return Err(AppError::localized(
             "provider.import.live_taken_over",
             "Live 配置当前处于代理接管状态（包含占位符），不能导入为供应商。请先关闭代理接管或恢复 Live 配置后重试。",

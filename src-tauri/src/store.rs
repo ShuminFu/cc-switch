@@ -1,4 +1,5 @@
 use crate::database::Database;
+use crate::proxy::switch_lock::SwitchLockManager;
 use crate::services::{ProxyService, UsageCache};
 use std::sync::Arc;
 
@@ -12,12 +13,84 @@ pub struct AppState {
 impl AppState {
     /// 创建新的应用状态
     pub fn new(db: Arc<Database>) -> Self {
-        let proxy_service = ProxyService::new(db.clone());
+        Self::new_with_switch_locks(db, SwitchLockManager::new())
+    }
+
+    /// Build a secondary state (e.g. for a post-import sync on a blocking
+    /// thread) that shares the main state's per-app switch locks, so its live
+    /// writes serialize with provider switches and takeover toggles.
+    pub(crate) fn new_with_switch_locks(
+        db: Arc<Database>,
+        switch_locks: SwitchLockManager,
+    ) -> Self {
+        let proxy_service = ProxyService::new_with_switch_locks(db.clone(), switch_locks);
 
         Self {
             db,
             proxy_service,
             usage_cache: Arc::new(UsageCache::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn post_import_state_shares_switch_locks() {
+        let db = Arc::new(Database::memory().expect("in-memory database"));
+        let main = AppState::new(db.clone());
+        let secondary = AppState::new_with_switch_locks(db, main.proxy_service.switch_locks());
+
+        let held = main.proxy_service.lock_switch_for_app("claude").await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                secondary.proxy_service.lock_switch_for_app("claude"),
+            )
+            .await
+            .is_err(),
+            "the secondary state must wait for the main state's switch lock"
+        );
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                secondary.proxy_service.lock_switch_for_app("codex"),
+            )
+            .await
+            .is_ok(),
+            "other apps stay independent"
+        );
+
+        drop(held);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                secondary.proxy_service.lock_switch_for_app("claude"),
+            )
+            .await
+            .is_ok(),
+            "the lock is available once the main state releases it"
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_states_do_not_share_switch_locks() {
+        let db = Arc::new(Database::memory().expect("in-memory database"));
+        let first = AppState::new(db.clone());
+        let second = AppState::new(db);
+
+        let _held = first.proxy_service.lock_switch_for_app("claude").await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                second.proxy_service.lock_switch_for_app("claude"),
+            )
+            .await
+            .is_ok(),
+            "AppState::new builds its own lock manager"
+        );
     }
 }
