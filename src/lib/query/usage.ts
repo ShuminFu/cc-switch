@@ -1,4 +1,9 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
@@ -126,9 +131,26 @@ export const usageKeys = {
   detail: (requestId: string) =>
     [...usageKeys.all, "detail", requestId] as const,
   pricing: () => [...usageKeys.all, "pricing"] as const,
+  /** 供应商用量脚本结果（请求第三方端点），不属于 Dashboard 数据。 */
   script: (providerId: string, appType: string) =>
-    [...usageKeys.all, providerId, appType] as const,
+    [...usageKeys.all, "script", providerId, appType] as const,
 };
+
+/**
+ * 刷新所有 Dashboard 查询（统计 / 日志 / 详情 / 定价，以及后续新增的分段），
+ * 但不碰供应商用量脚本结果：它们请求第三方端点，与新写入的请求日志无关。
+ * 进行中的查询不取消重发（cancelRefetch: false）：前端取消后后端仍会把被
+ * 放弃的聚合查询跑完，重发只会叠加负载。
+ */
+export function invalidateUsageDashboard(queryClient: QueryClient) {
+  return queryClient.invalidateQueries(
+    {
+      queryKey: usageKeys.all,
+      predicate: (query) => query.queryKey[1] !== "script",
+    },
+    { cancelRefetch: false },
+  );
+}
 
 /** 把 UI 侧的 "all" 哨兵归一成 undefined（后端语义：不过滤）。 */
 function normalizeScopeFilters(filters?: UsageScopeFilters): UsageScopeFilters {
@@ -320,7 +342,7 @@ export function useUpdateModelPricing() {
         params.cacheCreationCost,
       ),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: usageKeys.all });
+      void invalidateUsageDashboard(queryClient);
     },
   });
 }
@@ -331,7 +353,7 @@ export function useDeleteModelPricing() {
   return useMutation({
     mutationFn: (modelId: string) => usageApi.deleteModelPricing(modelId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: usageKeys.all });
+      void invalidateUsageDashboard(queryClient);
     },
   });
 }
