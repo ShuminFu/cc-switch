@@ -54,6 +54,16 @@ export interface ProfilesResponse {
   currentIds: CurrentProfileIds;
 }
 
+/** 分组 → `CurrentProfileIds` 中对应的字段名 */
+export const CURRENT_PROFILE_ID_KEY: Record<
+  ProfileScope,
+  keyof CurrentProfileIds
+> = {
+  claude: "claude",
+  "claude-desktop": "claudeDesktop",
+  codex: "codex",
+};
+
 export const profilesApi = {
   /**
    * 获取所有项目及各分组当前激活项目 id

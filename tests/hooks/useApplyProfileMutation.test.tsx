@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProfilesResponse } from "@/lib/api/profiles";
 import { useApplyProfileMutation } from "@/lib/query/profiles";
 
 const apiMocks = vi.hoisted(() => ({
@@ -37,7 +38,7 @@ function createWrapper() {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
-  return { wrapper, invalidateSpy };
+  return { queryClient, wrapper, invalidateSpy };
 }
 
 beforeEach(() => {
@@ -63,5 +64,31 @@ describe("useApplyProfileMutation", () => {
       ["providers", "codex"],
     ]);
     expect(apiMocks.updateTrayMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the applied profile as current before the profile-applied event arrives", async () => {
+    const { queryClient, wrapper, invalidateSpy } = createWrapper();
+    const cached: ProfilesResponse = {
+      profiles: [],
+      currentIds: { claude: "old", claudeDesktop: "desk", codex: "cx" },
+    };
+    queryClient.setQueryData(["profiles"], cached);
+    const { result } = renderHook(() => useApplyProfileMutation(), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        id: "profile-2",
+        scope: "claude-desktop",
+      });
+    });
+
+    expect(
+      queryClient.getQueryData<ProfilesResponse>(["profiles"])?.currentIds,
+    ).toEqual({ claude: "old", claudeDesktop: "profile-2", codex: "cx" });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["profiles"],
+    });
   });
 });
