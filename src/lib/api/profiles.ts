@@ -64,6 +64,31 @@ export const CURRENT_PROFILE_ID_KEY: Record<
   codex: "codex",
 };
 
+/** 快照中按 id 引用的条目；name 为 null 表示该条目已被删除 */
+export interface NamedRef {
+  id: string;
+  name: string | null;
+}
+
+/**
+ * 项目某个应用槽位的内容摘要（与后端 ProfileSlotSummary 严格对应）
+ *
+ * *Count 只统计仍存在的条目，已删除的条目计入 *Missing。
+ */
+export interface ProfileSlotSummary {
+  app: keyof PerApp<unknown>;
+  captured: boolean;
+  provider: NamedRef | null;
+  mcpCount: number;
+  mcpMissing: number;
+  skillsCount: number;
+  skillsMissing: number;
+  prompt: NamedRef | null;
+}
+
+/** 项目 id → 每个应用槽位的摘要（按 claude / claude-desktop / codex 顺序） */
+export type ProfileSummaries = Record<string, ProfileSlotSummary[]>;
+
 export const profilesApi = {
   /**
    * 获取所有项目及各分组当前激活项目 id
@@ -115,5 +140,19 @@ export const profilesApi = {
    */
   async clearCurrent(scope: ProfileScope): Promise<void> {
     return await invoke("clear_current_profile", { scope });
+  },
+
+  /**
+   * 所有项目的内容摘要（一次调用取齐，含已删除引用的缺失计数）
+   */
+  async summaries(): Promise<ProfileSummaries> {
+    return await invoke("get_profile_summaries");
+  },
+
+  /**
+   * 复制项目：快照原样复制为新项目，不改动任何分组的当前项目
+   */
+  async duplicate(id: string, name: string): Promise<Profile> {
+    return await invoke("duplicate_profile", { id, name });
   },
 };

@@ -7,8 +7,8 @@ use std::fs;
 use serde_json::json;
 
 use cc_switch_lib::{
-    AppType, InstalledSkill, McpServer, McpService, ProfilePayload, ProfileScope, ProfileService,
-    Prompt, PromptService, Provider, ProviderService, SkillApps, SkillService,
+    AppType, InstalledSkill, McpServer, McpService, NamedRef, ProfilePayload, ProfileScope,
+    ProfileService, Prompt, PromptService, Provider, ProviderService, SkillApps, SkillService,
 };
 
 #[path = "support.rs"]
@@ -810,5 +810,202 @@ fn claude_desktop_profile_scope_is_independent() {
             .as_deref(),
         Some(project.id.as_str()),
         "desktop scope marker set"
+    );
+}
+
+#[test]
+fn profile_summaries_report_contents_and_missing_references() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+
+    assert!(
+        ProfileService::summaries(&state)
+            .expect("summaries without profiles")
+            .is_empty(),
+        "no profiles yields an empty summary map"
+    );
+
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &claude_provider("p1", "key-1"))
+        .expect("save provider p1");
+    state
+        .db
+        .set_current_provider(AppType::Claude.as_str(), "p1")
+        .expect("set current provider p1");
+    for id in ["m1", "m2", "m3"] {
+        state
+            .db
+            .save_mcp_server(&mcp_server(id, true))
+            .expect("save mcp server");
+    }
+    write_ssot_skill("test-skill");
+    state
+        .db
+        .save_skill(&installed_skill("local:test-skill", "test-skill", true))
+        .expect("save skill");
+    write_ssot_skill("gone-skill");
+    state
+        .db
+        .save_skill(&installed_skill("local:gone-skill", "gone-skill", true))
+        .expect("save skill to delete");
+    state
+        .db
+        .save_prompt(AppType::Claude.as_str(), &prompt("pr1", true))
+        .expect("save prompt pr1");
+
+    let project =
+        ProfileService::create(&state, "Project A", ProfileScope::Claude).expect("create project");
+
+    // 删除项目引用的供应商、一个 MCP 与一个 Skill：摘要应标记为缺失，其余照常计数
+    state
+        .db
+        .delete_provider(AppType::Claude.as_str(), "p1")
+        .expect("delete provider p1");
+    state.db.delete_mcp_server("m2").expect("delete mcp m2");
+    state
+        .db
+        .delete_skill("local:gone-skill")
+        .expect("delete skill");
+
+    let summaries = ProfileService::summaries(&state).expect("summaries");
+    assert_eq!(summaries.len(), 1);
+    let slots = summaries.get(&project.id).expect("summary for project");
+    let apps: Vec<&str> = slots.iter().map(|s| s.app.as_str()).collect();
+    assert_eq!(apps, vec!["claude", "claude-desktop", "codex"]);
+
+    let claude = &slots[0];
+    assert!(claude.captured, "claude side captured");
+    assert_eq!(
+        claude.provider,
+        Some(NamedRef {
+            id: "p1".to_string(),
+            name: None,
+        }),
+        "deleted provider reported without a name"
+    );
+    assert_eq!((claude.mcp_count, claude.mcp_missing), (2, 1));
+    assert_eq!((claude.skills_count, claude.skills_missing), (1, 1));
+    assert_eq!(
+        claude.prompt,
+        Some(NamedRef {
+            id: "pr1".to_string(),
+            name: Some("PR1".to_string()),
+        })
+    );
+
+    for uncaptured in &slots[1..] {
+        assert!(
+            !uncaptured.captured,
+            "{} side was never captured",
+            uncaptured.app
+        );
+        assert_eq!(uncaptured.provider, None);
+        assert_eq!(uncaptured.prompt, None);
+        assert_eq!(
+            (
+                uncaptured.mcp_count,
+                uncaptured.mcp_missing,
+                uncaptured.skills_count,
+                uncaptured.skills_missing
+            ),
+            (0, 0, 0, 0)
+        );
+    }
+
+    let json = serde_json::to_value(claude).expect("serialize slot summary");
+    assert_eq!(json["mcpMissing"], json!(1), "camelCase wire format");
+    assert_eq!(json["provider"]["name"], serde_json::Value::Null);
+}
+
+#[test]
+fn duplicate_profile_copies_payload_without_touching_current_pointers() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &claude_provider("p1", "key-1"))
+        .expect("save provider p1");
+    state
+        .db
+        .set_current_provider(AppType::Claude.as_str(), "p1")
+        .expect("set current provider p1");
+    state
+        .db
+        .save_mcp_server(&mcp_server("m1", true))
+        .expect("save mcp m1");
+
+    let source = ProfileService::create(&state, "Project A", ProfileScope::Claude)
+        .expect("create source project");
+    let other = ProfileService::create(&state, "Project B", ProfileScope::Codex)
+        .expect("create other project");
+    state
+        .db
+        .set_current_profile_id(ProfileScope::Claude.as_str(), Some(&source.id))
+        .expect("bind claude scope");
+    state
+        .db
+        .set_current_profile_id(ProfileScope::Codex.as_str(), Some(&other.id))
+        .expect("bind codex scope");
+    let read_pointers = || -> Vec<Option<String>> {
+        ProfileScope::ALL
+            .iter()
+            .map(|scope| {
+                state
+                    .db
+                    .get_current_profile_id(scope.as_str())
+                    .expect("read current profile id")
+            })
+            .collect()
+    };
+    let pointers_before = read_pointers();
+
+    let copy =
+        ProfileService::duplicate(&state, &source.id, "  Project A copy  ").expect("duplicate");
+    assert_ne!(copy.id, source.id, "duplicate gets a fresh id");
+    assert_eq!(copy.name, "Project A copy", "name is trimmed");
+    assert_eq!(copy.sort_order, None);
+    let source_payload: ProfilePayload =
+        serde_json::from_str(&source.payload).expect("parse source payload");
+    let copy_payload: ProfilePayload =
+        serde_json::from_str(&copy.payload).expect("parse copy payload");
+    assert_eq!(copy_payload, source_payload, "payload copied verbatim");
+
+    let stored = state
+        .db
+        .get_profile(&copy.id)
+        .expect("get duplicated profile")
+        .expect("duplicated profile persisted");
+    assert_eq!(stored.payload, source.payload);
+    assert_eq!(
+        ProfileService::list(&state).expect("list profiles").len(),
+        3
+    );
+
+    assert_eq!(
+        read_pointers(),
+        pointers_before,
+        "current-project pointers unchanged for every scope"
+    );
+
+    assert!(
+        ProfileService::duplicate(&state, &source.id, "   ").is_err(),
+        "blank name rejected"
+    );
+    assert!(
+        ProfileService::duplicate(&state, "no-such-profile", "Copy").is_err(),
+        "unknown source id rejected"
+    );
+    assert_eq!(
+        ProfileService::list(&state).expect("list profiles").len(),
+        3,
+        "rejected duplicates insert nothing"
     );
 }
