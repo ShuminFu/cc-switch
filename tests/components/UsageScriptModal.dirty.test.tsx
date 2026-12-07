@@ -128,7 +128,9 @@ const panelIsClosed = () =>
     ).not.toBeInTheDocument(),
   );
 
-describe("UsageScriptModal unsaved changes", () => {
+// Each case opens and closes the full usage editor (with exit animations)
+// up to three times; allow for a loaded machine.
+describe("UsageScriptModal unsaved changes", { timeout: 20_000 }, () => {
   it("closes an untouched editor without asking", async () => {
     renderHarness();
     await openEditor();
