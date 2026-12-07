@@ -51,6 +51,8 @@ export function getErrorI18nKey(
     EMPTY_ARCHIVE: "skills.error.emptyArchive",
     GET_HOME_DIR_FAILED: "skills.error.getHomeDirFailed",
     NO_SKILLS_IN_ZIP: "skills.error.noSkillsInZip",
+    ARCHIVE_TOO_LARGE: "skills.error.archiveTooLarge",
+    ARCHIVE_TOO_MANY_ENTRIES: "skills.error.archiveTooManyEntries",
   };
 
   return mapping[code] || "skills.error.unknownError";

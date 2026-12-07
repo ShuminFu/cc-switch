@@ -2299,6 +2299,8 @@
       "noSkillsInZip": "No skills found in ZIP file (requires SKILL.md file)",
       "invalidSkillDirectory": "Invalid skill directory: {{directory}}",
       "invalidSkillInZip": "Could not derive a valid skill directory name from the ZIP: {{zip}}",
+      "archiveTooLarge": "Archive exceeds the {{limitMb}} MB limit",
+      "archiveTooManyEntries": "Archive has more than {{limit}} entries",
       "networkError": "Network error",
       "fsError": "File system error",
       "unknownError": "Unknown error",

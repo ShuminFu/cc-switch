@@ -2299,6 +2299,8 @@
       "noSkillsInZip": "ZIP 文件中未找到技能（需包含 SKILL.md 文件）",
       "invalidSkillDirectory": "无效的技能目录：{{directory}}",
       "invalidSkillInZip": "无法从 ZIP 文件推导出有效的技能目录名：{{zip}}",
+      "archiveTooLarge": "压缩包超过 {{limitMb}} MB 的大小上限",
+      "archiveTooManyEntries": "压缩包条目数超过 {{limit}} 个的上限",
       "networkError": "网络错误",
       "fsError": "文件系统错误",
       "unknownError": "未知错误",
