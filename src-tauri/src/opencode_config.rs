@@ -299,13 +299,16 @@ pub fn remove_plugins_by_prefixes(prefixes: &[&str]) -> Result<(), AppError> {
         let Some(arr) = config.get_mut("plugin").and_then(|v| v.as_array_mut()) else {
             return Ok(());
         };
+        let before = arr.len();
         arr.retain(|v| {
             v.as_str()
                 .map(|s| !matches_any_plugin_prefix(s, prefixes))
                 .unwrap_or(true)
         });
 
-        if arr.is_empty() {
+        // Only drop the key when this call emptied it: a user's own `"plugin": []`
+        // is no reason to rewrite the file (which would also drop its comments).
+        if arr.is_empty() && before > 0 {
             if let Some(obj) = config.as_object_mut() {
                 obj.shift_remove("plugin");
             }
@@ -455,6 +458,17 @@ mod tests {
 
     #[test]
     #[serial]
+    fn removing_plugins_from_an_empty_plugin_list_does_not_write() {
+        let home = TestHome::new();
+        let path = home.write("{\n  // keep me\n  \"plugin\": [],\n}");
+        let before = snapshot(&path);
+
+        remove_plugins_by_prefixes(&["oh-my-openagent"]).unwrap();
+        assert_eq!(snapshot(&path), before);
+    }
+
+    #[test]
+    #[serial]
     fn removals_without_a_config_file_do_not_create_it() {
         let home = TestHome::new();
         let path = home.config_path();
@@ -520,6 +534,65 @@ mod tests {
             json!({ "type": "local", "command": ["m2"], "enabled": false })
         );
         assert_eq!(keys(&written["mcp"]), vec!["m-srv", "fresh"]);
+    }
+
+    #[test]
+    #[serial]
+    fn typed_provider_round_trip_keeps_map_order() {
+        let home = TestHome::new();
+        let path = home.write(SEED);
+
+        let model_ids = ["zeta", "alpha", "mike", "bravo", "quebec", "delta", "kilo"];
+        let models: Map<String, Value> = model_ids
+            .iter()
+            .map(|id| {
+                (
+                    id.to_string(),
+                    json!({ "name": id, "zz": 1, "aa": 2, "options": { "z": 1, "a": 2 } }),
+                )
+            })
+            .collect();
+        let typed: OpenCodeProviderConfig = serde_json::from_value(json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": {
+                "baseURL": "https://x",
+                "headers": { "X-Z": "1", "X-A": "2", "X-M": "3" },
+                "timeout": 1,
+                "setCacheKey": true,
+                "zz": 1,
+                "aa": 2
+            },
+            "models": models
+        }))
+        .expect("typed provider");
+
+        set_typed_provider("typed", &typed).unwrap();
+        let written = read_value(&path);
+        let entry = &written["provider"]["typed"];
+        assert_eq!(keys(&entry["models"]), model_ids);
+        assert_eq!(
+            keys(&entry["models"]["mike"]),
+            vec!["name", "options", "zz", "aa"]
+        );
+        assert_eq!(keys(&entry["models"]["mike"]["options"]), vec!["z", "a"]);
+        assert_eq!(
+            keys(&entry["options"]),
+            vec!["baseURL", "headers", "timeout", "setCacheKey", "zz", "aa"]
+        );
+        assert_eq!(
+            keys(&entry["options"]["headers"]),
+            vec!["X-Z", "X-A", "X-M"]
+        );
+
+        let read_back = get_typed_providers().unwrap();
+        assert_eq!(
+            read_back["typed"]
+                .models
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            model_ids
+        );
     }
 
     #[test]
