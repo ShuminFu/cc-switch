@@ -508,51 +508,90 @@ fn proxy_request_id_exists(conn: &Connection, request_id: &str) -> Result<bool, 
     .map_err(|e| AppError::Database(format!("查询 request_id 失败: {e}")))
 }
 
+/// 与 `key` 指纹匹配的 proxy 行（别名 `l`）的 WHERE 条件，参数见 [`proxy_match_params`]。
+fn proxy_match_conditions() -> String {
+    let l_data_source = data_source_expr("l");
+    format!(
+        "{l_data_source} = 'proxy'
+          AND l.app_type = ?1
+          AND l.status_code >= 200
+          AND l.status_code < 300
+          AND l.input_tokens = ?3
+          AND l.output_tokens = ?4
+          AND l.cache_read_tokens = ?5
+          AND (l.cache_creation_tokens = ?6 OR ?9 = 1)
+          AND l.created_at BETWEEN ?7 - ?8 AND ?7 + ?8
+          AND (
+              LOWER(l.model) = LOWER(?2)
+              OR LOWER(l.model) = 'unknown'
+              OR LOWER(?2) = 'unknown'
+          )"
+    )
+}
+
+fn proxy_match_params<'a>(
+    key: &DedupKey<'a>,
+) -> (&'a str, &'a str, i64, i64, i64, i64, i64, i64, i64) {
+    let allow_missing_cache_creation =
+        matches!(key.app_type, "codex" | "gemini" | "opencode") && key.cache_creation_tokens == 0;
+    (
+        key.app_type,
+        key.model,
+        key.input_tokens as i64,
+        key.output_tokens as i64,
+        key.cache_read_tokens as i64,
+        key.cache_creation_tokens as i64,
+        key.created_at,
+        SESSION_PROXY_DEDUP_WINDOW_SECONDS,
+        allow_missing_cache_creation as i64,
+    )
+}
+
 pub(crate) fn has_matching_proxy_usage_log(
     conn: &Connection,
     key: &DedupKey,
 ) -> Result<bool, AppError> {
-    let allow_missing_cache_creation =
-        matches!(key.app_type, "codex" | "gemini" | "opencode") && key.cache_creation_tokens == 0;
-
-    let l_data_source = data_source_expr("l");
     let sql = format!(
-        "SELECT EXISTS (
-            SELECT 1
-            FROM proxy_request_logs l
-            WHERE {l_data_source} = 'proxy'
-              AND l.app_type = ?1
-              AND l.status_code >= 200
-              AND l.status_code < 300
-              AND l.input_tokens = ?3
-              AND l.output_tokens = ?4
-              AND l.cache_read_tokens = ?5
-              AND (l.cache_creation_tokens = ?6 OR ?9 = 1)
-              AND l.created_at BETWEEN ?7 - ?8 AND ?7 + ?8
-              AND (
-                  LOWER(l.model) = LOWER(?2)
-                  OR LOWER(l.model) = 'unknown'
-                  OR LOWER(?2) = 'unknown'
-              )
-        )"
+        "SELECT EXISTS (SELECT 1 FROM proxy_request_logs l WHERE {})",
+        proxy_match_conditions()
     );
+    conn.query_row(&sql, proxy_match_params(key), |row| row.get::<_, bool>(0))
+        .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))
+}
 
-    conn.query_row(
-        &sql,
-        params![
-            key.app_type,
-            key.model,
-            key.input_tokens as i64,
-            key.output_tokens as i64,
-            key.cache_read_tokens as i64,
-            key.cache_creation_tokens as i64,
-            key.created_at,
-            SESSION_PROXY_DEDUP_WINDOW_SECONDS,
-            allow_missing_cache_creation as i64,
-        ],
-        |row| row.get::<_, bool>(0),
-    )
-    .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))
+/// 与 `key` 指纹匹配的 proxy 行。
+#[derive(Debug)]
+pub(crate) struct MatchingProxyLog {
+    pub request_id: String,
+    pub session_id: Option<String>,
+}
+
+/// 与 `key` 指纹匹配的全部 proxy 行，按与 `key.created_at` 的时间差由近到远
+/// 排列，时间差相同时按 `request_id`，保证每次同步的挑选结果一致。
+pub(crate) fn find_matching_proxy_usage_logs(
+    conn: &Connection,
+    key: &DedupKey,
+) -> Result<Vec<MatchingProxyLog>, AppError> {
+    let sql = format!(
+        "SELECT l.request_id, l.session_id
+         FROM proxy_request_logs l
+         WHERE {}
+         ORDER BY ABS(l.created_at - ?7), l.request_id",
+        proxy_match_conditions()
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))?;
+    let rows = stmt
+        .query_map(proxy_match_params(key), |row| {
+            Ok(MatchingProxyLog {
+                request_id: row.get(0)?,
+                session_id: row.get(1)?,
+            })
+        })
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))?;
+    Ok(rows)
 }
 
 /// 已落库日志行的来源与 token 快照，供 session 同步判断能否用新快照覆盖它。
@@ -2510,6 +2549,20 @@ pub struct SessionUsageSummary {
 const SESSION_ID_MAX_LEN: usize = 200;
 const SESSION_USAGE_MAX_MODELS: usize = 5;
 
+const GEMINI_PROXY_SESSION_PREFIX: &str = "gemini_";
+
+/// Gemini proxy 行被会话日志导入器认领后的会话 ID。
+///
+/// 前缀把已认领的行与代理随机生成的会话 ID 区分开（与 Codex 的 `codex_` 前缀同理）。
+pub(crate) fn gemini_proxy_session_id(session_id: &str) -> String {
+    format!("{GEMINI_PROXY_SESSION_PREFIX}{session_id}")
+}
+
+/// 该 Gemini proxy 行是否已被某个会话认领（见 [`gemini_proxy_session_id`]）。
+pub(crate) fn is_claimed_gemini_proxy_session(session_id: Option<&str>) -> bool {
+    session_id.is_some_and(|id| id.starts_with(GEMINI_PROXY_SESSION_PREFIX))
+}
+
 /// 会话管理的 providerId -> 用量日志的 app_type。只有这些应用的用量行带着与
 /// 会话管理相同的会话 ID（会话日志导入与代理请求头都取自同一个 ID）。
 fn session_usage_app_type(provider_id: &str) -> Option<&'static str> {
@@ -2539,12 +2592,15 @@ impl Database {
     /// 汇总一个会话的用量与估算成本；该会话没有任何用量行时返回 `None`。
     ///
     /// Codex 代理行的会话 ID 带 `codex_` 前缀（见 `proxy::session`），会话日志行
-    /// 是原始 thread id，两者合并；与本会话 proxy 行重复的会话日志行只计一次。
-    /// 去重只认本会话的 proxy 行：客户端没带会话 ID 时（如 Gemini CLI 的代理请求）
-    /// proxy 行的会话 ID 是随机生成的，若按全局口径去重，会话日志行会被这些不属于
-    /// 本会话的 proxy 行吃掉，本会话就少计。零成本行先按当前定价补算（与请求日志
-    /// 列表相同，会写回数据库）。超出明细保留期的请求已汇总进日表、不带会话 ID，
-    /// 不计入。
+    /// 是原始 thread id，两者合并。Gemini CLI 的代理请求不带会话 ID，proxy 行起初
+    /// 只有随机生成的 ID；会话日志导入器丢弃与 proxy 行重复的消息时，把那行 proxy
+    /// 认领到该会话（会话 ID 改写为 [`gemini_proxy_session_id`]，见
+    /// `session_usage_gemini`），这里同样合并。与本会话 proxy 行重复的会话日志行
+    /// 只计一次。去重只认本会话的 proxy 行：未归属任何会话的 proxy 行（客户端没带
+    /// 会话 ID、也还没被认领）的会话 ID 是随机生成的，若按全局口径去重，会话日志行
+    /// 会被这些不属于本会话的 proxy 行吃掉，本会话就少计。零成本行先按当前定价补算
+    /// （与请求日志列表相同，会写回数据库）。超出明细保留期的请求已汇总进日表、
+    /// 不带会话 ID，不计入。
     pub fn get_session_usage(
         &self,
         app_type: &str,
@@ -2560,10 +2616,10 @@ impl Database {
                 "会话 ID 无效: 不能为空且不超过 {SESSION_ID_MAX_LEN} 个字符"
             )));
         }
-        let proxy_session_id = if app_type == "codex" {
-            format!("codex_{session_id}")
-        } else {
-            session_id.to_string()
+        let proxy_session_id = match app_type {
+            "codex" => format!("codex_{session_id}"),
+            "gemini" => gemini_proxy_session_id(session_id),
+            _ => session_id.to_string(),
         };
 
         let conn = lock_conn!(self.conn);

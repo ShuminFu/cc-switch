@@ -23,11 +23,12 @@ use crate::services::session_usage::{
     update_sync_state, SessionSyncResult,
 };
 use crate::services::usage_stats::{
-    find_existing_row, find_model_pricing, has_matching_proxy_usage_log,
-    session_day_already_rolled_up, session_snapshot_supersedes, update_session_snapshot, DedupKey,
-    SessionCosts,
+    find_existing_row, find_matching_proxy_usage_logs, find_model_pricing, gemini_proxy_session_id,
+    has_matching_proxy_usage_log, is_claimed_gemini_proxy_session, session_day_already_rolled_up,
+    session_snapshot_supersedes, update_session_snapshot, DedupKey, MatchingProxyLog, SessionCosts,
 };
 use rust_decimal::Decimal;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -40,6 +41,16 @@ struct GeminiTokens {
     output: u32,
     cached: u32,
     thoughts: u32,
+}
+
+/// 同步一个会话文件期间跨消息累计的状态。
+#[derive(Debug, Default)]
+struct GeminiSyncPass {
+    /// 所属本地日已被汇总而未导入的新消息数
+    rolled_up_skipped: u32,
+    /// 本次同步已认领的 proxy 行 `request_id`：同一会话里 token 相同的两条消息
+    /// 各认领一行，而不是落到同一行上
+    claimed_proxy_rows: HashSet<String>,
 }
 
 /// 同步 Gemini 使用数据（从 JSON 会话日志）
@@ -164,7 +175,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
 
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
-    let mut rolled_up_skipped: u32 = 0;
+    let mut pass = GeminiSyncPass::default();
     let mut gemini_msg_count: i64 = 0;
 
     for msg in messages {
@@ -205,7 +216,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
             model,
             session_id.as_deref(),
             timestamp,
-            &mut rolled_up_skipped,
+            &mut pass,
         ) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
@@ -216,7 +227,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
         }
     }
 
-    log_rolled_up_skips("GEMINI-SYNC", &file_path_str, rolled_up_skipped);
+    log_rolled_up_skips("GEMINI-SYNC", &file_path_str, pass.rolled_up_skipped);
 
     // 更新同步状态
     update_sync_state(db, &file_path_str, file_modified, gemini_msg_count)?;
@@ -236,7 +247,8 @@ fn parse_gemini_tokens(tokens: &serde_json::Value) -> GeminiTokens {
 
 /// 插入单条 Gemini 会话记录到 proxy_request_logs，或用更新后的快照覆盖已导入的同一消息。
 ///
-/// 所属本地日已被汇总的新消息不再导入，并累加 `rolled_up_skipped`。
+/// 所属本地日已被汇总的新消息不再导入，并累加 `pass.rolled_up_skipped`。与 proxy
+/// 行重复的新消息不导入，那行 proxy 由本会话认领（见 [`claim_matching_proxy_row`]）。
 fn insert_gemini_session_entry(
     db: &Database,
     request_id: &str,
@@ -244,7 +256,7 @@ fn insert_gemini_session_entry(
     model: &str,
     session_id: Option<&str>,
     timestamp: Option<&str>,
-    rolled_up_skipped: &mut u32,
+    pass: &mut GeminiSyncPass,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
 
@@ -270,8 +282,14 @@ fn insert_gemini_session_entry(
             return Ok(false);
         }
     } else if session_day_already_rolled_up(&conn, dedup_key.app_type, created_at)? {
-        *rolled_up_skipped += 1;
+        pass.rolled_up_skipped += 1;
         return Ok(false);
+    } else if let Some(session_id) = session_id {
+        let matches = find_matching_proxy_usage_logs(&conn, &dedup_key)?;
+        if !matches.is_empty() {
+            claim_matching_proxy_row(&conn, &matches, session_id, &mut pass.claimed_proxy_rows)?;
+            return Ok(false);
+        }
     } else if has_matching_proxy_usage_log(&conn, &dedup_key)? {
         return Ok(false);
     }
@@ -350,6 +368,48 @@ fn insert_gemini_session_entry(
     Ok(inserted)
 }
 
+/// 把与会话消息重复的 Gemini proxy 行归到该会话。
+///
+/// Gemini CLI 的代理请求不带会话 ID，proxy 行只有随机生成的会话 ID；消息作为
+/// 重复项不再导入后，会话用量只能从这行 proxy 记录里读到，所以把它的会话 ID
+/// 改写为 [`gemini_proxy_session_id`]。`matches` 按时间由近到远排列：先沿用本会话
+/// 已认领、本次同步还没用过的行（重读文件时归属不变），再认领尚未归属的行；
+/// 其他会话已认领的行不抢。没有可认领的行时只跳过这条消息，与此前一样。
+fn claim_matching_proxy_row(
+    conn: &rusqlite::Connection,
+    matches: &[MatchingProxyLog],
+    session_id: &str,
+    claimed: &mut HashSet<String>,
+) -> Result<(), AppError> {
+    let owner = gemini_proxy_session_id(session_id);
+    let available = |row: &&MatchingProxyLog| !claimed.contains(&row.request_id);
+    let Some(row) = matches
+        .iter()
+        .filter(available)
+        .find(|row| row.session_id.as_deref() == Some(owner.as_str()))
+        .or_else(|| {
+            matches
+                .iter()
+                .filter(available)
+                .find(|row| !is_claimed_gemini_proxy_session(row.session_id.as_deref()))
+        })
+    else {
+        return Ok(());
+    };
+
+    claimed.insert(row.request_id.clone());
+    if row.session_id.as_deref() != Some(owner.as_str()) {
+        conn.execute(
+            "UPDATE proxy_request_logs SET session_id = ?1
+             WHERE request_id = ?2 AND app_type = 'gemini'",
+            rusqlite::params![owner, row.request_id],
+        )
+        .map_err(|e| AppError::Database(format!("认领 Gemini 代理用量日志失败: {e}")))?;
+        crate::usage_events::notify_log_recorded();
+    }
+    Ok(())
+}
+
 /// 查找 Gemini 模型定价
 fn find_gemini_pricing(conn: &rusqlite::Connection, model_id: &str) -> Option<ModelPricing> {
     find_model_pricing(conn, model_id)
@@ -409,7 +469,7 @@ mod tests {
             "gemini-2.5-pro",
             Some("session-1"),
             Some("1970-01-01T00:16:45Z"),
-            &mut 0,
+            &mut GeminiSyncPass::default(),
         )?;
         assert!(!inserted);
 
@@ -617,6 +677,168 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(twin_rows, 0);
+
+        Ok(())
+    }
+
+    const PROXIED_AT: &str = "2026-06-07T13:01:23Z";
+
+    /// 写入会话文件，每条消息为 (id, 相对 [`PROXIED_AT`] 的秒数)，token 固定为
+    /// input 1000 / output 10 / cached 200 / thoughts 50；mtime 推后 `mtime_ahead_secs` 秒。
+    fn write_proxied_session(
+        path: &Path,
+        session_id: &str,
+        messages: &[(&str, i64)],
+        mtime_ahead_secs: u64,
+    ) {
+        let messages: Vec<serde_json::Value> = messages
+            .iter()
+            .map(|(id, offset)| {
+                let at = proxied_at() + offset;
+                serde_json::json!({
+                    "id": id,
+                    "type": "gemini",
+                    "model": "gemini-2.5-pro",
+                    "timestamp": chrono::DateTime::from_timestamp(at, 0).unwrap().to_rfc3339(),
+                    "tokens": { "input": 1000, "output": 10, "cached": 200, "thoughts": 50 }
+                })
+            })
+            .collect();
+        let session = serde_json::json!({ "sessionId": session_id, "messages": messages });
+        fs::write(path, session.to_string()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(mtime_ahead_secs))
+            .unwrap();
+    }
+
+    fn proxied_at() -> i64 {
+        session_created_at(Some(PROXIED_AT))
+    }
+
+    /// 代理记下的同一请求：会话 ID 是代理随机生成的，thoughts 已并入 output。
+    fn insert_gemini_proxy_row(
+        db: &Database,
+        request_id: &str,
+        session_id: &str,
+        offset: i64,
+    ) -> Result<(), AppError> {
+        lock_conn!(db.conn).execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model, session_id,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at, data_source
+            ) VALUES (?1, 'google', 'gemini', 'gemini-2.5-pro', 'gemini-2.5-pro', ?2,
+                      1000, 60, 200, 0, '0.01', 100, 200, ?3, 'proxy')",
+            rusqlite::params![request_id, session_id, proxied_at() + offset],
+        )?;
+        Ok(())
+    }
+
+    fn proxy_row_session(db: &Database, request_id: &str) -> Result<String, AppError> {
+        Ok(lock_conn!(db.conn).query_row(
+            "SELECT session_id FROM proxy_request_logs WHERE request_id = ?1",
+            [request_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn session_request_count(db: &Database, session_id: &str) -> Result<u64, AppError> {
+        Ok(db
+            .get_session_usage("gemini", session_id)?
+            .map_or(0, |usage| usage.request_count))
+    }
+
+    #[test]
+    fn proxied_gemini_message_attributes_proxy_row_to_its_session() -> Result<(), AppError> {
+        use crate::services::session_usage::full_usage_summary;
+
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session-1.json");
+        insert_gemini_proxy_row(&db, "proxy-1", "0b6f3c1e-generated", -3)?;
+
+        write_proxied_session(&file, "gem-session", &[("m1", 0)], 0);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 1));
+
+        let rows: i64 = lock_conn!(db.conn).query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(rows, 1);
+        let usage = db
+            .get_session_usage("gemini", "gem-session")?
+            .expect("the proxied request belongs to the session");
+        assert_eq!(usage.request_count, 1);
+        assert_eq!(usage.output_tokens, 60);
+
+        let summary = full_usage_summary(&db)?;
+        assert_eq!(summary["totalRequests"], 1);
+        assert_eq!(summary["totalOutputTokens"], 60);
+
+        // 会话文件整份重读：已认领的行保持归属，不重复计数
+        write_proxied_session(&file, "gem-session", &[("m1", 0)], 10);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 1));
+        assert_eq!(session_request_count(&db, "gem-session")?, 1);
+        assert_eq!(full_usage_summary(&db)?["totalRequests"], 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn gemini_sessions_with_identical_tokens_do_not_steal_claimed_rows() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file_a = temp.path().join("session-a.json");
+        let file_b = temp.path().join("session-b.json");
+        let file_c = temp.path().join("session-c.json");
+        insert_gemini_proxy_row(&db, "proxy-a", "generated-a", 0)?;
+        insert_gemini_proxy_row(&db, "proxy-b", "generated-b", 100)?;
+
+        write_proxied_session(&file_a, "session-a", &[("m1", 1)], 0);
+        assert_eq!(sync_single_gemini_file(&db, &file_a)?, (0, 1));
+        // proxy-a 离 B 的消息更近，但已归 A 所有
+        write_proxied_session(&file_b, "session-b", &[("m1", 2)], 0);
+        assert_eq!(sync_single_gemini_file(&db, &file_b)?, (0, 1));
+        write_proxied_session(&file_a, "session-a", &[("m1", 1)], 10);
+        assert_eq!(sync_single_gemini_file(&db, &file_a)?, (0, 1));
+
+        assert_eq!(proxy_row_session(&db, "proxy-a")?, "gemini_session-a");
+        assert_eq!(proxy_row_session(&db, "proxy-b")?, "gemini_session-b");
+        assert_eq!(session_request_count(&db, "session-a")?, 1);
+        assert_eq!(session_request_count(&db, "session-b")?, 1);
+
+        // 没有可认领的行：消息照旧作为重复项跳过，也不改写别人的行
+        write_proxied_session(&file_c, "session-c", &[("m1", 3)], 0);
+        assert_eq!(sync_single_gemini_file(&db, &file_c)?, (0, 1));
+        assert_eq!(session_request_count(&db, "session-c")?, 0);
+        assert_eq!(proxy_row_session(&db, "proxy-a")?, "gemini_session-a");
+
+        Ok(())
+    }
+
+    #[test]
+    fn identical_gemini_messages_of_one_session_claim_separate_rows() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session-twins.json");
+        insert_gemini_proxy_row(&db, "proxy-1", "generated-1", 0)?;
+        insert_gemini_proxy_row(&db, "proxy-2", "generated-2", 5)?;
+
+        let messages = [("m1", 0), ("m2", 5)];
+        write_proxied_session(&file, "twins", &messages, 0);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 2));
+        assert_eq!(session_request_count(&db, "twins")?, 2);
+
+        // 重读时先沿用本会话已认领的行，不去抢后来出现的同指纹 proxy 行
+        insert_gemini_proxy_row(&db, "proxy-3", "generated-3", 1)?;
+        write_proxied_session(&file, "twins", &messages, 10);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 2));
+        assert_eq!(session_request_count(&db, "twins")?, 2);
+        assert_eq!(proxy_row_session(&db, "proxy-3")?, "generated-3");
 
         Ok(())
     }

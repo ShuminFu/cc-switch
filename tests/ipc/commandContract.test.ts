@@ -69,6 +69,10 @@ export const ALLOW_UNINVOKED: Record<string, string> = {
     "only reachable via unused wrapper failoverApi.updateCircuitBreakerConfig; delete or wire up",
   get_usage_summary:
     "only reachable via unused wrapper usageApi.getUsageSummary; delete or wire up",
+  is_proxy_running:
+    "only reachable via unused wrapper proxyApi.isProxyRunning; delete or wire up",
+  get_universal_provider:
+    "only reachable via unused wrapper universalProvidersApi.get; delete or wire up",
 };
 
 /** Parameter types Tauri injects instead of reading them from the payload. */
@@ -482,6 +486,11 @@ interface ResolvedInvoke extends Location {
   command: string;
   /** Nearest enclosing named function; null for a module-level call. */
   wrapper: string | null;
+  /**
+   * Module-level object the wrapper is a member of (`fooApi` for
+   * `export const fooApi = { bar() {...} }`); null for other wrappers.
+   */
+  owner: string | null;
   live: boolean;
 }
 
@@ -508,29 +517,53 @@ function declaredName(
 }
 
 /**
- * Name of the function wrapping `node`: the nearest function or method
- * declaration, or the variable / object property an enclosing arrow function
- * or function expression is assigned to. Variables and properties between the
- * call and its first enclosing function (`const x = await invoke(...)`) are
- * locals of the call site, not wrappers.
+ * Name of the module-level variable whose object literal `member` belongs to
+ * (`export const fooApi = { bar() {...} }` -> `fooApi`); null otherwise.
  */
-function wrapperNameOf(node: ts.Node): string | null {
+function objectOwnerOf(member: ts.Node): string | null {
+  if (!ts.isObjectLiteralExpression(member.parent)) return null;
+  let cur: ts.Node = member.parent.parent;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isSatisfiesExpression(cur)
+  ) {
+    cur = cur.parent;
+  }
+  return ts.isVariableDeclaration(cur) &&
+    ts.isIdentifier(cur.name) &&
+    ts.isVariableDeclarationList(cur.parent) &&
+    ts.isVariableStatement(cur.parent.parent) &&
+    ts.isSourceFile(cur.parent.parent.parent)
+    ? cur.name.text
+    : null;
+}
+
+type Wrapper = Pick<ResolvedInvoke, "wrapper" | "owner">;
+
+/**
+ * Function wrapping `node`: the nearest function or method declaration, or
+ * the variable / object property an enclosing arrow function or function
+ * expression is assigned to, plus the object it is a member of. Variables and
+ * properties between the call and its first enclosing function
+ * (`const x = await invoke(...)`) are locals of the call site, not wrappers.
+ */
+function wrapperOf(node: ts.Node): Wrapper {
   let insideFunction = false;
   for (let cur = node.parent; cur && !ts.isSourceFile(cur); cur = cur.parent) {
     if (ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur)) {
       const name = declaredName(cur.name);
-      if (name !== null) return name;
+      if (name !== null) return { wrapper: name, owner: objectOwnerOf(cur) };
       insideFunction = true;
     } else if (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)) {
       insideFunction = true;
-    } else if (
-      insideFunction &&
-      (ts.isVariableDeclaration(cur) || ts.isPropertyAssignment(cur))
-    ) {
-      return declaredName(cur.name);
+    } else if (insideFunction && ts.isVariableDeclaration(cur)) {
+      return { wrapper: declaredName(cur.name), owner: null };
+    } else if (insideFunction && ts.isPropertyAssignment(cur)) {
+      return { wrapper: declaredName(cur.name), owner: objectOwnerOf(cur) };
     }
   }
-  return null;
+  return { wrapper: null, owner: null };
 }
 
 type WrappedInvoke = Omit<ResolvedInvoke, "file" | "live">;
@@ -551,7 +584,7 @@ function collectInvokes(sourceFile: ts.SourceFile): WrappedInvoke[] {
         line:
           sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
             .line + 1,
-        wrapper: wrapperNameOf(node),
+        ...wrapperOf(node),
       });
     }
     ts.forEachChild(node, visit);
@@ -573,13 +606,131 @@ function identifierCounts(sourceFile: ts.SourceFile): Map<string, number> {
   return counts;
 }
 
+/** How a file uses the objects that member wrappers belong to. */
+interface OwnerUses {
+  /**
+   * `owner.member` pairs read as `owner.member`, `ns.owner.member`,
+   * `owner["member"]` or `const { member } = owner`.
+   */
+  members: Set<string>;
+  /**
+   * Owners used as a bare value (passed, spread, returned, aliased): all of
+   * their members count as used.
+   */
+  whole: Set<string>;
+}
+
+/**
+ * Collects the uses of `owners` in `sourceFile`. Member accesses are matched
+ * by the owner's name wherever they occur. A bare value use only counts where
+ * the name is bound to the owner: in its declaring file (`declared`) or
+ * through a static import, so a same-named local such as a prop or state
+ * variable is not taken for the API object. Type positions (`typeof owner`)
+ * invoke nothing and are ignored.
+ */
+function ownerUses(
+  sourceFile: ts.SourceFile,
+  owners: ReadonlySet<string>,
+  declared: ReadonlySet<string>,
+): OwnerUses {
+  const uses: OwnerUses = { members: new Set(), whole: new Set() };
+  const bound = new Map([...declared].map((owner) => [owner, owner]));
+  for (const statement of sourceFile.statements) {
+    const named = ts.isImportDeclaration(statement)
+      ? statement.importClause?.namedBindings
+      : undefined;
+    if (!named || !ts.isNamedImports(named)) continue;
+    for (const element of named.elements) {
+      const imported = (element.propertyName ?? element.name).text;
+      if (owners.has(imported)) bound.set(element.name.text, imported);
+    }
+  }
+
+  const ownerOf = (expr: ts.Expression): string | null => {
+    if (ts.isIdentifier(expr)) {
+      return bound.get(expr.text) ?? (owners.has(expr.text) ? expr.text : null);
+    }
+    if (ts.isPropertyAccessExpression(expr) && owners.has(expr.name.text)) {
+      return expr.name.text;
+    }
+    return null;
+  };
+  const isBareValue = (id: ts.Identifier): boolean => {
+    const parent = id.parent;
+    if (
+      (ts.isPropertyAccessExpression(parent) ||
+        ts.isElementAccessExpression(parent)) &&
+      parent.expression === id
+    ) {
+      return false;
+    }
+    if (
+      ts.isVariableDeclaration(parent) &&
+      parent.initializer === id &&
+      ts.isObjectBindingPattern(parent.name)
+    ) {
+      return false;
+    }
+    if (ts.isShorthandPropertyAssignment(parent)) return true;
+    if (ts.isTypeQueryNode(parent) || ts.isQualifiedName(parent)) return false;
+    // Declared names, property keys and import / export specifiers.
+    const named = parent as { name?: ts.Node; propertyName?: ts.Node };
+    return named.name !== id && named.propertyName !== id;
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(node)) {
+      const owner = ownerOf(node.expression);
+      if (owner) uses.members.add(`${owner}.${node.name.text}`);
+    } else if (ts.isElementAccessExpression(node)) {
+      const owner = ownerOf(node.expression);
+      const key = node.argumentExpression;
+      if (owner && ts.isStringLiteralLike(key)) {
+        uses.members.add(`${owner}.${key.text}`);
+      } else if (owner) {
+        uses.whole.add(owner);
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer
+    ) {
+      const owner = ownerOf(node.initializer);
+      if (owner) {
+        for (const element of node.name.elements) {
+          const key = element.dotDotDotToken
+            ? null
+            : declaredName(element.propertyName ?? element.name);
+          if (key === null) uses.whole.add(owner);
+          else uses.members.add(`${owner}.${key}`);
+        }
+      }
+    } else if (
+      ts.isIdentifier(node) &&
+      bound.has(node.text) &&
+      isBareValue(node)
+    ) {
+      uses.whole.add(bound.get(node.text)!);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return uses;
+}
+
 /**
  * Classifies every literal `invoke()` call of the given non-test src files.
  * A call is live when it sits outside `src/lib/api/`, runs at module level,
- * or its wrapper name occurs as an identifier in another src file (the API
- * barrel excluded) or at least twice in its own file (declaration + use).
- * Generic wrapper names that also occur elsewhere count as used (known
- * false negative).
+ * or its wrapper is used outside the API barrel:
+ * - a member of a module-level object (`fooApi = { bar() {...} }`) only
+ *   through that object: `fooApi.bar`, `fooApi["bar"]`, `const { bar } =
+ *   fooApi`, or `fooApi` itself passed around as a value (see `ownerUses`);
+ *   a prop, local or `Map.get` that merely shares the member's name is not
+ *   a use;
+ * - any other wrapper when its name occurs as an identifier in another src
+ *   file or at least twice in its own file (declaration + use). Generic names
+ *   of such top-level wrappers that also occur elsewhere count as used (known
+ *   false negative).
  */
 function resolveInvokeLiveness(
   sources: readonly SourceText[],
@@ -588,10 +739,19 @@ function resolveInvokeLiveness(
     const sourceFile = parseTs(source);
     return {
       file: source.file,
+      sourceFile,
       invokes: collectInvokes(sourceFile),
       identifiers: identifierCounts(sourceFile),
     };
   });
+  const ownersIn = (invokes: readonly WrappedInvoke[]) =>
+    new Set(invokes.flatMap(({ owner }) => (owner === null ? [] : [owner])));
+  const owners = ownersIn(parsed.flatMap(({ invokes }) => invokes));
+  const ownerUsesByFile = parsed
+    .filter(({ file }) => file !== API_BARREL)
+    .map(({ sourceFile, invokes }) =>
+      ownerUses(sourceFile, owners, ownersIn(invokes)),
+    );
   const usedIn = (name: string, ownFile: string) =>
     parsed.some(
       (other) =>
@@ -599,18 +759,24 @@ function resolveInvokeLiveness(
         other.file !== API_BARREL &&
         other.identifiers.has(name),
     );
+  const memberUsed = (owner: string, member: string) =>
+    ownerUsesByFile.some(
+      (uses) => uses.whole.has(owner) || uses.members.has(`${owner}.${member}`),
+    );
 
   return parsed.flatMap(({ file, invokes, identifiers }) =>
-    invokes.map(({ command, line, wrapper }) => ({
+    invokes.map(({ command, line, wrapper, owner }) => ({
       file,
       line,
       command,
       wrapper,
+      owner,
       live:
         !file.startsWith(API_DIR) ||
         wrapper === null ||
-        (identifiers.get(wrapper) ?? 0) >= 2 ||
-        usedIn(wrapper, file),
+        (owner === null
+          ? (identifiers.get(wrapper) ?? 0) >= 2 || usedIn(wrapper, file)
+          : memberUsed(owner, wrapper)),
     })),
   );
 }
@@ -725,7 +891,10 @@ describe("frontend <-> backend IPC command contract", () => {
         continue;
       }
       const wrappers = invokes
-        .map((call) => `${call.wrapper} (${loc(call)})`)
+        .map(
+          (call) =>
+            `${call.owner ? `${call.owner}.` : ""}${call.wrapper} (${loc(call)})`,
+        )
         .join(", ");
       problems.push(
         `${command} (${loc(where)}) is only invoked by unused wrapper(s) ${wrappers}: use or delete them and the command, or add it to ALLOW_UNINVOKED with a reason`,
@@ -831,6 +1000,77 @@ describe("invoke() wrapper resolution", () => {
     expect(liveness([api, barrel, component])).toEqual({
       c: { wrapper: "x", live: true },
       d: { wrapper: "y", live: false },
+    });
+  });
+
+  it("does not count a prop, local or Map.get sharing an object member's name", () => {
+    const api = {
+      file: "src/lib/api/proxy.ts",
+      text: [
+        "export const proxyApi = {",
+        '  async isProxyRunning() { return invoke("p"); },',
+        '  async get(id: string) { return invoke("g", { id }); },',
+        "};",
+      ].join("\n"),
+    };
+    const app = {
+      file: "src/App.tsx",
+      text: [
+        "const isProxyRunning = true;",
+        'new Map().get("x");',
+        "export const A = () => <L isProxyRunning={isProxyRunning} />;",
+      ].join("\n"),
+    };
+    expect(liveness([api, app])).toEqual({
+      p: { wrapper: "isProxyRunning", live: false },
+      g: { wrapper: "get", live: false },
+    });
+
+    const hook = {
+      file: "src/hooks/useProxy.ts",
+      text: "export const useProxy = () => proxyApi.isProxyRunning();",
+    };
+    expect(liveness([api, app, hook])).toEqual({
+      p: { wrapper: "isProxyRunning", live: true },
+      g: { wrapper: "get", live: false },
+    });
+  });
+
+  it("counts element access, destructuring and an imported object passed as a value", () => {
+    const api = {
+      file: "src/lib/api/foo.ts",
+      text: [
+        "export const fooApi = {",
+        '  async a() { return invoke("a"); },',
+        '  async b() { return invoke("b"); },',
+        '  async c() { return invoke("c"); },',
+        "};",
+        'export const barApi = { async d() { return invoke("d"); } };',
+        'export const bazApi = { async e() { return invoke("e"); } };',
+        'export const quxApi = { async f() { return invoke("f"); } };',
+      ].join("\n"),
+    };
+    const hook = {
+      file: "src/hooks/useFoo.ts",
+      text: [
+        'import { barApi as api, quxApi } from "@/lib/api";',
+        'void fooApi["a"]();',
+        "const { b: renamed } = fooApi;",
+        "register(api, renamed);",
+        "type Qux = typeof quxApi;",
+        "export const useBaz = () => {",
+        "  const [bazApi] = useState<Qux | null>(null);",
+        "  return { bazApi };",
+        "};",
+      ].join("\n"),
+    };
+    expect(liveness([api, hook])).toEqual({
+      a: { wrapper: "a", live: true },
+      b: { wrapper: "b", live: true },
+      c: { wrapper: "c", live: false },
+      d: { wrapper: "d", live: true },
+      e: { wrapper: "e", live: false },
+      f: { wrapper: "f", live: false },
     });
   });
 
