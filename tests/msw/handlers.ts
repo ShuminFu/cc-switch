@@ -373,6 +373,10 @@ export const handlers = [
   }),
   http.post(`${TAURI_ENDPOINT}/restore_env_backup`, () => success(null)),
 
+  // Usage statistics
+  http.post(`${TAURI_ENDPOINT}/get_unpriced_models`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/get_session_usage`, () => success(null)),
+
   // Skills / project profiles (queried by the settings page and header)
   http.post(`${TAURI_ENDPOINT}/get_installed_skills`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/list_profiles`, () =>

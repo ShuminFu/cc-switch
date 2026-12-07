@@ -285,6 +285,27 @@ pub async fn update_model_pricing(
     .await
 }
 
+/// 列出用过却查不到定价的模型（成本按 0 记录）
+#[tauri::command]
+pub async fn get_unpriced_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<UnpricedModel>, AppError> {
+    run_db(state.db.clone(), |db| db.get_unpriced_models()).await
+}
+
+/// 获取单个会话（Claude Code / Codex / Gemini CLI）的用量与估算成本
+#[tauri::command]
+pub async fn get_session_usage(
+    state: State<'_, AppState>,
+    app_type: String,
+    session_id: String,
+) -> Result<Option<SessionUsageSummary>, AppError> {
+    run_db(state.db.clone(), move |db| {
+        db.get_session_usage(&app_type, &session_id)
+    })
+    .await
+}
+
 /// 检查 Provider 使用限额
 #[tauri::command]
 pub async fn check_provider_limits(

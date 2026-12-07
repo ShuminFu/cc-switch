@@ -1003,7 +1003,13 @@
     "copyMarkdown": "Copy transcript as Markdown",
     "markdownCopied": "Transcript copied as Markdown",
     "exportSuccess": "Transcript exported to {{path}}",
-    "exportFailed": "Failed to export transcript: {{error}}"
+    "exportFailed": "Failed to export transcript: {{error}}",
+    "usage": {
+      "summary": "{{requests}} req · {{input}} in / {{output}} out · cache {{cache}} · {{cost}}",
+      "models": "Models: {{models}}",
+      "unpricedNote": "includes unpriced requests",
+      "retentionNote": "Estimated from recorded usage logs. Requests older than the detailed-log retention are kept only as daily summaries without session IDs and are not included."
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -1654,7 +1660,19 @@
     "modelsDevTruncated": "Showing first {{shown}} of {{total}} results — refine your search",
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
-    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)"
+    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
+    "unpricedModels": {
+      "title": "{{count}} model(s) used without pricing — their costs show as $0",
+      "hint": "Add a price to include these requests in your cost totals. Past requests are recalculated when you save.",
+      "addPrice": "Add price",
+      "columns": {
+        "model": "Model",
+        "apps": "Apps",
+        "requests": "Requests",
+        "tokens": "Tokens",
+        "lastSeen": "Last seen"
+      }
+    }
   },
   "usageScript": {
     "title": "Configure Usage Query",

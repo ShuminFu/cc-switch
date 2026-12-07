@@ -1003,7 +1003,13 @@
     "copyMarkdown": "複製為 Markdown",
     "markdownCopied": "已將工作階段紀錄複製為 Markdown",
     "exportSuccess": "工作階段紀錄已匯出至 {{path}}",
-    "exportFailed": "匯出工作階段紀錄失敗：{{error}}"
+    "exportFailed": "匯出工作階段紀錄失敗：{{error}}",
+    "usage": {
+      "summary": "{{requests}} 次請求 · 輸入 {{input}} / 輸出 {{output}} · 快取 {{cache}} · {{cost}}",
+      "models": "模型：{{models}}",
+      "unpricedNote": "含未定價請求",
+      "retentionNote": "根據已記錄的用量日誌估算。超過明細日誌保留期的請求僅保留每日彙總、不帶工作階段 ID，不計入此處。"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -1655,7 +1661,19 @@
     "modelsDevTruncated": "僅顯示前 {{shown}} 條，共 {{total}} 條結果，請縮小搜尋範圍",
     "modelsDevDefaultHint": "預設展示最新發布的 {{shown}} 個模型（共 {{total}} 個），輸入關鍵字可全量搜尋",
     "cacheReadCostPerMillion": "快取讀取成本 (每百萬 tokens, USD)",
-    "cacheCreationCostPerMillion": "快取寫入成本 (每百萬 tokens, USD)"
+    "cacheCreationCostPerMillion": "快取寫入成本 (每百萬 tokens, USD)",
+    "unpricedModels": {
+      "title": "{{count}} 個模型未設定定價，其費用以 $0 計算",
+      "hint": "新增定價後這些請求會計入費用統計，儲存時會重新計算歷史請求的費用。",
+      "addPrice": "新增定價",
+      "columns": {
+        "model": "模型",
+        "apps": "應用",
+        "requests": "請求數",
+        "tokens": "Tokens",
+        "lastSeen": "最近使用"
+      }
+    }
   },
   "usageScript": {
     "title": "設定用量查詢",

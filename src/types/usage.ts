@@ -65,6 +65,50 @@ export interface ModelPricing {
   cacheCreationCostPerMillion: string;
 }
 
+/** A model used in successful requests that no pricing row matches yet. */
+export interface UnpricedModel {
+  /** Model name the cost backfill looks the price up by. */
+  model: string;
+  /** Normalized id that a new pricing row must use to match these requests. */
+  pricingId: string;
+  appTypes: string[];
+  requestCount: number;
+  totalTokens: number;
+  /** Unix seconds of the latest unpriced request. */
+  lastSeen: number;
+}
+
+/** Usage and estimated cost of one Session Manager session. */
+export interface SessionUsageSummary {
+  requestCount: number;
+  /** Fresh input (cache reads/writes excluded), as on the dashboard. */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  totalCostUsd: string;
+  /** Models used, most tokens first (at most five). */
+  models: string[];
+  firstAt?: number | null;
+  lastAt?: number | null;
+  /** Some successful requests still have no matching price (cost counted as 0). */
+  hasUnpriced: boolean;
+}
+
+/**
+ * Session Manager providers whose usage rows carry the same session id as the
+ * session list (transcript imports and proxied requests alike).
+ */
+export const SESSION_USAGE_APPS: ReadonlyArray<string> = [
+  "claude",
+  "codex",
+  "gemini",
+];
+
+export function supportsSessionUsage(providerId: string): boolean {
+  return SESSION_USAGE_APPS.includes(providerId);
+}
+
 export interface UsageSummary {
   totalRequests: number;
   totalCost: string;

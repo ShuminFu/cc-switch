@@ -28,6 +28,10 @@ import {
 } from "@/components/ui/select";
 import { useModelPricing, useDeleteModelPricing } from "@/lib/query/usage";
 import { PricingEditModal } from "./PricingEditModal";
+import {
+  UnpricedModelsSection,
+  type PricingPrefill,
+} from "./UnpricedModelsSection";
 import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
 import { Plus, Pencil, Trash2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -187,11 +191,11 @@ export function PricingConfigPanel() {
     });
   };
 
-  const handleAddNew = () => {
+  const handleAddNew = (prefill?: PricingPrefill) => {
     setIsAddingNew(true);
     setEditingModel({
-      modelId: "",
-      displayName: "",
+      modelId: prefill?.modelId ?? "",
+      displayName: prefill?.displayName ?? "",
       inputCostPerMillion: "0",
       outputCostPerMillion: "0",
       cacheReadCostPerMillion: "0",
@@ -219,6 +223,8 @@ export function PricingConfigPanel() {
 
   return (
     <div className="space-y-6">
+      <UnpricedModelsSection onAddPrice={handleAddNew} />
+
       {/* 全局计费默认配置 - 紧凑表格布局 */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">

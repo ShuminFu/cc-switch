@@ -1003,7 +1003,13 @@
     "copyMarkdown": "复制为 Markdown",
     "markdownCopied": "已将会话记录复制为 Markdown",
     "exportSuccess": "会话记录已导出到 {{path}}",
-    "exportFailed": "导出会话记录失败：{{error}}"
+    "exportFailed": "导出会话记录失败：{{error}}",
+    "usage": {
+      "summary": "{{requests}} 次请求 · 输入 {{input}} / 输出 {{output}} · 缓存 {{cache}} · {{cost}}",
+      "models": "模型：{{models}}",
+      "unpricedNote": "含未定价请求",
+      "retentionNote": "根据已记录的用量日志估算。超过明细日志保留期的请求只保留按日汇总、不带会话 ID，不计入此处。"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -1654,7 +1660,19 @@
     "modelsDevTruncated": "仅显示前 {{shown}} 条，共 {{total}} 条结果，请缩小搜索范围",
     "modelsDevDefaultHint": "默认展示最新发布的 {{shown}} 个模型（共 {{total}} 个），输入关键字可全量搜索",
     "cacheReadCostPerMillion": "缓存读取成本 (每百万 tokens, USD)",
-    "cacheCreationCostPerMillion": "缓存写入成本 (每百万 tokens, USD)"
+    "cacheCreationCostPerMillion": "缓存写入成本 (每百万 tokens, USD)",
+    "unpricedModels": {
+      "title": "{{count}} 个模型未配置定价，其费用按 $0 计算",
+      "hint": "添加定价后这些请求会计入费用统计，保存时会重新计算历史请求的费用。",
+      "addPrice": "添加定价",
+      "columns": {
+        "model": "模型",
+        "apps": "应用",
+        "requests": "请求数",
+        "tokens": "Tokens",
+        "lastSeen": "最近使用"
+      }
+    }
   },
   "usageScript": {
     "title": "配置用量查询",

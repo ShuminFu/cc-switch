@@ -1003,7 +1003,13 @@
     "copyMarkdown": "Markdown としてコピー",
     "markdownCopied": "セッション記録を Markdown としてコピーしました",
     "exportSuccess": "セッション記録を {{path}} にエクスポートしました",
-    "exportFailed": "セッション記録のエクスポートに失敗しました: {{error}}"
+    "exportFailed": "セッション記録のエクスポートに失敗しました: {{error}}",
+    "usage": {
+      "summary": "{{requests}} リクエスト · 入力 {{input}} / 出力 {{output}} · キャッシュ {{cache}} · {{cost}}",
+      "models": "モデル: {{models}}",
+      "unpricedNote": "料金未設定のリクエストを含む",
+      "retentionNote": "記録済みの使用量ログからの推定値です。詳細ログの保持期間を過ぎたリクエストはセッション ID のない日次集計としてのみ残るため、含まれません。"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -1654,7 +1660,19 @@
     "modelsDevTruncated": "{{total}} 件中、先頭 {{shown}} 件のみ表示しています。検索条件を絞り込んでください",
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
-    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）"
+    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
+    "unpricedModels": {
+      "title": "{{count}} 個のモデルに料金が設定されていません（コストは $0 として表示）",
+      "hint": "料金を追加すると、これらのリクエストがコスト集計に含まれます。保存時に過去のリクエストのコストも再計算されます。",
+      "addPrice": "料金を追加",
+      "columns": {
+        "model": "モデル",
+        "apps": "アプリ",
+        "requests": "リクエスト数",
+        "tokens": "トークン",
+        "lastSeen": "最終使用"
+      }
+    }
   },
   "usageScript": {
     "title": "利用状況を設定",
