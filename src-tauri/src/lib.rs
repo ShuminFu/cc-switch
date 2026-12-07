@@ -217,6 +217,10 @@ pub fn run() {
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();
 
+    // 冷启动深链接的防重放标记：会修改进程环境变量，必须在创建任何线程之前调用。
+    // 记录从父进程继承的标记，并把本进程 argv 中深链接的哈希传给应用内重启拉起的子进程。
+    crate::deeplink::init_cold_start_marker();
+
     let mut builder = tauri::Builder::default();
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -1226,9 +1230,19 @@ pub fn run() {
             // 启动参数（Windows/Linux），macOS 在 Ready 前到达的 Opened 也只记录在
             // `current` 中；此时上面的 on_open_url 尚未注册，事件已丢失。
             // 必须放在静默启动处理之后，否则窗口会被重新隐藏（用户点了链接，应当显示）。
+            // 应用内重启（更改数据目录后重启、自更新后重启）会用原始 argv 重新执行程序，
+            // 若该链接已由重启前的进程处理过（继承的标记与其哈希一致），不再重复弹出导入。
             match app.deep_link().get_current() {
                 Ok(Some(urls)) => {
+                    let inherited_marker = crate::deeplink::inherited_cold_start_marker();
                     for url in &urls {
+                        if !crate::deeplink::should_handle_cold_start(
+                            url.as_str(),
+                            inherited_marker,
+                        ) {
+                            log::info!("ℹ 跳过冷启动深链接：该链接已由应用重启前的进程处理");
+                            break;
+                        }
                         if handle_deeplink_url(app.handle(), url.as_str(), true, "cold_start") {
                             break; // Process only first ccswitch:// URL
                         }
@@ -2234,10 +2248,16 @@ pub fn destroy_single_instance_lock(app_handle: &tauri::AppHandle) {
 /// 有意不调 `AppHandle::cleanup_before_exit()`：它会在调用线程上 Drop 托盘
 /// 图标，而 macOS 的 NSStatusItem 操作要求主线程；`set_visible(false)` 走
 /// `run_item_main_thread` 代理，跨线程安全（见 `remove_tray_icon_before_exit`）。
+///
+/// 新进程的 argv 去掉 `ccswitch://` 深链接参数：冷启动链接属于本次启动，
+/// 重启后不应再次弹出导入，也不应把其中的 API Key 带进新进程的命令行（另见
+/// `deeplink::cold_start` 的环境变量标记，它同时覆盖 `AppHandle::restart`）。
 pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
     remove_tray_icon_before_exit(app_handle);
     destroy_single_instance_lock(app_handle);
-    tauri::process::restart(&app_handle.env());
+    let mut env = app_handle.env();
+    env.args_os = crate::deeplink::strip_deeplink_args(env.args_os);
+    tauri::process::restart(&env);
 }
 
 #[cfg(test)]

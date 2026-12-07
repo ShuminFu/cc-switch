@@ -311,6 +311,13 @@ fn write_claude_config(
 /// 末尾的 `exec` 会用用户 shell 替换脚本进程，此时 POSIX shell 不会执行
 /// `trap … EXIT`；因此在 provider 命令结束后、`exec` 之前显式删除含 API Key 的
 /// 配置文件与脚本自身。`trap` 只兜底 `cd … || exit 1` 之类的提前退出路径。
+///
+/// 直接关闭终端窗口时，pty 挂断会给脚本 shell（会话首进程）发 SIGHUP。dash
+/// （Debian/Ubuntu 的 /bin/sh）被未捕获的信号杀死时**不会**执行 EXIT trap，
+/// 配置文件就会残留在临时目录；因此再为 HUP/TERM 安装 `exit` trap，让 shell
+/// 经由正常退出路径触发 EXIT 清理（POSIX 会等前台命令结束后再执行 trap，
+/// 此时 claude 早已读完 `--settings`）。INT 有意不处理：用户 shell 为 sh/dash
+/// 时 provider 命令与脚本同属一个进程组，claude 内的 Ctrl-C 不应结束脚本。
 #[cfg_attr(windows, allow(dead_code))]
 fn build_provider_launcher_script(
     config_path: &str,
@@ -328,6 +335,8 @@ fn build_provider_launcher_script(
     format!(
         r#"#!/usr/bin/env sh
 trap {trap_command} EXIT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
 echo "Using provider-specific claude config:"
 echo {quoted_config_path}
 {provider_command}
@@ -1366,6 +1375,79 @@ mod tests {
                 !script.exists(),
                 "script must delete itself (provider={provider_command:?}): {output:?}"
             );
+        }
+    }
+
+    /// Closing the terminal window hangs up the pty: SIGHUP goes to the launcher `sh` (the
+    /// session leader) and to the foreground job while the provider still runs. dash does not
+    /// run an EXIT trap when an untrapped signal kills it, so the launcher must trap HUP/TERM
+    /// itself; otherwise the API-key config stays in the temp dir.
+    #[cfg(unix)]
+    #[test]
+    fn launcher_script_deletes_config_when_shell_gets_hangup_or_term() {
+        use std::os::unix::process::CommandExt;
+
+        // (signal, signal the whole process group?, provider sleep seconds)
+        for (signal, whole_group, sleep_secs) in [
+            // Shell only: the trap is deferred until the provider exits on its own.
+            ("HUP", false, 2),
+            // Whole group (pty hangup / kill of the terminal job): the provider dies too.
+            ("HUP", true, 30),
+            ("TERM", true, 30),
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir should be created");
+            let config = dir.path().join("cfg it's.json");
+            let script = dir.path().join("launcher.sh");
+            let marker = dir.path().join("provider_started");
+            std::fs::write(
+                &config,
+                "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-secret\"}}",
+            )
+            .expect("config fixture should be written");
+            let provider_command = format!(
+                "touch {}; sleep {sleep_secs}",
+                shell_single_quote(&marker.to_string_lossy())
+            );
+            let content = build_provider_launcher_script(
+                &config.to_string_lossy(),
+                &script.to_string_lossy(),
+                &provider_command,
+                "",
+                "exec true",
+            );
+            std::fs::write(&script, content).expect("script fixture should be written");
+
+            let mut child = std::process::Command::new("sh")
+                .arg(&script)
+                .process_group(0)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("sh should run the launcher");
+            let start = std::time::Instant::now();
+            while !marker.exists() {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(5),
+                    "provider command never started"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+
+            let target = if whole_group {
+                format!("-{}", child.id())
+            } else {
+                child.id().to_string()
+            };
+            let killed = std::process::Command::new("kill")
+                .args([format!("-{signal}").as_str(), "--", target.as_str()])
+                .status()
+                .expect("kill should run");
+            assert!(killed.success(), "kill -{signal} {target} failed");
+            let exit = child.wait().expect("launcher should exit");
+
+            let case = format!("SIG{signal} to {target} (exit={exit:?})");
+            assert!(!config.exists(), "API-key config survived {case}");
+            assert!(!script.exists(), "launcher script survived {case}");
         }
     }
 
