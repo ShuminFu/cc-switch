@@ -370,6 +370,33 @@ fn spawn_claude_usage_log(
     });
 }
 
+/// Anthropic-shaped `{id, model, usage}` summary of a non-streaming upstream body,
+/// using the same usage mapping as the converter for `api_format`.
+fn upstream_usage_as_anthropic(api_format: &str, upstream: &Value) -> Value {
+    let (id, model, usage) = match api_format {
+        "openai_responses" => (
+            upstream.get("id"),
+            upstream.get("model"),
+            transform_responses::build_anthropic_usage_from_responses(upstream.get("usage")),
+        ),
+        "gemini_native" => (
+            upstream.get("responseId"),
+            upstream.get("modelVersion"),
+            transform_gemini::build_anthropic_usage(upstream.get("usageMetadata")),
+        ),
+        _ => (
+            upstream.get("id"),
+            upstream.get("model"),
+            transform::build_anthropic_usage_from_openai(upstream.get("usage")),
+        ),
+    };
+    json!({
+        "id": id.cloned().unwrap_or(Value::Null),
+        "model": model.cloned().unwrap_or(Value::Null),
+        "usage": usage
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_claude_transform(
     response: super::hyper_client::ProxyResponse,
@@ -550,17 +577,10 @@ async fn handle_claude_transform(
         }
     };
 
-    // Preserve raw Responses usage so a post-upstream conversion failure still
-    // records the tokens already consumed by the successful upstream request.
-    let raw_usage_response = (api_format == "openai_responses").then(|| {
-        json!({
-            "id": upstream_response.get("id").cloned().unwrap_or(Value::Null),
-            "model": upstream_response.get("model").cloned().unwrap_or(Value::Null),
-            "usage": transform_responses::build_anthropic_usage_from_responses(
-                upstream_response.get("usage")
-            )
-        })
-    });
+    // Preserve the raw upstream usage (the converter consumes the body) so a
+    // post-upstream conversion failure still records the tokens already consumed
+    // by the successful upstream request.
+    let raw_usage_response = upstream_usage_as_anthropic(api_format, &upstream_response);
 
     // 根据 api_format 选择非流式转换器
     let transform_result = if api_format == "openai_responses" {
@@ -581,12 +601,13 @@ async fn handle_claude_transform(
         Err(error) => {
             log::error!("[Claude] 转换响应失败: {error}");
             if usage_logging_enabled(state) {
-                if let Some(log) = raw_usage_response.as_ref().and_then(|response| {
-                    prepare_claude_usage_log(ctx, response, status.as_u16(), false)
-                }) {
-                    // The upstream request already succeeded and consumed tokens. Persist
-                    // usage before returning the terminal transform error to the client.
-                    write_claude_usage_log(state, log).await;
+                // The row carries the status the client actually receives, so the
+                // request shows up as failed; tokens the upstream already consumed are
+                // persisted before the terminal transform error is returned.
+                let status_code = map_proxy_error_to_status(&error);
+                match prepare_claude_usage_log(ctx, &raw_usage_response, status_code, false) {
+                    Some(log) => write_claude_usage_log(state, log).await,
+                    None => log_forward_error(state, ctx, false, &error),
                 }
             }
             return Err(error);
@@ -1099,14 +1120,31 @@ async fn handle_codex_chat_to_responses_transform(
             ));
         }
     };
-    let responses_response = transform_codex_chat::chat_completion_to_response_with_context(
+    // Taken before the conversion consumes the body, with the same usage mapping the
+    // converted response carries, so a conversion failure after the successful
+    // upstream request still records the tokens it consumed.
+    let upstream_usage = TokenUsage::from_codex_response_auto(&json!({
+        "model": chat_response.get("model").cloned().unwrap_or(Value::Null),
+        "usage": transform_codex_chat::chat_usage_to_responses_usage(chat_response.get("usage")),
+    }))
+    .filter(TokenUsage::has_billable_tokens);
+    let responses_response = match transform_codex_chat::chat_completion_to_response_with_context(
         chat_response,
         &tool_context,
-    )
-    .map_err(|e| {
-        log::error!("[Codex] Chat → Responses 响应转换失败: {e}");
-        e
-    })?;
+    ) {
+        Ok(response) => response,
+        Err(error) => {
+            log::error!("[Codex] Chat → Responses 响应转换失败: {error}");
+            // Logged with the status the client actually receives.
+            match upstream_usage {
+                Some(usage) => {
+                    spawn_codex_usage_log(state, ctx, usage, map_proxy_error_to_status(&error))
+                }
+                None => log_forward_error(state, ctx, false, &error),
+            }
+            return Err(error);
+        }
+    };
     state
         .codex_chat_history
         .record_response(&responses_response)
@@ -1119,45 +1157,52 @@ async fn handle_codex_chat_to_responses_transform(
     if let Some(usage) = TokenUsage::from_codex_response_auto(&responses_response)
         .filter(TokenUsage::has_billable_tokens)
     {
-        let model = responses_response
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .or_else(|| ctx.outbound_model.clone())
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let request_model = ctx.request_model.clone();
-        let outbound_model = ctx
-            .outbound_model
-            .clone()
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let app_type_str = ctx.app_type_str;
-        tokio::spawn({
-            let state = state.clone();
-            let provider_id = ctx.provider.id.clone();
-            let session_id = ctx.session_id.clone();
-            let latency_ms = ctx.latency_ms();
-            async move {
-                log_usage_internal(
-                    &state,
-                    &provider_id,
-                    app_type_str,
-                    &model,
-                    &request_model,
-                    &outbound_model,
-                    usage,
-                    latency_ms,
-                    None,
-                    false,
-                    status.as_u16(),
-                    Some(session_id),
-                )
-                .await;
-            }
-        });
+        spawn_codex_usage_log(state, ctx, usage, status.as_u16());
     }
 
     build_rebuilt_json_response(status, response_headers, &responses_response, ctx.tag)
+}
+
+/// 在后台写入非流式 Codex 转换响应的请求日志；`usage` 应已过 has_billable_tokens 闸门。
+fn spawn_codex_usage_log(
+    state: &ProxyState,
+    ctx: &RequestContext,
+    usage: TokenUsage,
+    status_code: u16,
+) {
+    let model = usage
+        .model
+        .clone()
+        .filter(|m| !m.is_empty())
+        .or_else(|| ctx.outbound_model.clone())
+        .unwrap_or_else(|| ctx.request_model.clone());
+    let request_model = ctx.request_model.clone();
+    let outbound_model = ctx
+        .outbound_model
+        .clone()
+        .unwrap_or_else(|| ctx.request_model.clone());
+    let app_type_str = ctx.app_type_str;
+    let state = state.clone();
+    let provider_id = ctx.provider.id.clone();
+    let session_id = ctx.session_id.clone();
+    let latency_ms = ctx.latency_ms();
+    tokio::spawn(async move {
+        log_usage_internal(
+            &state,
+            &provider_id,
+            app_type_str,
+            &model,
+            &request_model,
+            &outbound_model,
+            usage,
+            latency_ms,
+            None,
+            false,
+            status_code,
+            Some(session_id),
+        )
+        .await;
+    });
 }
 
 /// Response-transform handler for the Codex (Responses) ↔ Anthropic Messages gateway.
@@ -1245,54 +1290,22 @@ async fn handle_codex_anthropic_to_responses_transform(
 
     let _connection_guard = connection_guard;
     let responses_response =
-        transform_codex_anthropic::anthropic_response_to_responses_with_context(
+        match transform_codex_anthropic::anthropic_response_to_responses_with_context(
             anthropic_response,
             &codex_tool_context,
-        )
-        .map_err(|e| {
-            log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
-            e
-        })?;
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                log::error!("[Codex] Failed to convert Anthropic response to Responses: {error}");
+                log_forward_error(state, ctx, false, &error);
+                return Err(error);
+            }
+        };
 
     if let Some(usage) = TokenUsage::from_codex_response_auto(&responses_response)
         .filter(TokenUsage::has_billable_tokens)
     {
-        let model = responses_response
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .or_else(|| ctx.outbound_model.clone())
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let request_model = ctx.request_model.clone();
-        let outbound_model = ctx
-            .outbound_model
-            .clone()
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let app_type_str = ctx.app_type_str;
-        tokio::spawn({
-            let state = state.clone();
-            let provider_id = ctx.provider.id.clone();
-            let session_id = ctx.session_id.clone();
-            let latency_ms = ctx.latency_ms();
-            async move {
-                log_usage_internal(
-                    &state,
-                    &provider_id,
-                    app_type_str,
-                    &model,
-                    &request_model,
-                    &outbound_model,
-                    usage,
-                    latency_ms,
-                    None,
-                    false,
-                    status.as_u16(),
-                    Some(session_id),
-                )
-                .await;
-            }
-        });
+        spawn_codex_usage_log(state, ctx, usage, status.as_u16());
     }
 
     build_rebuilt_json_response(status, response_headers, &responses_response, ctx.tag)
@@ -1752,6 +1765,8 @@ fn body_snippet(body: &str, max_chars: usize) -> String {
 // 失败请求日志
 // ============================================================================
 
+/// 写一行不含 usage 的失败请求日志：转发失败，或上游已成功但响应转换失败且无可计费
+/// usage。状态码取客户端实际收到的映射状态。
 fn log_forward_error(
     state: &ProxyState,
     ctx: &RequestContext,
@@ -1783,12 +1798,68 @@ mod tests {
         body_snippet, build_rebuilt_json_response, codex_proxy_error_code, codex_proxy_error_json,
         decode_codex_request_body, handle_chat_completions, parse_gemini_body, parse_json_body,
         read_request_body, should_use_claude_transform_streaming, sse_response_headers,
-        upstream_body_parse_error,
+        upstream_body_parse_error, upstream_usage_as_anthropic,
     };
     use crate::proxy::ProxyError;
     use axum::http::{header, HeaderMap, StatusCode};
     use bytes::Bytes;
     use http_body_util::BodyExt;
+
+    #[test]
+    fn upstream_usage_as_anthropic_summarizes_each_api_format() {
+        let chat = serde_json::json!({
+            "id": "chatcmpl-1",
+            "model": "chat-model",
+            "choices": [{"message": {"content": "x"}, "finish_reason": "error"}],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "prompt_tokens_details": {"cached_tokens": 4}
+            }
+        });
+        assert_eq!(
+            upstream_usage_as_anthropic("openai_chat", &chat),
+            serde_json::json!({
+                "id": "chatcmpl-1",
+                "model": "chat-model",
+                "usage": {"input_tokens": 6, "output_tokens": 2, "cache_read_input_tokens": 4}
+            })
+        );
+
+        let responses = serde_json::json!({
+            "id": "resp_1",
+            "model": "responses-model",
+            "status": "failed",
+            "usage": {"input_tokens": 7, "output_tokens": 3}
+        });
+        let summary = upstream_usage_as_anthropic("openai_responses", &responses);
+        assert_eq!(summary["id"], "resp_1");
+        assert_eq!(summary["model"], "responses-model");
+        assert_eq!(summary["usage"]["input_tokens"], 7);
+        assert_eq!(summary["usage"]["output_tokens"], 3);
+
+        let gemini = serde_json::json!({
+            "responseId": "gem-1",
+            "modelVersion": "gemini-model",
+            "candidates": [{"finishReason": "SAFETY"}],
+            "usageMetadata": {"promptTokenCount": 9, "totalTokenCount": 12}
+        });
+        assert_eq!(
+            upstream_usage_as_anthropic("gemini_native", &gemini),
+            serde_json::json!({
+                "id": "gem-1",
+                "model": "gemini-model",
+                "usage": {"input_tokens": 9, "output_tokens": 3}
+            })
+        );
+
+        let bare = upstream_usage_as_anthropic("openai_chat", &serde_json::json!({}));
+        assert_eq!(bare["id"], serde_json::Value::Null);
+        assert_eq!(
+            bare["usage"],
+            serde_json::json!({"input_tokens": 0, "output_tokens": 0})
+        );
+    }
 
     #[test]
     fn sse_response_headers_mark_event_stream_without_caching() {

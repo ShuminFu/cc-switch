@@ -11,7 +11,7 @@ use super::server::ProxyServer;
 use super::types::ProxyConfig;
 use crate::app_config::AppType;
 use crate::database::Database;
-use crate::provider::Provider;
+use crate::provider::{Provider, ProviderMeta};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -171,6 +171,7 @@ struct UsageRow {
     first_token_ms: Option<i64>,
     is_streaming: bool,
     status_code: i64,
+    error_message: Option<String>,
 }
 
 fn usage_rows(db: &Database) -> Vec<UsageRow> {
@@ -178,7 +179,7 @@ fn usage_rows(db: &Database) -> Vec<UsageRow> {
     let mut stmt = conn
         .prepare(
             "SELECT provider_id, app_type, model, request_model, input_tokens, output_tokens,
-                    first_token_ms, is_streaming, status_code
+                    first_token_ms, is_streaming, status_code, error_message
              FROM proxy_request_logs ORDER BY created_at",
         )
         .expect("prepare usage query");
@@ -193,6 +194,7 @@ fn usage_rows(db: &Database) -> Vec<UsageRow> {
             first_token_ms: row.get(6)?,
             is_streaming: row.get::<_, i64>(7)? != 0,
             status_code: row.get(8)?,
+            error_message: row.get(9)?,
         })
     })
     .expect("query usage rows")
@@ -765,6 +767,164 @@ async fn responses_compact_reaches_upstream_compact_endpoint() {
         ]
     );
     assert!(rows.iter().all(|row| row.status_code == 200), "{rows:?}");
+
+    server.stop().await.expect("stop proxy server");
+}
+
+/// 标记为 OpenAI Chat Completions 上游的 provider（Claude 走 openai_chat 转换，
+/// Codex 走 Responses → Chat 转换）。
+fn with_openai_chat_api_format(mut provider: Provider) -> Provider {
+    provider.meta = Some(ProviderMeta {
+        api_format: Some("openai_chat".to_string()),
+        ..ProviderMeta::default()
+    });
+    provider
+}
+
+/// 上游以 HTTP 200 返回、却在体内报告失败（`finish_reason: "error"`），且已消耗 token。
+const CHAT_FINISH_REASON_ERROR_BODY: &str = r#"{"id":"chatcmpl-e2e","model":"upstream-chat","choices":[{"index":0,"message":{"role":"assistant","content":"Partial"},"finish_reason":"error"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}"#;
+
+/// 经 openai_chat Claude provider 发送一次非流式请求：上游返回 `upstream_body`
+/// 且转换失败时，客户端应收到 422；返回等待写入后的全部请求日志行。
+async fn claude_openai_chat_transform_failure_rows(upstream_body: &str) -> Vec<UsageRow> {
+    let (addr, requests) =
+        spawn_recording_upstream(json_response(StatusCode::OK, upstream_body)).await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    install_current_provider(
+        &db,
+        AppType::Claude,
+        &with_openai_chat_api_format(claude_provider(
+            "a",
+            &format!("http://{addr}/a"),
+            "sk-e2e-a",
+            1,
+        )),
+    );
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    let response = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .send()
+        .await
+        .expect("send request through proxy");
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].path_and_query, "/a/v1/chat/completions");
+
+    wait_for_usage_rows(&db, 1).await;
+    // 给可能多写的一行留出落库时间，确保“恰好一行”的断言有意义。
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let rows = usage_rows(&db);
+    server.stop().await.expect("stop proxy server");
+    rows
+}
+
+/// 上游请求成功但响应转换失败（error-in-200）：消耗的 token 仍要记账，且该行按
+/// 客户端实际收到的 422 记录，能被错误筛选看到。
+#[tokio::test]
+#[serial]
+async fn claude_openai_chat_transform_failure_logs_consumed_usage_as_failed_request() {
+    let _home = TempHome::new();
+    let rows = claude_openai_chat_transform_failure_rows(CHAT_FINISH_REASON_ERROR_BODY).await;
+
+    assert_eq!(
+        rows.len(),
+        1,
+        "expected exactly one request log row: {rows:?}"
+    );
+    let row = &rows[0];
+    assert_eq!(row.provider_id, "a");
+    assert_eq!(row.app_type, "claude");
+    assert_eq!(row.model, "upstream-chat");
+    assert_eq!((row.input_tokens, row.output_tokens), (5, 1));
+    assert!(!row.is_streaming);
+    assert_eq!(row.status_code, 422);
+}
+
+/// 没有可计费 usage 的转换失败仍写一行带错误信息的失败日志。
+#[tokio::test]
+#[serial]
+async fn claude_openai_chat_transform_failure_without_usage_logs_error_row() {
+    let _home = TempHome::new();
+    let rows = claude_openai_chat_transform_failure_rows(
+        r#"{"error":{"message":"quota exhausted","type":"insufficient_quota"},"choices":[]}"#,
+    )
+    .await;
+
+    assert_eq!(
+        rows.len(),
+        1,
+        "expected exactly one request log row: {rows:?}"
+    );
+    let row = &rows[0];
+    assert_eq!(row.provider_id, "a");
+    assert_eq!((row.input_tokens, row.output_tokens), (0, 0));
+    assert!(!row.is_streaming);
+    assert_eq!(row.status_code, 422);
+    assert!(
+        row.error_message
+            .as_deref()
+            .is_some_and(|message| message.contains("quota exhausted")),
+        "{row:?}"
+    );
+}
+
+/// Codex Responses → Chat 转换路径：上游 error-in-200 同样记下已消耗的 token。
+#[tokio::test]
+#[serial]
+async fn codex_chat_transform_failure_logs_consumed_usage_as_failed_request() {
+    let _home = TempHome::new();
+    let (addr, requests) =
+        spawn_recording_upstream(json_response(StatusCode::OK, CHAT_FINISH_REASON_ERROR_BODY))
+            .await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    install_current_provider(
+        &db,
+        AppType::Codex,
+        &with_openai_chat_api_format(codex_provider(
+            "codex-a",
+            &format!("http://{addr}/codex/v1"),
+        )),
+    );
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    let response = client()
+        .post(format!("http://127.0.0.1:{port}/v1/responses"))
+        .header("authorization", "Bearer PROXY_MANAGED")
+        .json(&json!({"model": "gpt-5", "input": "hi"}))
+        .send()
+        .await
+        .expect("send Responses request through proxy");
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].path_and_query, "/codex/v1/chat/completions");
+
+    wait_for_usage_rows(&db, 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let rows = usage_rows(&db);
+    assert_eq!(
+        rows.len(),
+        1,
+        "expected exactly one request log row: {rows:?}"
+    );
+    let row = &rows[0];
+    assert_eq!(row.provider_id, "codex-a");
+    assert_eq!(row.app_type, "codex");
+    assert_eq!(row.model, "upstream-chat");
+    assert_eq!((row.input_tokens, row.output_tokens), (5, 1));
+    assert!(!row.is_streaming);
+    assert_eq!(row.status_code, 422);
 
     server.stop().await.expect("stop proxy server");
 }
