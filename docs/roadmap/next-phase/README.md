@@ -4,7 +4,8 @@ This folder is the reviewed plan for the next development phase: **100 tickets**
 hardening, performance, refactors, new features, tests, i18n/a11y and tooling, plus a reviewed backlog.
 
 **Status:** all 100 tickets are implemented, reviewed and merged, and post-merge integration audits are
-done. See [STATUS.md](STATUS.md) for the per-ticket record, gate results and audit findings.
+done. See [STATUS.md](STATUS.md) for the per-ticket record, gate results and audit findings. The open
+backlog was carried into the next phase: [../v3.19/](../v3.19/README.md).
 
 ## How this plan was produced
 

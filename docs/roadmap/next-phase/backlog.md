@@ -6,6 +6,11 @@ The last section, [Follow-ups found during implementation](#follow-ups-found-dur
 verified open items that came up while the 100 tickets were implemented, reviewed and audited (see
 [STATUS.md](STATUS.md)).
 
+**Superseded by v3.19:** every open item on this page (the deferred tickets and FU-01..FU-45) was carried into
+the v3.19 plan, re-validated against the code at `8e8ebd9` and cross-reviewed again. See
+[../v3.19/README.md](../v3.19/README.md) for the selected tickets and [../v3.19/backlog.md](../v3.19/backlog.md)
+for the rest; the current text of each item is there, not here.
+
 | Ticket | Type | Priority | Effort | Value | Title |
 |---|---|---|---|---|---|
 | [CONFIG-12](#config-12) | fix | P2 | S | 3 | Take one backup per additive live file during bulk sync instead of one per provider |
