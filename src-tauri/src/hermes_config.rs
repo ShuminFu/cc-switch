@@ -31,8 +31,8 @@
 //! ```
 
 use crate::config::{
-    atomic_write, atomic_write_with_options, create_private_dir_all, get_app_config_dir,
-    OWNER_ONLY_FILE, PRIVATE_NEW_FILE,
+    atomic_write, atomic_write_with_options, backup_live_file_once, create_private_dir_all,
+    get_app_config_dir, OWNER_ONLY_FILE, PRIVATE_NEW_FILE,
 };
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
@@ -557,11 +557,13 @@ fn write_yaml_section_to_config_locked(
         return Ok(HermesWriteOutcome::default());
     }
 
-    let backup_path = if !raw.is_empty() {
-        Some(create_hermes_backup(&raw)?)
-    } else {
-        None
-    };
+    // During a bulk live sync only the first changing write backs up, so the
+    // backup holds the file as it was before the sync.
+    let backup_path = backup_live_file_once("hermes", || {
+        (!raw.is_empty())
+            .then(|| create_hermes_backup(&raw))
+            .transpose()
+    })?;
 
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;

@@ -4,8 +4,8 @@
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
 use crate::config::{
-    atomic_write_with_options, create_private_dir_all, get_app_config_dir, OWNER_ONLY_FILE,
-    PRIVATE_NEW_FILE,
+    atomic_write_with_options, backup_live_file_once, create_private_dir_all, get_app_config_dir,
+    OWNER_ONLY_FILE, PRIVATE_NEW_FILE,
 };
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
@@ -360,11 +360,15 @@ impl OpenClawConfigDocument {
             });
         }
 
-        let backup_path = current_source
-            .as_ref()
-            .map(|source| create_openclaw_backup(source))
-            .transpose()?
-            .map(|path| path.display().to_string());
+        // During a bulk live sync only the first changing write backs up, so
+        // the backup holds the file as it was before the sync.
+        let backup_path = backup_live_file_once("openclaw", || {
+            current_source
+                .as_deref()
+                .map(create_openclaw_backup)
+                .transpose()
+        })?
+        .map(|path| path.display().to_string());
 
         // openclaw.json holds provider API keys: create it owner-only.
         atomic_write_with_options(&self.path, next_source.as_bytes(), PRIVATE_NEW_FILE)?;

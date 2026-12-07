@@ -1766,6 +1766,238 @@ requires_openai_auth = true
         });
     }
 
+    /// Backup files currently in `~/.cc-switch/backups/<app>`, sorted.
+    fn live_backups(app: &str) -> Vec<PathBuf> {
+        let dir = crate::config::get_app_config_dir()
+            .join("backups")
+            .join(app);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    fn new_backups(before: &[PathBuf], app: &str) -> Vec<PathBuf> {
+        live_backups(app)
+            .into_iter()
+            .filter(|path| !before.contains(path))
+            .collect()
+    }
+
+    fn hermes_mcp_server(id: &str) -> crate::app_config::McpServer {
+        crate::app_config::McpServer {
+            id: id.to_string(),
+            name: id.to_string(),
+            server: json!({ "type": "stdio", "command": "echo", "args": [id] }),
+            apps: crate::app_config::McpApps {
+                hermes: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn bulk_sync_openclaw_creates_single_pre_sync_backup() {
+        with_test_home(|state, _| {
+            let seed = openclaw_provider("seed");
+            crate::openclaw_config::set_provider(&seed.id, seed.settings_config.clone())
+                .expect("seed live openclaw provider");
+            let config_path = crate::openclaw_config::get_openclaw_config_path();
+            let pre_sync = fs::read(&config_path).expect("read pre-sync openclaw.json");
+            let before = live_backups("openclaw");
+
+            for index in 0..12 {
+                let mut provider = openclaw_provider(&format!("bulk-{index}"));
+                provider.settings_config["baseUrl"] = json!(format!("https://api{index}.example"));
+                state
+                    .db
+                    .save_provider(AppType::OpenClaw.as_str(), &provider)
+                    .expect("seed openclaw provider in db");
+            }
+
+            sync_current_to_live(state).expect("bulk sync");
+
+            let created = new_backups(&before, "openclaw");
+            assert_eq!(
+                created.len(),
+                1,
+                "a bulk sync must take exactly one OpenClaw backup, got {created:?}"
+            );
+            assert_eq!(
+                fs::read(&created[0]).expect("read backup"),
+                pre_sync,
+                "the backup must hold openclaw.json as it was before the sync"
+            );
+            let live = crate::openclaw_config::get_providers().expect("read live providers");
+            assert!(live.contains_key("seed") && live.contains_key("bulk-11"));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn bulk_sync_hermes_creates_single_pre_sync_backup() {
+        with_test_home(|state, _| {
+            let seed = hermes_provider("seed");
+            crate::hermes_config::set_provider(&seed.id, seed.settings_config.clone())
+                .expect("seed live hermes provider");
+            let config_path = crate::hermes_config::get_hermes_config_path();
+            let pre_sync = fs::read(&config_path).expect("read pre-sync config.yaml");
+            let before = live_backups("hermes");
+
+            for index in 0..12 {
+                let mut provider = hermes_provider(&format!("bulk-{index}"));
+                provider.settings_config["base_url"] =
+                    json!(format!("https://api{index}.example/v1"));
+                state
+                    .db
+                    .save_provider(AppType::Hermes.as_str(), &provider)
+                    .expect("seed hermes provider in db");
+            }
+            // The MCP projection in the same sync rewrites config.yaml once
+            // per server: it must not add backups either.
+            for index in 0..3 {
+                state
+                    .db
+                    .save_mcp_server(&hermes_mcp_server(&format!("mcp-{index}")))
+                    .expect("seed hermes mcp server");
+            }
+
+            sync_current_to_live(state).expect("bulk sync");
+
+            let created = new_backups(&before, "hermes");
+            assert_eq!(
+                created.len(),
+                1,
+                "a bulk sync must take exactly one Hermes backup, got {created:?}"
+            );
+            assert_eq!(
+                fs::read(&created[0]).expect("read backup"),
+                pre_sync,
+                "the backup must hold config.yaml as it was before the sync"
+            );
+            let mcp = crate::hermes_config::get_mcp_servers_yaml().expect("read hermes mcp");
+            assert_eq!(
+                mcp.len(),
+                3,
+                "the MCP servers were projected in the same sync"
+            );
+            let live = crate::hermes_config::get_providers().expect("read live providers");
+            assert!(live.contains_key("seed") && live.contains_key("bulk-11"));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn bulk_sync_without_changes_creates_no_backup() {
+        with_test_home(|state, _| {
+            for index in 0..3 {
+                state
+                    .db
+                    .save_provider(
+                        AppType::OpenClaw.as_str(),
+                        &openclaw_provider(&format!("oc-{index}")),
+                    )
+                    .expect("seed openclaw provider in db");
+                state
+                    .db
+                    .save_provider(
+                        AppType::Hermes.as_str(),
+                        &hermes_provider(&format!("hm-{index}")),
+                    )
+                    .expect("seed hermes provider in db");
+            }
+            state
+                .db
+                .save_mcp_server(&hermes_mcp_server("mcp-0"))
+                .expect("seed hermes mcp server");
+
+            // The first sync creates both files: nothing existed to back up,
+            // and the later writes of the batch do not back up their own
+            // intermediate states.
+            sync_current_to_live(state).expect("first sync");
+            assert!(live_backups("openclaw").is_empty());
+            assert!(live_backups("hermes").is_empty());
+            // The Hermes MCP merge moves `enabled` to the front of a server
+            // entry on its second projection, so settle that first.
+            sync_current_to_live(state).expect("second sync");
+
+            let openclaw_before = live_backups("openclaw");
+            let hermes_before = live_backups("hermes");
+            let openclaw_bytes =
+                fs::read(crate::openclaw_config::get_openclaw_config_path()).expect("openclaw");
+            let hermes_bytes =
+                fs::read(crate::hermes_config::get_hermes_config_path()).expect("hermes");
+
+            sync_current_to_live(state).expect("unchanged sync");
+
+            assert!(
+                new_backups(&openclaw_before, "openclaw").is_empty()
+                    && new_backups(&hermes_before, "hermes").is_empty(),
+                "a sync that changes nothing must not create a backup"
+            );
+            assert_eq!(
+                fs::read(crate::openclaw_config::get_openclaw_config_path()).expect("openclaw"),
+                openclaw_bytes
+            );
+            assert_eq!(
+                fs::read(crate::hermes_config::get_hermes_config_path()).expect("hermes"),
+                hermes_bytes
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn single_openclaw_write_still_backs_up() {
+        with_test_home(|state, _| {
+            let seed = openclaw_provider("seed");
+            crate::openclaw_config::set_provider(&seed.id, seed.settings_config.clone())
+                .expect("seed live openclaw provider");
+
+            // A single provider write outside a batch (a provider save).
+            write_live_with_common_config(
+                state.db.as_ref(),
+                &AppType::OpenClaw,
+                &openclaw_provider("single"),
+            )
+            .expect("single provider write");
+            assert_eq!(live_backups("openclaw").len(), 1);
+
+            // Inside a batch only the first write backs up ...
+            let _batch = crate::config::LiveBackupBatch::begin();
+            for id in ["batched-1", "batched-2"] {
+                write_live_with_common_config(
+                    state.db.as_ref(),
+                    &AppType::OpenClaw,
+                    &openclaw_provider(id),
+                )
+                .expect("batched write");
+            }
+            assert_eq!(live_backups("openclaw").len(), 2);
+
+            // ... while a write from another thread keeps backing up.
+            let other = openclaw_provider("other-thread");
+            let outcome = std::thread::spawn(move || {
+                crate::openclaw_config::set_provider(&other.id, other.settings_config)
+            })
+            .join()
+            .expect("writer thread")
+            .expect("write from another thread");
+            assert!(outcome.backup_path.is_some());
+            assert_eq!(live_backups("openclaw").len(), 3);
+        });
+    }
+
     #[test]
     #[serial]
     fn import_opencode_providers_from_live_marks_provider_as_live_managed() {

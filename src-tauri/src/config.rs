@@ -749,6 +749,95 @@ fn write_via_temp_file(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Live backup batches
+// ---------------------------------------------------------------------------
+
+/// State of the [`LiveBackupBatch`] scopes open on the current thread.
+#[derive(Default)]
+struct LiveBackupBatchState {
+    /// Number of open (nested) scopes.
+    depth: usize,
+    /// Labels whose pre-batch backup was already taken in the current batch.
+    taken: std::collections::HashSet<&'static str>,
+}
+
+thread_local! {
+    static LIVE_BACKUP_BATCH: std::cell::RefCell<LiveBackupBatchState> =
+        std::cell::RefCell::new(LiveBackupBatchState::default());
+}
+
+/// RAII scope for a bulk live sync: while it is open, each live config file
+/// (identified by a label such as `"openclaw"` or `"hermes"`) is backed up at
+/// most once, by its first changing write. That backup holds the file as it
+/// was before the batch, so a bulk rewrite of many entries cannot evict the
+/// pre-sync snapshot from the backup rotation. A batch in which nothing
+/// changes creates no backup.
+///
+/// Scopes nest (a depth counter); the recorded labels are cleared when the
+/// outermost scope drops, also on unwind.
+///
+/// The scope is **thread-local**: it only affects writes made on the thread
+/// that opened it, and writes from other threads keep backing up as usual.
+/// It relies on the bulk sync running on a single thread, so never hold it
+/// across an `.await` or expect it to cover work handed to other threads.
+/// The guard is `!Send` to make that hard to get wrong.
+#[must_use = "the batch ends when the guard is dropped"]
+pub struct LiveBackupBatch {
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl LiveBackupBatch {
+    /// Open a (possibly nested) batch scope on the current thread.
+    pub fn begin() -> Self {
+        LIVE_BACKUP_BATCH.with(|state| state.borrow_mut().depth += 1);
+        Self {
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for LiveBackupBatch {
+    fn drop(&mut self) {
+        LIVE_BACKUP_BATCH.with(|state| {
+            let mut state = state.borrow_mut();
+            state.depth = state.depth.saturating_sub(1);
+            if state.depth == 0 {
+                state.taken.clear();
+            }
+        });
+    }
+}
+
+/// Whether a changing write to the live file `label` should back the file up
+/// first. Always `true` outside a [`LiveBackupBatch`]. Inside a batch it is
+/// `true` the first time per label (and records the label), `false` after.
+pub fn live_backup_allowed(label: &'static str) -> bool {
+    LIVE_BACKUP_BATCH.with(|state| {
+        let mut state = state.borrow_mut();
+        state.depth == 0 || state.taken.insert(label)
+    })
+}
+
+/// Run `backup` before a changing write to the live file `label`, unless the
+/// open [`LiveBackupBatch`] already holds that file's pre-batch state (then
+/// `Ok(None)`). `backup` returns `Ok(None)` when there is nothing to back up
+/// (no file yet); that still counts as the batch's pre-batch state. A failed
+/// backup does not count, so the next write in the batch tries again.
+pub fn backup_live_file_once(
+    label: &'static str,
+    backup: impl FnOnce() -> Result<Option<PathBuf>, AppError>,
+) -> Result<Option<PathBuf>, AppError> {
+    if !live_backup_allowed(label) {
+        return Ok(None);
+    }
+    backup().inspect_err(|_| {
+        LIVE_BACKUP_BATCH.with(|state| {
+            state.borrow_mut().taken.remove(label);
+        });
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,6 +1491,89 @@ mod tests {
         set_mode(&leaf, 0o755);
         create_private_dir_all(&leaf).unwrap();
         assert_eq!(mode_of(&leaf), 0o700);
+    }
+
+    #[test]
+    fn live_backup_batch_is_thread_local_and_nests() {
+        // Outside a batch every changing write backs up.
+        assert!(live_backup_allowed("openclaw"));
+        assert!(live_backup_allowed("openclaw"));
+
+        {
+            let _outer = LiveBackupBatch::begin();
+            assert!(live_backup_allowed("openclaw"), "first write backs up");
+            assert!(!live_backup_allowed("openclaw"), "later writes skip");
+            assert!(live_backup_allowed("hermes"), "labels are independent");
+
+            {
+                let _inner = LiveBackupBatch::begin();
+                assert!(
+                    !live_backup_allowed("openclaw"),
+                    "a nested scope shares the outer batch"
+                );
+                assert!(live_backup_allowed("opencode"));
+            }
+            assert!(
+                !live_backup_allowed("opencode"),
+                "closing an inner scope keeps the batch open"
+            );
+
+            // Another thread is never part of this thread's batch.
+            std::thread::spawn(|| {
+                assert!(live_backup_allowed("openclaw"));
+                assert!(live_backup_allowed("openclaw"));
+            })
+            .join()
+            .expect("other thread");
+            assert!(!live_backup_allowed("openclaw"));
+        }
+
+        // The outermost drop clears the batch.
+        assert!(live_backup_allowed("openclaw"));
+        let _next = LiveBackupBatch::begin();
+        assert!(live_backup_allowed("openclaw"), "a new batch starts fresh");
+    }
+
+    #[test]
+    fn live_backup_batch_is_cleared_on_unwind() {
+        let result = std::panic::catch_unwind(|| {
+            let _batch = LiveBackupBatch::begin();
+            assert!(live_backup_allowed("hermes"));
+            panic!("boom");
+        });
+        assert!(result.is_err());
+        assert!(live_backup_allowed("hermes"));
+        let _batch = LiveBackupBatch::begin();
+        assert!(live_backup_allowed("hermes"), "no label leaks past a panic");
+    }
+
+    #[test]
+    fn backup_live_file_once_retries_after_a_failed_backup() {
+        let _batch = LiveBackupBatch::begin();
+        let failed =
+            backup_live_file_once("hermes", || Err(AppError::Message("disk full".to_string())));
+        assert!(failed.is_err());
+
+        let taken = backup_live_file_once("hermes", || Ok(Some(PathBuf::from("b1"))))
+            .expect("second attempt");
+        assert_eq!(
+            taken,
+            Some(PathBuf::from("b1")),
+            "a failed backup does not count"
+        );
+
+        let skipped = backup_live_file_once("hermes", || -> Result<Option<PathBuf>, AppError> {
+            panic!("must not back up twice in one batch")
+        })
+        .expect("skipped");
+        assert_eq!(skipped, None);
+
+        // "Nothing to back up" (no file yet) is the batch's pre-batch state.
+        assert_eq!(
+            backup_live_file_once("openclaw", || Ok(None)).expect("no file"),
+            None
+        );
+        assert!(!live_backup_allowed("openclaw"));
     }
 }
 

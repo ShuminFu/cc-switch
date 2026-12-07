@@ -1607,7 +1607,14 @@ fn sync_current_provider_for_app_respecting_takeover(
 /// Best-effort per app (like `McpService::sync_all_enabled`): one broken app does not
 /// skip the later apps, MCP or skills. All failures (per app, per additive provider and
 /// MCP) are aggregated into a single error after everything has run.
+///
+/// The whole sync (providers, MCP and skills) runs in one
+/// [`LiveBackupBatch`](crate::config::LiveBackupBatch), so each additive live
+/// file (OpenClaw, Hermes) is backed up at most once, before its first change:
+/// bulk rewrites cannot evict the pre-sync snapshot from the backup rotation.
+/// Everything below runs on this thread.
 pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
+    let _backup_batch = crate::config::LiveBackupBatch::begin();
     let mut failures: Vec<String> = Vec::new();
 
     // Sync providers based on mode. Additive mode syncs ALL providers; switch mode
