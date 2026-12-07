@@ -10,6 +10,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -29,6 +31,8 @@ export function DeepLinkImportDialog() {
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+  const [enteredApiKey, setEnteredApiKey] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
 
   // 容错判断：MCP 导入结果可能缺少 type 字段
   const isMcpImportResult = (
@@ -125,13 +129,28 @@ export function DeepLinkImportDialog() {
     };
   }, [openRequest, showParseError]);
 
+  // A shared provider link may leave out its secret; the user supplies it here.
+  const needsApiKey =
+    !!request &&
+    (request.resource === "provider" || !request.resource) &&
+    !request.apiKey?.trim();
+  const typedApiKey = enteredApiKey.trim();
+  const canImport = !needsApiKey || typedApiKey !== "";
+
+  useEffect(() => {
+    setEnteredApiKey("");
+    setShowApiKey(false);
+  }, [request, isOpen]);
+
   const handleImport = async () => {
-    if (!request) return;
+    if (!request || !canImport) return;
 
     setIsImporting(true);
 
     try {
-      const result = await deeplinkApi.importFromDeeplink(request);
+      const result = await deeplinkApi.importFromDeeplink(
+        needsApiKey ? { ...request, apiKey: typedApiKey } : request,
+      );
       const refreshMcp = async (summary: {
         importedCount: number;
         importedIds: string[];
@@ -444,15 +463,66 @@ export function DeepLinkImportDialog() {
                     </div>
                   </div>
 
-                  {/* API Key (masked) */}
-                  <div className="grid grid-cols-3 items-center gap-4">
-                    <div className="font-medium text-sm text-muted-foreground">
-                      {t("deeplink.apiKey")}
+                  {/* API Key: masked, or an input when the link carries none */}
+                  {needsApiKey ? (
+                    <div className="grid grid-cols-3 items-start gap-4">
+                      <label
+                        htmlFor="deeplink-api-key"
+                        className="font-medium text-sm text-muted-foreground pt-2"
+                      >
+                        {t("deeplink.apiKey")}
+                      </label>
+                      <div className="col-span-2 space-y-1">
+                        <div className="relative">
+                          <Input
+                            id="deeplink-api-key"
+                            type={showApiKey ? "text" : "password"}
+                            value={enteredApiKey}
+                            onChange={(e) => setEnteredApiKey(e.target.value)}
+                            placeholder={t("deeplink.apiKeyPlaceholder")}
+                            disabled={isImporting}
+                            aria-label={t("deeplink.apiKey")}
+                            autoComplete="off"
+                            spellCheck={false}
+                            className="pr-9 font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowApiKey((shown) => !shown)}
+                            aria-label={
+                              showApiKey
+                                ? t("deeplink.hideApiKey")
+                                : t("deeplink.showApiKey")
+                            }
+                            title={
+                              showApiKey
+                                ? t("deeplink.hideApiKey")
+                                : t("deeplink.showApiKey")
+                            }
+                            className="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted-foreground hover:text-foreground transition-colors"
+                          >
+                            {showApiKey ? (
+                              <EyeOff size={16} />
+                            ) : (
+                              <Eye size={16} />
+                            )}
+                          </button>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {t("deeplink.apiKeyMissingHint")}
+                        </p>
+                      </div>
                     </div>
-                    <div className="col-span-2 text-sm font-mono text-muted-foreground">
-                      {maskedApiKey}
+                  ) : (
+                    <div className="grid grid-cols-3 items-center gap-4">
+                      <div className="font-medium text-sm text-muted-foreground">
+                        {t("deeplink.apiKey")}
+                      </div>
+                      <div className="col-span-2 text-sm font-mono text-muted-foreground">
+                        {maskedApiKey}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* Model Fields - 根据应用类型显示不同的模型字段 */}
                   {request.app === "claude" ? (
@@ -752,7 +822,10 @@ export function DeepLinkImportDialog() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button onClick={handleImport} disabled={isImporting}>
+              <Button
+                onClick={handleImport}
+                disabled={isImporting || !canImport}
+              >
                 {isImporting ? t("deeplink.importing") : t("deeplink.import")}
               </Button>
             </DialogFooter>

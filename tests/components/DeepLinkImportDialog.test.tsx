@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { describe, it, expect, vi } from "vitest";
@@ -155,5 +156,151 @@ describe("DeepLinkImportDialog", () => {
 
     await waitFor(() => expect(errorSlot.takeCalls).toBe(3));
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DeepLinkImportDialog API key entry", () => {
+  const IMPORT_URL = "http://tauri.local/import_from_deeplink_unified";
+
+  const keylessProvider = (name: string): DeepLinkImportRequest => ({
+    ...providerRequest(name),
+    apiKey: undefined,
+  });
+
+  const openWith = async (request: DeepLinkImportRequest) => {
+    act(() => {
+      emitTauriEvent("deeplink-import", request);
+    });
+    expect(await screen.findByText(request.name!)).toBeInTheDocument();
+  };
+
+  const keyInput = () =>
+    screen.queryByPlaceholderText(
+      "deeplink.apiKeyPlaceholder",
+    ) as HTMLInputElement | null;
+
+  const importButton = () =>
+    screen.getByRole("button", { name: "deeplink.import" });
+
+  it("asks for a key when the link has none and sends the trimmed key", async () => {
+    const user = userEvent.setup();
+    const bodies: Array<{ request: DeepLinkImportRequest }> = [];
+    server.use(
+      http.post(IMPORT_URL, async ({ request }) => {
+        bodies.push(
+          (await request.json()) as { request: DeepLinkImportRequest },
+        );
+        return HttpResponse.json({ type: "provider", id: "p1" });
+      }),
+    );
+
+    renderDialog();
+    await openWith(keylessProvider("Shared Team"));
+
+    const input = keyInput();
+    expect(input).not.toBeNull();
+    expect(input).toHaveAttribute("type", "password");
+    expect(input).toHaveAttribute("autocomplete", "off");
+    expect(screen.getByText("deeplink.apiKeyMissingHint")).toBeInTheDocument();
+    expect(importButton()).toBeDisabled();
+
+    await user.type(input!, "   ");
+    expect(importButton()).toBeDisabled();
+
+    await user.clear(input!);
+    await user.type(input!, "  sk-test  ");
+    expect(importButton()).toBeEnabled();
+
+    await user.click(
+      screen.getByRole("button", { name: "deeplink.showApiKey" }),
+    );
+    expect(input).toHaveAttribute("type", "text");
+    await user.click(
+      screen.getByRole("button", { name: "deeplink.hideApiKey" }),
+    );
+    expect(input).toHaveAttribute("type", "password");
+
+    await user.click(importButton());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].request.apiKey).toBe("sk-test");
+    expect(bodies[0].request.name).toBe("Shared Team");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("treats a blank key as missing", async () => {
+    renderDialog();
+    await openWith({ ...providerRequest("Blank"), apiKey: "   " });
+
+    expect(keyInput()).not.toBeNull();
+    expect(importButton()).toBeDisabled();
+  });
+
+  it("keeps the masked key for links that carry one and imports them unchanged", async () => {
+    const user = userEvent.setup();
+    const bodies: Array<{ request: DeepLinkImportRequest }> = [];
+    server.use(
+      http.post(IMPORT_URL, async ({ request }) => {
+        bodies.push(
+          (await request.json()) as { request: DeepLinkImportRequest },
+        );
+        return HttpResponse.json({ type: "provider", id: "p2" });
+      }),
+    );
+
+    renderDialog();
+    await openWith({ ...providerRequest("Keyed"), apiKey: "sk-live-123456" });
+
+    expect(keyInput()).toBeNull();
+    expect(screen.getByText(`sk-l${"*".repeat(20)}`)).toBeInTheDocument();
+    expect(importButton()).toBeEnabled();
+
+    await user.click(importButton());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].request.apiKey).toBe("sk-live-123456");
+  });
+
+  it("never asks for a key on non-provider links", async () => {
+    renderDialog();
+    act(() => {
+      emitTauriEvent("deeplink-import", {
+        version: "v1",
+        resource: "mcp",
+        apps: "claude",
+      } satisfies DeepLinkImportRequest);
+    });
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(keyInput()).toBeNull();
+    expect(importButton()).toBeEnabled();
+  });
+
+  it("clears the typed key when another link arrives or the dialog is reopened", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await openWith(keylessProvider("First"));
+    await user.type(keyInput()!, "sk-first");
+    await user.click(
+      screen.getByRole("button", { name: "deeplink.showApiKey" }),
+    );
+    expect(keyInput()).toHaveValue("sk-first");
+
+    await openWith(keylessProvider("Second"));
+    expect(keyInput()).toHaveValue("");
+    expect(keyInput()).toHaveAttribute("type", "password");
+    expect(importButton()).toBeDisabled();
+
+    await user.type(keyInput()!, "sk-second");
+    await user.click(screen.getByRole("button", { name: "common.cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    await openWith(keylessProvider("Second"));
+    expect(keyInput()).toHaveValue("");
   });
 });
