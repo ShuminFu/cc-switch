@@ -2514,6 +2514,418 @@ requires_openai_auth = true
         });
     }
 
+    // ------------------------------------------------------------------
+    // CONFIG-33: characterization of the additive-app delete and
+    // remove-from-live paths (OpenCode, OpenClaw, Hermes, OMO).
+    // ------------------------------------------------------------------
+
+    fn db_provider(state: &AppState, app_type: &AppType, id: &str) -> Option<Provider> {
+        state
+            .db
+            .get_provider_by_id(id, app_type.as_str())
+            .expect("query provider")
+    }
+
+    /// Save `provider` to the DB and write it to the app's live file.
+    fn save_live_provider(state: &AppState, app_type: &AppType, provider: &Provider) {
+        state
+            .db
+            .save_provider(app_type.as_str(), provider)
+            .expect("save provider");
+        write_live_with_common_config(state.db.as_ref(), app_type, provider)
+            .expect("write provider to live");
+    }
+
+    fn with_api_key(mut provider: Provider, key: &str) -> Provider {
+        let settings = &mut provider.settings_config;
+        if settings.get("options").is_some() {
+            settings["options"]["apiKey"] = json!(key);
+        } else if settings.get("apiKey").is_some() {
+            settings["apiKey"] = json!(key);
+        } else {
+            settings["api_key"] = json!(key);
+        }
+        provider
+    }
+
+    /// Save an OMO provider, make it the current one of its variant and
+    /// write the OMO config file (which also adds the plugin to opencode.json).
+    fn current_omo_provider(state: &AppState, id: &str) -> Provider {
+        let provider = opencode_omo_provider(id, "omo");
+        state
+            .db
+            .save_provider(AppType::OpenCode.as_str(), &provider)
+            .expect("save omo provider");
+        state
+            .db
+            .set_omo_provider_current(AppType::OpenCode.as_str(), id, "omo")
+            .expect("set current omo provider");
+        crate::services::OmoService::write_config_to_file(state, &crate::services::omo::STANDARD)
+            .expect("write omo config");
+        provider
+    }
+
+    fn opencode_plugins() -> Vec<String> {
+        crate::opencode_config::read_opencode_config()
+            .expect("read opencode.json")
+            .get("plugin")
+            .and_then(Value::as_array)
+            .map(|plugins| {
+                plugins
+                    .iter()
+                    .filter_map(|plugin| plugin.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn has_omo_plugin() -> bool {
+        opencode_plugins()
+            .iter()
+            .any(|plugin| plugin.starts_with("oh-my-openagent"))
+    }
+
+    #[test]
+    #[serial]
+    fn delete_opencode_provider_removes_live_entry_then_db_row() {
+        with_test_home(|state, _| {
+            let doomed = with_api_key(opencode_provider("oc-doomed"), "sk-doomed-opencode");
+            let kept = opencode_provider("oc-kept");
+            save_live_provider(state, &AppType::OpenCode, &doomed);
+            save_live_provider(state, &AppType::OpenCode, &kept);
+
+            ProviderService::delete(state, AppType::OpenCode, &doomed.id)
+                .expect("delete opencode provider");
+
+            let raw = fs::read_to_string(crate::opencode_config::get_opencode_config_path())
+                .expect("read opencode.json");
+            assert!(
+                !raw.contains("oc-doomed") && !raw.contains("sk-doomed-opencode"),
+                "the deleted provider and its key must be gone from opencode.json, got: {raw}"
+            );
+            assert!(raw.contains("oc-kept"), "other providers stay in live");
+            assert!(db_provider(state, &AppType::OpenCode, &doomed.id).is_none());
+            assert!(db_provider(state, &AppType::OpenCode, &kept.id).is_some());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_openclaw_provider_with_stale_unmanaged_flag_still_removes_live_entry() {
+        with_test_home(|state, _| {
+            // Written to live before the live_config_managed flip existed: the
+            // DB says DB-only, but the entry (and its key) is in openclaw.json.
+            let mut provider = with_api_key(openclaw_provider("oc-stale"), "sk-stale-openclaw");
+            provider.meta = Some(ProviderMeta {
+                live_config_managed: Some(false),
+                ..Default::default()
+            });
+            save_live_provider(state, &AppType::OpenClaw, &provider);
+            assert!(crate::openclaw_config::get_providers()
+                .expect("read openclaw providers")
+                .contains_key(&provider.id));
+
+            ProviderService::delete(state, AppType::OpenClaw, &provider.id)
+                .expect("delete openclaw provider");
+
+            let raw = fs::read_to_string(crate::openclaw_config::get_openclaw_config_path())
+                .expect("read openclaw.json");
+            assert!(
+                !raw.contains("oc-stale") && !raw.contains("sk-stale-openclaw"),
+                "a stale Some(false) flag must not leave the entry in live, got: {raw}"
+            );
+            assert!(db_provider(state, &AppType::OpenClaw, &provider.id).is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_additive_provider_keeps_db_row_when_live_unreadable() {
+        with_test_home(|state, _| {
+            let config_path = crate::opencode_config::get_opencode_config_path();
+            fs::create_dir_all(config_path.parent().expect("opencode dir"))
+                .expect("create opencode dir");
+            let broken = "{ this is not json";
+            fs::write(&config_path, broken).expect("write unparseable opencode.json");
+
+            // Flag `None`: the live read error propagates before the DB delete.
+            let unknown = opencode_provider("oc-unknown-flag");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &unknown)
+                .expect("save provider");
+            assert!(ProviderService::delete(state, AppType::OpenCode, &unknown.id).is_err());
+            assert!(
+                db_provider(state, &AppType::OpenCode, &unknown.id).is_some(),
+                "the row must be kept when live cannot be checked"
+            );
+            assert_eq!(fs::read_to_string(&config_path).expect("read"), broken);
+
+            // Flag `Some(false)`: the flag is a hint, the read error is
+            // swallowed and the DB row is deleted.
+            let mut db_only = opencode_provider("oc-db-only");
+            db_only.meta = Some(ProviderMeta {
+                live_config_managed: Some(false),
+                ..Default::default()
+            });
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &db_only)
+                .expect("save provider");
+            ProviderService::delete(state, AppType::OpenCode, &db_only.id)
+                .expect("a DB-only provider is deleted despite unreadable live");
+            assert!(db_provider(state, &AppType::OpenCode, &db_only.id).is_none());
+            assert_eq!(fs::read_to_string(&config_path).expect("read"), broken);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_hermes_provider_removes_custom_providers_entry() {
+        with_test_home(|state, _| {
+            let doomed = with_api_key(hermes_provider("hm-doomed"), "sk-doomed-hermes");
+            let kept = hermes_provider("hm-kept");
+            save_live_provider(state, &AppType::Hermes, &doomed);
+            save_live_provider(state, &AppType::Hermes, &kept);
+
+            ProviderService::delete(state, AppType::Hermes, &doomed.id)
+                .expect("delete hermes provider");
+
+            let raw = fs::read_to_string(crate::hermes_config::get_hermes_config_path())
+                .expect("read config.yaml");
+            assert!(
+                !raw.contains("hm-doomed") && !raw.contains("sk-doomed-hermes"),
+                "the deleted provider and its key must be gone from config.yaml, got: {raw}"
+            );
+            let live = crate::hermes_config::get_providers().expect("read hermes providers");
+            assert!(live.contains_key(&kept.id), "other custom_providers stay");
+            assert!(db_provider(state, &AppType::Hermes, &doomed.id).is_none());
+            assert!(db_provider(state, &AppType::Hermes, &kept.id).is_some());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_hermes_dict_only_provider_returns_err_and_keeps_row() {
+        with_test_home(|state, _| {
+            let config_path = crate::hermes_config::get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().expect("hermes dir"))
+                .expect("create hermes dir");
+            let yaml = "\
+providers:
+  dict-only:
+    base_url: https://dict.example.com/v1
+    api_key: sk-dict-only
+";
+            fs::write(&config_path, yaml).expect("write config.yaml");
+            let provider = hermes_provider("dict-only");
+            state
+                .db
+                .save_provider(AppType::Hermes.as_str(), &provider)
+                .expect("save provider");
+
+            let err = ProviderService::delete(state, AppType::Hermes, &provider.id)
+                .expect_err("a providers:-dict entry is read-only for cc-switch");
+            assert!(
+                err.to_string().contains("providers:"),
+                "unexpected error: {err}"
+            );
+            assert!(
+                db_provider(state, &AppType::Hermes, &provider.id).is_some(),
+                "the row must be kept when the live removal is refused"
+            );
+            assert_eq!(fs::read_to_string(&config_path).expect("read"), yaml);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_current_omo_provider_deletes_omo_config_file_and_plugin() {
+        with_test_home(|state, home| {
+            let regular = opencode_provider("oc-regular");
+            save_live_provider(state, &AppType::OpenCode, &regular);
+            let omo = current_omo_provider(state, "omo-current");
+            let omo_path = omo_config_path(home, "omo");
+            assert!(omo_path.exists());
+            assert!(has_omo_plugin());
+
+            ProviderService::delete(state, AppType::OpenCode, &omo.id)
+                .expect("delete current omo provider");
+
+            assert!(!omo_path.exists(), "the OMO config file must be deleted");
+            assert!(
+                !has_omo_plugin(),
+                "the OMO plugin entry must be removed from opencode.json, got: {:?}",
+                opencode_plugins()
+            );
+            assert!(db_provider(state, &AppType::OpenCode, &omo.id).is_none());
+            assert!(
+                crate::opencode_config::get_providers()
+                    .expect("read opencode providers")
+                    .contains_key(&regular.id),
+                "regular OpenCode providers stay in opencode.json"
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_non_current_omo_provider_keeps_omo_config_file() {
+        with_test_home(|state, home| {
+            let current = current_omo_provider(state, "omo-current");
+            let other = opencode_omo_provider("omo-other", "omo");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &other)
+                .expect("save non-current omo provider");
+            let omo_path = omo_config_path(home, "omo");
+            let before = fs::read_to_string(&omo_path).expect("read omo config");
+
+            ProviderService::delete(state, AppType::OpenCode, &other.id)
+                .expect("delete non-current omo provider");
+
+            assert_eq!(
+                fs::read_to_string(&omo_path).expect("read omo config"),
+                before,
+                "the current provider's OMO config file must be kept"
+            );
+            assert!(has_omo_plugin());
+            assert!(db_provider(state, &AppType::OpenCode, &other.id).is_none());
+            assert_eq!(
+                state
+                    .db
+                    .get_current_omo_provider("opencode", "omo")
+                    .expect("query current omo provider")
+                    .map(|provider| provider.id),
+                Some(current.id)
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_marks_unmanaged_and_keeps_db_row() {
+        with_test_home(|state, _| {
+            let provider = with_api_key(openclaw_provider("oc-removed"), "sk-removed-openclaw");
+            save_live_provider(state, &AppType::OpenClaw, &provider);
+
+            ProviderService::remove_from_live_config(state, AppType::OpenClaw, &provider.id)
+                .expect("remove openclaw provider from live");
+
+            let raw = fs::read_to_string(crate::openclaw_config::get_openclaw_config_path())
+                .expect("read openclaw.json");
+            assert!(
+                !raw.contains("oc-removed") && !raw.contains("sk-removed-openclaw"),
+                "the entry and its key must be gone from openclaw.json, got: {raw}"
+            );
+            let stored = db_provider(state, &AppType::OpenClaw, &provider.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                Some(false),
+                "the provider is now DB-only"
+            );
+            assert_eq!(stored.settings_config, provider.settings_config);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_omo_deletes_file_when_no_current_left() {
+        with_test_home(|state, home| {
+            let omo = current_omo_provider(state, "omo-current");
+            let omo_path = omo_config_path(home, "omo");
+            assert!(omo_path.exists() && has_omo_plugin());
+
+            ProviderService::remove_from_live_config(state, AppType::OpenCode, &omo.id)
+                .expect("remove omo provider from live");
+
+            assert!(
+                !omo_path.exists(),
+                "no current OMO provider left: file deleted"
+            );
+            assert!(!has_omo_plugin(), "and the plugin entry removed");
+            let stored = db_provider(state, &AppType::OpenCode, &omo.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                Some(false)
+            );
+            assert!(state
+                .db
+                .get_current_omo_provider("opencode", "omo")
+                .expect("query current omo provider")
+                .is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_omo_keeps_current_config_while_another_is_current() {
+        with_test_home(|state, home| {
+            let current = current_omo_provider(state, "omo-current");
+            let other = opencode_omo_provider("omo-other", "omo");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &other)
+                .expect("save non-current omo provider");
+            let omo_path = omo_config_path(home, "omo");
+            let before: Value =
+                serde_json::from_str(&fs::read_to_string(&omo_path).expect("read omo config"))
+                    .expect("parse omo config");
+
+            ProviderService::remove_from_live_config(state, AppType::OpenCode, &other.id)
+                .expect("remove non-current omo provider from live");
+
+            let after: Value =
+                serde_json::from_str(&fs::read_to_string(&omo_path).expect("read omo config"))
+                    .expect("parse omo config");
+            assert_eq!(
+                after, before,
+                "the file is rewritten from the still-current provider"
+            );
+            assert!(has_omo_plugin());
+            assert_eq!(
+                state
+                    .db
+                    .get_current_omo_provider("opencode", "omo")
+                    .expect("query current omo provider")
+                    .map(|provider| provider.id),
+                Some(current.id)
+            );
+            let stored = db_provider(state, &AppType::OpenCode, &other.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                Some(false)
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_rejects_claude() {
+        with_test_home(|state, _| {
+            let provider = claude_token_provider("sk-claude");
+            state
+                .db
+                .save_provider(AppType::Claude.as_str(), &provider)
+                .expect("save claude provider");
+
+            let err =
+                ProviderService::remove_from_live_config(state, AppType::Claude, &provider.id)
+                    .expect_err("switch-mode apps do not support remove from live");
+            assert!(
+                err.to_string()
+                    .contains("does not support remove from live config"),
+                "unexpected error: {err}"
+            );
+            let stored = db_provider(state, &AppType::Claude, &provider.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                None,
+                "the provider must not be flagged DB-only"
+            );
+        });
+    }
+
     fn claude_token_provider(token: &str) -> Provider {
         Provider::with_id(
             "p1".into(),
