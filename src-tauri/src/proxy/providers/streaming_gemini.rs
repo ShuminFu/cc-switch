@@ -139,9 +139,10 @@ fn positional_snapshot_match(
 /// snapshot as follows:
 ///
 /// 1. If both sides carry a genuine Gemini id, match by id.
-/// 2. Otherwise match by position in the chunk's `parts` array, but only when
-///    the snapshot at that position has no genuine id, calls the same
-///    function and the incoming arguments extend its arguments (see
+/// 2. Otherwise match by position among the chunk's `functionCall` parts
+///    (text and thought parts do not count), but only when the snapshot at
+///    that position has no genuine id, calls the same function and the
+///    incoming arguments extend its arguments (see
 ///    `tool_call_args_extend`). This keeps a cumulative snapshot (including
 ///    one that upgrades a synthesized id to a genuine one) on its call, while
 ///    a different call arriving at the same position in a later incremental
