@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -8,7 +9,9 @@ import { describe, expect, it } from "vitest";
  *   `tauri::generate_handler!` (`src-tauri/src/lib.rs`);
  * - every key of a literal `invoke` payload object is a parameter of that
  *   command, and every required (non-`Option`) parameter is passed;
- * - every MSW `http://tauri.local/<name>` handler mocks a registered command.
+ * - every MSW `http://tauri.local/<name>` handler mocks a registered command;
+ * - every registered command is reachable from a live `invoke()` call: one
+ *   outside `src/lib/api`, or one inside an API wrapper something uses.
  *
  * A typo, a renamed/removed command or a wrong payload key otherwise only
  * fails at runtime ("command not found" / "missing required key").
@@ -22,6 +25,51 @@ const SRC_DIR = path.join(REPO_ROOT, "src");
 const TESTS_DIR = path.join(REPO_ROOT, "tests");
 const RUST_SRC_DIR = path.join(REPO_ROOT, "src-tauri", "src");
 const LIB_RS = path.join(RUST_SRC_DIR, "lib.rs");
+
+/**
+ * Registered commands that may have no live `invoke()` call (see
+ * `resolveInvokeLiveness`), each with the reason. Remove an entry once the
+ * command is wired to the UI or deleted; the contract test fails on stale ones.
+ */
+export const ALLOW_UNINVOKED: Record<string, string> = {
+  enter_lightweight_mode:
+    "lightweight mode is tray-driven in Rust; no UI invoke",
+  exit_lightweight_mode:
+    "lightweight mode is tray-driven in Rust; no UI invoke",
+  is_lightweight_mode: "lightweight mode is tray-driven in Rust; no UI invoke",
+  get_copilot_optimizer_config: "backend setting without UI",
+  set_copilot_optimizer_config: "backend setting without UI",
+  stream_check_all_providers:
+    "deferred: FTR2-11 wires streamCheckAllProviders into a 'Check all' button",
+  get_proxy_config:
+    "deferred: only reachable via unused wrapper proxyApi.getProxyConfig; SVP2-10 removes the proxy-config chain",
+  update_proxy_config:
+    "deferred: only reachable via unused wrapper proxyApi.updateProxyConfig; SVP2-10 removes the proxy-config chain",
+  sync_session_usage:
+    "deferred: only reachable via unused wrapper usageApi.syncSessionUsage; DB2-13 wires it",
+  get_usage_data_sources:
+    "deferred: only reachable via unused wrapper usageApi.getDataSourceBreakdown; DB2-13 wires it",
+  get_claude_code_config_path:
+    "only reachable via unused wrapper settingsApi.getClaudeCodeConfigPath; delete or wire up",
+  open_config_folder:
+    "only reachable via unused wrapper settingsApi.openConfigFolder; delete or wire up",
+  get_app_config_path:
+    "only reachable via unused wrapper settingsApi.getAppConfigPath; delete or wire up",
+  get_auto_launch_status:
+    "only reachable via unused wrapper settingsApi.getAutoLaunchStatus; delete or wire up",
+  parse_deeplink:
+    "only reachable via unused wrapper deeplinkApi.parseDeeplink; delete or wire up",
+  is_live_takeover_active:
+    "only reachable via unused wrapper proxyApi.isLiveTakeoverActive; delete or wire up",
+  switch_proxy_provider:
+    "only reachable via unused wrapper proxyApi.switchProxyProvider; delete or wire up",
+  get_circuit_breaker_config:
+    "only reachable via unused wrapper failoverApi.getCircuitBreakerConfig; delete or wire up",
+  update_circuit_breaker_config:
+    "only reachable via unused wrapper failoverApi.updateCircuitBreakerConfig; delete or wire up",
+  get_usage_summary:
+    "only reachable via unused wrapper usageApi.getUsageSummary; delete or wire up",
+};
 
 /** Parameter types Tauri injects instead of reading them from the payload. */
 const INJECTED_PARAM_TYPE =
@@ -419,10 +467,167 @@ function parseMswHandlers(): MswHandler[] {
   return handlers;
 }
 
+/** API wrapper modules; an `invoke()` in them is live only if its wrapper is used. */
+const API_DIR = "src/lib/api/";
+/** Barrel re-exporting the API modules; a re-export there is not a use. */
+const API_BARREL = "src/lib/api/index.ts";
+
+interface SourceText {
+  /** Repo-relative POSIX path. */
+  file: string;
+  text: string;
+}
+
+interface ResolvedInvoke extends Location {
+  command: string;
+  /** Nearest enclosing named function; null for a module-level call. */
+  wrapper: string | null;
+  live: boolean;
+}
+
+const toPosix = (file: string) => file.split(path.sep).join("/");
+
+function parseTs({ file, text }: SourceText): ts.SourceFile {
+  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+}
+
+function declaredName(
+  name: ts.PropertyName | ts.BindingName | undefined,
+): string | null {
+  if (!name) return null;
+  if (
+    ts.isIdentifier(name) ||
+    ts.isPrivateIdentifier(name) ||
+    ts.isStringLiteralLike(name) ||
+    ts.isNumericLiteral(name)
+  ) {
+    return name.text;
+  }
+  return null;
+}
+
+/**
+ * Name of the function wrapping `node`: the nearest function or method
+ * declaration, or the variable / object property an enclosing arrow function
+ * or function expression is assigned to. Variables and properties between the
+ * call and its first enclosing function (`const x = await invoke(...)`) are
+ * locals of the call site, not wrappers.
+ */
+function wrapperNameOf(node: ts.Node): string | null {
+  let insideFunction = false;
+  for (let cur = node.parent; cur && !ts.isSourceFile(cur); cur = cur.parent) {
+    if (ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur)) {
+      const name = declaredName(cur.name);
+      if (name !== null) return name;
+      insideFunction = true;
+    } else if (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)) {
+      insideFunction = true;
+    } else if (
+      insideFunction &&
+      (ts.isVariableDeclaration(cur) || ts.isPropertyAssignment(cur))
+    ) {
+      return declaredName(cur.name);
+    }
+  }
+  return null;
+}
+
+type WrappedInvoke = Omit<ResolvedInvoke, "file" | "live">;
+
+/** `invoke("literal")` / `invoke<T>("literal")` calls with their wrappers. */
+function collectInvokes(sourceFile: ts.SourceFile): WrappedInvoke[] {
+  const found: WrappedInvoke[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "invoke" &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      found.push({
+        command: node.arguments[0].text,
+        line:
+          sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+            .line + 1,
+        wrapper: wrapperNameOf(node),
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+}
+
+/** How often each identifier occurs as an AST node (comments and strings excluded). */
+function identifierCounts(sourceFile: ts.SourceFile): Map<string, number> {
+  const counts = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) {
+      counts.set(node.text, (counts.get(node.text) ?? 0) + 1);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return counts;
+}
+
+/**
+ * Classifies every literal `invoke()` call of the given non-test src files.
+ * A call is live when it sits outside `src/lib/api/`, runs at module level,
+ * or its wrapper name occurs as an identifier in another src file (the API
+ * barrel excluded) or at least twice in its own file (declaration + use).
+ * Generic wrapper names that also occur elsewhere count as used (known
+ * false negative).
+ */
+function resolveInvokeLiveness(
+  sources: readonly SourceText[],
+): ResolvedInvoke[] {
+  const parsed = sources.map((source) => {
+    const sourceFile = parseTs(source);
+    return {
+      file: source.file,
+      invokes: collectInvokes(sourceFile),
+      identifiers: identifierCounts(sourceFile),
+    };
+  });
+  const usedIn = (name: string, ownFile: string) =>
+    parsed.some(
+      (other) =>
+        other.file !== ownFile &&
+        other.file !== API_BARREL &&
+        other.identifiers.has(name),
+    );
+
+  return parsed.flatMap(({ file, invokes, identifiers }) =>
+    invokes.map(({ command, line, wrapper }) => ({
+      file,
+      line,
+      command,
+      wrapper,
+      live:
+        !file.startsWith(API_DIR) ||
+        wrapper === null ||
+        (identifiers.get(wrapper) ?? 0) >= 2 ||
+        usedIn(wrapper, file),
+    })),
+  );
+}
+
+const readSrcSources = (): SourceText[] =>
+  listFiles(SRC_DIR, [".ts", ".tsx"])
+    .filter((file) => !/\.(test|spec)\.tsx?$/.test(file))
+    .map((file) => ({
+      file: toPosix(rel(file)),
+      text: fs.readFileSync(file, "utf8"),
+    }));
+
 const registered = parseRegisteredCommands();
 const { signatures, unparseable } = parseRustCommands();
 const { calls, dynamic, unreadable: unreadablePayloads } = parseInvokeCalls();
 const mswHandlers = parseMswHandlers();
+const resolvedInvokes = resolveInvokeLiveness(readSrcSources());
 
 describe("frontend <-> backend IPC command contract", () => {
   it("parses the registered commands, their signatures and the invoke() calls", () => {
@@ -502,5 +707,148 @@ describe("frontend <-> backend IPC command contract", () => {
           `${loc(handler)} mocks "${handler.command}", which is not registered`,
       );
     expect(stale).toEqual([]);
+  });
+
+  it("every registered command is reachable from a used invoke() call", () => {
+    const allowed = new Set(Object.keys(ALLOW_UNINVOKED));
+    const problems: string[] = [];
+    for (const [command, where] of registered) {
+      if (allowed.has(command)) continue;
+      const invokes = resolvedInvokes.filter(
+        (call) => call.command === command,
+      );
+      if (invokes.some((call) => call.live)) continue;
+      if (invokes.length === 0) {
+        problems.push(
+          `${command} (${loc(where)}) is registered but never invoked from src: delete it, or add it to ALLOW_UNINVOKED with a reason`,
+        );
+        continue;
+      }
+      const wrappers = invokes
+        .map((call) => `${call.wrapper} (${loc(call)})`)
+        .join(", ");
+      problems.push(
+        `${command} (${loc(where)}) is only invoked by unused wrapper(s) ${wrappers}: use or delete them and the command, or add it to ALLOW_UNINVOKED with a reason`,
+      );
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("keeps ALLOW_UNINVOKED free of stale entries", () => {
+    const stale = Object.entries(ALLOW_UNINVOKED).flatMap(
+      ([command, reason]) => {
+        if (!reason.trim())
+          return [`ALLOW_UNINVOKED.${command} needs a reason`];
+        if (!registered.has(command)) {
+          return [
+            `ALLOW_UNINVOKED.${command} is no longer registered: remove the entry`,
+          ];
+        }
+        const live = resolvedInvokes.find(
+          (call) => call.command === command && call.live,
+        );
+        return live
+          ? [
+              `ALLOW_UNINVOKED.${command} now has a live invoke() at ${loc(live)}: remove the entry`,
+            ]
+          : [];
+      },
+    );
+    expect(stale).toEqual([]);
+  });
+});
+
+describe("invoke() wrapper resolution", () => {
+  const liveness = (sources: SourceText[]) =>
+    Object.fromEntries(
+      resolveInvokeLiveness(sources).map((call) => [
+        call.command,
+        { wrapper: call.wrapper, live: call.live },
+      ]),
+    );
+
+  it("treats a top-level wrapper as live only when another file uses it", () => {
+    const api = {
+      file: "src/lib/api/foo.ts",
+      text: [
+        'export async function foo() { return invoke("a"); }',
+        'export async function unused() { return invoke<string>("b"); }',
+      ].join("\n"),
+    };
+    const component = {
+      file: "src/components/Foo.tsx",
+      text: [
+        'import { foo } from "@/lib/api/foo";',
+        "// unused() is only mentioned in a comment",
+        'const label = "unused";',
+        "export const Foo = () => <button onClick={() => foo()}>{label}</button>;",
+      ].join("\n"),
+    };
+    expect(liveness([api, component])).toEqual({
+      a: { wrapper: "foo", live: true },
+      b: { wrapper: "unused", live: false },
+    });
+  });
+
+  it("resolves object members referenced as fooApi.bar", () => {
+    const api = {
+      file: "src/lib/api/foo.ts",
+      text: [
+        "export const fooApi = {",
+        '  async bar() { return invoke("b"); },',
+        '  baz: async () => invoke("c"),',
+        '  async qux() { const result = await invoke<number>("d"); return result; },',
+        "};",
+      ].join("\n"),
+    };
+    const hook = {
+      file: "src/hooks/useFoo.ts",
+      text: "export const useFoo = () => [fooApi.bar(), fooApi.qux()];",
+    };
+    expect(liveness([api, hook])).toEqual({
+      b: { wrapper: "bar", live: true },
+      c: { wrapper: "baz", live: false },
+      d: { wrapper: "qux", live: true },
+    });
+  });
+
+  it("counts a namespace-import member use but not a barrel re-export", () => {
+    const api = {
+      file: "src/lib/api/config.ts",
+      text: [
+        'export async function x() { return invoke("c"); }',
+        'export async function y() { return invoke("d"); }',
+      ].join("\n"),
+    };
+    const barrel = {
+      file: API_BARREL,
+      text: 'export * as configApi from "./config";\nexport { y } from "./config";',
+    };
+    const component = {
+      file: "src/components/Config.tsx",
+      text: 'import { configApi } from "@/lib/api";\nvoid configApi.x();',
+    };
+    expect(liveness([api, barrel, component])).toEqual({
+      c: { wrapper: "x", live: true },
+      d: { wrapper: "y", live: false },
+    });
+  });
+
+  it("counts a wrapper used in its own file and calls outside src/lib/api", () => {
+    const api = {
+      file: "src/lib/api/inner.ts",
+      text: [
+        'async function inner() { return invoke("e"); }',
+        "export async function outer() { return inner(); }",
+      ].join("\n"),
+    };
+    const app = {
+      file: "src/App.tsx",
+      text: 'function boot() { void invoke("f"); }',
+    };
+    expect(liveness([api, app])).toEqual({
+      e: { wrapper: "inner", live: true },
+      f: { wrapper: "boot", live: true },
+    });
   });
 });
