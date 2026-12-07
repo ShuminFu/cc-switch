@@ -951,7 +951,9 @@ fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), S
 /// not found` / `ModuleNotFoundError` 这类诊断信息。
 ///
 /// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
-/// 保证它是可信字符串（当前只由后端硬编码调用）。
+/// 保证它是可信字符串：要么由后端硬编码（hermes），要么像 Linux 会话恢复
+/// （`launch_session_terminal`）那样先经 `validate_resume_command` 校验命令、
+/// 再对目录与整行做单引号转义。`label` 会进入临时文件名与 `echo`，只能传常量。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
     // 私有临时脚本（随机文件名、0o700）。脚本以 `read -r` 结尾而非 `exec`，正常退出时 trap 会删除自身。
     #[cfg(any(target_os = "macos", target_os = "linux"))]
