@@ -1797,13 +1797,85 @@ pub struct ProviderLimitStatus {
     pub monthly_exceeded: bool,
 }
 
+/// 每百万 tokens 的单价（USD）。
 #[derive(Clone)]
-struct PricingInfo {
-    input: rust_decimal::Decimal,
-    output: rust_decimal::Decimal,
-    cache_read: rust_decimal::Decimal,
-    cache_creation: rust_decimal::Decimal,
+pub(crate) struct PricingInfo {
+    pub(crate) input: rust_decimal::Decimal,
+    pub(crate) output: rust_decimal::Decimal,
+    pub(crate) cache_read: rust_decimal::Decimal,
+    pub(crate) cache_creation: rust_decimal::Decimal,
 }
+
+/// 按原样模型名缓存查价结果；`None` 表示确认查不到定价。未命中也要缓存：
+/// 否则未定价模型的每一行都会重走一遍 candidates 精确/前缀查询。
+type PricingCache = HashMap<String, Option<PricingInfo>>;
+
+/// 一行用量按单价算出的成本：各分项是不含倍率的基础成本，`total` 已乘倍率。
+pub(crate) struct ComputedCosts {
+    pub(crate) input: rust_decimal::Decimal,
+    pub(crate) output: rust_decimal::Decimal,
+    pub(crate) cache_read: rust_decimal::Decimal,
+    pub(crate) cache_creation: rust_decimal::Decimal,
+    pub(crate) total: rust_decimal::Decimal,
+}
+
+/// 按单价计算一行用量的成本（不读写数据库）。
+///
+/// 与 CostCalculator::calculate_for_app 保持一致的计算逻辑：
+/// 1. cache-inclusive 应用（Codex/Gemini/Grok Build）按行的 input_token_semantics
+///    扣除缓存：历史行只含 cache read，新 total 行还含 cache write。
+/// 2. Claude/Anthropic 的 input_tokens 已经是 fresh input，不能再次扣减
+/// 3. 各项成本是基础成本（不含倍率），倍率只作用于最终总价
+pub(crate) fn compute_log_costs(log: &RequestLogDetail, pricing: &PricingInfo) -> ComputedCosts {
+    let multiplier = rust_decimal::Decimal::from_str(&log.cost_multiplier).unwrap_or_else(|e| {
+        log::warn!(
+            "历史用量倍率解析失败 request_id={}: {} - {e}",
+            log.request_id,
+            log.cost_multiplier
+        );
+        rust_decimal::Decimal::ONE
+    });
+
+    let million = rust_decimal::Decimal::from(1_000_000u64);
+    let billable_input = billable_input_tokens(
+        &log.app_type,
+        log.input_token_semantics,
+        log.input_tokens as u64,
+        log.cache_read_tokens as u64,
+        log.cache_creation_tokens as u64,
+    );
+    let input = rust_decimal::Decimal::from(billable_input) * pricing.input / million;
+    let output = rust_decimal::Decimal::from(log.output_tokens as u64) * pricing.output / million;
+    let cache_read =
+        rust_decimal::Decimal::from(log.cache_read_tokens as u64) * pricing.cache_read / million;
+    let cache_creation = rust_decimal::Decimal::from(log.cache_creation_tokens as u64)
+        * pricing.cache_creation
+        / million;
+    // 总成本 = 基础成本之和 × 倍率
+    let total = (input + output + cache_read + cache_creation) * multiplier;
+
+    ComputedCosts {
+        input,
+        output,
+        cache_read,
+        cache_creation,
+        total,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 查价缓存未命中（真正查询定价表）的次数，供测试断言缓存效果。
+    static PRICING_CACHE_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 回填候选行的查价键：查价规则只依赖这三列（见 `resolve_log_pricing`）。
+type LogPricingKey = (Option<String>, String, Option<String>);
+
+/// 待回填行的筛选条件：成本为 0 但有用量。
+const MISSING_COST_WITH_USAGE_SQL: &str = "CAST(total_cost_usd AS REAL) <= 0
+               AND (input_tokens > 0 OR output_tokens > 0
+                    OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
 
 impl Database {
     /// Recalculate stored zero-cost usage rows once pricing becomes available.
@@ -1825,33 +1897,78 @@ impl Database {
         conn: &Connection,
         only_model_id: Option<&str>,
     ) -> Result<u64, AppError> {
-        const BASE_SQL: &str =
-            "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
-                        cost_multiplier,
+        // 精准回填的行筛选必须与查价层共用 candidates 归一化：SQL 精确匹配会漏掉
+        // 以原始别名落库的行（如 openrouter/anthropic/claude-sonnet-4.5:free），
+        // 这些行查价时能归一化命中新定价，却在筛选层被挡掉，导致导入定价后
+        // 历史成本要等下次全量回填才更新。误纳无害——查不到价的行会被跳过。
+        let target = only_model_id.map(model_pricing_candidates);
+
+        // 先按去重后的查价键解析一次定价：长期未定价的模型可能积累成千上万行，
+        // 全部查不到价时无需加载任何行。
+        let keys: Vec<LogPricingKey> = {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT DISTINCT pricing_model, model, request_model
+                 FROM proxy_request_logs
+                 WHERE {MISSING_COST_WITH_USAGE_SQL}"
+            ))?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut pricing_cache = PricingCache::new();
+        let mut resolvable = std::collections::HashSet::new();
+        for key in keys {
+            let (pricing_model, model, request_model) = &key;
+            if let Some(target) = &target {
+                if !log_pricing_scope_matches(
+                    model,
+                    request_model.as_deref(),
+                    pricing_model.as_deref(),
+                    target,
+                ) {
+                    continue;
+                }
+            }
+            if Self::resolve_log_pricing(
+                conn,
+                &mut pricing_cache,
+                pricing_model.as_deref(),
+                model,
+                request_model.as_deref(),
+            )?
+            .is_some()
+            {
+                resolvable.insert(key);
+            }
+        }
+
+        if resolvable.is_empty() {
+            return Ok(0);
+        }
+
+        let mut logs = {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT request_id, provider_id, NULL AS provider_name, app_type, model,
+                        request_model, cost_multiplier,
                         input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                         input_cost_usd, output_cost_usd, cache_read_cost_usd,
                         cache_creation_cost_usd, total_cost_usd, is_streaming, latency_ms,
                         first_token_ms, duration_ms, status_code, error_message, created_at,
                         data_source, pricing_model, input_token_semantics
-             FROM proxy_request_logs
-             WHERE CAST(total_cost_usd AS REAL) <= 0
-               AND (input_tokens > 0 OR output_tokens > 0
-                    OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
-
-        let mut logs = {
-            let mut stmt = conn.prepare(BASE_SQL)?;
+                 FROM proxy_request_logs
+                 WHERE {MISSING_COST_WITH_USAGE_SQL}"
+            ))?;
             let rows = stmt.query_map([], row_to_request_log_detail)?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-
-        // 精准回填的行筛选必须与查价层共用 candidates 归一化：SQL 精确匹配会漏掉
-        // 以原始别名落库的行（如 openrouter/anthropic/claude-sonnet-4.5:free），
-        // 这些行查价时能归一化命中新定价，却在筛选层被挡掉，导致导入定价后
-        // 历史成本要等下次全量回填才更新。误纳无害——查不到价的行会被跳过。
-        if let Some(model_id) = only_model_id {
-            let target = model_pricing_candidates(model_id);
-            logs.retain(|log| log_pricing_scope_matches(log, &target));
-        }
+        // 精准回填的范围筛选已在查价键上完成：只保留键可解析的行。
+        logs.retain(|log| {
+            resolvable.contains(&(
+                log.pricing_model.clone(),
+                log.model.clone(),
+                log.request_model.clone(),
+            ))
+        });
 
         if logs.is_empty() {
             return Ok(0);
@@ -1862,7 +1979,6 @@ impl Database {
             .map_err(|e| AppError::Database(format!("启动用量成本回填事务失败: {e}")))?;
 
         let mut updated = 0u64;
-        let mut pricing_cache = HashMap::new();
         for log in &mut logs {
             if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)? {
                 updated += 1;
@@ -1878,11 +1994,15 @@ impl Database {
         Ok(updated)
     }
 
-    /// 尝试为单条 log 回填成本字段。返回是否实际写入（true=已 UPDATE，false=跳过）。
+    /// 尝试为单条 log 补算成本字段。返回是否实际写入（true=已 UPDATE，false=跳过）。
+    ///
+    /// 能查到定价时总会把算出的成本写进 `log`（供列表/详情展示）；算出的总价
+    /// 为 0（单价或倍率为 0）时不写库：这类行仍满足回填条件，写了也会在每次
+    /// 回填时被重复 UPDATE。
     fn maybe_backfill_log_costs(
         conn: &Connection,
         log: &mut RequestLogDetail,
-        pricing_cache: &mut HashMap<String, PricingInfo>,
+        pricing_cache: &mut PricingCache,
     ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
@@ -1896,54 +2016,29 @@ impl Database {
             return Ok(false);
         }
 
-        let pricing = match Self::get_log_model_pricing_cached(conn, pricing_cache, log)? {
-            Some(info) => info,
-            None => return Ok(false),
+        let Some(pricing) = Self::resolve_log_pricing(
+            conn,
+            pricing_cache,
+            log.pricing_model.as_deref(),
+            &log.model,
+            log.request_model.as_deref(),
+        )?
+        else {
+            return Ok(false);
         };
-        let multiplier =
-            rust_decimal::Decimal::from_str(&log.cost_multiplier).unwrap_or_else(|e| {
-                log::warn!(
-                    "历史用量倍率解析失败 request_id={}: {} - {e}",
-                    log.request_id,
-                    log.cost_multiplier
-                );
-                rust_decimal::Decimal::ONE
-            });
-
-        let million = rust_decimal::Decimal::from(1_000_000u64);
-
-        // 与 CostCalculator::calculate_for_app 保持一致的计算逻辑：
-        // 1. cache-inclusive 应用（Codex/Gemini/Grok Build）按行的 input_token_semantics
-        //    扣除缓存：历史行只含 cache read，新 total 行还含 cache write。
-        // 2. Claude/Anthropic 的 input_tokens 已经是 fresh input，不能再次扣减
-        // 3. 各项成本是基础成本（不含倍率），倍率只作用于最终总价
-        let billable_input = billable_input_tokens(
-            &log.app_type,
-            log.input_token_semantics,
-            log.input_tokens as u64,
-            log.cache_read_tokens as u64,
-            log.cache_creation_tokens as u64,
-        );
-        let input_cost = rust_decimal::Decimal::from(billable_input) * pricing.input / million;
-        let output_cost =
-            rust_decimal::Decimal::from(log.output_tokens as u64) * pricing.output / million;
-        let cache_read_cost = rust_decimal::Decimal::from(log.cache_read_tokens as u64)
-            * pricing.cache_read
-            / million;
-        let cache_creation_cost = rust_decimal::Decimal::from(log.cache_creation_tokens as u64)
-            * pricing.cache_creation
-            / million;
-        // 总成本 = 基础成本之和 × 倍率
-        let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
-        let total_cost = base_total * multiplier;
+        let costs = compute_log_costs(log, &pricing);
 
         // 与 UsageLogger::log_request 一样保留完整精度：若四舍五入到 6 位，
         // 低于 $0.0000005 的请求会被写成 0，永远留在待回填集合里被反复 UPDATE。
-        log.input_cost_usd = input_cost.to_string();
-        log.output_cost_usd = output_cost.to_string();
-        log.cache_read_cost_usd = cache_read_cost.to_string();
-        log.cache_creation_cost_usd = cache_creation_cost.to_string();
-        log.total_cost_usd = total_cost.to_string();
+        log.input_cost_usd = costs.input.to_string();
+        log.output_cost_usd = costs.output.to_string();
+        log.cache_read_cost_usd = costs.cache_read.to_string();
+        log.cache_creation_cost_usd = costs.cache_creation.to_string();
+        log.total_cost_usd = costs.total.to_string();
+
+        if costs.total.is_zero() {
+            return Ok(false);
+        }
 
         conn.execute(
             "UPDATE proxy_request_logs
@@ -1969,52 +2064,52 @@ impl Database {
 
     fn get_model_pricing_cached(
         conn: &Connection,
-        cache: &mut HashMap<String, PricingInfo>,
+        cache: &mut PricingCache,
         model: &str,
     ) -> Result<Option<PricingInfo>, AppError> {
-        if let Some(info) = cache.get(model) {
-            return Ok(Some(info.clone()));
+        if let Some(cached) = cache.get(model) {
+            return Ok(cached.clone());
         }
 
-        let row = find_model_pricing_row(conn, model)?;
-        let Some((input, output, cache_read, cache_creation)) = row else {
-            return Ok(None);
-        };
+        #[cfg(test)]
+        PRICING_CACHE_MISSES.with(|misses| misses.set(misses.get() + 1));
 
-        let pricing = PricingInfo {
-            input: rust_decimal::Decimal::from_str(&input)
-                .map_err(|e| AppError::Database(format!("解析输入价格失败: {e}")))?,
-            output: rust_decimal::Decimal::from_str(&output)
-                .map_err(|e| AppError::Database(format!("解析输出价格失败: {e}")))?,
-            cache_read: rust_decimal::Decimal::from_str(&cache_read)
-                .map_err(|e| AppError::Database(format!("解析缓存读取价格失败: {e}")))?,
-            cache_creation: rust_decimal::Decimal::from_str(&cache_creation)
-                .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
+        let pricing = match find_model_pricing_row(conn, model)? {
+            Some((input, output, cache_read, cache_creation)) => Some(PricingInfo {
+                input: rust_decimal::Decimal::from_str(&input)
+                    .map_err(|e| AppError::Database(format!("解析输入价格失败: {e}")))?,
+                output: rust_decimal::Decimal::from_str(&output)
+                    .map_err(|e| AppError::Database(format!("解析输出价格失败: {e}")))?,
+                cache_read: rust_decimal::Decimal::from_str(&cache_read)
+                    .map_err(|e| AppError::Database(format!("解析缓存读取价格失败: {e}")))?,
+                cache_creation: rust_decimal::Decimal::from_str(&cache_creation)
+                    .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
+            }),
+            None => None,
         };
 
         cache.insert(model.to_string(), pricing.clone());
-        Ok(Some(pricing))
+        Ok(pricing)
     }
 
-    fn get_log_model_pricing_cached(
+    /// 按一行日志的三个模型列解析回填用的定价。
+    fn resolve_log_pricing(
         conn: &Connection,
-        cache: &mut HashMap<String, PricingInfo>,
-        log: &RequestLogDetail,
+        cache: &mut PricingCache,
+        pricing_model: Option<&str>,
+        model: &str,
+        request_model: Option<&str>,
     ) -> Result<Option<PricingInfo>, AppError> {
         // 写入时的计价基准已落库（v11+）：回填只按它重算，找不到就保持 0 成本
         // 等补价。不能换用 model/request_model 猜——路由接管 + request 计价模式下
         // 三者可能各不相同（model=上游回显、request_model=客户端别名、
         // pricing_model=实际出站模型），换基准会按错误价格永久固化。
         // 占位符（"" = 未计价错误行 / "unknown"）视同缺失，走历史行逻辑。
-        if let Some(pricing_model) = log
-            .pricing_model
-            .as_deref()
-            .filter(|pm| !is_placeholder_pricing_model(pm))
-        {
+        if let Some(pricing_model) = pricing_model.filter(|pm| !is_placeholder_pricing_model(pm)) {
             return Self::get_model_pricing_cached(conn, cache, pricing_model);
         }
 
-        if let Some(pricing) = Self::get_model_pricing_cached(conn, cache, &log.model)? {
+        if let Some(pricing) = Self::get_model_pricing_cached(conn, cache, model)? {
             return Ok(Some(pricing));
         }
 
@@ -2023,14 +2118,14 @@ impl Database {
         // 补价：路由接管下 request_model 是客户端别名（如 claude-sonnet-4-6），
         // 按别名回填会把真实上游模型的 tokens 按错误价格永久固化（行一旦有成本
         // 就不再进入回填范围）。
-        if !is_placeholder_pricing_model(&log.model) {
+        if !is_placeholder_pricing_model(model) {
             return Ok(None);
         }
 
-        let Some(request_model) = log.request_model.as_deref() else {
+        let Some(request_model) = request_model else {
             return Ok(None);
         };
-        if request_model == log.model {
+        if request_model == model {
             return Ok(None);
         }
 
@@ -2076,25 +2171,26 @@ pub(crate) fn find_model_pricing_row(
 /// 精准回填的行筛选：log 的任一模型字段归一化后与目标模型的 candidates 相交，
 /// 或可按查价层的前缀规则命中目标，即视为相关。镜像 find_model_pricing_row 的
 /// 匹配语义，宁可误纳（后续查价会兜底）不可漏筛。
-fn log_pricing_scope_matches(log: &RequestLogDetail, target_candidates: &[String]) -> bool {
-    [
-        Some(log.model.as_str()),
-        log.request_model.as_deref(),
-        log.pricing_model.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|field| {
-        model_pricing_candidates(field).iter().any(|candidate| {
-            target_candidates.iter().any(|target| {
-                target == candidate
-                    || (should_try_pricing_prefix_match(candidate)
-                        && target
-                            .strip_prefix(candidate.as_str())
-                            .is_some_and(|rest| rest.starts_with('-')))
+fn log_pricing_scope_matches(
+    model: &str,
+    request_model: Option<&str>,
+    pricing_model: Option<&str>,
+    target_candidates: &[String],
+) -> bool {
+    [Some(model), request_model, pricing_model]
+        .into_iter()
+        .flatten()
+        .any(|field| {
+            model_pricing_candidates(field).iter().any(|candidate| {
+                target_candidates.iter().any(|target| {
+                    target == candidate
+                        || (should_try_pricing_prefix_match(candidate)
+                            && target
+                                .strip_prefix(candidate.as_str())
+                                .is_some_and(|rest| rest.starts_with('-')))
+                })
             })
         })
-    })
 }
 
 pub(crate) fn is_placeholder_pricing_model(model_id: &str) -> bool {
@@ -3183,6 +3279,240 @@ mod tests {
 
         // 已有非零成本的行不再是回填候选，不会被反复 UPDATE。
         assert_eq!(db.backfill_missing_usage_costs()?, 0);
+
+        Ok(())
+    }
+
+    /// SQLite `total_changes()`：该连接累计写入的行数（rusqlite 0.31 未封装）。
+    fn total_changes(conn: &Connection) -> i64 {
+        conn.query_row("SELECT total_changes()", [], |row| row.get(0))
+            .expect("read total_changes")
+    }
+
+    fn reset_pricing_cache_misses() {
+        PRICING_CACHE_MISSES.with(|misses| misses.set(0));
+    }
+
+    fn pricing_cache_misses() -> usize {
+        PRICING_CACHE_MISSES.with(|misses| misses.get())
+    }
+
+    fn insert_zero_cost_rows(
+        conn: &Connection,
+        prefix: &str,
+        model: &str,
+        count: usize,
+    ) -> Result<(), AppError> {
+        for i in 0..count {
+            insert_usage_log(
+                conn,
+                &format!("{prefix}-{i}"),
+                "codex",
+                "p1",
+                model,
+                "proxy",
+                1000 + i as i64,
+                1_000_000,
+                0,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_caches_pricing_misses() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        conn.execute_batch("BEGIN")?;
+        insert_zero_cost_rows(&conn, "unpriced", "custom-unpriced-model", 5_000)?;
+        conn.execute_batch("COMMIT")?;
+
+        reset_pricing_cache_misses();
+        let changes_before = total_changes(&conn);
+        assert_eq!(
+            Database::backfill_missing_usage_costs_on_conn(&conn, None)?,
+            0
+        );
+        assert_eq!(total_changes(&conn), changes_before);
+        assert_eq!(
+            pricing_cache_misses(),
+            1,
+            "an unpriced key is resolved once per backfill, not once per row"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_returns_early_when_no_key_resolves() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        insert_zero_cost_rows(&conn, "unpriced", "custom-unpriced-model", 3)?;
+        // 这一行无法映射成 RequestLogDetail：只要回填加载了候选行就会报错，
+        // 因此 Ok(0) 证明没有任何键可解析时根本没有加载行。
+        conn.execute(
+            "UPDATE proxy_request_logs SET latency_ms = 'unreadable' WHERE request_id = 'unpriced-0'",
+            [],
+        )?;
+
+        let changes_before = total_changes(&conn);
+        assert_eq!(
+            Database::backfill_missing_usage_costs_on_conn(&conn, None)?,
+            0
+        );
+        assert_eq!(
+            Database::backfill_missing_usage_costs_on_conn(&conn, Some("gpt-5.5"))?,
+            0
+        );
+        assert_eq!(total_changes(&conn), changes_before);
+
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_does_not_rewrite_zero_total_rows() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('free-model', 'Free Model', '0', '0')",
+                [],
+            )?;
+            insert_zero_cost_rows(&conn, "free", "free-model", 1)?;
+            insert_zero_cost_rows(&conn, "zero-multiplier", "gpt-5.5", 1)?;
+            conn.execute(
+                "UPDATE proxy_request_logs SET cost_multiplier = '0'
+                 WHERE request_id = 'zero-multiplier-0'",
+                [],
+            )?;
+        }
+
+        for _ in 0..2 {
+            let conn = lock_conn!(db.conn);
+            let changes_before = total_changes(&conn);
+            assert_eq!(
+                Database::backfill_missing_usage_costs_on_conn(&conn, None)?,
+                0
+            );
+            assert_eq!(total_changes(&conn), changes_before);
+        }
+
+        let logs = db.get_request_logs(&LogFilters::default(), 0, 10)?;
+        let free = logs
+            .data
+            .iter()
+            .find(|log| log.request_id == "free-0")
+            .expect("free-model row listed");
+        assert_cost_eq(&free.total_cost_usd, "0");
+        let zero_multiplier = logs
+            .data
+            .iter()
+            .find(|log| log.request_id == "zero-multiplier-0")
+            .expect("zero-multiplier row listed");
+        assert_cost_eq(&zero_multiplier.input_cost_usd, "5");
+        assert_cost_eq(&zero_multiplier.total_cost_usd, "0");
+
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_updates_only_resolvable_keys() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        insert_zero_cost_rows(&conn, "priced", "gpt-5.5", 3)?;
+        insert_zero_cost_rows(&conn, "unpriced", "custom-unpriced-model", 3)?;
+        insert_zero_cost_rows(&conn, "placeholder", "unknown", 2)?;
+        conn.execute(
+            "UPDATE proxy_request_logs SET request_model = 'gpt-5.5'
+             WHERE request_id LIKE 'placeholder-%'",
+            [],
+        )?;
+
+        reset_pricing_cache_misses();
+        assert_eq!(
+            Database::backfill_missing_usage_costs_on_conn(&conn, None)?,
+            5
+        );
+        // gpt-5.5、custom-unpriced-model、unknown 各查一次；行循环全部命中缓存
+        assert_eq!(pricing_cache_misses(), 3);
+
+        let mut stmt = conn.prepare(
+            "SELECT request_id, input_cost_usd, total_cost_usd
+             FROM proxy_request_logs ORDER BY request_id",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(rows.len(), 8);
+        for (request_id, input_cost, total_cost) in &rows {
+            if request_id.starts_with("unpriced-") {
+                assert_eq!(input_cost, "0", "{request_id}");
+                assert_eq!(total_cost, "0", "{request_id}");
+            } else {
+                assert_cost_eq(input_cost, "5");
+                assert_cost_eq(total_cost, "5");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_log_pricing_matches_existing_rules() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+             VALUES ('custom-priced-model', 'Custom', '0.6', '2.5')",
+            [],
+        )?;
+
+        let gpt_5_5 = Some(rust_decimal::Decimal::from(5));
+        let custom = Some(rust_decimal::Decimal::from_str("0.6").unwrap());
+        // (pricing_model, model, request_model, expected input price)
+        let cases = [
+            // 落库的 pricing_model 优先：有价按它算，缺价不回退到 model/request_model
+            (Some("gpt-5.5"), "custom-priced-model", None, gpt_5_5),
+            (Some("kimi-k2-novel"), "gpt-5.5", Some("gpt-5.5"), None),
+            // 占位 pricing_model 视同缺失，按历史行规则走 model
+            (Some(""), "gpt-5.5", None, gpt_5_5),
+            (Some("unknown"), "custom-priced-model", None, custom),
+            (None, "gpt-5.5", Some("custom-priced-model"), gpt_5_5),
+            // model 是真实模型名但缺价：不得回退到 request_model 别名
+            (None, "takeover-real-model", Some("gpt-5.5"), None),
+            // model 是占位符：回退到 request_model
+            (None, "unknown", Some("gpt-5.5"), gpt_5_5),
+            (Some("null"), "", Some("custom-priced-model"), custom),
+            (None, "unknown", None, None),
+            (None, "unknown", Some("unknown"), None),
+        ];
+
+        let mut cache = PricingCache::new();
+        for (pricing_model, model, request_model, expected) in cases {
+            let resolved = Database::resolve_log_pricing(
+                &conn,
+                &mut cache,
+                pricing_model,
+                model,
+                request_model,
+            )?
+            .map(|pricing| pricing.input);
+            assert_eq!(
+                resolved, expected,
+                "pricing_model={pricing_model:?} model={model:?} request_model={request_model:?}"
+            );
+        }
 
         Ok(())
     }
