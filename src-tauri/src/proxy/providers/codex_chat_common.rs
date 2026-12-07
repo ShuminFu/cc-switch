@@ -445,6 +445,50 @@ pub(crate) fn chat_tool_arguments_text(value: &Value) -> Option<String> {
     }
 }
 
+/// Picks the tool slot for one entry of a Chat `tool_calls` delta, given the
+/// slots already known as `(slot, call id)` pairs. An explicit `index` always
+/// wins. Without one: an id already seen reuses its slot, and otherwise the
+/// entry opens the next free slot, except that the first entry of a
+/// `tool_calls` array (`position` 0) may continue `last_touched`: an id-less
+/// entry extends it, a new id claims it if it only holds id-less arguments.
+/// Later entries of the same array are always distinct calls. Shared by both
+/// Chat stream converters so index-less relays are decoded the same way.
+pub(crate) fn resolve_chat_tool_slot<'a, I>(
+    known: I,
+    index: Option<usize>,
+    id: Option<&str>,
+    position: usize,
+    last_touched: Option<usize>,
+) -> usize
+where
+    I: Iterator<Item = (usize, &'a str)> + Clone,
+{
+    if let Some(index) = index {
+        return index;
+    }
+    let continued = last_touched.filter(|_| position == 0);
+    let next_free_slot = || {
+        known
+            .clone()
+            .map(|(slot, _)| slot)
+            .max()
+            .map_or(0, |max| max.saturating_add(1))
+    };
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return continued.unwrap_or_else(next_free_slot);
+    };
+    if let Some((slot, _)) = known.clone().find(|(_, known_id)| *known_id == id) {
+        return slot;
+    }
+    continued
+        .filter(|&slot| {
+            known
+                .clone()
+                .any(|(known_slot, known_id)| known_slot == slot && known_id.is_empty())
+        })
+        .unwrap_or_else(next_free_slot)
+}
+
 pub(crate) const CHAT_SSE_ERROR_FALLBACK_MESSAGE: &str = "upstream error event in SSE stream";
 
 /// Detects an upstream error in a Chat Completions SSE chunk.
@@ -592,6 +636,42 @@ mod tests {
             assert_eq!(chat_sse_error(None, &chunk), None, "{chunk}");
             assert_eq!(chat_sse_error(Some("message"), &chunk), None, "{chunk}");
         }
+    }
+
+    #[test]
+    fn resolve_chat_tool_slot_table() {
+        fn resolve(
+            known: &[(usize, &str)],
+            index: Option<usize>,
+            id: Option<&str>,
+            position: usize,
+            last_touched: Option<usize>,
+        ) -> usize {
+            resolve_chat_tool_slot(known.iter().copied(), index, id, position, last_touched)
+        }
+
+        assert_eq!(resolve(&[], Some(3), Some("x"), 0, Some(1)), 3);
+        assert_eq!(resolve(&[], None, Some("x"), 2, None), 0);
+        assert_eq!(resolve(&[], None, None, 0, None), 0);
+        assert_eq!(resolve(&[], None, Some(""), 1, None), 0);
+
+        let slots = [(0, "call_a"), (4, "call_b")];
+        assert_eq!(resolve(&slots, None, Some("call_b"), 0, Some(0)), 4);
+        assert_eq!(resolve(&slots, None, Some("call_b"), 1, Some(0)), 4);
+        assert_eq!(resolve(&slots, None, Some("call_c"), 0, Some(4)), 5);
+        assert_eq!(resolve(&slots, None, None, 0, Some(4)), 4);
+        // Later entries of one tool_calls array are distinct calls, never
+        // continuations of the last touched slot.
+        assert_eq!(resolve(&slots, None, None, 1, Some(4)), 5);
+        assert_eq!(resolve(&slots, None, None, 1, None), 5);
+
+        let id_less = [(0, "")];
+        assert_eq!(resolve(&id_less, None, Some("call_a"), 0, Some(0)), 0);
+        assert_eq!(resolve(&id_less, None, Some("call_a"), 0, None), 1);
+        assert_eq!(resolve(&id_less, None, Some("call_a"), 1, Some(0)), 1);
+
+        let huge = [(usize::MAX, "call_a")];
+        assert_eq!(resolve(&huge, None, Some("call_b"), 0, None), usize::MAX);
     }
 
     #[test]
