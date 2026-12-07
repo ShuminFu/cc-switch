@@ -5,7 +5,7 @@
 //! signal handling, suppression, debouncing and status reporting live here.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::error::AppError;
+use crate::services::sync_protocol::run_with_sync_lock;
 use crate::settings::{S3SyncSettings, WebDavSyncSettings, WebDavSyncStatus};
 
 const AUTO_SYNC_DEBOUNCE_MS: u64 = 1000;
@@ -58,6 +59,8 @@ pub(crate) fn is_transient_sync_error(err: &AppError) -> bool {
 pub(crate) struct AutoSyncChannel {
     tx: OnceLock<Sender<String>>,
     suppress_depth: AtomicUsize,
+    /// Bumped each time a manual download replaces the local config.
+    replaced_epoch: AtomicU64,
 }
 
 impl AutoSyncChannel {
@@ -65,11 +68,24 @@ impl AutoSyncChannel {
         Self {
             tx: OnceLock::new(),
             suppress_depth: AtomicUsize::new(0),
+            replaced_epoch: AtomicU64::new(0),
         }
     }
 
     pub(crate) fn is_suppressed(&self) -> bool {
         self.suppress_depth.load(Ordering::SeqCst) > 0
+    }
+
+    /// Current value of the counter of downloads that replaced the local config.
+    pub(crate) fn replaced_epoch(&self) -> u64 {
+        self.replaced_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Whether a download replaced the local config after `epoch` was read.
+    /// Changes signalled before that were overwritten by the download, so
+    /// uploading for them would only re-upload the downloaded snapshot.
+    pub(crate) fn replaced_since(&self, epoch: u64) -> bool {
+        self.replaced_epoch() != epoch
     }
 
     /// Marks the config dirty after a write to `table`. Dropped while
@@ -105,6 +121,14 @@ impl SuppressionGuard {
     pub(crate) fn new(channel: &'static AutoSyncChannel) -> Self {
         channel.suppress_depth.fetch_add(1, Ordering::SeqCst);
         Self { channel }
+    }
+
+    /// Records that the download replaced the local config, which drops the
+    /// pending auto upload (including its retries) of every earlier change.
+    /// Call it while still holding the sync lock, so a flush already waiting
+    /// for the lock sees it.
+    pub(crate) fn mark_local_config_replaced(&self) {
+        self.channel.replaced_epoch.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -270,6 +294,29 @@ pub(crate) fn finish_auto_upload(
     }
 }
 
+/// Runs an auto upload under the sync lock, unless a download replaced the
+/// local config since the burst read `burst_epoch`: a flush that was already
+/// waiting for the lock while the download ran would otherwise upload the
+/// snapshot it just downloaded.
+pub(crate) async fn run_auto_upload_locked<Fut>(
+    channel: &AutoSyncChannel,
+    tag: &str,
+    burst_epoch: u64,
+    upload: Fut,
+) -> Result<(), AppError>
+where
+    Fut: Future<Output = Result<(), AppError>>,
+{
+    run_with_sync_lock(async {
+        if channel.replaced_since(burst_epoch) {
+            log::debug!("[{tag}][AutoSync] Upload dropped: a download replaced the local config");
+            return Ok(());
+        }
+        upload.await
+    })
+    .await
+}
+
 // ─── Worker ──────────────────────────────────────────────────
 
 /// Debounces change signals from `rx` and calls `flush` once per burst.
@@ -277,13 +324,19 @@ pub(crate) fn finish_auto_upload(
 /// A transient failure is retried after each wait in `backoff`; `flush`
 /// receives `true` for the last allowed attempt. A change signal arriving
 /// during a wait abandons the retry and starts a new debounced upload.
-pub(crate) async fn run_worker_loop<F, Fut>(
+///
+/// `replaced_epoch` reads [`AutoSyncChannel::replaced_epoch`]. The burst keeps
+/// the value read at its latest change signal and passes it to `flush`; once a
+/// download has changed it, the burst (pending retries included) is dropped.
+pub(crate) async fn run_worker_loop<E, F, Fut>(
     mut rx: Receiver<String>,
     tag: &'static str,
     backoff: &[Duration],
+    replaced_epoch: E,
     flush: F,
 ) where
-    F: Fn(bool) -> Fut,
+    E: Fn() -> u64,
+    F: Fn(bool, u64) -> Fut,
     Fut: Future<Output = Result<(), AppError>>,
 {
     let mut pending_signal: Option<String> = None;
@@ -295,6 +348,7 @@ pub(crate) async fn run_worker_loop<F, Fut>(
                 None => return,
             },
         };
+        let mut burst_epoch = replaced_epoch();
         let started_at = Instant::now();
         let mut merged_count = 1usize;
 
@@ -302,7 +356,10 @@ pub(crate) async fn run_worker_loop<F, Fut>(
             let timeout = tokio::time::timeout(wait_for, rx.recv()).await;
 
             match timeout {
-                Ok(Some(_)) => merged_count += 1,
+                Ok(Some(_)) => {
+                    merged_count += 1;
+                    burst_epoch = replaced_epoch();
+                }
                 Ok(None) => return,
                 Err(_) => break,
             }
@@ -313,8 +370,14 @@ pub(crate) async fn run_worker_loop<F, Fut>(
         );
 
         for attempt in 0..=backoff.len() {
+            if replaced_epoch() != burst_epoch {
+                log::debug!(
+                    "[{tag}][AutoSync] Upload dropped: a download replaced the local config"
+                );
+                break;
+            }
             let final_attempt = attempt == backoff.len();
-            let Err(err) = flush(final_attempt).await else {
+            let Err(err) = flush(final_attempt, burst_epoch).await else {
                 break;
             };
             log::warn!(
@@ -342,14 +405,16 @@ pub(crate) async fn run_worker_loop<F, Fut>(
 mod tests {
     use super::{
         auto_sync_error_payload, auto_sync_wait_duration, enqueue_change_signal,
-        is_transient_sync_error, persist_auto_sync_error, run_worker_loop, should_run_auto_sync,
-        should_trigger_for_table, will_retry_auto_upload, AutoSyncChannel, AutoSyncTarget,
-        SuppressionGuard, AUTO_SYNC_DEBOUNCE_MS, MAX_AUTO_SYNC_WAIT_MS,
+        is_transient_sync_error, persist_auto_sync_error, run_auto_upload_locked, run_worker_loop,
+        should_run_auto_sync, should_trigger_for_table, will_retry_auto_upload, AutoSyncChannel,
+        AutoSyncTarget, SuppressionGuard, AUTO_SYNC_DEBOUNCE_MS, MAX_AUTO_SYNC_WAIT_MS,
     };
     use crate::error::AppError;
-    use crate::services::sync_protocol::remote_diverged_error;
+    use crate::services::sync_protocol::{remote_diverged_error, sync_mutex};
     use crate::settings::{S3SyncSettings, WebDavSyncSettings, WebDavSyncStatus};
+    use serial_test::serial;
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::{channel, Sender};
@@ -380,6 +445,22 @@ mod tests {
         let _guard = SuppressionGuard::new(&SUPPRESSED);
         assert!(SUPPRESSED.is_suppressed());
         assert!(!OTHER.is_suppressed());
+    }
+
+    #[test]
+    fn only_a_marked_download_replaces_the_local_config() {
+        static CHANNEL: AutoSyncChannel = AutoSyncChannel::new();
+        let before = CHANNEL.replaced_epoch();
+
+        drop(SuppressionGuard::new(&CHANNEL));
+        assert!(
+            !CHANNEL.replaced_since(before),
+            "a failed download (guard only) must not drop pending uploads"
+        );
+
+        SuppressionGuard::new(&CHANNEL).mark_local_config_replaced();
+        assert!(CHANNEL.replaced_since(before));
+        assert!(!CHANNEL.replaced_since(CHANNEL.replaced_epoch()));
     }
 
     #[tokio::test]
@@ -495,11 +576,11 @@ mod tests {
         AppError::localized("webdav.put_failed", "PUT 失败", "PUT failed")
     }
 
-    /// Scripted flush: records `(final_attempt, time)` per call and returns
-    /// the next scripted result (`Ok` once the script is exhausted).
+    /// Scripted flush: records `(final_attempt, burst_epoch, time)` per call and
+    /// returns the next scripted result (`Ok` once the script is exhausted).
     #[derive(Clone)]
     struct ScriptedFlush {
-        calls: Arc<Mutex<Vec<(bool, Instant)>>>,
+        calls: Arc<Mutex<Vec<(bool, u64, Instant)>>>,
         results: Arc<Mutex<VecDeque<Result<(), AppError>>>>,
     }
 
@@ -511,11 +592,15 @@ mod tests {
             }
         }
 
-        fn flush(&self, final_attempt: bool) -> std::future::Ready<Result<(), AppError>> {
+        fn flush(
+            &self,
+            final_attempt: bool,
+            burst_epoch: u64,
+        ) -> std::future::Ready<Result<(), AppError>> {
             self.calls
                 .lock()
                 .unwrap()
-                .push((final_attempt, Instant::now()));
+                .push((final_attempt, burst_epoch, Instant::now()));
             std::future::ready(self.results.lock().unwrap().pop_front().unwrap_or(Ok(())))
         }
 
@@ -527,8 +612,12 @@ mod tests {
             self.calls.lock().unwrap().iter().map(|c| c.0).collect()
         }
 
+        fn epochs(&self) -> Vec<u64> {
+            self.calls.lock().unwrap().iter().map(|c| c.1).collect()
+        }
+
         fn call_time(&self, index: usize) -> Instant {
-            self.calls.lock().unwrap()[index].1
+            self.calls.lock().unwrap()[index].2
         }
 
         async fn wait_for_calls(&self, count: usize) {
@@ -538,17 +627,26 @@ mod tests {
         }
     }
 
-    /// Runs the worker with `backoff` until `drive` finishes and closes the
-    /// channel by dropping the sender; fails if the worker does not return.
-    async fn run_worker_with<D, DFut>(backoff: &[Duration], flush: &ScriptedFlush, drive: D)
-    where
+    /// Runs the worker with `backoff`, reading the download epoch of `epochs`,
+    /// until `drive` finishes and closes the channel by dropping the sender;
+    /// fails if the worker does not return.
+    async fn run_worker_with<D, DFut>(
+        backoff: &[Duration],
+        epochs: &AutoSyncChannel,
+        flush: &ScriptedFlush,
+        drive: D,
+    ) where
         D: FnOnce(Sender<String>) -> DFut,
         DFut: std::future::Future<Output = ()>,
     {
         let (tx, rx) = channel::<String>(1);
-        let worker = run_worker_loop(rx, "Test", backoff, |final_attempt| {
-            flush.flush(final_attempt)
-        });
+        let worker = run_worker_loop(
+            rx,
+            "Test",
+            backoff,
+            || epochs.replaced_epoch(),
+            |final_attempt, burst_epoch| flush.flush(final_attempt, burst_epoch),
+        );
         tokio::time::timeout(TEST_DEADLINE, async { tokio::join!(worker, drive(tx)) })
             .await
             .expect("worker must return once the channel is closed");
@@ -557,7 +655,8 @@ mod tests {
     /// Sends one change signal, waits for `expected_calls` flushes plus a
     /// settle period, then closes the channel.
     async fn run_single_burst(flush: &ScriptedFlush, expected_calls: usize) {
-        run_worker_with(&FAST_BACKOFF, flush, |tx| async move {
+        let epochs = AutoSyncChannel::new();
+        run_worker_with(&FAST_BACKOFF, &epochs, flush, |tx| async move {
             tx.send("providers".to_string()).await.unwrap();
             flush.wait_for_calls(expected_calls).await;
             tokio::time::sleep(SETTLE).await;
@@ -606,8 +705,9 @@ mod tests {
     async fn new_signal_cancels_backoff() {
         let backoff = [Duration::from_millis(200); 3];
         let flush = ScriptedFlush::new(vec![Err(transient_error()), Ok(())]);
+        let epochs = AutoSyncChannel::new();
         let mut signal_at = None;
-        run_worker_with(&backoff, &flush, |tx| {
+        run_worker_with(&backoff, &epochs, &flush, |tx| {
             let signal_at = &mut signal_at;
             let flush = &flush;
             async move {
@@ -630,6 +730,117 @@ mod tests {
             waited >= Duration::from_millis(AUTO_SYNC_DEBOUNCE_MS),
             "the new signal must start a debounced upload instead of the 200 ms retry (waited {waited:?})"
         );
+    }
+
+    /// A transient failure starts a 200 ms backoff, during which a manual
+    /// download runs; `replaced` says whether it replaced the local config.
+    async fn download_during_backoff(
+        channel: &'static AutoSyncChannel,
+        replaced: bool,
+    ) -> ScriptedFlush {
+        let backoff = [Duration::from_millis(200); 3];
+        let flush = ScriptedFlush::new(vec![Err(transient_error())]);
+        run_worker_with(&backoff, channel, &flush, |tx| {
+            let flush = &flush;
+            async move {
+                tx.send("providers".to_string()).await.unwrap();
+                flush.wait_for_calls(1).await;
+                let download = SuppressionGuard::new(channel);
+                if replaced {
+                    download.mark_local_config_replaced();
+                }
+                drop(download);
+                tokio::time::sleep(Duration::from_millis(200) + SETTLE).await;
+                drop(tx);
+            }
+        })
+        .await;
+        flush
+    }
+
+    #[tokio::test]
+    async fn download_during_backoff_cancels_retry() {
+        static CHANNEL: AutoSyncChannel = AutoSyncChannel::new();
+        let flush = download_during_backoff(&CHANNEL, true).await;
+        assert_eq!(
+            flush.flags(),
+            vec![false],
+            "the retry would upload the snapshot that was just downloaded"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_download_during_backoff_keeps_retry() {
+        static CHANNEL: AutoSyncChannel = AutoSyncChannel::new();
+        let flush = download_during_backoff(&CHANNEL, false).await;
+        assert_eq!(flush.flags(), vec![false, false]);
+    }
+
+    #[tokio::test]
+    async fn download_during_debounce_drops_upload_but_later_changes_upload() {
+        static CHANNEL: AutoSyncChannel = AutoSyncChannel::new();
+        let flush = ScriptedFlush::new(vec![]);
+        run_worker_with(&FAST_BACKOFF, &CHANNEL, &flush, |tx| {
+            let flush = &flush;
+            async move {
+                tx.send("providers".to_string()).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                SuppressionGuard::new(&CHANNEL).mark_local_config_replaced();
+                tokio::time::sleep(Duration::from_millis(AUTO_SYNC_DEBOUNCE_MS) + SETTLE).await;
+                assert_eq!(
+                    flush.call_count(),
+                    0,
+                    "a change overwritten by the download must not be uploaded"
+                );
+
+                tx.send("providers".to_string()).await.unwrap();
+                flush.wait_for_calls(1).await;
+                tokio::time::sleep(SETTLE).await;
+                drop(tx);
+            }
+        })
+        .await;
+
+        assert_eq!(flush.epochs(), vec![CHANNEL.replaced_epoch()]);
+    }
+
+    /// The flush of a burst read at `burst_epoch` waits for the sync lock while a
+    /// download holds it; returns whether the upload ran.
+    async fn flush_waiting_for_download(channel: &'static AutoSyncChannel, replaced: bool) -> bool {
+        let burst_epoch = channel.replaced_epoch();
+        let uploaded = AtomicBool::new(false);
+        let download_lock = sync_mutex().lock().await;
+        let flush = run_auto_upload_locked(channel, "Test", burst_epoch, async {
+            uploaded.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let download = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if replaced {
+                SuppressionGuard::new(channel).mark_local_config_replaced();
+            }
+            drop(download_lock);
+        };
+        let (result, ()) =
+            tokio::time::timeout(TEST_DEADLINE, async { tokio::join!(flush, download) })
+                .await
+                .expect("flush must finish once the lock is released");
+        result.expect("a dropped upload is not an error");
+        uploaded.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn flush_waiting_for_lock_skips_upload_after_download() {
+        static CHANNEL: AutoSyncChannel = AutoSyncChannel::new();
+        assert!(!flush_waiting_for_download(&CHANNEL, true).await);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn flush_waiting_for_lock_uploads_when_nothing_was_downloaded() {
+        static CHANNEL: AutoSyncChannel = AutoSyncChannel::new();
+        assert!(flush_waiting_for_download(&CHANNEL, false).await);
     }
 
     #[test]

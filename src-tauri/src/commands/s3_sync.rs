@@ -117,9 +117,16 @@ pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, Strin
     let db = state.db.clone();
     let app_state = state.inner().clone();
     let mut settings = require_enabled_s3_settings()?;
-    let _auto_sync_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
+    let auto_sync_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
 
-    let sync_result = run_with_s3_lock(s3_sync_service::download(&db, &mut settings)).await;
+    let sync_result = run_with_s3_lock(async {
+        let result = s3_sync_service::download(&db, &mut settings).await;
+        if result.is_ok() {
+            auto_sync_suppression.mark_local_config_replaced();
+        }
+        result
+    })
+    .await;
     let mut result = map_sync_result(sync_result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })?;
