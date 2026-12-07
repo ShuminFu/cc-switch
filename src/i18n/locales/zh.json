@@ -1288,7 +1288,19 @@
     "pricingModelSourceInherit": "继承全局默认",
     "pricingModelSourceRequest": "请求模型",
     "pricingModelSourceResponse": "返回模型",
-    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配"
+    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配",
+    "spendLimits": "花费限额",
+    "spendLimitsScope": "仅作提示：只统计本设备经本地代理转发的请求，不会拦截请求。",
+    "dailyLimitUsd": "每日限额（USD）",
+    "monthlyLimitUsd": "每月限额（USD）",
+    "spendLimitPlaceholder": "留空表示不限",
+    "spendLimitInvalid": "花费限额必须为正数（USD）。",
+    "spendBadgeDay": "今日 ${{used}} / ${{limit}}",
+    "spendBadgeMonth": "本月 ${{used}} / ${{limit}}",
+    "spendTitleDay": "今日：${{used}} / ${{limit}}",
+    "spendTitleDayNoLimit": "今日：${{used}}（不限）",
+    "spendTitleMonth": "本月：${{used}} / ${{limit}}",
+    "spendTitleMonthNoLimit": "本月：${{used}}（不限）"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

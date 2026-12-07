@@ -64,6 +64,7 @@ import {
   setCodexWireApi,
 } from "@/utils/providerConfigUtils";
 import { isNonNegativeDecimalString } from "@/types/usage";
+import { isValidSpendLimit, spendLimitsFromMeta } from "@/utils/spendLimit";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
@@ -293,6 +294,9 @@ function ProviderFormFull({
       initialData?.meta?.pricingModelSource,
     ),
   }));
+  const [spendLimits, setSpendLimits] = useState(() =>
+    spendLimitsFromMeta(initialData?.meta),
+  );
 
   const { category } = useProviderCategory({
     appId,
@@ -303,6 +307,13 @@ function ProviderFormFull({
   const isOmoCategory = appId === "opencode" && category === "omo";
   const isOmoSlimCategory = appId === "opencode" && category === "omo-slim";
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
+  // Same condition as the ProviderAdvancedConfig render below (Claude / Codex /
+  // Gemini); other forms keep any stored limits untouched.
+  const supportsSpendLimits =
+    !isAnyOmoCategory &&
+    appId !== "opencode" &&
+    appId !== "openclaw" &&
+    appId !== "hermes";
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -324,6 +335,7 @@ function ProviderFormFull({
         initialData?.meta?.pricingModelSource,
       ),
     });
+    setSpendLimits(spendLimitsFromMeta(initialData?.meta));
     setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
     setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
@@ -1067,6 +1079,21 @@ function ProviderFormFull({
       return;
     }
 
+    // 花费限额：非空时必须为正数（"0" / 负数 / NaN / inf 均拒绝）
+    if (
+      supportsSpendLimits &&
+      [spendLimits.daily, spendLimits.monthly].some(
+        (value) => value.trim() !== "" && !isValidSpendLimit(value),
+      )
+    ) {
+      toast.error(
+        t("providerAdvanced.spendLimitInvalid", {
+          defaultValue: "Spend limits must be positive numbers (USD).",
+        }),
+      );
+      return;
+    }
+
     // opencode / openclaw / hermes: providerKey 相关
     // A 类（空）归到 issues；B 类（正则不合法 / 重复 / 状态加载中）仍硬拒绝
     const keyPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -1496,6 +1523,14 @@ function ProviderFormFull({
         pricingConfig.enabled && pricingConfig.pricingModelSource !== "inherit"
           ? pricingConfig.pricingModelSource
           : undefined,
+      // 显式写 undefined 才能清除旧值（baseMeta 展开了旧 meta）；未显示限额区块的
+      // 表单保留原值。
+      ...(supportsSpendLimits
+        ? {
+            limitDailyUsd: spendLimits.daily.trim() || undefined,
+            limitMonthlyUsd: spendLimits.monthly.trim() || undefined,
+          }
+        : {}),
       apiFormat:
         appId === "claude" && category !== "official"
           ? localApiFormat
@@ -2466,6 +2501,8 @@ function ProviderFormFull({
               <ProviderAdvancedConfig
                 pricingConfig={pricingConfig}
                 onPricingConfigChange={setPricingConfig}
+                spendLimits={spendLimits}
+                onSpendLimitsChange={setSpendLimits}
               />
             )}
 

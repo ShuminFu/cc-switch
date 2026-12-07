@@ -1288,7 +1288,19 @@
     "pricingModelSourceInherit": "グローバル設定を継承",
     "pricingModelSourceRequest": "リクエストモデル",
     "pricingModelSourceResponse": "レスポンスモデル",
-    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択"
+    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
+    "spendLimits": "利用額の上限",
+    "spendLimitsScope": "参考表示のみ：このデバイスでローカルプロキシ経由のリクエストだけを集計します。リクエストはブロックされません。",
+    "dailyLimitUsd": "1 日の上限（USD）",
+    "monthlyLimitUsd": "月間の上限（USD）",
+    "spendLimitPlaceholder": "空欄 = 上限なし",
+    "spendLimitInvalid": "利用額の上限は正の数（USD）で入力してください。",
+    "spendBadgeDay": "今日 ${{used}} / ${{limit}}",
+    "spendBadgeMonth": "今月 ${{used}} / ${{limit}}",
+    "spendTitleDay": "今日：${{used}} / ${{limit}}",
+    "spendTitleDayNoLimit": "今日：${{used}}（上限なし）",
+    "spendTitleMonth": "今月：${{used}} / ${{limit}}",
+    "spendTitleMonthNoLimit": "今月：${{used}}（上限なし）"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

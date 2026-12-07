@@ -190,6 +190,10 @@ export interface ProviderMeta {
   costMultiplier?: string;
   // 供应商计费模式来源
   pricingModelSource?: string;
+  // 每日 / 每月花费限额（USD 字符串，空 = 不限）。仅提示，不拦截请求；
+  // 只统计本设备经本地代理转发的请求（后端 check_provider_limits）。
+  limitDailyUsd?: string;
+  limitMonthlyUsd?: string;
   // API 格式（Claude / Codex 供应商使用）
   // - "anthropic": 原生 Anthropic Messages API 格式，直接透传
   // - "openai_chat": OpenAI Chat Completions 格式，需要格式转换

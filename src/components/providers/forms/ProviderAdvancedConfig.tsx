@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useState, useEffect } from "react";
-import { ChevronDown, ChevronRight, Coins } from "lucide-react";
+import { ChevronDown, ChevronRight, Coins, Gauge } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import type { ProviderSpendLimitsConfig } from "@/utils/spendLimit";
 export type PricingModelSourceOption = "inherit" | "request" | "response";
 
 interface ProviderPricingConfig {
@@ -23,20 +24,33 @@ interface ProviderPricingConfig {
 interface ProviderAdvancedConfigProps {
   pricingConfig: ProviderPricingConfig;
   onPricingConfigChange: (config: ProviderPricingConfig) => void;
+  spendLimits?: ProviderSpendLimitsConfig;
+  onSpendLimitsChange?: (limits: ProviderSpendLimitsConfig) => void;
 }
 
 export function ProviderAdvancedConfig({
   pricingConfig,
   onPricingConfigChange,
+  spendLimits,
+  onSpendLimitsChange,
 }: ProviderAdvancedConfigProps) {
   const { t } = useTranslation();
   const [isPricingConfigOpen, setIsPricingConfigOpen] = useState(
     pricingConfig.enabled,
   );
+  const hasSpendLimitValues = Boolean(
+    spendLimits?.daily.trim() || spendLimits?.monthly.trim(),
+  );
+  const [isSpendLimitsOpen, setIsSpendLimitsOpen] =
+    useState(hasSpendLimitValues);
 
   useEffect(() => {
     setIsPricingConfigOpen(pricingConfig.enabled);
   }, [pricingConfig.enabled]);
+
+  useEffect(() => {
+    if (hasSpendLimitValues) setIsSpendLimitsOpen(true);
+  }, [hasSpendLimitValues]);
 
   return (
     <div className="space-y-4">
@@ -177,6 +191,95 @@ export function ProviderAdvancedConfig({
           </div>
         </div>
       </div>
+
+      {/* 花费限额（仅提示，不拦截请求；与计费配置开关无关） */}
+      {spendLimits && onSpendLimitsChange && (
+        <div className="rounded-lg border border-border/50 bg-muted/20">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between p-4 hover:bg-muted/30 transition-colors"
+            onClick={() => setIsSpendLimitsOpen(!isSpendLimitsOpen)}
+            aria-expanded={isSpendLimitsOpen}
+          >
+            <div className="flex items-center gap-3">
+              <Gauge className="h-4 w-4 text-muted-foreground" />
+              <span className="font-medium">
+                {t("providerAdvanced.spendLimits", {
+                  defaultValue: "Spend limits",
+                })}
+              </span>
+            </div>
+            {isSpendLimitsOpen ? (
+              <ChevronDown className="h-4 w-4 text-muted-foreground" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-muted-foreground" />
+            )}
+          </button>
+          <div
+            className={cn(
+              "overflow-hidden transition-all duration-200",
+              isSpendLimitsOpen
+                ? "max-h-[500px] opacity-100"
+                : "max-h-0 opacity-0",
+            )}
+          >
+            <div className="border-t border-border/50 p-4 space-y-4">
+              <p className="text-sm text-muted-foreground">
+                {t("providerAdvanced.spendLimitsScope", {
+                  defaultValue:
+                    "Informational only: counts requests routed through the local proxy on this device. Requests are not blocked.",
+                })}
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="limit-daily-usd">
+                    {t("providerAdvanced.dailyLimitUsd", {
+                      defaultValue: "Daily limit (USD)",
+                    })}
+                  </Label>
+                  <Input
+                    id="limit-daily-usd"
+                    type="text"
+                    inputMode="decimal"
+                    value={spendLimits.daily}
+                    onChange={(e) =>
+                      onSpendLimitsChange({
+                        ...spendLimits,
+                        daily: e.target.value,
+                      })
+                    }
+                    placeholder={t("providerAdvanced.spendLimitPlaceholder", {
+                      defaultValue: "Empty = no limit",
+                    })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="limit-monthly-usd">
+                    {t("providerAdvanced.monthlyLimitUsd", {
+                      defaultValue: "Monthly limit (USD)",
+                    })}
+                  </Label>
+                  <Input
+                    id="limit-monthly-usd"
+                    type="text"
+                    inputMode="decimal"
+                    value={spendLimits.monthly}
+                    onChange={(e) =>
+                      onSpendLimitsChange({
+                        ...spendLimits,
+                        monthly: e.target.value,
+                      })
+                    }
+                    placeholder={t("providerAdvanced.spendLimitPlaceholder", {
+                      defaultValue: "Empty = no limit",
+                    })}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

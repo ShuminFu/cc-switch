@@ -19,6 +19,8 @@ import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
 import { ProviderLastCheckDot } from "@/components/providers/ProviderLastCheckDot";
+import { ProviderSpendBadge } from "@/components/providers/ProviderSpendBadge";
+import { hasSpendLimits } from "@/utils/spendLimit";
 import type { StreamCheckLogEntry } from "@/lib/api/connectivity-check";
 import { extractCodexExperimentalBearerToken } from "@/utils/providerConfigUtils";
 import { getProviderEndpoint } from "@/utils/providerSearch";
@@ -411,6 +413,15 @@ export function ProviderCard({
                 failoverPriority && (
                   <FailoverPriorityBadge priority={failoverPriority} />
                 )}
+
+              {/* 只有设置了花费限额的供应商才查询 check_provider_limits */}
+              {hasSpendLimits(provider.meta) && (
+                <ProviderSpendBadge
+                  provider={provider}
+                  appId={appId}
+                  isProxyRunning={isProxyRunning}
+                />
+              )}
 
               {provider.category === "third_party" &&
                 provider.meta?.isPartner && (

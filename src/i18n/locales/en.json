@@ -1288,7 +1288,19 @@
     "pricingModelSourceInherit": "Inherit global default",
     "pricingModelSourceRequest": "Request model",
     "pricingModelSourceResponse": "Response model",
-    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model"
+    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model",
+    "spendLimits": "Spend limits",
+    "spendLimitsScope": "Informational only: counts requests routed through the local proxy on this device. Requests are not blocked.",
+    "dailyLimitUsd": "Daily limit (USD)",
+    "monthlyLimitUsd": "Monthly limit (USD)",
+    "spendLimitPlaceholder": "Empty = no limit",
+    "spendLimitInvalid": "Spend limits must be positive numbers (USD).",
+    "spendBadgeDay": "${{used}} / ${{limit}} today",
+    "spendBadgeMonth": "${{used}} / ${{limit}} this month",
+    "spendTitleDay": "Today: ${{used}} / ${{limit}}",
+    "spendTitleDayNoLimit": "Today: ${{used}} (no limit)",
+    "spendTitleMonth": "This month: ${{used}} / ${{limit}}",
+    "spendTitleMonthNoLimit": "This month: ${{used}} (no limit)"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
