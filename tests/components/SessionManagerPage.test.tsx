@@ -969,6 +969,46 @@ describe("SessionManagerPage", () => {
     }
   });
 
+  it("message highlight uses the trimmed search query", async () => {
+    // "find" never appears followed by a space, so only the trimmed query matches.
+    setFindFixtures([{ role: "user", content: "Find: findings", ts: 1 }]);
+    const heightSpy = mockLayoutHeights();
+    const messageMarks = () => {
+      const card = screen
+        .getByRole("button", { name: "复制内容" })
+        .closest(".rounded-lg.border") as HTMLElement;
+      return within(card).queryAllByText(/find/i, { selector: "mark" });
+    };
+
+    try {
+      renderPage();
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "复制内容" }),
+        ).toBeInTheDocument(),
+      );
+      expect(messageMarks()).toHaveLength(0);
+
+      openSearch();
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "find " },
+      });
+
+      await waitFor(() =>
+        expect(messageMarks().map((mark) => mark.textContent)).toEqual([
+          "Find",
+          "find",
+        ]),
+      );
+      expect(
+        screen.getByRole("heading", { name: "Find Session" }),
+      ).toBeInTheDocument();
+    } finally {
+      heightSpy.mockRestore();
+    }
+  });
+
   it("Escape on a find-bar button is consumed", async () => {
     setFindFixtures([{ role: "user", content: "needle", ts: 1 }]);
 

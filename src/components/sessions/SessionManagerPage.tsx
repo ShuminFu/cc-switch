@@ -239,6 +239,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   // Filtering (FlexSearch) and highlighting run against a deferred copy of the
   // query so typing stays responsive with large session lists.
   const deferredSearch = useDeferredValue(search);
+  // Highlights use the same trimmed query the list search matches against.
+  const deferredSearchNeedle = deferredSearch.trim();
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>(() =>
     isProviderFilter(appId) ? appId : "all",
   );
@@ -876,7 +878,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         session={session}
         isSelected={isSelected}
         selectionMode={selectionMode}
-        searchQuery={deferredSearch}
+        searchQuery={deferredSearchNeedle}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}
@@ -1959,7 +1961,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                         findActiveIndex === virtualRow.index
                                       }
                                       searchQuery={
-                                        findQueryActive ? findNeedle : search
+                                        findQueryActive
+                                          ? findNeedle
+                                          : deferredSearchNeedle
                                       }
                                       onCopy={handleMessageCopy}
                                     />
