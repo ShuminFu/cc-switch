@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { profilesApi, providersApi } from "@/lib/api";
@@ -12,6 +17,25 @@ const updateTrayMenuSafely = async () => {
     console.error("Failed to update tray menu after profile change", trayError);
   }
 };
+
+/**
+ * `profile-applied` 事件（UI 与托盘应用项目都会发出）后需要刷新的缓存。
+ * Skills 只刷新本地状态：应用项目只改启用标志，不会改变来自 GitHub 仓库的
+ * discoverable 列表或 skills.sh 搜索结果，这些远程查询不应被连带重拉。
+ * proxy 状态由后端直接改 DB，不走 mutation，必须显式刷新。
+ */
+export const invalidateAfterProfileApplied = (queryClient: QueryClient) =>
+  Promise.all(
+    [
+      ["profiles"],
+      ["mcp", "all"],
+      ["skills", "installed"],
+      ["skills", "unmanaged"],
+      ["proxyTakeoverStatus"],
+      ["proxyStatus"],
+      ["providers", "claude-desktop"],
+    ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+  );
 
 export const useProfilesQuery = () => {
   return useQuery({
@@ -119,16 +143,12 @@ export const useApplyProfileMutation = () => {
     mutationFn: ({ id, scope }: { id: string; scope: ProfileScope }) =>
       profilesApi.apply(id, scope),
     onSuccess: async (warnings) => {
-      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      // profiles / mcp / skills / proxy 等由 profile-applied 事件统一刷新
+      // （见 invalidateAfterProfileApplied），这里只补事件不覆盖的部分
       await queryClient.invalidateQueries({
         queryKey: ["providers", "claude"],
       });
-      await queryClient.invalidateQueries({
-        queryKey: ["providers", "claude-desktop"],
-      });
       await queryClient.invalidateQueries({ queryKey: ["providers", "codex"] });
-      await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
-      await queryClient.invalidateQueries({ queryKey: ["skills"] });
       await updateTrayMenuSafely();
 
       if (warnings.length > 0) {
