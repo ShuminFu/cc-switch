@@ -1,10 +1,10 @@
 //! Anthropic Messages SSE event builders shared by the converters that turn
 //! another upstream protocol into an Anthropic stream.
 //!
-//! Every builder returns one complete `event: <name>\ndata: <json>\n\n` frame.
-//! The JSON keys keep the order Anthropic documents (`serde_json` is built with
-//! `preserve_order`), so a wire fix lands here once instead of being mirrored
-//! across converters.
+//! Every builder returns one complete `event: <name>\ndata: <json>\n\n` frame,
+//! so a wire fix lands here once instead of being mirrored across converters.
+//! The JSON keys are emitted in the order written here (`serde_json` is built
+//! with `preserve_order`), which is the order Anthropic documents.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
