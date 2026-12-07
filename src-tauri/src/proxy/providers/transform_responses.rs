@@ -311,6 +311,17 @@ pub fn anthropic_to_responses(
         }
         result["include"] = json!(includes);
 
+        // The backend emits reasoning-summary events only when a summary mode
+        // is requested; without one Claude Code sees no thinking text, only
+        // opaque encrypted reasoning. codex-rs requests `summary: "auto"` by
+        // default on this backend. Only added when a reasoning effort was
+        // mapped above (reasoning-capable model + thinking/effort present).
+        if let Some(reasoning) = result.get_mut("reasoning").and_then(Value::as_object_mut) {
+            reasoning
+                .entry("summary".to_string())
+                .or_insert_with(|| json!("auto"));
+        }
+
         if let Some(obj) = result.as_object_mut() {
             // —— 删除 ChatGPT 反代不接受的字段 ——
             obj.remove("max_output_tokens");
@@ -1797,6 +1808,121 @@ mod tests {
 
         let result = anthropic_to_responses(input, None, false, false).unwrap();
         assert!(result.get("reasoning").is_none());
+    }
+
+    // ==================== Codex OAuth reasoning summaries (PROXYXFORM-29) ====================
+
+    #[test]
+    fn codex_oauth_requests_auto_reasoning_summary() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "max_tokens": 1024,
+            "thinking": {"type": "enabled", "budget_tokens": 8000},
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        let result = anthropic_to_responses(input, None, true, false).unwrap();
+        assert_eq!(
+            result["reasoning"],
+            json!({"effort": "medium", "summary": "auto"})
+        );
+
+        // An explicit effort without thinking is enough.
+        let input = json!({
+            "model": "gpt-5.4",
+            "output_config": {"effort": "max"},
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        let result = anthropic_to_responses(input, None, true, true).unwrap();
+        assert_eq!(
+            result["reasoning"],
+            json!({"effort": "xhigh", "summary": "auto"})
+        );
+    }
+
+    #[test]
+    fn codex_oauth_without_thinking_has_no_reasoning() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        let result = anthropic_to_responses(input, None, true, false).unwrap();
+        assert!(result.get("reasoning").is_none(), "{result}");
+
+        let input = json!({
+            "model": "gpt-5.4",
+            "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        let result = anthropic_to_responses(input, None, true, false).unwrap();
+        assert!(result.get("reasoning").is_none(), "{result}");
+
+        // A model without reasoning-effort support gets no reasoning either.
+        let input = json!({
+            "model": "gpt-4o",
+            "thinking": {"type": "enabled", "budget_tokens": 8000},
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        let result = anthropic_to_responses(input, None, true, false).unwrap();
+        assert!(result.get("reasoning").is_none(), "{result}");
+    }
+
+    #[test]
+    fn non_oauth_reasoning_has_no_summary() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "max_tokens": 1024,
+            "thinking": {"type": "enabled", "budget_tokens": 8000},
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        let result = anthropic_to_responses(input, None, false, false).unwrap();
+        assert_eq!(result["reasoning"], json!({"effort": "medium"}));
+    }
+
+    /// Codex OAuth always streams; a non-streaming Claude request is answered by
+    /// aggregating the SSE (`response.completed` with the `output_item.done`
+    /// items as `output`) and converting it with `responses_to_anthropic`. The
+    /// reasoning summary requested above must surface as a thinking block there.
+    #[test]
+    fn aggregated_codex_oauth_summary_becomes_thinking_block() {
+        let aggregated = json!({
+            "id": "resp_oauth",
+            "object": "response",
+            "status": "completed",
+            "model": "gpt-5.4",
+            "output": [
+                {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": [
+                        {"type": "summary_text", "text": "Check the weather."},
+                        {"type": "summary_text", "text": "Then answer."}
+                    ],
+                    "encrypted_content": "opaque-ciphertext"
+                },
+                {
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "It is sunny."}]
+                }
+            ],
+            "usage": {"input_tokens": 12, "output_tokens": 30}
+        });
+
+        let anthropic = responses_to_anthropic(aggregated).unwrap();
+        let content = anthropic["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2, "{anthropic}");
+        assert_eq!(content[0]["type"], "thinking");
+        let thinking = content[0]["thinking"].as_str().unwrap();
+        assert!(thinking.contains("Check the weather."), "{thinking}");
+        assert!(thinking.contains("Then answer."), "{thinking}");
+        assert!(content[0]["signature"]
+            .as_str()
+            .is_some_and(|signature| !signature.is_empty()));
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], "It is sunny.");
     }
 
     // ==================== Codex OAuth (ChatGPT 反代) 协议约束 ====================

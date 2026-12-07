@@ -3,13 +3,14 @@
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
 use super::codex_chat_common::{
-    chat_error_is_reportable, chat_error_text, extract_reasoning_field_text, InlineThinkSplitter,
-    ThinkSegment,
+    chat_stream_error_signal, extract_reasoning_field_text, InlineThinkSplitter, ThinkSegment,
 };
+use super::streaming_responses::message_json_to_events;
 use super::transform::{
-    anthropic_safe_tool_id, openai_usage_to_anthropic, promote_end_turn_for_tool_use,
+    anthropic_safe_tool_id, openai_to_anthropic, openai_usage_to_anthropic,
+    promote_end_turn_for_tool_use,
 };
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{json_document_candidate, strip_sse_field, take_sse_block, BodyMode};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -91,33 +92,11 @@ fn anthropic_error_type_for_status(code: u64) -> &'static str {
     }
 }
 
-/// Detect an in-band error carried by a Chat Completions SSE payload.
-///
-/// An error is signalled by an `event: error` SSE block, a reportable
-/// top-level `error` (see [`chat_error_is_reportable`]; placeholder shapes such
-/// as `{}` or `false` that some gateways attach to every chunk are ignored), or
-/// OpenRouter's `choices[0].finish_reason == "error"`. Returns the Anthropic
-/// `(error_type, message)` pair.
+/// Detect an in-band error carried by a Chat Completions SSE payload (see
+/// [`chat_stream_error_signal`] for the shapes that count) and return the
+/// Anthropic `(error_type, message)` pair.
 fn detect_chat_stream_error(event_name: Option<&str>, value: &Value) -> Option<(String, String)> {
-    let error = value
-        .get("error")
-        .filter(|error| chat_error_is_reportable(error));
-    let finish_error = value
-        .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str)
-        == Some("error");
-    if event_name != Some("error") && error.is_none() && !finish_error {
-        return None;
-    }
-
-    let source = error.unwrap_or(value);
-    let message = chat_error_text(source).unwrap_or_else(|| {
-        if error.is_none() && finish_error {
-            "Upstream stream finished with finish_reason \"error\"".to_string()
-        } else {
-            serde_json::to_string(source).unwrap_or_default()
-        }
-    });
+    let (source, message) = chat_stream_error_signal(event_name, value)?;
 
     let code = source.get("code");
     let error_type = source
@@ -342,6 +321,56 @@ impl ChatToAnthropicState {
 
     fn handle_transport_error(&mut self, message: String) -> Bytes {
         self.error_event("stream_error", &message)
+    }
+
+    /// The upstream ignored `stream:true` and answered with one Chat
+    /// Completions JSON document: replay it as a complete Anthropic message.
+    ///
+    /// A reportable top-level `error` (or `finish_reason:"error"`) becomes one
+    /// error event, exactly as it would in an SSE chunk; an unparseable body
+    /// becomes one `api_error`.
+    fn handle_json_body(&mut self, body: &str) -> Vec<Bytes> {
+        if self.terminated {
+            return Vec::new();
+        }
+        let candidate = json_document_candidate(body).unwrap_or(body);
+        let value = match serde_json::from_str::<Value>(candidate) {
+            Ok(value) => value,
+            Err(error) => {
+                log::warn!(
+                    "[Claude/OpenRouter] Unparseable JSON body for a streaming request: {error}"
+                );
+                return vec![self.error_event(
+                    "api_error",
+                    &format!("Invalid JSON response from Chat Completions upstream: {error}"),
+                )];
+            }
+        };
+
+        if let Some((error_type, message)) = detect_chat_stream_error(None, &value) {
+            log::warn!("[Claude/OpenRouter] Upstream JSON error ({error_type}): {message}");
+            return vec![self.error_event(&error_type, &message)];
+        }
+
+        match openai_to_anthropic(value) {
+            Ok(mut message) => {
+                log::debug!(
+                    "[Claude/OpenRouter] Upstream ignored stream:true; replaying its JSON body as Anthropic SSE"
+                );
+                // A complete JSON document is a finished response; without a
+                // finish_reason it still ends the turn normally.
+                if message.get("stop_reason").is_none_or(Value::is_null) {
+                    message["stop_reason"] = json!("end_turn");
+                }
+                self.has_sent_message_stop = true;
+                self.terminated = true;
+                message_json_to_events(&message)
+            }
+            Err(error) => vec![self.error_event(
+                "api_error",
+                &format!("Invalid Chat Completions response: {error}"),
+            )],
+        }
     }
 
     /// True when only text was produced: no tool block started or pending and
@@ -889,6 +918,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
         let mut buffer = String::new();
         let mut utf8_remainder: Vec<u8> = Vec::new();
         let mut state = ChatToAnthropicState::default();
+        let mut body_mode = BodyMode::Undecided;
 
         // Append an EOF sentinel so a final SSE event without its trailing blank
         // line is still parsed, and so a clean EOF can be finalized. The boolean
@@ -904,6 +934,24 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
             match chunk {
                 Ok(bytes) => {
                     crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+
+                    // A relay that ignores `stream:true` answers with one JSON
+                    // document. The first significant byte decides once (see
+                    // `BodyMode`); a JSON body is buffered intact until EOF,
+                    // including pretty-printed blank lines, then replayed.
+                    match body_mode.decide(&buffer) {
+                        BodyMode::Json => {
+                            if is_eof {
+                                for event in state.handle_json_body(&buffer) {
+                                    yield Ok(event);
+                                }
+                            }
+                            continue;
+                        }
+                        BodyMode::Undecided if !is_eof => continue,
+                        BodyMode::Undecided | BodyMode::Sse => {}
+                    }
+
                     if is_eof && !buffer.trim().is_empty() {
                         buffer.push_str("\n\n");
                     }
@@ -2422,5 +2470,198 @@ data: [DONE]\n\n"
         assert!(!events
             .iter()
             .any(|e| e.get("type").and_then(|v| v.as_str()) == Some("message_stop")));
+    }
+
+    // ------------------------------------------------------------------
+    // FU-06: a 200 JSON body returned for a streaming request
+    // ------------------------------------------------------------------
+
+    async fn convert_chunks_to_raw_sse(chunks: &[&str]) -> String {
+        let upstream = stream::iter(
+            chunks
+                .iter()
+                .map(|chunk| Ok::<_, std::io::Error>(Bytes::from(chunk.as_bytes().to_vec())))
+                .collect::<Vec<_>>(),
+        );
+        create_anthropic_sse_stream(upstream)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect()
+    }
+
+    async fn collect_chunked_events(chunks: &[&str]) -> Vec<Value> {
+        let merged = convert_chunks_to_raw_sse(chunks).await;
+        assert_anthropic_sse_contract(&merged);
+        parse_events(&merged)
+    }
+
+    const CHAT_JSON_HI: &str = r#"{"id":"chatcmpl_json","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}"#;
+
+    fn assert_hi_message(events: &[Value]) {
+        let types: Vec<&str> = events.iter().filter_map(event_type).collect();
+        assert_eq!(
+            types,
+            vec![
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "content_block_stop",
+                "message_delta",
+                "message_stop"
+            ],
+            "{events:?}"
+        );
+        assert_eq!(
+            events[0].pointer("/message/id").and_then(Value::as_str),
+            Some("chatcmpl_json")
+        );
+        assert_eq!(
+            events[0].pointer("/message/model").and_then(Value::as_str),
+            Some("gpt-4o")
+        );
+        assert_eq!(block_start_types(events), vec!["text"]);
+        assert_eq!(text_deltas(events), "hi");
+        assert_eq!(stop_reason_of(events), Some("end_turn"));
+        let delta = events_of_type(events, "message_delta")[0];
+        assert_eq!(
+            delta.pointer("/usage/input_tokens").and_then(Value::as_u64),
+            Some(5)
+        );
+        assert_eq!(
+            delta
+                .pointer("/usage/output_tokens")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+        assert!(events_of_type(events, "error").is_empty());
+    }
+
+    #[tokio::test]
+    async fn json_body_is_replayed_as_anthropic_sse() {
+        let events = collect_anthropic_events(CHAT_JSON_HI).await;
+        assert_hi_message(&events);
+
+        // A UTF-8 BOM before the document is skipped as well.
+        let events = collect_anthropic_events(&format!("\u{feff}{CHAT_JSON_HI}")).await;
+        assert_hi_message(&events);
+    }
+
+    #[tokio::test]
+    async fn pretty_json_body_split_across_chunks() {
+        // Blank lines inside the document would look like SSE separators.
+        let pretty = "{\n  \"id\": \"chatcmpl_json\",\n\n  \"object\": \"chat.completion\",\n  \"model\": \"gpt-4o\",\n\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\"role\": \"assistant\", \"content\": \"hi\"},\n\n      \"finish_reason\": \"stop\"\n    }\n  ],\n  \"usage\": {\"prompt_tokens\": 5, \"completion_tokens\": 1, \"total_tokens\": 6}\n}\n";
+        assert!(pretty.contains("\n\n"));
+        for split in [1, 17, 40, 90, pretty.len() - 3] {
+            let (head, tail) = pretty.split_at(split);
+            let events = collect_chunked_events(&[head, tail]).await;
+            assert_hi_message(&events);
+        }
+        let thirds = pretty.len() / 3;
+        let events = collect_chunked_events(&[
+            &pretty[..thirds],
+            &pretty[thirds..2 * thirds],
+            &pretty[2 * thirds..],
+        ])
+        .await;
+        assert_hi_message(&events);
+    }
+
+    #[tokio::test]
+    async fn whitespace_first_chunk_then_json_body() {
+        let events = collect_chunked_events(&[" \r\n\n", "\n\t", CHAT_JSON_HI]).await;
+        assert_hi_message(&events);
+
+        // A whitespace-only body is still an empty (truncated) stream.
+        let events = collect_chunked_events(&["  \n\n", "\n"]).await;
+        assert_single_terminal_error(&events, "stream_truncated");
+    }
+
+    #[tokio::test]
+    async fn json_body_with_tool_calls_emits_tool_use() {
+        let body = r#"{"id":"chatcmpl_tool","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":9,"completion_tokens":3}}"#;
+        let events = collect_anthropic_events(body).await;
+
+        let starts = tool_use_starts(&events);
+        assert_eq!(starts.len(), 1, "{events:?}");
+        assert_eq!(
+            starts[0]
+                .pointer("/content_block/name")
+                .and_then(Value::as_str),
+            Some("get_weather")
+        );
+        assert_eq!(tool_use_ids(&events), vec!["call_1".to_string()]);
+        let input_json: String = events
+            .iter()
+            .filter_map(|event| event.pointer("/delta/partial_json").and_then(Value::as_str))
+            .collect();
+        let input: Value = serde_json::from_str(&input_json).unwrap();
+        assert_eq!(input, json!({"city": "Tokyo"}));
+        assert_eq!(stop_reason_of(&events), Some("tool_use"));
+        assert!(events_of_type(&events, "error").is_empty());
+    }
+
+    #[tokio::test]
+    async fn json_body_with_reasoning_content_emits_thinking() {
+        let body = r#"{"id":"chatcmpl_r","model":"deepseek-reasoner","choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"Let me think","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":6}}"#;
+        let events = collect_anthropic_events(body).await;
+
+        assert_eq!(block_start_types(&events), vec!["thinking", "text"]);
+        assert_eq!(thinking_deltas(&events).concat(), "Let me think");
+        assert_eq!(text_deltas(&events), "answer");
+        assert_eq!(stop_reason_of(&events), Some("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn json_error_envelope_emits_single_error_event() {
+        let events = collect_anthropic_events(r#"{"error":{"message":"quota","code":429}}"#).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_single_terminal_error(&events, "rate_limit_error");
+        assert_eq!(
+            events[0].pointer("/error/message").and_then(Value::as_str),
+            Some("quota")
+        );
+
+        // A placeholder error next to a real completion is not an error.
+        let body = r#"{"id":"chatcmpl_json","model":"gpt-4o","error":null,"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}"#;
+        let events = collect_anthropic_events(body).await;
+        assert_eq!(text_deltas(&events), "hi");
+        assert!(events_of_type(&events, "error").is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_json_body_emits_api_error() {
+        let events = collect_anthropic_events("{\"choices\": [ {\"message\": ").await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_single_terminal_error(&events, "api_error");
+
+        // Valid JSON that is not a Chat completion is reported the same way.
+        let events = collect_anthropic_events("[1, 2]").await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_single_terminal_error(&events, "api_error");
+    }
+
+    #[tokio::test]
+    async fn sse_with_leading_comment_is_unchanged() {
+        let sse = concat!(
+            "data: {\"id\":\"c_sse\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c_sse\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let expected = convert_to_raw_sse(sse).await;
+
+        let with_comment = format!(": keep-alive\n\n{sse}");
+        assert_eq!(convert_to_raw_sse(&with_comment).await, expected);
+        // Comment alone in the first chunk, then whitespace-led SSE data.
+        assert_eq!(
+            convert_chunks_to_raw_sse(&[": OPENROUTER PROCESSING\n\n", sse]).await,
+            expected
+        );
+        assert_eq!(convert_chunks_to_raw_sse(&["\n", sse]).await, expected);
+
+        let events = collect_anthropic_events(&with_comment).await;
+        assert_eq!(text_deltas(&events), "hi");
+        assert_eq!(stop_reason_of(&events), Some("end_turn"));
     }
 }

@@ -22,6 +22,54 @@ pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     Some(block)
 }
 
+/// `buffer` without the leading whitespace and UTF-8 BOM a converter skips
+/// before it looks at the first significant byte of an upstream body.
+#[inline]
+fn skip_body_prefix(buffer: &str) -> &str {
+    buffer.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
+}
+
+/// The JSON document in `buffer` (leading whitespace and BOM skipped) when its
+/// first significant byte is `{` or `[`.
+///
+/// Some relays ignore `stream:true` and answer a streaming request with one
+/// `200 application/json` body. A real SSE stream never starts with `{` or
+/// `[`, so this cannot misfire on valid SSE.
+pub(crate) fn json_document_candidate(buffer: &str) -> Option<&str> {
+    let trimmed = skip_body_prefix(buffer);
+    matches!(trimmed.as_bytes().first(), Some(b'{') | Some(b'[')).then_some(trimmed)
+}
+
+/// How a streaming converter reads the upstream body.
+///
+/// The first significant byte (after whitespace and BOM) decides once and the
+/// decision is never revisited: `{` or `[` selects [`BodyMode::Json`] (buffer
+/// the whole body until EOF, then replay it), anything else selects
+/// [`BodyMode::Sse`]. While the body holds only whitespace the mode stays
+/// [`BodyMode::Undecided`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum BodyMode {
+    #[default]
+    Undecided,
+    Sse,
+    Json,
+}
+
+impl BodyMode {
+    /// Decide the mode from the buffered body if it is still undecided, and
+    /// return the (possibly unchanged) mode.
+    pub(crate) fn decide(&mut self, buffer: &str) -> Self {
+        if *self == Self::Undecided {
+            *self = match skip_body_prefix(buffer).as_bytes().first() {
+                None => Self::Undecided,
+                Some(b'{') | Some(b'[') => Self::Json,
+                Some(_) => Self::Sse,
+            };
+        }
+        *self
+    }
+}
+
 /// Append raw bytes to a UTF-8 `String` buffer, correctly handling multi-byte
 /// characters that are split across chunk boundaries.
 ///
@@ -87,7 +135,43 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
 
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, strip_sse_field, take_sse_block};
+    use super::BodyMode;
+    use super::{append_utf8_safe, json_document_candidate, strip_sse_field, take_sse_block};
+
+    #[test]
+    fn json_document_candidate_cases() {
+        assert_eq!(json_document_candidate("{\"a\":1}"), Some("{\"a\":1}"));
+        assert_eq!(json_document_candidate("[1,2]"), Some("[1,2]"));
+        assert_eq!(
+            json_document_candidate(" \r\n\t{\n  \"a\": 1\n}\n"),
+            Some("{\n  \"a\": 1\n}\n")
+        );
+        assert_eq!(json_document_candidate("\u{feff}{}"), Some("{}"));
+        assert_eq!(json_document_candidate("\u{feff}\n [ ]"), Some("[ ]"));
+        assert_eq!(json_document_candidate(""), None);
+        assert_eq!(json_document_candidate(" \n\u{feff}"), None);
+        assert_eq!(json_document_candidate("data: {\"a\":1}\n\n"), None);
+        assert_eq!(json_document_candidate("event: ping\n\n"), None);
+        assert_eq!(json_document_candidate(": keep-alive\n\n"), None);
+        assert_eq!(json_document_candidate("null"), None);
+    }
+
+    #[test]
+    fn body_mode_is_decided_once_by_the_first_significant_byte() {
+        let mut mode = BodyMode::default();
+        assert_eq!(mode.decide(""), BodyMode::Undecided);
+        assert_eq!(mode.decide(" \r\n\u{feff}"), BodyMode::Undecided);
+        assert_eq!(mode.decide(" \n{\"a\""), BodyMode::Json);
+        // Never re-sniffed once decided.
+        assert_eq!(mode.decide("data: x\n\n"), BodyMode::Json);
+
+        let mut mode = BodyMode::default();
+        assert_eq!(mode.decide(": comment\n"), BodyMode::Sse);
+        assert_eq!(mode.decide("{\"a\":1}"), BodyMode::Sse);
+
+        let mut mode = BodyMode::default();
+        assert_eq!(mode.decide("\n[{}]"), BodyMode::Json);
+    }
 
     #[test]
     fn strip_sse_field_accepts_optional_space() {
