@@ -588,6 +588,80 @@ pub(crate) fn claude_messages_body(stream: bool) -> Value {
     })
 }
 
+/// 带已签名 thinking 历史的 Anthropic Messages 请求体（签名整流器的输入）。
+///
+/// 上一轮 assistant 消息里有一个带 `signature` 的 thinking 块和一个
+/// redacted_thinking 块；没有 tool_use，因此整流只移除这两个块，保留顶层 `thinking`。
+pub(crate) fn claude_body_with_signed_thinking() -> Value {
+    json!({
+        "model": "claude-e2e",
+        "max_tokens": 2048,
+        "stream": false,
+        "thinking": {"type": "enabled", "budget_tokens": 1024},
+        "messages": [
+            {"role": "user", "content": "ping"},
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "thinking",
+                        "thinking": "the user wants a pong",
+                        "signature": "sig-issued-by-another-provider"
+                    },
+                    {"type": "redacted_thinking", "data": "opaque-redacted"},
+                    {"type": "text", "text": "pong"}
+                ]
+            },
+            {"role": "user", "content": "again"}
+        ]
+    })
+}
+
+/// thinking `budget_tokens` 为 `budget_tokens` 的 Anthropic Messages 请求体
+/// （budget 整流器的输入；`max_tokens` 小于整流后的下限，整流时会一并调大）。
+pub(crate) fn claude_body_with_budget(budget_tokens: u64) -> Value {
+    json!({
+        "model": "claude-e2e",
+        "max_tokens": 4096,
+        "stream": false,
+        "thinking": {"type": "enabled", "budget_tokens": budget_tokens},
+        "messages": [{"role": "user", "content": "ping"}]
+    })
+}
+
+/// 带一个 base64 图片块的 Anthropic Messages 请求体（media 降级的输入）。
+///
+/// 模型 `claude-e2e` 不在确认纯文本注册表里，发送前的 media 预防不会剥离图片。
+pub(crate) fn claude_body_with_image() -> Value {
+    json!({
+        "model": "claude-e2e",
+        "max_tokens": 32,
+        "stream": false,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "what is in this picture?"},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+                    }
+                }
+            ]
+        }]
+    })
+}
+
+/// Anthropic 风格的 `invalid_request_error` 错误响应体
+pub(crate) fn anthropic_error_body(message: &str) -> Value {
+    json!({
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": message}
+    })
+}
+
 /// 原始 HTTP 响应
 #[derive(Debug)]
 pub(crate) struct RawHttpResponse {
