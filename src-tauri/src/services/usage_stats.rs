@@ -2129,12 +2129,17 @@ fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    let pattern = format!("{model_id}-%");
+    // candidate 里的 '_' / '%' 是模型名的字面字符，不能当 LIKE 通配符。
+    let escaped = model_id
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let pattern = format!("{escaped}-%");
     conn.query_row(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
-         WHERE model_id LIKE ?1
+         WHERE model_id LIKE ?1 ESCAPE '\\'
          ORDER BY LENGTH(model_id) ASC
          LIMIT 1",
         [pattern],
@@ -2186,6 +2191,15 @@ fn model_pricing_candidates(model_id: &str) -> Vec<String> {
     }
 
     candidates
+}
+
+/// 定价表 `model_id` 的规范形式：查价层只会用这种归一化形式精确匹配，
+/// 原样保存的 ID（大小写、路由前缀、`:free` 后缀等）永远命中不了。
+///
+/// 前端 `normalizeModelIdForPricing`（`src/components/usage/ModelsDevPickerDialog.tsx`）
+/// 实现同一规则，两边必须保持一致。
+pub(crate) fn normalize_pricing_model_id(raw: &str) -> String {
+    clean_model_id_for_pricing(raw)
 }
 
 fn clean_model_id_for_pricing(model_id: &str) -> String {
@@ -4458,6 +4472,68 @@ mod tests {
             result.is_none(),
             "缺少 gpt-5 基础定价时，不应前缀误匹配到 gpt-5-mini/gpt-5-pro"
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_lookup_escapes_like_wildcards() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+             VALUES ('gpt-4x1-mini-high', 'Wildcard Bait', '7', '8')",
+            [],
+        )?;
+        assert!(
+            find_model_pricing_row(&conn, "gpt-4_1-mini")?.is_none(),
+            "'_' in the model id is a literal character, not a LIKE wildcard"
+        );
+
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+             VALUES ('gpt-4_1-mini-high', 'Literal Underscore', '3', '4')",
+            [],
+        )?;
+        let (input, output, ..) = find_model_pricing_row(&conn, "gpt-4_1-mini")?
+            .expect("literal underscore prefix row should still match");
+        assert_eq!((input.as_str(), output.as_str()), ("3", "4"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn update_then_backfill_prices_mixed_case_log() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            for (request_id, model) in [
+                ("mixed-case-normalized", "gpt-5.5-custom"),
+                ("mixed-case-routed", "openai/GPT-5.5-Custom"),
+            ] {
+                insert_usage_log(
+                    &conn, request_id, "codex", "p1", model, "proxy", 1000, 1_000_000, 0, 0, 0,
+                    200, "0",
+                )?;
+            }
+        }
+
+        // 与 update_model_pricing 命令同序：保存后按返回的入库 ID 精准回填
+        let stored =
+            db.upsert_model_pricing("GPT-5.5-Custom", "GPT-5.5 Custom", "2", "8", "0", "0")?;
+        assert_eq!(stored, "gpt-5.5-custom");
+        assert_eq!(db.backfill_missing_usage_costs_for_model(&stored)?, 2);
+
+        let conn = lock_conn!(db.conn);
+        for request_id in ["mixed-case-normalized", "mixed-case-routed"] {
+            let total: String = conn.query_row(
+                "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = ?1",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            assert_cost_eq(&total, "2");
+        }
 
         Ok(())
     }

@@ -8,7 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useUpdateModelPricing } from "@/lib/query/usage";
 import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
-import { ModelsDevPickerDialog } from "./ModelsDevPickerDialog";
+import {
+  ModelsDevPickerDialog,
+  normalizeModelIdForPricing,
+} from "./ModelsDevPickerDialog";
 
 interface PricingEditModalProps {
   open: boolean;
@@ -37,6 +40,13 @@ export function PricingEditModal({
     cacheReadCost: model.cacheReadCostPerMillion,
     cacheCreationCost: model.cacheCreationCostPerMillion,
   });
+
+  // 后端按查价规则归一化 ID 后入库；提前告诉用户实际保存的 ID
+  const normalizedModelId = normalizeModelIdForPricing(formData.modelId);
+  const showNormalizedHint =
+    isNew &&
+    normalizedModelId !== "" &&
+    normalizedModelId !== formData.modelId.trim();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,6 +159,14 @@ export function PricingEditModal({
               })}
               required
             />
+            {showNormalizedHint && (
+              <p className="text-xs text-muted-foreground">
+                {t("usage.pricingIdNormalizedHint", {
+                  id: normalizedModelId,
+                  defaultValue: "将保存为：{{id}}",
+                })}
+              </p>
+            )}
           </div>
         )}
 

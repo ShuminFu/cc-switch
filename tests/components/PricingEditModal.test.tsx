@@ -6,8 +6,16 @@ import type { ModelPricing } from "@/types/usage";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: string | { defaultValue?: string }) =>
-      typeof options === "string" ? options : options?.defaultValue ?? key,
+    t: (
+      key: string,
+      options?: string | ({ defaultValue?: string } & Record<string, unknown>),
+    ) => {
+      if (typeof options === "string") return options;
+      const template = options?.defaultValue ?? key;
+      return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+        String(options?.[name] ?? ""),
+      );
+    },
   }),
 }));
 
@@ -61,9 +69,12 @@ describe("PricingEditModal", () => {
     render(<PricingEditModal open model={model} onClose={() => {}} />);
 
     for (const { id } of PRICE_FIELDS) {
-      const input = screen.getByLabelText(/每百万 tokens/ as unknown as string, {
-        selector: `#${id}`,
-      }) as HTMLInputElement;
+      const input = screen.getByLabelText(
+        /每百万 tokens/ as unknown as string,
+        {
+          selector: `#${id}`,
+        },
+      ) as HTMLInputElement;
       expect(input).toHaveAttribute("step", "0.0001");
     }
   });
@@ -79,9 +90,7 @@ describe("PricingEditModal", () => {
   });
 
   it("allows user to input sub-cent prices via change event", () => {
-    render(
-      <PricingEditModal open model={model} onClose={() => {}} isNew />,
-    );
+    render(<PricingEditModal open model={model} onClose={() => {}} isNew />);
 
     const cacheReadInput = document.getElementById(
       "cacheReadCost",
@@ -89,5 +98,23 @@ describe("PricingEditModal", () => {
 
     fireEvent.change(cacheReadInput, { target: { value: "0.0015" } });
     expect(cacheReadInput.value).toBe("0.0015");
+  });
+
+  it("shows the normalized id that will be saved when it differs", () => {
+    render(<PricingEditModal open model={model} onClose={() => {}} isNew />);
+
+    const modelIdInput = document.getElementById("modelId") as HTMLInputElement;
+    fireEvent.change(modelIdInput, { target: { value: "Foo/Bar-X" } });
+
+    expect(screen.getByText("将保存为：bar-x")).toBeInTheDocument();
+  });
+
+  it("hides the normalized id hint when the id is already normalized", () => {
+    render(<PricingEditModal open model={model} onClose={() => {}} isNew />);
+
+    const modelIdInput = document.getElementById("modelId") as HTMLInputElement;
+    fireEvent.change(modelIdInput, { target: { value: "bar-x" } });
+
+    expect(screen.queryByText(/将保存为/)).not.toBeInTheDocument();
   });
 });

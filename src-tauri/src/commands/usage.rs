@@ -263,7 +263,7 @@ pub async fn update_model_pricing(
             }
         }
 
-        db.upsert_model_pricing(
+        let stored_id = db.upsert_model_pricing(
             &model_id,
             &display_name,
             input_cost.trim(),
@@ -271,9 +271,12 @@ pub async fn update_model_pricing(
             cache_read_cost.trim(),
             cache_creation_cost.trim(),
         )?;
+        if stored_id != model_id {
+            log::info!("模型定价 ID 已归一化保存: {model_id} -> {stored_id}");
+        }
 
-        if let Err(e) = db.backfill_missing_usage_costs_for_model(&model_id) {
-            log::warn!("模型定价更新后回填历史用量成本失败 (model_id={model_id}): {e}");
+        if let Err(e) = db.backfill_missing_usage_costs_for_model(&stored_id) {
+            log::warn!("模型定价更新后回填历史用量成本失败 (model_id={stored_id}): {e}");
         }
 
         Ok(())
