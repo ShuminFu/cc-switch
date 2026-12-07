@@ -1,6 +1,5 @@
 use serde_json::json;
 use std::fs;
-use std::path::PathBuf;
 
 use cc_switch_lib::{
     get_claude_settings_path, read_json_file, AppError, AppType, ConfigService, MultiAppConfig,
@@ -1209,18 +1208,18 @@ fn export_sql_returns_error_for_invalid_path() {
 
     let state = create_test_state().expect("create test state");
 
-    // Try to export to an invalid path (nonexistent parent or invalid name on Windows)
-    let invalid_parent = if cfg!(windows) {
-        std::env::temp_dir().join("cc-switch-test-invalid<>dir")
-    } else {
-        PathBuf::from("/nonexistent/directory")
-    };
-    let invalid_path = invalid_parent.join("export.sql");
+    // A regular file used as a path component makes the export directory
+    // impossible to create on every OS and for every user, including root.
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, "blocker content").expect("write blocker file");
+    let invalid_path = blocker.join("sub").join("export.sql");
+
     let err = state
         .db
         .export_sql(&invalid_path)
         .expect_err("export to invalid path should fail");
-    let invalid_prefix = invalid_parent.to_string_lossy();
+    let blocker_prefix = blocker.to_string_lossy();
 
     // The error can be either IoContext or Io depending on where it fails
     match err {
@@ -1232,12 +1231,32 @@ fn export_sql_returns_error_for_invalid_path() {
         }
         AppError::Io { path, .. } => {
             assert!(
-                path.starts_with(invalid_prefix.as_ref()),
-                "expected error for {invalid_parent:?}, got: {path:?}"
+                path.starts_with(blocker_prefix.as_ref()),
+                "expected error under {blocker:?}, got: {path:?}"
             );
         }
         other => panic!("expected IoContext or Io error, got {other:?}"),
     }
+
+    assert_eq!(
+        fs::read_to_string(&blocker).expect("read blocker file"),
+        "blocker content",
+        "failed export must not touch the blocking file"
+    );
+}
+
+#[test]
+fn test_mutex_recovers_after_holder_panics() {
+    let holder = std::thread::spawn(|| {
+        let _guard = test_mutex().lock().expect("acquire test mutex");
+        panic!("intentional panic while holding the test mutex");
+    });
+    assert!(holder.join().is_err(), "holder thread should have panicked");
+
+    assert!(
+        test_mutex().lock().is_ok(),
+        "test mutex must stay usable after a holder panicked"
+    );
 }
 
 #[test]
