@@ -1073,20 +1073,38 @@ fn rollups_follow_full_local_day_bounds() -> Result<(), AppError> {
     Ok(())
 }
 
+/// The 00:00-23:59 window of the day `days_ago` days before `today`, if that local day is a
+/// regular one: at most 24 h long, and its rollup bounds are exactly that day.
+fn regular_local_day(today: NaiveDate, days_ago: u64) -> Option<(i64, i64)> {
+    let date = day(today, days_ago).format("%Y-%m-%d").to_string();
+    let (start, end) = (ts(today, days_ago, 0, 0), ts(today, days_ago, 23, 59));
+    let bounds = compute_rollup_date_bounds(Some(start), Some(end)).ok()?;
+    let whole_day = bounds.start.as_deref() == Some(date.as_str())
+        && bounds.end.as_deref() == Some(date.as_str());
+    (whole_day && end - start <= 24 * 60 * 60).then_some((start, end))
+}
+
 #[test]
 fn known_hourly_trend_skips_rollups_of_a_fully_covered_day() -> Result<(), AppError> {
     let fx = Fixture::new()?;
-    // Day 41 from 00:00 to 23:59: the rollup bounds cover the whole day, so the summary
-    // counts its rollups, but the range is shorter than 24 h and the hourly trend branch
-    // reads proxy_request_logs only.
-    let start = ts(fx.today, 41, 0, 0);
-    let end = ts(fx.today, 41, 23, 59);
+    // One rolled-up day from 00:00 to 23:59: the rollup bounds cover the whole day, so the
+    // summary counts its rollups, but the range is shorter than 24 h and the hourly trend
+    // branch reads proxy_request_logs only. `(days_ago, summary requests, detail rows)`:
+    // day 41 holds c17 plus the claude-desktop (5) and Claude session (6) rollups, day 40
+    // the claude (12) and codex (8) rollups. Day 40 stands in when a DST change makes day
+    // 41 longer than 24 h (the daily branch, which reads rollups) or skips its midnight
+    // (empty rollup bounds); no zone changes its clocks on two consecutive days.
+    let (start, end, summary_requests, detail_requests) = [(41, 12, 1), (40, 20, 0)]
+        .into_iter()
+        .find_map(|(days_ago, summary, detail)| {
+            regular_local_day(fx.today, days_ago).map(|(start, end)| (start, end, summary, detail))
+        })
+        .expect("day 41 or day 40 is a regular local day");
 
     let summary = fx
         .db
         .get_usage_summary(Some(start), Some(end), None, None, None)?;
-    // c17 + rollups of day 41 (claude-desktop 5 + Claude session 6).
-    assert_eq!(summary.total_requests, 12);
+    assert_eq!(summary.total_requests, summary_requests);
 
     let trends = fx
         .db
@@ -1094,7 +1112,8 @@ fn known_hourly_trend_skips_rollups_of_a_fully_covered_day() -> Result<(), AppEr
     let trend_requests: u64 = trends.iter().map(|bucket| bucket.request_count).sum();
     // KNOWN: the hourly branch of get_daily_trends never reads usage_daily_rollups, so a
     // sub-24 h window that fully covers a rolled-up day disagrees with the summary
-    // (1 detail row vs 12). Pinned here, not fixed by this characterization suite.
-    assert_eq!(trend_requests, 1);
+    // (1 detail row vs 12 on day 41). Pinned here, not fixed by this characterization
+    // suite.
+    assert_eq!(trend_requests, detail_requests);
     Ok(())
 }
