@@ -53,7 +53,7 @@ function editorElement(value: string, onChange: (value: string) => void) {
       useCommonConfig={false}
       onCommonConfigToggle={() => {}}
       commonConfigSnippet="{}"
-      onCommonConfigSnippetChange={() => {}}
+      onCommonConfigSnippetSave={() => true}
       commonConfigError=""
       onEditClick={() => {}}
       isModalOpen={false}

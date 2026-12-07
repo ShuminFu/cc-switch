@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -11,13 +11,21 @@ interface CommonConfigEditorProps {
   onChange: (value: string) => void;
   useCommonConfig: boolean;
   onCommonConfigToggle: (checked: boolean) => void;
+  /** Last saved snippet; the modal edits a draft of it. */
   commonConfigSnippet: string;
-  onCommonConfigSnippetChange: (value: string) => void;
+  /**
+   * Persists the draft once when the user presses Save. Resolve `true` to close
+   * the modal; `false` keeps it open (e.g. invalid JSON).
+   */
+  onCommonConfigSnippetSave: (value: string) => boolean | Promise<boolean>;
+  /** Clears the snippet error when the modal is dismissed without saving. */
+  onCommonConfigErrorClear?: () => void;
   commonConfigError: string;
   onEditClick: () => void;
   isModalOpen: boolean;
   onModalClose: () => void;
-  onExtract?: () => void;
+  /** Resolves the extracted snippet, which only fills the draft (not saved). */
+  onExtract?: () => Promise<string | null | undefined>;
   isExtracting?: boolean;
 }
 
@@ -27,7 +35,8 @@ export function CommonConfigEditor({
   useCommonConfig,
   onCommonConfigToggle,
   commonConfigSnippet,
-  onCommonConfigSnippetChange,
+  onCommonConfigSnippetSave,
+  onCommonConfigErrorClear,
   commonConfigError,
   onEditClick,
   isModalOpen,
@@ -52,6 +61,47 @@ export function CommonConfigEditor({
 
     return () => observer.disconnect();
   }, []);
+
+  // Draft of the common config snippet: the modal edits only the draft, Save
+  // persists it once, Cancel/Escape/close discard it (no IPC).
+  const [snippetDraft, setSnippetDraft] = useState(commonConfigSnippet);
+  const [isSavingSnippet, setIsSavingSnippet] = useState(false);
+  const isSavingSnippetRef = useRef(false);
+
+  useEffect(() => {
+    if (isModalOpen) {
+      setSnippetDraft(commonConfigSnippet);
+    }
+  }, [isModalOpen, commonConfigSnippet]);
+
+  const handleModalClose = useCallback(() => {
+    setSnippetDraft(commonConfigSnippet);
+    onCommonConfigErrorClear?.();
+    onModalClose();
+  }, [commonConfigSnippet, onCommonConfigErrorClear, onModalClose]);
+
+  const handleModalSave = useCallback(async () => {
+    // Ignore Save/Mod+S while a save is in flight (no concurrent IPC).
+    if (isSavingSnippetRef.current) return;
+    isSavingSnippetRef.current = true;
+    setIsSavingSnippet(true);
+    try {
+      if (await onCommonConfigSnippetSave(snippetDraft)) {
+        onModalClose();
+      }
+    } finally {
+      isSavingSnippetRef.current = false;
+      setIsSavingSnippet(false);
+    }
+  }, [onCommonConfigSnippetSave, snippetDraft, onModalClose]);
+
+  const handleModalExtract = useCallback(async () => {
+    if (!onExtract) return;
+    const extracted = await onExtract();
+    if (typeof extracted === "string") {
+      setSnippetDraft(extracted);
+    }
+  }, [onExtract]);
 
   // Local mirror of `value`: a toggle or editor edit lands in `localValue` right
   // away, so `toggleStates`/`handleToggle` read it before the `onChange` round
@@ -271,14 +321,17 @@ export function CommonConfigEditor({
         title={t("claudeConfig.editCommonConfigTitle", {
           defaultValue: "编辑通用配置片段",
         })}
-        onClose={onModalClose}
+        onClose={handleModalClose}
+        isDirty={snippetDraft !== commonConfigSnippet}
+        onSave={handleModalSave}
+        saveDisabled={isSavingSnippet}
         footer={
           <>
             {onExtract && (
               <Button
                 type="button"
                 variant="outline"
-                onClick={onExtract}
+                onClick={handleModalExtract}
                 disabled={isExtracting}
                 className="gap-2"
               >
@@ -292,10 +345,15 @@ export function CommonConfigEditor({
                 })}
               </Button>
             )}
-            <Button type="button" variant="outline" onClick={onModalClose}>
+            <Button type="button" variant="outline" onClick={handleModalClose}>
               {t("common.cancel")}
             </Button>
-            <Button type="button" onClick={onModalClose} className="gap-2">
+            <Button
+              type="button"
+              onClick={handleModalSave}
+              disabled={isSavingSnippet}
+              className="gap-2"
+            >
               <Save className="w-4 h-4" />
               {t("common.save")}
             </Button>
@@ -320,9 +378,9 @@ export function CommonConfigEditor({
               {t("commonConfig.guideReassurance")}
             </p>
           </div>
-          {(!commonConfigSnippet ||
-            commonConfigSnippet.trim() === "" ||
-            commonConfigSnippet.trim() === "{}") && (
+          {(!snippetDraft ||
+            snippetDraft.trim() === "" ||
+            snippetDraft.trim() === "{}") && (
             <div className="flex flex-col items-center justify-center py-6 text-center text-muted-foreground">
               <Package className="h-8 w-8 mb-2 opacity-40" />
               <p className="text-sm font-medium">
@@ -332,8 +390,8 @@ export function CommonConfigEditor({
             </div>
           )}
           <JsonEditor
-            value={commonConfigSnippet}
-            onChange={onCommonConfigSnippetChange}
+            value={snippetDraft}
+            onChange={setSnippetDraft}
             placeholder={`{
   "env": {
     "ANTHROPIC_BASE_URL": "https://your-api-endpoint.com"
