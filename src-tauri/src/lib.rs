@@ -1344,6 +1344,7 @@ pub fn run() {
             commands::delete_mcp_server,
             commands::toggle_mcp_app,
             commands::import_mcp_from_apps,
+            commands::import_mcp_servers_from_json,
             // Prompt management
             commands::get_prompts,
             commands::upsert_prompt,

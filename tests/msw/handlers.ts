@@ -353,4 +353,9 @@ export const handlers = [
       currentIds: { claude: null, claudeDesktop: null, codex: null },
     }),
   ),
+
+  // MCP
+  http.post(`${TAURI_ENDPOINT}/import_mcp_servers_from_json`, () =>
+    success({ importedCount: 0, importedIds: [], failed: [] }),
+  ),
 ];

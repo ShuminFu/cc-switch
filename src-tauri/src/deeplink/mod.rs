@@ -23,6 +23,7 @@ use std::sync::{Mutex, MutexGuard};
 
 // Re-export public API
 pub use mcp::import_mcp_from_deeplink;
+pub(crate) use mcp::parse_mcp_apps;
 pub use parser::parse_deeplink_url;
 pub use prompt::import_prompt_from_deeplink;
 pub use provider::{import_provider_from_deeplink, parse_and_merge_config};

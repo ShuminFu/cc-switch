@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { McpServer, McpServersMap } from "@/types";
+import type { McpImportResult } from "./deeplink";
 import type { AppId } from "./types";
 
 export const mcpApi = {
@@ -40,5 +41,16 @@ export const mcpApi = {
    */
   async importFromApps(): Promise<number> {
     return await invoke("import_mcp_from_apps");
+  },
+
+  /**
+   * 从粘贴的 JSON（mcpServers 块 / {id: spec} / "id": {...} 片段）批量导入，
+   * 并为所选应用启用
+   */
+  async importFromJson(
+    content: string,
+    apps: AppId[],
+  ): Promise<McpImportResult> {
+    return await invoke("import_mcp_servers_from_json", { content, apps });
   },
 };

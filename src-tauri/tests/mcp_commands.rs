@@ -1610,3 +1610,208 @@ fn opencode_sync_preserves_user_owned_fields_on_managed_server() {
         "imported unified spec must not carry enabled/timeout/oauth"
     );
 }
+
+// ============================================================================
+// Pasted JSON batch import
+// ============================================================================
+
+fn claude_only() -> McpApps {
+    McpApps {
+        claude: true,
+        ..McpApps::default()
+    }
+}
+
+fn read_claude_mcp_servers() -> serde_json::Value {
+    let text = fs::read_to_string(get_claude_mcp_path()).expect("read ~/.claude.json");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("parse ~/.claude.json");
+    value["mcpServers"].clone()
+}
+
+#[test]
+fn import_mcp_json_block_creates_servers_and_syncs_live_configs() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    fs::write(get_claude_mcp_path(), "{}").expect("seed ~/.claude.json");
+    let codex_config = seed_codex_config(home, "");
+    let state = create_test_state().expect("create test state");
+
+    let text = r#"{
+        "mcpServers": {
+            "fetch": { "command": "uvx", "args": ["mcp-server-fetch"] },
+            "remote": { "type": "http", "url": "https://mcp.example.com/mcp" }
+        }
+    }"#;
+    let apps = McpApps {
+        claude: true,
+        codex: true,
+        ..McpApps::default()
+    };
+    let result = McpService::import_from_json_text(&state, text, &apps).expect("import json block");
+
+    assert_eq!(result.imported_count, 2);
+    assert_eq!(result.imported_ids, vec!["fetch", "remote"]);
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+
+    let servers = state.db.get_all_mcp_servers().expect("get all mcp servers");
+    for id in ["fetch", "remote"] {
+        let server = servers.get(id).expect("server saved");
+        assert!(server.apps.claude && server.apps.codex, "{id} apps");
+        assert!(!server.apps.gemini, "{id} must not enable unselected apps");
+        assert_eq!(server.tags, vec!["imported".to_string()]);
+    }
+
+    let claude = read_claude_mcp_servers();
+    assert_eq!(
+        claude["fetch"],
+        json!({ "command": "uvx", "args": ["mcp-server-fetch"] })
+    );
+    assert_eq!(
+        claude["remote"]["url"],
+        json!("https://mcp.example.com/mcp")
+    );
+
+    let codex_text = fs::read_to_string(codex_config).expect("read codex config");
+    assert!(codex_text.contains("fetch"), "{codex_text}");
+    assert!(codex_text.contains("remote"), "{codex_text}");
+}
+
+#[test]
+fn import_mcp_json_accepts_bare_map_and_fragment() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    let bare = r#"{"a": {"command": "npx"}, "b": {"type": "sse", "url": "https://x/sse"}}"#;
+    let result = McpService::import_from_json_text(&state, bare, &claude_only()).expect("bare map");
+    assert_eq!(result.imported_ids, vec!["a", "b"]);
+
+    let fragment = r#""c": {"command": "uvx", "args": ["c"]},"#;
+    let result =
+        McpService::import_from_json_text(&state, fragment, &claude_only()).expect("fragment");
+    assert_eq!(result.imported_ids, vec!["c"]);
+
+    let servers = state.db.get_all_mcp_servers().expect("get all mcp servers");
+    assert_eq!(servers.len(), 3);
+    assert_eq!(
+        servers["c"].server,
+        json!({"command": "uvx", "args": ["c"]})
+    );
+}
+
+#[test]
+fn import_mcp_json_existing_id_keeps_spec_and_merges_apps() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    let original = McpServer {
+        description: Some("mine".to_string()),
+        tags: vec!["custom".to_string()],
+        ..test_mcp_server(
+            "fetch",
+            json!({ "command": "original-cmd" }),
+            McpApps {
+                gemini: true,
+                ..McpApps::default()
+            },
+        )
+    };
+    state.db.save_mcp_server(&original).expect("seed server");
+
+    let text = r#"{"mcpServers": {"fetch": {"command": "replacement-cmd"}}}"#;
+    let apps = McpApps {
+        claude: true,
+        codex: true,
+        ..McpApps::default()
+    };
+    let result = McpService::import_from_json_text(&state, text, &apps).expect("import existing");
+    assert_eq!(result.imported_ids, vec!["fetch"]);
+
+    let stored = &state.db.get_all_mcp_servers().expect("get servers")["fetch"];
+    assert_eq!(stored.server, json!({ "command": "original-cmd" }));
+    assert_eq!(stored.description.as_deref(), Some("mine"));
+    assert_eq!(stored.tags, vec!["custom".to_string()]);
+    assert!(stored.apps.gemini && stored.apps.claude && stored.apps.codex);
+}
+
+#[test]
+fn import_mcp_json_reports_invalid_new_spec_and_imports_valid_sibling() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    fs::write(get_claude_mcp_path(), "{}").expect("seed ~/.claude.json");
+    let state = create_test_state().expect("create test state");
+
+    let text = r#"{"mcpServers": {
+        "good": {"command": "uvx"},
+        "no-command": {"type": "stdio", "args": ["x"]},
+        "no-url": {"type": "http"}
+    }}"#;
+    let result = McpService::import_from_json_text(&state, text, &claude_only())
+        .expect("import with failures");
+
+    assert_eq!(result.imported_ids, vec!["good"]);
+    let failed: Vec<&str> = result.failed.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(failed, vec!["no-command", "no-url"]);
+    assert!(result.failed.iter().all(|f| !f.error.is_empty()));
+
+    let servers = state.db.get_all_mcp_servers().expect("get servers");
+    assert!(servers.contains_key("good"));
+    assert!(!servers.contains_key("no-command"));
+    assert!(!servers.contains_key("no-url"));
+
+    let claude = read_claude_mcp_servers();
+    assert!(claude.get("good").is_some());
+    assert!(claude.get("no-command").is_none());
+    assert!(claude.get("no-url").is_none());
+}
+
+#[test]
+fn import_mcp_json_rejects_empty_oversized_too_many_and_non_server_input() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    let oversized = format!(
+        r#"{{"mcpServers": {{"a": {{"command": "x", "pad": "{}"}}}}}}"#,
+        "x".repeat(256 * 1024)
+    );
+    let too_many = json!({
+        "mcpServers": (0..101)
+            .map(|i| (format!("s{i}"), json!({ "command": "x" })))
+            .collect::<serde_json::Map<_, _>>()
+    })
+    .to_string();
+
+    for text in [
+        "",
+        "  \n ",
+        oversized.as_str(),
+        too_many.as_str(),
+        "not json",
+        r#"{"command": "npx"}"#,
+        r#"{"mcpServers": {}}"#,
+    ] {
+        let err = McpService::import_from_json_text(&state, text, &claude_only())
+            .expect_err("input must be rejected");
+        assert!(
+            matches!(err, AppError::InvalidInput(_)),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    assert!(
+        state
+            .db
+            .get_all_mcp_servers()
+            .expect("get servers")
+            .is_empty(),
+        "rejected input must not save anything"
+    );
+}

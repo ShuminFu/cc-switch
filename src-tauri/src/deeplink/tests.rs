@@ -1,6 +1,6 @@
 //! Deep link module tests
 
-use super::mcp::parse_mcp_apps;
+use super::mcp::{import_mcp_from_deeplink, parse_mcp_apps};
 use super::parser::parse_deeplink_url;
 use super::prompt::import_prompt_from_deeplink;
 use super::provider::parse_and_merge_config;
@@ -840,6 +840,37 @@ fn test_parse_grokbuild_mcp_deeplink() {
     let request = parse_deeplink_url(&url).expect("parse Grok Build MCP deeplink");
 
     assert_eq!(request.apps.as_deref(), Some("grokbuild"));
+}
+
+#[test]
+#[serial_test::serial]
+fn test_import_mcp_deeplink_reports_invalid_new_spec_in_failed() {
+    let _test_home = TestHomeGuard::new();
+    let config =
+        r#"{"mcpServers":{"good":{"command":"echo"},"broken":{"type":"stdio","args":["x"]}}}"#;
+    let request = DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "mcp".to_string(),
+        apps: Some("claude".to_string()),
+        config: Some(BASE64_STANDARD.encode(config)),
+        ..Default::default()
+    };
+
+    let db = Arc::new(Database::memory().expect("create memory db"));
+    let state = AppState::new(db);
+
+    let result = import_mcp_from_deeplink(&state, request).expect("import mcp deeplink");
+
+    assert_eq!(result.imported_ids, vec!["good".to_string()]);
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].id, "broken");
+
+    let servers = state.db.get_all_mcp_servers().expect("get mcp servers");
+    assert!(servers.contains_key("good"));
+    assert!(
+        !servers.contains_key("broken"),
+        "an invalid new spec must not be saved"
+    );
 }
 
 #[test]

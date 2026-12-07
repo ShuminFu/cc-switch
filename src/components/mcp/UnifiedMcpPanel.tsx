@@ -12,6 +12,7 @@ import {
 import type { McpServer } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
+import { McpJsonImportDialog } from "./McpJsonImportDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
 import { settingsApi } from "@/lib/api";
@@ -31,6 +32,7 @@ interface UnifiedMcpPanelProps {
 export interface UnifiedMcpPanelHandle {
   openAdd: () => void;
   openImport: () => void;
+  openJsonImport: () => void;
 }
 
 const UnifiedMcpPanel = React.forwardRef<
@@ -40,6 +42,7 @@ const UnifiedMcpPanel = React.forwardRef<
   const { t } = useTranslation();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [isJsonImportOpen, setIsJsonImportOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
@@ -144,6 +147,7 @@ const UnifiedMcpPanel = React.forwardRef<
   React.useImperativeHandle(ref, () => ({
     openAdd: handleAdd,
     openImport: handleImport,
+    openJsonImport: () => setIsJsonImportOpen(true),
   }));
 
   const handleDelete = (id: string) => {
@@ -246,6 +250,14 @@ const UnifiedMcpPanel = React.forwardRef<
             setEditingId(null);
           }}
           onClose={handleCloseForm}
+        />
+      )}
+
+      {isJsonImportOpen && (
+        <McpJsonImportDialog
+          open={isJsonImportOpen}
+          onOpenChange={setIsJsonImportOpen}
+          existingIds={serversMap ? Object.keys(serversMap) : []}
         />
       )}
 
