@@ -24,6 +24,7 @@ mod gemini;
 pub(crate) mod gemini_schema;
 pub mod gemini_shadow;
 pub(crate) mod reasoning_bridge;
+pub(crate) mod sse_aggregate;
 #[cfg(test)]
 mod stream_conformance_tests;
 pub mod streaming;

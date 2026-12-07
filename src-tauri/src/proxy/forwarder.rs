@@ -5,7 +5,7 @@
 use super::hyper_client::ProxyResponse;
 use super::{
     body_filter::strip_private_keys,
-    content_encoding::{decompress_body, decompress_body_prefix, get_content_encoding},
+    content_encoding::{decompress_body_prefix, decompress_body_with_limit, get_content_encoding},
     error::*,
     failover_switch::FailoverSwitchManager,
     json_canonical::{canonicalize_in_place, short_value_hash},
@@ -15,6 +15,7 @@ use super::{
         codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore, get_adapter,
         AuthInfo, AuthStrategy, ProviderAdapter, ProviderType,
     },
+    response_processor::MAX_UPSTREAM_DECODED_BYTES,
     thinking_budget_rectifier::{rectify_thinking_budget, should_rectify_thinking_budget},
     thinking_rectifier::{
         normalize_thinking_type, rectify_anthropic_request, should_rectify_thinking_signature,
@@ -1737,11 +1738,14 @@ impl RequestForwarder {
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
         let raw = self.read_success_body(response).await?;
+        // 解码失败或超过上限（压缩炸弹）都退回原始字节嗅探，即视为没有错误信封
         let decoded = match encoding {
-            Some(encoding) => match decompress_body(&encoding, &raw) {
-                Ok(Some(decompressed)) => decompressed,
-                _ => raw.to_vec(),
-            },
+            Some(encoding) => {
+                match decompress_body_with_limit(&encoding, &raw, MAX_UPSTREAM_DECODED_BYTES) {
+                    Ok(Some(decompressed)) => decompressed,
+                    _ => raw.to_vec(),
+                }
+            }
             None => raw.to_vec(),
         };
 
@@ -1762,11 +1766,14 @@ impl RequestForwarder {
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
         let raw = self.read_success_body(response).await?;
+        // 解码失败或超过上限（压缩炸弹）都退回原始字节嗅探，即视为没有错误信封
         let decoded = match encoding {
-            Some(encoding) => match decompress_body(&encoding, &raw) {
-                Ok(Some(decompressed)) => decompressed,
-                _ => raw.to_vec(),
-            },
+            Some(encoding) => {
+                match decompress_body_with_limit(&encoding, &raw, MAX_UPSTREAM_DECODED_BYTES) {
+                    Ok(Some(decompressed)) => decompressed,
+                    _ => raw.to_vec(),
+                }
+            }
             None => raw.to_vec(),
         };
 
