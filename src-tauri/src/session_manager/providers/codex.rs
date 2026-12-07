@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -12,11 +12,11 @@ use serde_json::Value;
 
 use crate::codex_config::{get_codex_config_dir, read_codex_config_text};
 use crate::codex_state_db::codex_state_db_paths;
-use crate::session_manager::{SessionMessage, SessionMeta};
+use crate::session_manager::{cache, SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, parse_timestamp_to_ms, path_basename, read_head_tail_lines, truncate_summary,
-    TITLE_MAX_CHARS,
+    collect_files, extract_text, has_extension, parse_timestamp_to_ms, path_basename,
+    read_head_tail_lines, truncate_summary, SESSION_WALK_MAX_DEPTH, TITLE_MAX_CHARS,
 };
 
 const PROVIDER_ID: &str = "codex";
@@ -59,15 +59,23 @@ fn scan_sessions_in_roots_with_titles(
 ) -> Vec<SessionMeta> {
     let mut files = Vec::new();
     for root in roots {
-        collect_jsonl_files(root, &mut files);
+        files.extend(collect_files(root, SESSION_WALK_MAX_DEPTH, |p| {
+            has_extension(p, "jsonl")
+        }));
     }
 
+    // Thread titles live outside the session files, so they are applied on top
+    // of the cached (title-agnostic) parse result on every scan.
     let mut sessions = Vec::new();
-    for path in files {
-        if let Some(meta) = parse_session_with_titles(&path, thread_titles) {
+    for path in &files {
+        if let Some(mut meta) = cache::cached_parse(PROVIDER_ID, path, parse_session) {
+            if let Some(title) = thread_title(thread_titles, &meta.session_id) {
+                meta.title = Some(title);
+            }
             sessions.push(meta);
         }
     }
+    cache::retain_seen(PROVIDER_ID, &files.into_iter().collect::<HashSet<_>>());
 
     sessions
 }
@@ -389,9 +397,7 @@ fn parse_session_with_titles(
     let session_id = session_id.or_else(|| infer_session_id_from_filename(path));
     let session_id = session_id?;
 
-    let title = thread_titles
-        .get(&session_id)
-        .map(|t| truncate_summary(t, TITLE_MAX_CHARS))
+    let title = thread_title(thread_titles, &session_id)
         .or_else(|| first_user_message.map(|t| truncate_summary(&t, TITLE_MAX_CHARS)))
         .or_else(|| {
             project_dir
@@ -413,6 +419,12 @@ fn parse_session_with_titles(
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: Some(format!("codex resume {session_id}")),
     })
+}
+
+fn thread_title(thread_titles: &HashMap<String, String>, session_id: &str) -> Option<String> {
+    thread_titles
+        .get(session_id)
+        .map(|t| truncate_summary(t, TITLE_MAX_CHARS))
 }
 
 fn is_subagent_source(source: Option<&Value>) -> bool {
@@ -501,26 +513,6 @@ fn infer_session_id_from_filename(path: &Path) -> Option<String> {
     UUID_RE.find(&file_name).map(|mat| mat.as_str().to_string())
 }
 
-fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +553,35 @@ mod tests {
 
         assert!(ids.contains(&"active-id".to_string()));
         assert!(ids.contains(&"archived-id".to_string()));
+    }
+
+    #[test]
+    fn cached_scan_still_applies_thread_titles() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("sessions");
+        std::fs::create_dir_all(&root).expect("sessions dir");
+        write_codex_session(&root.join("cached.jsonl"), "cached-id", "First prompt");
+        let roots = [root];
+
+        let scan_title = |titles: &[(&str, &str)]| {
+            let titles = titles
+                .iter()
+                .map(|(id, title)| (id.to_string(), title.to_string()))
+                .collect::<HashMap<_, _>>();
+            let sessions = scan_sessions_in_roots_with_titles(&roots, &titles);
+            assert_eq!(sessions.len(), 1);
+            sessions[0].title.clone()
+        };
+
+        assert_eq!(
+            scan_title(&[("cached-id", "Original name")]).as_deref(),
+            Some("Original name")
+        );
+        assert_eq!(
+            scan_title(&[("cached-id", "Renamed thread")]).as_deref(),
+            Some("Renamed thread")
+        );
+        assert_eq!(scan_title(&[]).as_deref(), Some("First prompt"));
     }
 
     #[test]
