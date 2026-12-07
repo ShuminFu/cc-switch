@@ -101,7 +101,6 @@ export function useUpdateAppProxyConfig() {
         queryKey: ["autoFailoverEnabled", variables.appType],
       });
       queryClient.invalidateQueries({ queryKey: ["proxyConfig"] });
-      queryClient.invalidateQueries({ queryKey: ["circuitBreakerConfig"] });
       queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
     },
     onError: (error: Error) => {

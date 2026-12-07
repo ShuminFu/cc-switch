@@ -2677,6 +2677,8 @@
       "configSaved": "自动故障转移配置已保存",
       "configSaveFailed": "保存失败",
       "validationFailed": "以下字段超出有效范围: {{fields}}",
+      "rangeError": "必须在 {{min}} 到 {{max}} 之间",
+      "rangeErrorOrZero": "必须为 0 或在 {{min}} 到 {{max}} 之间",
       "retrySettings": "重试与超时设置",
       "failureThreshold": "失败阈值",
       "failureThresholdHint": "连续失败多少次后打开熔断器（建议: 3-10）",

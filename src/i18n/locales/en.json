@@ -2677,6 +2677,8 @@
       "configSaved": "Auto failover config saved",
       "configSaveFailed": "Failed to save",
       "validationFailed": "The following fields are out of valid range: {{fields}}",
+      "rangeError": "Must be between {{min}} and {{max}}",
+      "rangeErrorOrZero": "Must be 0 or between {{min}} and {{max}}",
       "retrySettings": "Retry & Timeout Settings",
       "failureThreshold": "Failure Threshold",
       "failureThresholdHint": "Open circuit breaker after this many consecutive failures (recommended: 3-10)",

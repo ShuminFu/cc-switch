@@ -7,6 +7,13 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Save, Loader2, Info } from "lucide-react";
 import { toast } from "sonner";
 import { useAppProxyConfig, useUpdateAppProxyConfig } from "@/lib/query/proxy";
+import {
+  FAILOVER_FIELDS,
+  validateFailoverForm,
+  type FailoverField,
+  type FailoverRange,
+  type FailoverValidationResult,
+} from "./failoverValidation";
 
 export interface AutoFailoverConfigPanelProps {
   appType: string;
@@ -35,8 +42,13 @@ export function AutoFailoverConfigPanel({
     circuitMinRequests: "10",
   });
 
+  const [fieldErrors, setFieldErrors] = useState<
+    FailoverValidationResult["errors"]
+  >({});
+
   useEffect(() => {
     if (config) {
+      setFieldErrors({});
       setFormData({
         autoFailoverEnabled: config.autoFailoverEnabled,
         maxRetries: String(config.maxRetries),
@@ -54,105 +66,93 @@ export function AutoFailoverConfigPanel({
     }
   }, [config]);
 
+  const updateField = (field: FailoverField, value: string) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const rangeMessage = (range: FailoverRange) =>
+    range.allowZero
+      ? t("proxy.autoFailover.rangeErrorOrZero", {
+          min: range.min,
+          max: range.max,
+        })
+      : t("proxy.autoFailover.rangeError", { min: range.min, max: range.max });
+
+  const fieldLabels: Record<FailoverField, string> = {
+    maxRetries: t("proxy.autoFailover.maxRetries", "最大重试次数"),
+    streamingFirstByteTimeout: t(
+      "proxy.autoFailover.streamingFirstByte",
+      "流式首字节超时",
+    ),
+    streamingIdleTimeout: t("proxy.autoFailover.streamingIdle", "流式静默超时"),
+    nonStreamingTimeout: t("proxy.autoFailover.nonStreaming", "非流式超时"),
+    circuitFailureThreshold: t(
+      "proxy.autoFailover.failureThreshold",
+      "失败阈值",
+    ),
+    circuitSuccessThreshold: t(
+      "proxy.autoFailover.successThreshold",
+      "恢复成功阈值",
+    ),
+    circuitTimeoutSeconds: t("proxy.autoFailover.timeout", "恢复等待时间"),
+    circuitErrorRateThreshold: t("proxy.autoFailover.errorRate", "错误率阈值"),
+    circuitMinRequests: t("proxy.autoFailover.minRequests", "最小请求数"),
+  };
+
+  // Input id of each field (hint: `${id}-hint`, inline error: `${id}-error`).
+  const fieldIds: Record<FailoverField, string> = {
+    maxRetries: `maxRetries-${appType}`,
+    streamingFirstByteTimeout: `streamingFirstByte-${appType}`,
+    streamingIdleTimeout: `streamingIdle-${appType}`,
+    nonStreamingTimeout: `nonStreaming-${appType}`,
+    circuitFailureThreshold: `failureThreshold-${appType}`,
+    circuitSuccessThreshold: `successThreshold-${appType}`,
+    circuitTimeoutSeconds: `timeoutSeconds-${appType}`,
+    circuitErrorRateThreshold: `errorRateThreshold-${appType}`,
+    circuitMinRequests: `minRequests-${appType}`,
+  };
+
+  /** aria wiring of one input: hint always, inline error when invalid. */
+  const fieldA11y = (field: FailoverField) => {
+    const id = fieldIds[field];
+    const invalid = Boolean(fieldErrors[field]);
+    return {
+      "aria-invalid": invalid || undefined,
+      "aria-describedby": invalid ? `${id}-hint ${id}-error` : `${id}-hint`,
+    };
+  };
+
+  const renderFieldError = (field: FailoverField) => {
+    const range = fieldErrors[field];
+    if (!range) return null;
+    return (
+      <p id={`${fieldIds[field]}-error`} className="text-xs text-destructive">
+        {rangeMessage(range)}
+      </p>
+    );
+  };
+
   const handleSave = async () => {
     if (!config) return;
-    // 解析数字，返回 NaN 表示无效输入
-    const parseNum = (val: string) => {
-      const trimmed = val.trim();
-      // 必须是纯数字
-      if (!/^-?\d+$/.test(trimmed)) return NaN;
-      return parseInt(trimmed);
-    };
 
-    // 定义各字段的有效范围
-    const ranges = {
-      maxRetries: { min: 0, max: 10 },
-      streamingFirstByteTimeout: { min: 1, max: 120 },
-      streamingIdleTimeout: { min: 0, max: 600 },
-      nonStreamingTimeout: { min: 60, max: 1200 },
-      circuitFailureThreshold: { min: 1, max: 20 },
-      circuitSuccessThreshold: { min: 1, max: 10 },
-      circuitTimeoutSeconds: { min: 0, max: 300 },
-      circuitErrorRateThreshold: { min: 0, max: 100 },
-      circuitMinRequests: { min: 5, max: 100 },
-    };
+    const { ok, values: raw, errors } = validateFailoverForm(formData);
+    setFieldErrors(errors);
 
-    // 解析原始值
-    const raw = {
-      maxRetries: parseNum(formData.maxRetries),
-      streamingFirstByteTimeout: parseNum(formData.streamingFirstByteTimeout),
-      streamingIdleTimeout: parseNum(formData.streamingIdleTimeout),
-      nonStreamingTimeout: parseNum(formData.nonStreamingTimeout),
-      circuitFailureThreshold: parseNum(formData.circuitFailureThreshold),
-      circuitSuccessThreshold: parseNum(formData.circuitSuccessThreshold),
-      circuitTimeoutSeconds: parseNum(formData.circuitTimeoutSeconds),
-      circuitErrorRateThreshold: parseNum(formData.circuitErrorRateThreshold),
-      circuitMinRequests: parseNum(formData.circuitMinRequests),
-    };
-
-    // 校验是否超出范围（NaN 也视为无效）
-    const errors: string[] = [];
-    const checkRange = (
-      value: number,
-      range: { min: number; max: number },
-      label: string,
-    ) => {
-      if (isNaN(value) || value < range.min || value > range.max) {
-        errors.push(`${label}: ${range.min}-${range.max}`);
-      }
-    };
-
-    checkRange(
-      raw.maxRetries,
-      ranges.maxRetries,
-      t("proxy.autoFailover.maxRetries", "最大重试次数"),
-    );
-    checkRange(
-      raw.streamingFirstByteTimeout,
-      ranges.streamingFirstByteTimeout,
-      t("proxy.autoFailover.streamingFirstByte", "流式首字节超时"),
-    );
-    checkRange(
-      raw.streamingIdleTimeout,
-      ranges.streamingIdleTimeout,
-      t("proxy.autoFailover.streamingIdle", "流式静默超时"),
-    );
-    checkRange(
-      raw.nonStreamingTimeout,
-      ranges.nonStreamingTimeout,
-      t("proxy.autoFailover.nonStreaming", "非流式超时"),
-    );
-    checkRange(
-      raw.circuitFailureThreshold,
-      ranges.circuitFailureThreshold,
-      t("proxy.autoFailover.failureThreshold", "失败阈值"),
-    );
-    checkRange(
-      raw.circuitSuccessThreshold,
-      ranges.circuitSuccessThreshold,
-      t("proxy.autoFailover.successThreshold", "恢复成功阈值"),
-    );
-    checkRange(
-      raw.circuitTimeoutSeconds,
-      ranges.circuitTimeoutSeconds,
-      t("proxy.autoFailover.timeout", "恢复等待时间"),
-    );
-    checkRange(
-      raw.circuitErrorRateThreshold,
-      ranges.circuitErrorRateThreshold,
-      t("proxy.autoFailover.errorRate", "错误率阈值"),
-    );
-    checkRange(
-      raw.circuitMinRequests,
-      ranges.circuitMinRequests,
-      t("proxy.autoFailover.minRequests", "最小请求数"),
-    );
-
-    if (errors.length > 0) {
+    if (!ok) {
+      const summary = FAILOVER_FIELDS.flatMap((field) => {
+        const range = errors[field];
+        return range ? [`${fieldLabels[field]}: ${rangeMessage(range)}`] : [];
+      }).join("; ");
       toast.error(
         t("proxy.autoFailover.validationFailed", {
-          fields: errors.join("; "),
-          defaultValue: `以下字段超出有效范围: ${errors.join("; ")}`,
+          fields: summary,
+          defaultValue: `以下字段超出有效范围: ${summary}`,
         }),
       );
       return;
@@ -186,6 +186,7 @@ export function AutoFailoverConfigPanel({
 
   const handleReset = () => {
     if (config) {
+      setFieldErrors({});
       setFormData({
         autoFailoverEnabled: config.autoFailoverEnabled,
         maxRetries: String(config.maxRetries),
@@ -249,17 +250,20 @@ export function AutoFailoverConfigPanel({
                 min="0"
                 max="10"
                 value={formData.maxRetries}
-                onChange={(e) =>
-                  setFormData({ ...formData, maxRetries: e.target.value })
-                }
+                onChange={(e) => updateField("maxRetries", e.target.value)}
+                {...fieldA11y("maxRetries")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`maxRetries-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.maxRetriesHint",
                   "请求失败时的重试次数（0-10）",
                 )}
               </p>
+              {renderFieldError("maxRetries")}
             </div>
 
             <div className="space-y-2">
@@ -273,19 +277,21 @@ export function AutoFailoverConfigPanel({
                 max="20"
                 value={formData.circuitFailureThreshold}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    circuitFailureThreshold: e.target.value,
-                  })
+                  updateField("circuitFailureThreshold", e.target.value)
                 }
+                {...fieldA11y("circuitFailureThreshold")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`failureThreshold-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.failureThresholdHint",
                   "连续失败多少次后打开熔断器（建议: 3-10）",
                 )}
               </p>
+              {renderFieldError("circuitFailureThreshold")}
             </div>
           </div>
         </div>
@@ -311,19 +317,21 @@ export function AutoFailoverConfigPanel({
                 max="120"
                 value={formData.streamingFirstByteTimeout}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    streamingFirstByteTimeout: e.target.value,
-                  })
+                  updateField("streamingFirstByteTimeout", e.target.value)
                 }
+                {...fieldA11y("streamingFirstByteTimeout")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`streamingFirstByte-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.streamingFirstByteHint",
                   "等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒",
                 )}
               </p>
+              {renderFieldError("streamingFirstByteTimeout")}
             </div>
 
             <div className="space-y-2">
@@ -337,19 +345,21 @@ export function AutoFailoverConfigPanel({
                 max="600"
                 value={formData.streamingIdleTimeout}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    streamingIdleTimeout: e.target.value,
-                  })
+                  updateField("streamingIdleTimeout", e.target.value)
                 }
+                {...fieldA11y("streamingIdleTimeout")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`streamingIdle-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.streamingIdleHint",
                   "数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）",
                 )}
               </p>
+              {renderFieldError("streamingIdleTimeout")}
             </div>
 
             <div className="space-y-2">
@@ -363,19 +373,21 @@ export function AutoFailoverConfigPanel({
                 max="1200"
                 value={formData.nonStreamingTimeout}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    nonStreamingTimeout: e.target.value,
-                  })
+                  updateField("nonStreamingTimeout", e.target.value)
                 }
+                {...fieldA11y("nonStreamingTimeout")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`nonStreaming-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.nonStreamingHint",
                   "非流式请求的总超时时间，范围 60-1200 秒，默认 600 秒（10 分钟）",
                 )}
               </p>
+              {renderFieldError("nonStreamingTimeout")}
             </div>
           </div>
         </div>
@@ -398,19 +410,21 @@ export function AutoFailoverConfigPanel({
                 max="10"
                 value={formData.circuitSuccessThreshold}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    circuitSuccessThreshold: e.target.value,
-                  })
+                  updateField("circuitSuccessThreshold", e.target.value)
                 }
+                {...fieldA11y("circuitSuccessThreshold")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`successThreshold-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.successThresholdHint",
                   "半开状态下成功多少次后关闭熔断器",
                 )}
               </p>
+              {renderFieldError("circuitSuccessThreshold")}
             </div>
 
             <div className="space-y-2">
@@ -424,19 +438,21 @@ export function AutoFailoverConfigPanel({
                 max="300"
                 value={formData.circuitTimeoutSeconds}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    circuitTimeoutSeconds: e.target.value,
-                  })
+                  updateField("circuitTimeoutSeconds", e.target.value)
                 }
+                {...fieldA11y("circuitTimeoutSeconds")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`timeoutSeconds-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.timeoutHint",
                   "熔断器打开后，等待多久后尝试恢复（建议: 30-120）",
                 )}
               </p>
+              {renderFieldError("circuitTimeoutSeconds")}
             </div>
 
             <div className="space-y-2">
@@ -451,19 +467,21 @@ export function AutoFailoverConfigPanel({
                 step="5"
                 value={formData.circuitErrorRateThreshold}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    circuitErrorRateThreshold: e.target.value,
-                  })
+                  updateField("circuitErrorRateThreshold", e.target.value)
                 }
+                {...fieldA11y("circuitErrorRateThreshold")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`errorRateThreshold-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.errorRateHint",
                   "错误率超过此值时打开熔断器",
                 )}
               </p>
+              {renderFieldError("circuitErrorRateThreshold")}
             </div>
 
             <div className="space-y-2">
@@ -477,19 +495,21 @@ export function AutoFailoverConfigPanel({
                 max="100"
                 value={formData.circuitMinRequests}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    circuitMinRequests: e.target.value,
-                  })
+                  updateField("circuitMinRequests", e.target.value)
                 }
+                {...fieldA11y("circuitMinRequests")}
                 disabled={isDisabled}
               />
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`minRequests-${appType}-hint`}
+                className="text-xs text-muted-foreground"
+              >
                 {t(
                   "proxy.autoFailover.minRequestsHint",
                   "计算错误率前的最小请求数",
                 )}
               </p>
+              {renderFieldError("circuitMinRequests")}
             </div>
           </div>
         </div>

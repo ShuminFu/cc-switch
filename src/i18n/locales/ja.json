@@ -2677,6 +2677,8 @@
       "configSaved": "自動フェイルオーバー設定を保存しました",
       "configSaveFailed": "保存に失敗しました",
       "validationFailed": "以下のフィールドが有効範囲外です: {{fields}}",
+      "rangeError": "{{min}}〜{{max}} の範囲で入力してください",
+      "rangeErrorOrZero": "0 または {{min}}〜{{max}} の範囲で入力してください",
       "retrySettings": "リトライとタイムアウト設定",
       "failureThreshold": "失敗しきい値",
       "failureThresholdHint": "この回数連続で失敗するとサーキットブレーカーが開きます（推奨: 3-10）",
