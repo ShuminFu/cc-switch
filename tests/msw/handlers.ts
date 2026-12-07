@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
 import type { AppId } from "@/lib/api/types";
 import type { Provider, Settings } from "@/types";
+import type { BackupInfo, EnvConflict } from "@/types/env";
 import {
   addProvider,
   deleteProvider,
@@ -329,6 +330,20 @@ export const handlers = [
   ),
   http.post(`${TAURI_ENDPOINT}/reset_circuit_breaker`, () => success(true)),
   http.post(`${TAURI_ENDPOINT}/get_circuit_breaker_stats`, () => success(null)),
+
+  // Environment variable conflicts (EnvWarningBanner)
+  http.post(`${TAURI_ENDPOINT}/delete_env_vars`, async ({ request }) => {
+    const { conflicts = [] } = await withJson<{ conflicts: EnvConflict[] }>(
+      request,
+    );
+    const backupInfo: BackupInfo = {
+      backupPath: "/mock/.cc-switch/backups/env-backup-20260101_000000000.json",
+      timestamp: "20260101_000000000",
+      conflicts,
+    };
+    return success(backupInfo);
+  }),
+  http.post(`${TAURI_ENDPOINT}/restore_env_backup`, () => success(null)),
 
   // Skills / project profiles (queried by the settings page and header)
   http.post(`${TAURI_ENDPOINT}/get_installed_skills`, () => success([])),

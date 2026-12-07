@@ -6,11 +6,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_os = "windows"))]
-use super::env_checker::{parse_assignment, rc_files};
+use super::env_checker::{
+    is_shell_var_name, parse_assignments, rc_files, scan_shell_line, AssignmentLine, LineEnd,
+    ManualEdit,
+};
 #[cfg(not(target_os = "windows"))]
 use crate::config::{atomic_write, get_home_dir};
 #[cfg(not(target_os = "windows"))]
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(not(target_os = "windows"))]
+use std::ops::Range;
 
 #[cfg(target_os = "windows")]
 use winreg::enums::*;
@@ -157,10 +162,12 @@ struct RcFileEdit {
 /// Validates the requested removals and computes the resulting rc file contents.
 ///
 /// Removals are grouped per file (by canonical path, so a symlinked rc file is read and
-/// written once) and applied in descending line order so earlier line numbers stay valid.
+/// written once) and per line, since one line may assign several variables
+/// (`export A=1 B=2`). Lines are edited in descending order so earlier line numbers stay
+/// valid when a line is removed.
 #[cfg(not(target_os = "windows"))]
 fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<Vec<RcFileEdit>, String> {
-    type Removals<'a> = BTreeSet<(usize, &'a str)>;
+    type Removals<'a> = BTreeMap<usize, BTreeSet<&'a str>>;
     let mut per_file: BTreeMap<PathBuf, (PathBuf, Removals)> = BTreeMap::new();
 
     for conflict in conflicts {
@@ -170,9 +177,11 @@ fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<Vec<RcFileEdit>, S
                 let rc_file = resolve_rc_file(path)?;
                 per_file
                     .entry(canonical_or_self(&rc_file))
-                    .or_insert_with(|| (rc_file, BTreeSet::new()))
+                    .or_insert_with(|| (rc_file, BTreeMap::new()))
                     .1
-                    .insert((line_no, conflict.var_name.as_str()));
+                    .entry(line_no)
+                    .or_default()
+                    .insert(conflict.var_name.as_str());
             }
             // On Unix, we can't directly delete process environment variables
             "system" => {}
@@ -185,17 +194,9 @@ fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<Vec<RcFileEdit>, S
         .map(|(path, removals)| {
             let mut content = fs::read_to_string(&path)
                 .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
-            let mut previous_line = None;
-            for (line_no, var_name) in removals.into_iter().rev() {
-                // One line cannot assign two different variables; once a line is removed the
-                // next one shifts into its place, so a repeat would hit an unrequested line.
-                if previous_line.replace(line_no) == Some(line_no) {
-                    return Err(format!(
-                        "{}: 第 {line_no} 行被重复指定，请重新检测",
-                        path.display()
-                    ));
-                }
-                content = remove_assignment_line(&content, line_no, var_name)
+            for (line_no, names) in removals.into_iter().rev() {
+                let names: Vec<&str> = names.into_iter().collect();
+                content = remove_assignments(&content, line_no, &names)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
             }
             Ok(RcFileEdit { path, content })
@@ -243,19 +244,26 @@ fn canonical_or_self(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Removes the 1-based line `line_no`, which must still assign `var_name`.
+/// Removes the assignments of `names` from the 1-based line `line_no`, which must still
+/// assign each of them.
 ///
-/// Every other line keeps its exact bytes and line ending (`\n` or `\r\n`), and the file's
-/// trailing-newline state is preserved. If the line is the only command of a block
-/// (`then … fi`, `do … done`, `{ … }`), it is replaced by a `:` no-op with the same
-/// indentation, because an empty block is a shell syntax error. An assignment that spans
-/// several lines (open quote or `$(`/`(`/`${`, line continuation, a `&&`/`||`/`|` chain)
-/// is refused rather than cut in half, and so is a line that holds another command after
-/// the assignment (`A=1; B=2`), whose unrelated part would be lost.
+/// When the line assigns nothing else (and `export` lists no further names), the whole line
+/// is removed: every other line keeps its exact bytes and line ending (`\n` or `\r\n`), and
+/// the file's trailing-newline state is preserved. If the line is the only command of a
+/// block (`then … fi`, `do … done`, `{ … }`), it is replaced by a `:` no-op with the same
+/// indentation, because an empty block is a shell syntax error. Otherwise only the requested
+/// `NAME=VALUE` words and the blanks before each are cut, keeping `export`, the other words
+/// and any trailing comment.
+///
+/// An assignment that spans several lines (open quote or `$(`/`(`/`${`, line continuation,
+/// a `&&`/`||`/`|` chain) is refused rather than cut in half, and so is a line that holds
+/// another command after the assignments (`A=1; B=2`), whose unrelated part would be lost,
+/// and a value that runs a command (`$(…)`, backticks), which a restore could not write back.
 #[cfg(not(target_os = "windows"))]
-fn remove_assignment_line(content: &str, line_no: usize, var_name: &str) -> Result<String, String> {
+fn remove_assignments(content: &str, line_no: usize, names: &[&str]) -> Result<String, String> {
+    let var_names = names.join("、");
     let stale =
-        || format!("第 {line_no} 行已不是 {var_name} 的赋值语句，文件可能已被修改，请重新检测");
+        || format!("第 {line_no} 行已不是 {var_names} 的赋值语句，文件可能已被修改，请重新检测");
 
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
     let index = line_no
@@ -263,10 +271,13 @@ fn remove_assignment_line(content: &str, line_no: usize, var_name: &str) -> Resu
         .filter(|index| *index < lines.len())
         .ok_or_else(stale)?;
     let line = strip_line_ending(lines[index]);
-    let value = match parse_assignment(line) {
-        Some((name, value)) if name == var_name => value,
-        _ => return Err(stale()),
-    };
+    let parsed = parse_assignments(line)
+        .filter(|parsed| {
+            names
+                .iter()
+                .all(|name| parsed.assignments.iter().any(|a| a.name == *name))
+        })
+        .ok_or_else(stale)?;
     let previous = lines[..index]
         .iter()
         .rev()
@@ -279,17 +290,35 @@ fn remove_assignment_line(content: &str, line_no: usize, var_name: &str) -> Resu
         .checked_sub(1)
         .is_some_and(|prev| ends_with_line_continuation(strip_line_ending(lines[prev])))
         || previous.is_some_and(|line| scan_shell_line(line) == LineEnd::Chained);
-    let value_end = scan_shell_line(value);
-    if continues_previous || value_end.continues_on_next_line() {
+    if continues_previous || parsed.manual_edit == Some(ManualEdit::MultiLine) {
         return Err(format!(
-            "第 {line_no} 行的 {var_name} 赋值跨越多行，无法自动删除，请手动编辑该文件"
+            "第 {line_no} 行的 {var_names} 赋值跨越多行，无法自动删除，请手动编辑该文件"
         ));
     }
-    if value_end == LineEnd::FollowedByCommand {
+    if parsed.manual_edit == Some(ManualEdit::OtherCommand) {
         return Err(format!(
-            "第 {line_no} 行在 {var_name} 赋值之外还包含其他命令，无法自动删除，请手动编辑该文件"
+            "第 {line_no} 行在 {var_names} 赋值之外还包含其他命令，无法自动删除，请手动编辑该文件"
         ));
     }
+    let requested = |name: &str| names.contains(&name);
+    if parsed
+        .assignments
+        .iter()
+        .any(|a| a.needs_manual_edit && requested(a.name))
+    {
+        return Err(format!(
+            "第 {line_no} 行的 {var_names} 的值包含命令替换等无法自动恢复的写法，无法自动删除，请手动编辑该文件"
+        ));
+    }
+
+    if parsed.exports_names || !parsed.assignments.iter().all(|a| requested(a.name)) {
+        let ending = &lines[index][line.len()..];
+        let edited = format!("{}{ending}", remove_words(line, &parsed, names));
+        let mut kept: Vec<&str> = lines.clone();
+        kept[index] = &edited;
+        return Ok(kept.concat());
+    }
+
     let next = lines[index + 1..]
         .iter()
         .map(|l| strip_line_ending(l))
@@ -312,6 +341,37 @@ fn remove_assignment_line(content: &str, line_no: usize, var_name: &str) -> Resu
     kept.extend_from_slice(&lines[index + 1..]);
 
     Ok(kept.concat())
+}
+
+/// Rebuilds `line` without the assignment words of `names`, dropping the blanks before each
+/// removed word (after it, for the first word) and keeping the indentation, the other words
+/// with their spacing and everything after the last word, such as a comment.
+#[cfg(not(target_os = "windows"))]
+fn remove_words(line: &str, parsed: &AssignmentLine<'_>, names: &[&str]) -> String {
+    let removed: Vec<&Range<usize>> = parsed
+        .assignments
+        .iter()
+        .filter(|a| names.contains(&a.name))
+        .map(|a| &a.span)
+        .collect();
+    let (Some(first), Some(last)) = (parsed.words.first(), parsed.words.last()) else {
+        return line.to_string();
+    };
+
+    let mut edited = line[..first.start].to_string();
+    let mut wrote_word = false;
+    for (index, word) in parsed.words.iter().enumerate() {
+        if removed.contains(&word) {
+            continue;
+        }
+        if wrote_word {
+            edited.push_str(&line[parsed.words[index - 1].end..word.start]);
+        }
+        edited.push_str(&line[word.clone()]);
+        wrote_word = true;
+    }
+    edited.push_str(&line[last.end..]);
+    edited
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -357,105 +417,6 @@ fn closes_block(line: &str) -> bool {
 #[cfg(not(target_os = "windows"))]
 fn ends_with_line_continuation(line: &str) -> bool {
     is_command_line(line) && (line.len() - line.trim_end_matches('\\').len()) % 2 == 1
-}
-
-/// How a shell line (or the rest of one, such as an assignment value) ends.
-#[cfg(not(target_os = "windows"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineEnd {
-    /// The command ends on this line and nothing but a comment follows it.
-    Complete,
-    /// Another command follows after an unquoted `;`, `&`, `&&`, `|` or `||`.
-    FollowedByCommand,
-    /// An unterminated quote, backtick, `$(`, `$((`, `${` or `(` (array / subshell).
-    Open,
-    /// A trailing `\` line continuation.
-    Escaped,
-    /// A trailing `&&`, `||`, `|` or `|&` that chains to the next command line.
-    Chained,
-}
-
-#[cfg(not(target_os = "windows"))]
-impl LineEnd {
-    fn continues_on_next_line(self) -> bool {
-        matches!(self, Self::Open | Self::Escaped | Self::Chained)
-    }
-}
-
-/// Scans `line` for where its command ends, tracking quotes and `$(`/`(`/`${` nesting.
-/// A `#` that starts a word begins a comment and ends the scan.
-///
-/// The whole line is scanned: it continues on the next line when it ends inside a quote or
-/// nesting, with a `\`, or with a chaining separator, whatever separators came before
-/// (`a && b &&`). Only otherwise is an earlier separator followed by more text reported as
-/// [`LineEnd::FollowedByCommand`]. Redirections such as `2>&1`, `&>` and `>|` are not
-/// separators.
-#[cfg(not(target_os = "windows"))]
-fn scan_shell_line(line: &str) -> LineEnd {
-    let mut quote: Option<char> = None;
-    let mut closers: Vec<char> = Vec::new();
-    let mut word_start = false;
-    let mut prev: Option<char> = None;
-    // The last top-level separator that only whitespace has followed so far:
-    // `Some(chains)`, where `chains` is true for `&&`, `||`, `|` and `|&`.
-    let mut pending_separator: Option<bool> = None;
-    let mut followed_by_command = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if pending_separator.is_some() && !c.is_whitespace() && !(c == '#' && word_start) {
-            pending_separator = None;
-            followed_by_command = true;
-        }
-        match (quote, c) {
-            (Some('\''), '\'') => quote = None,
-            (Some('\''), _) => {}
-            (_, '\\') => {
-                if chars.next().is_none() {
-                    return LineEnd::Escaped;
-                }
-            }
-            (Some(open), _) if c == open => quote = None,
-            (_, '$') if matches!(chars.peek(), Some('(' | '{')) => {
-                let closer = if chars.next() == Some('(') { ')' } else { '}' };
-                closers.push(closer);
-            }
-            (_, ')' | '}') if closers.last() == Some(&c) => {
-                closers.pop();
-            }
-            (Some(_), _) => {}
-            (None, '\'' | '"' | '`') => quote = Some(c),
-            (None, '(') => closers.push(')'),
-            (None, '#') if word_start => break,
-            // `>&`, `<&` (fd duplication), `&>` (redirect both streams) and `>|` (clobber)
-            // are redirections, not command separators.
-            (None, '&') if matches!(prev, Some('>' | '<')) || chars.peek() == Some(&'>') => {}
-            (None, '|') if prev == Some('>') => {}
-            (None, ';' | '&' | '|') if closers.is_empty() => {
-                let chains = match c {
-                    '&' => chars.next_if_eq(&'&').is_some(),
-                    '|' => {
-                        chars.next_if(|next| matches!(next, '|' | '&'));
-                        true
-                    }
-                    _ => false,
-                };
-                pending_separator = Some(chains);
-            }
-            (None, _) => {}
-        }
-        word_start = quote.is_none() && (c.is_whitespace() || matches!(c, ';' | '&' | '|'));
-        prev = Some(c);
-    }
-
-    if quote.is_some() || !closers.is_empty() {
-        LineEnd::Open
-    } else if pending_separator == Some(true) {
-        LineEnd::Chained
-    } else if followed_by_command {
-        LineEnd::FollowedByCommand
-    } else {
-        LineEnd::Complete
-    }
 }
 
 /// Restore environment variables from backup
@@ -563,15 +524,6 @@ fn append_export_line(path: &Path, var_name: &str, value: &str) -> Result<(), St
         .map_err(|e| format!("写入文件失败 {}: {e}", path.display()))
 }
 
-#[cfg(not(target_os = "windows"))]
-fn is_shell_var_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
-}
-
 /// Quotes `value` for POSIX shells so it is taken literally (no expansion or word splitting).
 #[cfg(not(target_os = "windows"))]
 fn shell_single_quote(value: &str) -> String {
@@ -594,14 +546,14 @@ mod tests {
         use serial_test::serial;
 
         #[test]
-        fn remove_assignment_line_removes_only_the_given_line() {
+        fn remove_assignments_removes_only_the_given_line() {
             let content = "export OPENAI_API_KEY=a\nf() {\n  OPENAI_API_KEY=b\n  echo hi\n}\n";
             assert_eq!(
-                remove_assignment_line(content, 1, "OPENAI_API_KEY").unwrap(),
+                remove_assignments(content, 1, &["OPENAI_API_KEY"]).unwrap(),
                 "f() {\n  OPENAI_API_KEY=b\n  echo hi\n}\n"
             );
             assert_eq!(
-                remove_assignment_line(content, 3, "OPENAI_API_KEY").unwrap(),
+                remove_assignments(content, 3, &["OPENAI_API_KEY"]).unwrap(),
                 "export OPENAI_API_KEY=a\nf() {\n  echo hi\n}\n"
             );
         }
@@ -617,7 +569,7 @@ mod tests {
         }
 
         #[test]
-        fn remove_assignment_line_keeps_blocks_non_empty() {
+        fn remove_assignments_keeps_blocks_non_empty() {
             let cases = [
                 (
                     "if [ -f x ]; then # keys\n  # comment\n  export A=1\nfi\n",
@@ -643,20 +595,20 @@ mod tests {
                 ),
             ];
             for (content, line_no, expected) in cases {
-                let updated = remove_assignment_line(content, line_no, "A").unwrap();
+                let updated = remove_assignments(content, line_no, &["A"]).unwrap();
                 assert_eq!(updated, expected, "{content:?}");
                 assert_sh_syntax_ok(&updated.replace('\r', ""));
             }
 
             // Removing both assignments of a block (descending order) leaves one placeholder.
             let content = "if x; then\n  A=1\n  B=1\nfi\n";
-            let updated = remove_assignment_line(content, 3, "B").unwrap();
-            let updated = remove_assignment_line(&updated, 2, "A").unwrap();
+            let updated = remove_assignments(content, 3, &["B"]).unwrap();
+            let updated = remove_assignments(&updated, 2, &["A"]).unwrap();
             assert_eq!(updated, "if x; then\n  :\nfi\n");
         }
 
         #[test]
-        fn remove_assignment_line_refuses_multi_line_assignments() {
+        fn remove_assignments_refuses_multi_line_assignments() {
             let cases = [
                 ("export A=\"x: 1\ny: 2\"\n", 1),
                 ("export A='x\ny'\n", 1),
@@ -687,7 +639,7 @@ mod tests {
                 ("export A=1; cmd &&\n  echo hi\n", 1),
             ];
             for (content, line_no) in cases {
-                let err = remove_assignment_line(content, line_no, "A").unwrap_err();
+                let err = remove_assignments(content, line_no, &["A"]).unwrap_err();
                 assert!(err.contains("跨越多行"), "{content:?}: {err}");
             }
 
@@ -711,13 +663,13 @@ mod tests {
             }
             let content = "# see C:\\\nexport A=1\n";
             assert_eq!(
-                remove_assignment_line(content, 2, "A").unwrap(),
+                remove_assignments(content, 2, &["A"]).unwrap(),
                 "# see C:\\\n"
             );
         }
 
         #[test]
-        fn remove_assignment_line_refuses_lines_with_other_commands() {
+        fn remove_assignments_refuses_lines_with_other_commands() {
             let cases = [
                 ("export A=1; export PATH=/x\n", 1),
                 ("export A=1 && echo hi\n", 1),
@@ -728,16 +680,16 @@ mod tests {
                 ("case $x in\n  a)\n    A=1 ;;\n  b) B=1 ;;\nesac\n", 3),
             ];
             for (content, line_no) in cases {
-                let err = remove_assignment_line(content, line_no, "A").unwrap_err();
+                let err = remove_assignments(content, line_no, &["A"]).unwrap_err();
                 assert!(err.contains("其他命令"), "{content:?}: {err}");
             }
         }
 
         #[test]
-        fn remove_assignment_line_keeps_rc_file_parseable() {
+        fn remove_assignments_keeps_rc_file_parseable() {
             let cases = [
-                ("export A=$(cat ~/.key)\necho ok\n", 1, "echo ok\n"),
-                ("export A=\"$(cmd 'x')\"\necho ok\n", 1, "echo ok\n"),
+                ("export A='$(echo hi)'\"x y\"\necho ok\n", 1, "echo ok\n"),
+                ("export A=\"$K\" # ')'\necho ok\n", 1, "echo ok\n"),
                 ("A=(x y)\necho ok\n", 1, "echo ok\n"),
                 ("export A=1 # a;b\necho ok\n", 1, "echo ok\n"),
                 ("export A=${B:-x}/y\necho ok\n", 1, "echo ok\n"),
@@ -757,39 +709,159 @@ mod tests {
                 ("export A=1 2>&1\necho ok\n", 1, "echo ok\n"),
                 ("export A=1 &>/dev/null\necho ok\n", 1, "echo ok\n"),
                 (
-                    "if [ -f k ]; then\n  export A=$(cat k)\nfi\n",
+                    "if [ -f k ]; then\n  export A=\"$K\"\nfi\n",
                     2,
                     "if [ -f k ]; then\n  :\nfi\n",
                 ),
             ];
             for (content, line_no, expected) in cases {
-                let updated = remove_assignment_line(content, line_no, "A").unwrap();
+                let updated = remove_assignments(content, line_no, &["A"]).unwrap();
                 assert_eq!(updated, expected, "{content:?}");
                 assert_sh_syntax_ok(&updated);
             }
         }
 
         #[test]
-        fn remove_assignment_line_preserves_crlf_and_trailing_newline_state() {
+        fn remove_assignments_refuses_command_substitution() {
+            let cases = [
+                ("export A=$(cat ~/.key)\necho ok\n", 1),
+                ("export A=\"$(pass show k)\"\n", 1),
+                ("export A=\"$(cmd 'x')\"\necho ok\n", 1),
+                ("export A=`cat k`\n", 1),
+                ("export A=\"x`cat k`\"\n", 1),
+                ("export A=$((1 + 2))\n", 1),
+                ("if [ -f k ]; then\n  export A=$(cat k)\nfi\n", 2),
+                ("export B=1 A=\"$(x)\"\n", 1),
+            ];
+            for (content, line_no) in cases {
+                let err = remove_assignments(content, line_no, &["A"]).unwrap_err();
+                assert!(
+                    err.contains("命令替换") && err.contains("请手动编辑该文件"),
+                    "{content:?}: {err}"
+                );
+            }
+
+            // Another variable of the same line can still be removed.
+            assert_eq!(
+                remove_assignments("export A=\"$(x)\" B=2\n", 1, &["B"]).unwrap(),
+                "export A=\"$(x)\"\n"
+            );
+        }
+
+        #[test]
+        fn remove_assignments_removes_only_requested_words() {
+            let content = "# rc\nexport ANTHROPIC_API_KEY=x OPENAI_API_KEY=y # keys\necho ok\n";
+            let cases: &[(&str, usize, &[&str], &str)] = &[
+                (
+                    content,
+                    2,
+                    &["ANTHROPIC_API_KEY"],
+                    "# rc\nexport OPENAI_API_KEY=y # keys\necho ok\n",
+                ),
+                (
+                    content,
+                    2,
+                    &["OPENAI_API_KEY"],
+                    "# rc\nexport ANTHROPIC_API_KEY=x # keys\necho ok\n",
+                ),
+                (
+                    content,
+                    2,
+                    &["ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
+                    "# rc\necho ok\n",
+                ),
+                (
+                    "export ANTHROPIC_API_KEY=x PATH\n",
+                    1,
+                    &["ANTHROPIC_API_KEY"],
+                    "export PATH\n",
+                ),
+                ("  A='1 2'  B=2\tC=3\n", 1, &["A"], "  B=2\tC=3\n"),
+                ("  A='1 2'  B=2\tC=3\n", 1, &["B"], "  A='1 2'\tC=3\n"),
+                ("  A='1 2'  B=2\tC=3\n", 1, &["C"], "  A='1 2'  B=2\n"),
+                ("  A='1 2'  B=2\tC=3\n", 1, &["A", "B"], "  C=3\n"),
+                ("export A=1 B=2;\n", 1, &["A"], "export B=2;\n"),
+                ("export A=1 B=2 A=3\n", 1, &["A"], "export B=2\n"),
+                ("A=1 B=2 > /dev/null\n", 1, &["A"], "B=2 > /dev/null\n"),
+                ("export A=1 2>&1\necho ok\n", 1, &["A"], "echo ok\n"),
+                (
+                    "if x; then\n  export A=1 B=2\nfi\n",
+                    2,
+                    &["A"],
+                    "if x; then\n  export B=2\nfi\n",
+                ),
+                (
+                    "if x; then\n  export A=1 B=2\nfi\n",
+                    2,
+                    &["A", "B"],
+                    "if x; then\n  :\nfi\n",
+                ),
+            ];
+            for &(content, line_no, names, expected) in cases {
+                let updated = remove_assignments(content, line_no, names).unwrap();
+                assert_eq!(updated, expected, "{content:?} {names:?}");
+                assert_sh_syntax_ok(&updated);
+            }
+
+            // The remaining assignments still take effect.
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "{}printf '%s|%s' \"$ANTHROPIC_API_KEY\" \"$OPENAI_API_KEY\"",
+                    remove_assignments(content, 2, &["ANTHROPIC_API_KEY"]).unwrap()
+                ))
+                .env_remove("ANTHROPIC_API_KEY")
+                .env_remove("OPENAI_API_KEY")
+                .output()
+                .expect("run sh");
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), "ok\n|y");
+        }
+
+        #[test]
+        fn remove_assignments_preserves_line_endings_of_edited_lines() {
+            assert_eq!(
+                remove_assignments("# rc\r\nexport A=1 B=2\r\nC=3", 2, &["A"]).unwrap(),
+                "# rc\r\nexport B=2\r\nC=3"
+            );
+            assert_eq!(
+                remove_assignments("# rc\r\nA=1 B=2", 2, &["B"]).unwrap(),
+                "# rc\r\nA=1"
+            );
+            assert_eq!(
+                remove_assignments("# rc\r\nA=1 B=2\r\n", 2, &["A", "B"]).unwrap(),
+                "# rc\r\n"
+            );
+        }
+
+        #[test]
+        fn remove_assignments_preserves_crlf_and_trailing_newline_state() {
             let crlf = "# rc\r\nexport A=1\r\nB=2\r\n";
             assert_eq!(
-                remove_assignment_line(crlf, 2, "A").unwrap(),
+                remove_assignments(crlf, 2, &["A"]).unwrap(),
                 "# rc\r\nB=2\r\n"
             );
 
             let no_trailing = "# rc\r\nA=1";
-            assert_eq!(remove_assignment_line(no_trailing, 2, "A").unwrap(), "# rc");
+            assert_eq!(remove_assignments(no_trailing, 2, &["A"]).unwrap(), "# rc");
 
             let only_line = "A=1\n";
-            assert_eq!(remove_assignment_line(only_line, 1, "A").unwrap(), "");
+            assert_eq!(remove_assignments(only_line, 1, &["A"]).unwrap(), "");
         }
 
         #[test]
-        fn remove_assignment_line_rejects_stale_line() {
+        fn remove_assignments_rejects_stale_line() {
             let content = "if [ \"$A\" = x ]; then\nexport A=1\nexport B=1\n";
             for (line_no, name) in [(1, "A"), (3, "A"), (0, "A"), (4, "A"), (2, "AB")] {
-                let err = remove_assignment_line(content, line_no, name).unwrap_err();
+                let err = remove_assignments(content, line_no, &[name]).unwrap_err();
                 assert!(err.contains("请重新检测"), "{err}");
+            }
+
+            let content = "export A=1 B=2\nANTHROPIC_BASE_URL=http://x claude\n";
+            let cases: [(usize, &[&str]); 3] =
+                [(1, &["A", "C"]), (1, &["C"]), (2, &["ANTHROPIC_BASE_URL"])];
+            for (line_no, names) in cases {
+                let err = remove_assignments(content, line_no, names).unwrap_err();
+                assert!(err.contains("请重新检测"), "{names:?}: {err}");
             }
         }
 
@@ -938,8 +1010,9 @@ mod tests {
             assert_eq!(fs::read_to_string(&bashrc).unwrap(), original);
             assert!(backup_files().is_empty());
 
-            // The same line requested for two names (e.g. merged results of two scans): once
-            // line 1 is removed, line 2 shifts up and must not be removed in its place.
+            // The same line requested for a name it does not assign (e.g. merged results of
+            // two scans): once line 1 is removed, line 2 shifts up and must not be removed
+            // in its place.
             let original = "export OPENAI_BASE_URL=b\nexport OPENAI_API_KEY=a\nexport KEEP=1\n";
             fs::write(&bashrc, original).unwrap();
             let err = delete_env_vars(vec![
@@ -948,7 +1021,105 @@ mod tests {
             ])
             .unwrap_err();
 
-            assert!(err.contains("重复指定"), "{err}");
+            assert!(err.contains("请重新检测"), "{err}");
+            assert_eq!(fs::read_to_string(&bashrc).unwrap(), original);
+            assert!(backup_files().is_empty());
+        }
+
+        /// File conflicts the checker reports for `app` in the test home's rc files.
+        fn scanned_conflicts(home: &TestHome, app: &str) -> Vec<EnvConflict> {
+            let home_prefix = home.path().to_string_lossy().to_string();
+            crate::services::env_checker::check_env_conflicts(app)
+                .expect("scan")
+                .into_iter()
+                .filter(|c| c.source_type == "file" && c.source_path.starts_with(&home_prefix))
+                .collect()
+        }
+
+        #[test]
+        #[serial]
+        fn delete_env_vars_removes_one_variable_of_a_shared_line() {
+            let home = TestHome::new();
+            let bashrc = home.write(
+                ".bashrc",
+                "export ANTHROPIC_API_KEY=x OPENAI_API_KEY=y\nexport KEEP=1\n",
+            );
+
+            let claude = scanned_conflicts(&home, "claude");
+            let codex = scanned_conflicts(&home, "codex");
+            assert_eq!(claude.len(), 1, "{claude:?}");
+            assert_eq!(codex.len(), 1, "{codex:?}");
+            assert_eq!(claude[0].source_path, codex[0].source_path);
+
+            delete_env_vars(claude).expect("delete one");
+            assert_eq!(
+                fs::read_to_string(&bashrc).unwrap(),
+                "export OPENAI_API_KEY=y\nexport KEEP=1\n"
+            );
+
+            // Both variables of one line, requested together, remove the line.
+            fs::write(
+                &bashrc,
+                "export ANTHROPIC_API_KEY=x OPENAI_API_KEY=y\nexport KEEP=1\n",
+            )
+            .unwrap();
+            let both: Vec<_> = scanned_conflicts(&home, "claude")
+                .into_iter()
+                .chain(scanned_conflicts(&home, "codex"))
+                .collect();
+            delete_env_vars(both).expect("delete both");
+            assert_eq!(fs::read_to_string(&bashrc).unwrap(), "export KEEP=1\n");
+        }
+
+        #[test]
+        #[serial]
+        fn delete_then_restore_writes_back_the_unquoted_value() {
+            let home = TestHome::new();
+            let zshrc = home.write(
+                ".zshrc",
+                "# rc\nexport ANTHROPIC_BASE_URL=\"abc\" # note\nexport KEEP=1\n",
+            );
+
+            let conflicts = scanned_conflicts(&home, "claude");
+            assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+            assert_eq!(conflicts[0].var_value, "abc");
+
+            let info = delete_env_vars(conflicts).expect("delete");
+            assert_eq!(fs::read_to_string(&zshrc).unwrap(), "# rc\nexport KEEP=1\n");
+
+            restore_from_backup(info.backup_path).expect("restore");
+            assert_eq!(
+                fs::read_to_string(&zshrc).unwrap(),
+                "# rc\nexport KEEP=1\nexport ANTHROPIC_BASE_URL='abc'\n"
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn delete_env_vars_leaves_unsafe_lines_untouched() {
+            let home = TestHome::new();
+            let original = "export ANTHROPIC_API_KEY=\"$(pass show k)\"\n\
+                            ANTHROPIC_BASE_URL=http://x claude\n";
+            let bashrc = home.write(".bashrc", original);
+
+            let conflicts = scanned_conflicts(&home, "claude");
+            assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+            assert_eq!(conflicts[0].var_name, "ANTHROPIC_API_KEY");
+            assert_eq!(conflicts[0].var_value, "$(pass show k)");
+
+            let err = delete_env_vars(conflicts).unwrap_err();
+            assert!(err.contains("请手动编辑该文件"), "{err}");
+
+            // A prefix assignment for one command is never reported nor modified.
+            let err = delete_env_vars(vec![file_conflict(
+                "ANTHROPIC_BASE_URL",
+                "http://x",
+                &bashrc,
+                2,
+            )])
+            .unwrap_err();
+            assert!(err.contains("请重新检测"), "{err}");
+
             assert_eq!(fs::read_to_string(&bashrc).unwrap(), original);
             assert!(backup_files().is_empty());
         }

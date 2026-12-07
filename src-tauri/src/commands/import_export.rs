@@ -308,6 +308,12 @@ mod tests {
 
         write_export_file(&path, content).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), content.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "request logs may hold sensitive data");
+        }
 
         write_export_file(&path, "time\r\n").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"time\r\n");

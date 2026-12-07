@@ -279,6 +279,8 @@ fn to_sorted_json_string<T: Serialize>(data: &T) -> Result<String, AppError> {
 }
 
 /// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
+///
+/// 权限规则同 [`atomic_write`]：unix 下新文件为 0600，已存在的文件保留原有权限。
 pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
     let json = to_sorted_json_string(data)?;
     atomic_write(path, json.as_bytes())
@@ -291,13 +293,16 @@ pub fn write_json_file_private<T: Serialize>(path: &Path, data: &T) -> Result<()
 }
 
 /// 原子写入文本文件（用于 TOML/纯文本）
+///
+/// 权限规则同 [`atomic_write`]：unix 下新文件为 0600，已存在的文件保留原有权限。
 pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     atomic_write(path, data.as_bytes())
 }
 
 /// 原子写入：写入临时文件后 rename 替换，避免半写状态
 ///
-/// unix 下保留目标文件原有权限；新文件沿用 umask 决定的默认权限。
+/// unix 下已存在的目标文件保留原有权限；新建的文件一律为 0600（不受 umask 影响），
+/// 因为写入的配置常含 API Key，不能对其他用户可读。
 /// 若 `path` 是符号链接，则更新链接指向的真实文件并保留链接本身。
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
     atomic_write_with_mode(path, data, false)
@@ -358,8 +363,8 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], private: bool) -> Result<(),
     commit_temp_file(path, file, guard, data, mode)
 }
 
-/// 写入后文件应具有的权限（仅 unix）：私有文件固定 0600；普通文件沿用已存在目标的权限；
-/// 新的普通文件返回 None，沿用 umask 决定的默认权限。
+/// 写入后文件应具有的权限（仅 unix，其他平台返回 None）：私有文件固定 0600；
+/// 普通文件沿用已存在目标的权限；目标尚不存在（包括悬空符号链接将要创建的目标）时为 0600。
 fn final_file_mode(dest: &Path, private: bool) -> Option<u32> {
     #[cfg(unix)]
     {
@@ -367,9 +372,11 @@ fn final_file_mode(dest: &Path, private: bool) -> Option<u32> {
         if private {
             return Some(0o600);
         }
-        fs::metadata(dest)
-            .ok()
-            .map(|meta| meta.permissions().mode() & 0o7777)
+        Some(
+            fs::metadata(dest)
+                .map(|meta| meta.permissions().mode() & 0o7777)
+                .unwrap_or(0o600),
+        )
     }
     #[cfg(not(unix))]
     {
@@ -782,7 +789,7 @@ mod tests {
     #[test]
     fn atomic_write_preserves_existing_mode() {
         let dir = tempfile::tempdir().expect("tempdir");
-        for mode in [0o640, 0o600] {
+        for mode in [0o644, 0o640, 0o600] {
             let path = dir.path().join(format!("settings-{mode:o}.json"));
             fs::write(&path, b"old").expect("seed");
             set_file_mode(&path, mode);
@@ -813,15 +820,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn atomic_write_new_file_uses_umask_default_mode() {
+    fn atomic_write_new_file_is_owner_only() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let reference = dir.path().join("reference");
-        fs::File::create(&reference).expect("create reference");
+
         let path = dir.path().join("new.json");
-
         atomic_write(&path, b"{}").expect("write");
+        assert_eq!(file_mode(&path), 0o600);
 
-        assert_eq!(file_mode(&path), file_mode(&reference));
+        let json = dir.path().join("settings.json");
+        write_json_file(&json, &serde_json::json!({ "token": "secret" })).expect("write json");
+        assert_eq!(file_mode(&json), 0o600);
+
+        let toml = dir.path().join("nested").join("config.toml");
+        write_text_file(&toml, "token = \"secret\"\n").expect("write text");
+        assert_eq!(file_mode(&toml), 0o600);
+
+        // Rewriting keeps the mode, also once the user loosened it on purpose.
+        set_file_mode(&path, 0o644);
+        atomic_write(&path, b"{\"a\":1}").expect("rewrite");
+        assert_eq!(file_mode(&path), 0o644);
     }
 
     #[cfg(unix)]
@@ -832,6 +849,7 @@ mod tests {
         fs::create_dir_all(&dotfiles).expect("create dotfiles");
         let target = dotfiles.join("target.json");
         fs::write(&target, b"old").expect("seed target");
+        set_file_mode(&target, 0o644);
         let link = dir.path().join("link.json");
         std::os::unix::fs::symlink(&target, &link).expect("symlink");
 
@@ -842,6 +860,7 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(fs::read(&target).expect("read target"), b"new");
+        assert_eq!(file_mode(&target), 0o644);
         assert!(temp_entries(dir.path()).is_empty());
         assert!(temp_entries(&dotfiles).is_empty());
     }
@@ -861,6 +880,7 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(fs::read(&target).expect("read target"), b"created");
+        assert_eq!(file_mode(&target), 0o600);
     }
 
     #[cfg(unix)]

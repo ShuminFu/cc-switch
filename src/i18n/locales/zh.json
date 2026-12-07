@@ -2241,6 +2241,11 @@
     "backup": {
       "location": "备份位置: {{path}}"
     },
+    "restore": {
+      "action": "撤销",
+      "success": "环境变量已恢复，重启终端后生效",
+      "error": "恢复环境变量失败"
+    },
     "confirm": {
       "title": "确认删除环境变量",
       "message": "确定要删除 {{count}} 个环境变量吗？",
