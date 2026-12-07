@@ -726,6 +726,7 @@ pub fn create_tray_menu(
                 ProfileScope::Claude => "Claude Code",
                 ProfileScope::ClaudeDesktop => "Claude Desktop",
                 ProfileScope::Codex => "Codex",
+                ProfileScope::Gemini => "Gemini CLI",
             };
             let mut scope_builder = SubmenuBuilder::with_id(
                 app,
@@ -1166,6 +1167,15 @@ mod tests {
         assert_eq!(
             parse_tray_menu_event("profile_none_claude-desktop"),
             TrayMenuAction::ClearProfile(ProfileScope::ClaudeDesktop)
+        );
+        // Gemini 分组：profile_ 前缀优先于 gemini_ 供应商分区前缀
+        assert_eq!(
+            parse_tray_menu_event(&format!("profile_gemini_{uuid}")),
+            TrayMenuAction::ApplyProfile(ProfileScope::Gemini, uuid.to_string())
+        );
+        assert_eq!(
+            parse_tray_menu_event("profile_none_gemini"),
+            TrayMenuAction::ClearProfile(ProfileScope::Gemini)
         );
         // 菜单构建时的 id 与解析一一对应
         for scope in ProfileScope::ALL {

@@ -10,6 +10,7 @@ export const APP_PROFILE_SCOPE: Partial<Record<AppId, ProfileScope>> = {
   claude: "claude",
   "claude-desktop": "claude-desktop",
   codex: "codex",
+  gemini: "gemini",
 };
 
 /** 分组内的 payload 槽位 key（后端 ProfileScope::apps 的前端镜像） */
@@ -17,7 +18,15 @@ const SCOPE_SLOT_KEYS: Record<ProfileScope, (keyof PerApp<unknown>)[]> = {
   claude: ["claude"],
   "claude-desktop": ["claude-desktop"],
   codex: ["codex"],
+  gemini: ["gemini"],
 };
+
+/**
+ * 分组内受管的应用（apply 只改动这些应用的配置，需要刷新它们的供应商列表）
+ */
+export function scopeApps(scope: ProfileScope): AppId[] {
+  return [...SCOPE_SLOT_KEYS[scope]];
+}
 
 /**
  * 项目在某分组是否拍过快照（任一槽位非 null 即视为拍过）

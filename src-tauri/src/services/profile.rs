@@ -35,14 +35,16 @@ pub enum ProfileScope {
     #[serde(rename = "claude-desktop")]
     ClaudeDesktop,
     Codex,
+    Gemini,
 }
 
 impl ProfileScope {
     /// 全部分组（扩展新分组时同步扩展 apps/for_app 与前端 scope.ts 镜像）
-    pub const ALL: [ProfileScope; 3] = [
+    pub const ALL: [ProfileScope; 4] = [
         ProfileScope::Claude,
         ProfileScope::ClaudeDesktop,
         ProfileScope::Codex,
+        ProfileScope::Gemini,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -50,6 +52,7 @@ impl ProfileScope {
             ProfileScope::Claude => "claude",
             ProfileScope::ClaudeDesktop => "claude-desktop",
             ProfileScope::Codex => "codex",
+            ProfileScope::Gemini => "gemini",
         }
     }
 
@@ -58,6 +61,7 @@ impl ProfileScope {
             "claude" => Ok(ProfileScope::Claude),
             "claude-desktop" => Ok(ProfileScope::ClaudeDesktop),
             "codex" => Ok(ProfileScope::Codex),
+            "gemini" => Ok(ProfileScope::Gemini),
             other => Err(AppError::InvalidInput(format!(
                 "Unknown profile scope: {other}"
             ))),
@@ -70,6 +74,7 @@ impl ProfileScope {
             ProfileScope::Claude => &[AppType::Claude],
             ProfileScope::ClaudeDesktop => &[AppType::ClaudeDesktop],
             ProfileScope::Codex => &[AppType::Codex],
+            ProfileScope::Gemini => &[AppType::Gemini],
         }
     }
 
@@ -79,12 +84,16 @@ impl ProfileScope {
             AppType::Claude => Some(ProfileScope::Claude),
             AppType::ClaudeDesktop => Some(ProfileScope::ClaudeDesktop),
             AppType::Codex => Some(ProfileScope::Codex),
+            AppType::Gemini => Some(ProfileScope::Gemini),
             _ => None,
         }
     }
 }
 
 /// 按 app 分槽的载荷容器；字段名与 AppType 的 serde 形式一致
+///
+/// 结构体级 `#[serde(default)]` 让旧版本（无 `gemini` 键）保存的载荷
+/// 反序列化为 `gemini: None`（"该侧未拍过"）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PerApp<T> {
@@ -92,6 +101,7 @@ pub struct PerApp<T> {
     #[serde(rename = "claude-desktop")]
     pub claude_desktop: T,
     pub codex: T,
+    pub gemini: T,
 }
 
 impl<T> PerApp<T> {
@@ -100,6 +110,7 @@ impl<T> PerApp<T> {
             AppType::Claude => Some(&self.claude),
             AppType::ClaudeDesktop => Some(&self.claude_desktop),
             AppType::Codex => Some(&self.codex),
+            AppType::Gemini => Some(&self.gemini),
             _ => None,
         }
     }
@@ -109,6 +120,7 @@ impl<T> PerApp<T> {
             AppType::Claude => Some(&mut self.claude),
             AppType::ClaudeDesktop => Some(&mut self.claude_desktop),
             AppType::Codex => Some(&mut self.codex),
+            AppType::Gemini => Some(&mut self.gemini),
             _ => None,
         }
     }
@@ -480,21 +492,25 @@ mod tests {
                 claude: Some("p1".into()),
                 claude_desktop: Some("d1".into()),
                 codex: None,
+                gemini: Some("g1".into()),
             },
             mcp: PerApp {
                 claude: Some(ids(&["m1", "m2"])),
                 claude_desktop: Some(vec![]),
                 codex: None,
+                gemini: Some(ids(&["m3"])),
             },
             skills: PerApp {
                 claude: Some(vec![]),
                 claude_desktop: Some(vec![]),
                 codex: Some(ids(&["s1"])),
+                gemini: None,
             },
             prompts: PerApp {
                 claude: None,
                 claude_desktop: None,
                 codex: Some("pr1".into()),
+                gemini: Some("pr2".into()),
             },
         };
         let json = serde_json::to_string(&payload).unwrap();
@@ -502,6 +518,7 @@ mod tests {
         assert!(json.contains("\"claude\""));
         assert!(json.contains("\"claude-desktop\""));
         assert!(json.contains("\"codex\""));
+        assert!(json.contains("\"gemini\""));
         let back: ProfilePayload = serde_json::from_str(&json).unwrap();
         assert_eq!(back, payload);
     }
@@ -533,11 +550,13 @@ mod tests {
                 claude: Some("p1".into()),
                 claude_desktop: Some("d1".into()),
                 codex: Some("c1".into()),
+                gemini: Some("g1".into()),
             },
             mcp: PerApp {
                 claude: Some(ids(&["m1"])),
                 claude_desktop: Some(vec![]),
                 codex: Some(ids(&["m9"])),
+                gemini: Some(ids(&["m8"])),
             },
             ..Default::default()
         };
@@ -547,11 +566,13 @@ mod tests {
                 claude: Some("p2".into()),
                 claude_desktop: None,
                 codex: Some("SHOULD-NOT-LEAK".into()),
+                gemini: Some("SHOULD-NOT-LEAK".into()),
             },
             mcp: PerApp {
                 claude: Some(ids(&["m2"])),
                 claude_desktop: Some(vec![]),
                 codex: None,
+                gemini: None,
             },
             ..Default::default()
         };
@@ -567,6 +588,9 @@ mod tests {
         // codex 侧完好：既没被覆盖也没被 fresh 的值污染
         assert_eq!(payload.providers.codex, Some("c1".to_string()));
         assert_eq!(payload.mcp.codex, Some(ids(&["m9"])));
+        // gemini 侧同样完好
+        assert_eq!(payload.providers.gemini, Some("g1".to_string()));
+        assert_eq!(payload.mcp.gemini, Some(ids(&["m8"])));
     }
 
     #[test]
@@ -595,7 +619,9 @@ mod tests {
         assert!(per.get(&AppType::Claude).is_some());
         assert!(per.get(&AppType::ClaudeDesktop).is_some());
         assert!(per.get(&AppType::Codex).is_some());
-        assert!(per.get(&AppType::Gemini).is_none());
+        assert!(per.get(&AppType::Gemini).is_some());
+        assert!(per.get(&AppType::OpenCode).is_none());
+        assert!(per.get(&AppType::Hermes).is_none());
     }
 
     #[test]
@@ -608,7 +634,7 @@ mod tests {
             );
             assert_eq!(ProfileScope::parse(scope.as_str()).unwrap(), scope);
         }
-        assert!(ProfileScope::parse("gemini").is_err());
+        assert!(ProfileScope::parse("opencode").is_err());
         assert!(ProfileScope::parse("").is_err());
     }
 
@@ -627,7 +653,180 @@ mod tests {
                 assert_eq!(ProfileScope::for_app(app), Some(scope));
             }
         }
-        assert_eq!(ProfileScope::for_app(&AppType::Gemini), None);
+        assert_eq!(ProfileScope::for_app(&AppType::OpenCode), None);
+    }
+
+    #[test]
+    fn gemini_scope_parse_as_str_apps_for_app_roundtrip() {
+        let scope = ProfileScope::parse("gemini").expect("gemini scope parses");
+        assert_eq!(scope, ProfileScope::Gemini);
+        assert_eq!(scope.as_str(), "gemini");
+        assert_eq!(serde_json::to_string(&scope).unwrap(), "\"gemini\"");
+        assert_eq!(scope.apps(), &[AppType::Gemini]);
+        assert_eq!(
+            ProfileScope::for_app(&AppType::Gemini),
+            Some(ProfileScope::Gemini)
+        );
+        assert!(ProfileScope::ALL.contains(&ProfileScope::Gemini));
+    }
+
+    #[test]
+    fn payload_without_gemini_key_deserializes_to_none() {
+        // 3.17/3.18 保存的载荷没有 gemini 键
+        let legacy = r#"{
+            "providers": {"claude": "p1", "claude-desktop": null, "codex": "c1"},
+            "mcp": {"claude": ["m1"], "claude-desktop": null, "codex": []},
+            "skills": {"claude": [], "claude-desktop": null, "codex": null},
+            "prompts": {"claude": "pr1", "claude-desktop": null, "codex": null}
+        }"#;
+        let payload: ProfilePayload = serde_json::from_str(legacy).unwrap();
+        assert_eq!(payload.providers.claude, Some("p1".to_string()));
+        assert_eq!(payload.providers.codex, Some("c1".to_string()));
+        assert_eq!(payload.providers.gemini, None);
+        assert_eq!(payload.mcp.gemini, None);
+        assert_eq!(payload.skills.gemini, None);
+        assert_eq!(payload.prompts.gemini, None);
+        assert!(!payload.scope_captured(ProfileScope::Gemini));
+        assert!(payload.scope_captured(ProfileScope::Claude));
+
+        // 重新序列化后显式输出 "gemini": null（前端据此得到 null 而非 undefined）
+        let value = serde_json::to_value(&payload).unwrap();
+        for dimension in ["providers", "mcp", "skills", "prompts"] {
+            assert_eq!(
+                value[dimension].get("gemini"),
+                Some(&serde_json::Value::Null),
+                "{dimension}.gemini must serialize as null"
+            );
+        }
+    }
+
+    /// 指向临时目录的 `CC_SWITCH_TEST_HOME`，drop 时恢复并重载设置。配合 `#[serial]` 使用。
+    struct TestHome {
+        _dir: tempfile::TempDir,
+        old: Option<std::ffi::OsString>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+            let dir = tempfile::tempdir().expect("create test home");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            crate::settings::reload_settings().expect("reload settings");
+            Self { _dir: dir, old }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+            let _ = crate::settings::reload_settings();
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn snapshot_current_gemini_only_fills_gemini_slots() {
+        use crate::app_config::{InstalledSkill, McpApps, McpServer, SkillApps};
+        use crate::prompt::Prompt;
+        use crate::provider::Provider;
+        use std::sync::Arc;
+
+        let _home = TestHome::new();
+        let db = Arc::new(crate::database::Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        for app in ["gemini", "claude", "codex"] {
+            let id = format!("{app}-p1");
+            db.save_provider(
+                app,
+                &Provider::with_id(id.clone(), id.clone(), serde_json::json!({}), None),
+            )
+            .expect("save provider");
+            db.set_current_provider(app, &id).expect("set current");
+        }
+        db.save_mcp_server(&McpServer {
+            id: "m1".into(),
+            name: "m1".into(),
+            server: serde_json::json!({ "command": "echo" }),
+            apps: McpApps {
+                claude: true,
+                codex: true,
+                gemini: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: vec![],
+        })
+        .expect("save mcp");
+        db.save_skill(&InstalledSkill {
+            id: "local:s1".into(),
+            name: "s1".into(),
+            description: None,
+            directory: "s1".into(),
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps {
+                claude: true,
+                gemini: true,
+                ..Default::default()
+            },
+            installed_at: 1,
+            content_hash: None,
+            updated_at: 0,
+        })
+        .expect("save skill");
+        for app in ["gemini", "claude"] {
+            db.save_prompt(
+                app,
+                &Prompt {
+                    id: format!("{app}-prompt"),
+                    name: "prompt".into(),
+                    content: "# prompt".into(),
+                    description: None,
+                    enabled: true,
+                    created_at: None,
+                    updated_at: None,
+                },
+            )
+            .expect("save prompt");
+        }
+
+        let payload =
+            ProfileService::snapshot_current(&state, ProfileScope::Gemini).expect("snapshot");
+
+        assert_eq!(payload.providers.gemini.as_deref(), Some("gemini-p1"));
+        assert_eq!(payload.mcp.gemini, Some(ids(&["m1"])));
+        assert_eq!(payload.skills.gemini, Some(ids(&["local:s1"])));
+        assert_eq!(payload.prompts.gemini.as_deref(), Some("gemini-prompt"));
+        // 其它分组的槽位保持 None（不能替用户拍进来）
+        for scope in [
+            ProfileScope::Claude,
+            ProfileScope::ClaudeDesktop,
+            ProfileScope::Codex,
+        ] {
+            assert!(
+                !payload.scope_captured(scope),
+                "{} slots must stay None",
+                scope.as_str()
+            );
+        }
+        assert!(payload.scope_captured(ProfileScope::Gemini));
+    }
+
+    #[test]
+    fn test_scope_captured_detects_gemini_snapshot_only() {
+        let mut payload = ProfilePayload::default();
+        payload.prompts.gemini = Some("g-prompt".into());
+        assert!(payload.scope_captured(ProfileScope::Gemini));
+        assert!(!payload.scope_captured(ProfileScope::Claude));
+        assert!(!payload.scope_captured(ProfileScope::Codex));
     }
 
     #[test]
