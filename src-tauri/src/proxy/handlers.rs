@@ -37,9 +37,10 @@ use super::{
         transform_responses,
     },
     response_processor::{
-        create_logged_passthrough_stream, non_streaming_body_timeout, process_response,
-        read_decoded_body, strip_entity_headers_for_rebuilt_body,
+        create_logged_passthrough_stream, non_streaming_body_timeout, observe_upstream_errors,
+        process_response, read_decoded_body, strip_entity_headers_for_rebuilt_body,
         strip_hop_by_hop_response_headers, usage_logging_enabled, SseUsageCollector,
+        StreamHealthReporter,
     },
     server::ProxyState,
     types::*,
@@ -214,6 +215,7 @@ async fn handle_messages_for_app(
     };
 
     let connection_guard = result.connection_guard.take();
+    let stream_health = result.stream_health.take();
     ctx.outbound_model = result.outbound_model.take();
     ctx.provider = result.provider;
     let api_format = result
@@ -237,6 +239,7 @@ async fn handle_messages_for_app(
             is_stream,
             &api_format,
             connection_guard,
+            stream_health,
         )
         .await;
     }
@@ -248,6 +251,7 @@ async fn handle_messages_for_app(
         &state,
         &CLAUDE_PARSER_CONFIG,
         connection_guard,
+        stream_health,
     )
     .await
 }
@@ -366,6 +370,7 @@ fn spawn_claude_usage_log(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_claude_transform(
     response: super::hyper_client::ProxyResponse,
     ctx: &RequestContext,
@@ -374,6 +379,7 @@ async fn handle_claude_transform(
     is_stream: bool,
     api_format: &str,
     connection_guard: Option<ActiveConnectionGuard>,
+    stream_health: Option<StreamHealthReporter>,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
     let is_codex_oauth = ctx
@@ -404,7 +410,7 @@ async fn handle_claude_transform(
 
     if use_streaming {
         // 根据 api_format 选择流式转换器
-        let stream = response.bytes_stream();
+        let stream = observe_upstream_errors(response.bytes_stream(), stream_health.as_ref());
         let sse_stream: Box<
             dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
         > = if api_format == "openai_responses" {
@@ -491,6 +497,7 @@ async fn handle_claude_transform(
             usage_collector,
             timeout_config,
             connection_guard,
+            stream_health,
         );
 
         let body = axum::body::Body::from_stream(logged_stream);
@@ -790,6 +797,7 @@ pub async fn handle_chat_completions(
     };
 
     let connection_guard = result.connection_guard.take();
+    let stream_health = result.stream_health.take();
     ctx.outbound_model = result.outbound_model.take();
     ctx.provider = result.provider;
     let response = result.response;
@@ -800,6 +808,7 @@ pub async fn handle_chat_completions(
         &state,
         &OPENAI_PARSER_CONFIG,
         connection_guard,
+        stream_health,
     )
     .await
 }
@@ -919,6 +928,7 @@ async fn handle_responses_endpoint(
     };
 
     let connection_guard = result.connection_guard.take();
+    let stream_health = result.stream_health.take();
     ctx.outbound_model = result.outbound_model.take();
     ctx.provider = result.provider;
     let response = result.response;
@@ -930,6 +940,7 @@ async fn handle_responses_endpoint(
             &state,
             is_stream,
             connection_guard,
+            stream_health,
             codex_tool_context,
         )
         .await;
@@ -942,6 +953,7 @@ async fn handle_responses_endpoint(
             &state,
             is_stream,
             connection_guard,
+            stream_health,
             codex_tool_context,
         )
         .await;
@@ -953,6 +965,7 @@ async fn handle_responses_endpoint(
         &state,
         &CODEX_PARSER_CONFIG,
         connection_guard,
+        stream_health,
     )
     .await
 }
@@ -963,6 +976,7 @@ async fn handle_codex_chat_to_responses_transform(
     state: &ProxyState,
     is_stream: bool,
     connection_guard: Option<ActiveConnectionGuard>,
+    stream_health: Option<StreamHealthReporter>,
     tool_context: transform_codex_chat::CodexToolContext,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
@@ -975,7 +989,7 @@ async fn handle_codex_chat_to_responses_transform(
     }
 
     if is_stream || response.is_sse() {
-        let stream = response.bytes_stream();
+        let stream = observe_upstream_errors(response.bytes_stream(), stream_health.as_ref());
         let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
         let sse_stream = record_responses_sse_stream(sse_stream, state.codex_chat_history.clone());
 
@@ -1049,6 +1063,7 @@ async fn handle_codex_chat_to_responses_transform(
             usage_collector,
             ctx.streaming_timeout_config(),
             connection_guard,
+            stream_health,
         );
 
         let body = axum::body::Body::from_stream(logged_stream);
@@ -1157,6 +1172,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     state: &ProxyState,
     is_stream: bool,
     connection_guard: Option<ActiveConnectionGuard>,
+    stream_health: Option<StreamHealthReporter>,
     codex_tool_context: transform_codex_chat::CodexToolContext,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
@@ -1169,7 +1185,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
-        let stream = response.bytes_stream();
+        let stream = observe_upstream_errors(response.bytes_stream(), stream_health.as_ref());
         let sse_stream =
             create_responses_sse_stream_from_anthropic_with_context(stream, codex_tool_context);
         return build_codex_anthropic_sse_response(
@@ -1178,6 +1194,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             state,
             status,
             connection_guard,
+            stream_health,
         );
     }
 
@@ -1220,6 +1237,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             state,
             status,
             connection_guard,
+            stream_health,
         );
     }
 
@@ -1284,6 +1302,7 @@ fn build_codex_anthropic_sse_response(
     state: &ProxyState,
     status: StatusCode,
     connection_guard: Option<ActiveConnectionGuard>,
+    stream_health: Option<StreamHealthReporter>,
 ) -> Result<axum::response::Response, ProxyError> {
     let usage_collector = if usage_logging_enabled(state) {
         let state = state.clone();
@@ -1348,6 +1367,7 @@ fn build_codex_anthropic_sse_response(
         usage_collector,
         ctx.streaming_timeout_config(),
         connection_guard,
+        stream_health,
     );
 
     let body = axum::body::Body::from_stream(logged_stream);
@@ -1642,6 +1662,7 @@ pub async fn handle_gemini(
     };
 
     let connection_guard = result.connection_guard.take();
+    let stream_health = result.stream_health.take();
     ctx.outbound_model = result.outbound_model.take();
     ctx.provider = result.provider;
     let response = result.response;
@@ -1652,6 +1673,7 @@ pub async fn handle_gemini(
         &state,
         &GEMINI_PARSER_CONFIG,
         connection_guard,
+        stream_health,
     )
     .await
 }

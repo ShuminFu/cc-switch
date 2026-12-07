@@ -15,7 +15,7 @@ use super::{
         codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore, get_adapter,
         AuthInfo, AuthStrategy, ProviderAdapter, ProviderType,
     },
-    response_processor::MAX_UPSTREAM_DECODED_BYTES,
+    response_processor::{StreamHealthReporter, MAX_UPSTREAM_DECODED_BYTES},
     thinking_budget_rectifier::{rectify_thinking_budget, should_rectify_thinking_budget},
     thinking_rectifier::{
         normalize_thinking_type, rectify_anthropic_request, should_rectify_thinking_signature,
@@ -68,6 +68,9 @@ pub struct ForwardResult {
     /// 活跃连接 RAII guard：随响应一起流转到 response_processor / handle_claude_transform，
     /// 最终被 move 进流式 body future（或非流式响应作用域），覆盖整个响应生命周期。
     pub(crate) connection_guard: Option<ActiveConnectionGuard>,
+    /// SSE 响应的熔断器记账：成败由流的结局决定，随响应交给
+    /// `create_logged_passthrough_stream`。非 SSE 响应在响应头阶段已记成功，此处为 `None`。
+    pub(crate) stream_health: Option<StreamHealthReporter>,
 }
 
 pub struct ForwardError {
@@ -311,6 +314,9 @@ impl RequestForwarder {
 
     /// attempt 成功后的统一收尾：记录熔断器成功、刷新当前 provider 与成功统计。
     ///
+    /// SSE 响应此时只确认了响应头（及首包），熔断器结果改由流的结局记录
+    /// （见 [`StreamHealthReporter`]）；HalfOpen 名额也随之持有到流结束。
+    ///
     /// 实际使用的 provider 不是请求开始时的当前供应商时，计一次故障转移，
     /// 并异步触发供应商切换（更新 UI/托盘）。
     async fn finish_attempt_success(
@@ -324,10 +330,19 @@ impl RequestForwarder {
             Option<String>,
         ),
     ) -> ForwardResult {
-        // 普通闭合熔断状态异步记录，避免阻塞流式首包返回；
-        // HalfOpen 探测仍同步等待，保证 permit 与熔断状态及时释放。
-        self.record_success_result(&provider.id, app_type_str, used_half_open_permit)
-            .await;
+        let stream_health = if response.is_sse() {
+            Some(StreamHealthReporter::new(
+                self.router.clone(),
+                provider.id.clone(),
+                app_type_str.to_string(),
+                used_half_open_permit,
+            ))
+        } else {
+            // 普通闭合熔断状态异步记录；HalfOpen 探测同步等待，保证 permit 与熔断状态及时释放。
+            self.record_success_result(&provider.id, app_type_str, used_half_open_permit)
+                .await;
+            None
+        };
 
         {
             let mut current_providers = self.current_providers.write().await;
@@ -363,6 +378,7 @@ impl RequestForwarder {
             claude_api_format,
             outbound_model,
             connection_guard: None,
+            stream_health,
         }
     }
 
@@ -5452,6 +5468,17 @@ mod tests {
         pub(super) struct MockRoute {
             pub(super) prefix: &'static str,
             pub(super) responses: Vec<MockResponse>,
+            /// 设置后，响应体发完后不正常结束，而是按 [`StreamTail`] 中断或挂起。
+            pub(super) tail: Option<StreamTail>,
+        }
+
+        /// 流式响应体发完 body 之后的行为。
+        #[derive(Clone, Copy)]
+        pub(super) enum StreamTail {
+            /// 上游断开连接（chunked 响应缺少结束块）。
+            Close,
+            /// 上游不再发送任何数据，也不关闭连接。
+            Stall,
         }
 
         /// 按到达顺序记录的上游命中（路由前缀 + 请求体 JSON）。
@@ -5520,7 +5547,23 @@ mod tests {
             for (name, value) in headers {
                 builder = builder.header(*name, *value);
             }
-            builder.body(Body::from(body.clone())).unwrap()
+            let body = match route.tail {
+                None => Body::from(body.clone()),
+                Some(tail) => {
+                    let head = futures::stream::iter([Ok(Bytes::from(body.clone()))]);
+                    let tail = match tail {
+                        // 先挂起片刻，让 hyper 把响应头与首个事件刷出去，再中断连接。
+                        StreamTail::Close => futures::stream::once(async {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            Err(std::io::Error::other("mock upstream dropped the stream"))
+                        })
+                        .boxed(),
+                        StreamTail::Stall => futures::stream::pending().boxed(),
+                    };
+                    Body::from_stream(head.chain(tail))
+                }
+            };
+            builder.body(body).unwrap()
         }
 
         pub(super) async fn spawn_mock_upstream(routes: Vec<MockRoute>) -> (SocketAddr, MockHits) {
@@ -5547,7 +5590,11 @@ mod tests {
         }
 
         pub(super) fn route(prefix: &'static str, responses: Vec<MockResponse>) -> MockRoute {
-            MockRoute { prefix, responses }
+            MockRoute {
+                prefix,
+                responses,
+                tail: None,
+            }
         }
 
         pub(super) fn json_response(status: StatusCode, body: &str) -> MockResponse {
@@ -6729,6 +6776,155 @@ mod tests {
                 },
             )
             .await;
+        }
+
+        // ===== PXC2-04：流式响应的熔断器记账由流的结局决定 =====
+
+        const SSE_EVENT: &str = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n";
+
+        fn sse_response() -> MockResponse {
+            (
+                StatusCode::OK,
+                vec![("content-type", "text/event-stream")],
+                SSE_EVENT.as_bytes().to_vec(),
+            )
+        }
+
+        fn sse_route(prefix: &'static str, tail: Option<StreamTail>) -> MockRoute {
+            MockRoute {
+                tail,
+                ..route(prefix, vec![sse_response()])
+            }
+        }
+
+        fn streaming_body() -> Value {
+            let mut body = plain_body();
+            body["stream"] = json!(true);
+            body
+        }
+
+        /// 像 handler 一样把响应体与 reporter 交给透传流，并把流读到底。
+        async fn drain_through_passthrough(
+            mut result: ForwardResult,
+            idle_timeout: u64,
+        ) -> Vec<Result<Bytes, std::io::Error>> {
+            let stream_health = result.stream_health.take();
+            assert!(
+                stream_health.is_some(),
+                "SSE responses defer breaker accounting"
+            );
+            crate::proxy::response_processor::create_logged_passthrough_stream(
+                result.response.bytes_stream(),
+                "Test",
+                None,
+                crate::proxy::handler_context::StreamingTimeoutConfig {
+                    first_byte_timeout: 0,
+                    idle_timeout,
+                },
+                None,
+                stream_health,
+            )
+            .collect()
+            .await
+        }
+
+        #[tokio::test]
+        async fn stream_dropped_by_upstream_mid_way_records_a_failure() {
+            let (addr, _hits) =
+                spawn_mock_upstream(vec![sse_route("/a", Some(StreamTail::Close))]).await;
+            let forwarder = failover_forwarder(1, "a");
+
+            let result =
+                expect_ok(send(&forwarder, providers_for(addr, &["/a"]), streaming_body()).await);
+            // 响应头与首包到达时不再记成功
+            assert!(breaker_stats(&forwarder, "a", 0).await.is_none());
+
+            let items = drain_through_passthrough(result, 0).await;
+            assert!(
+                items.first().is_some_and(Result::is_ok),
+                "first event passes"
+            );
+            assert!(
+                items.last().is_some_and(Result::is_err),
+                "upstream error surfaces"
+            );
+
+            let stats = breaker_stats(&forwarder, "a", 1).await.expect("breaker a");
+            assert_eq!(stats.total_requests, 1);
+            assert_eq!(stats.failed_requests, 1);
+            assert_eq!(stats.consecutive_failures, 1);
+        }
+
+        #[tokio::test]
+        async fn stream_idle_timeout_records_exactly_one_failure() {
+            let (addr, _hits) =
+                spawn_mock_upstream(vec![sse_route("/a", Some(StreamTail::Stall))]).await;
+            let forwarder = failover_forwarder(1, "a");
+
+            let result =
+                expect_ok(send(&forwarder, providers_for(addr, &["/a"]), streaming_body()).await);
+            let items = drain_through_passthrough(result, 1).await;
+            assert!(
+                items.last().is_some_and(Result::is_err),
+                "idle timeout surfaces"
+            );
+
+            let stats = breaker_stats(&forwarder, "a", 1).await.expect("breaker a");
+            assert_eq!(stats.total_requests, 1);
+            assert_eq!(stats.failed_requests, 1);
+            assert_eq!(stats.consecutive_failures, 1);
+        }
+
+        #[tokio::test]
+        async fn completed_stream_records_exactly_one_success() {
+            let (addr, _hits) = spawn_mock_upstream(vec![sse_route("/a", None)]).await;
+            let forwarder = failover_forwarder(1, "a");
+
+            let result =
+                expect_ok(send(&forwarder, providers_for(addr, &["/a"]), streaming_body()).await);
+            let items = drain_through_passthrough(result, 1).await;
+            assert!(items.iter().all(Result::is_ok));
+
+            let stats = breaker_stats(&forwarder, "a", 1).await.expect("breaker a");
+            assert_eq!(stats.total_requests, 1);
+            assert_eq!(stats.failed_requests, 0);
+            let status = forwarder.status.read().await.clone();
+            assert_eq!(status.success_requests, 1);
+        }
+
+        #[tokio::test]
+        async fn sse_response_consumed_without_passthrough_records_one_success() {
+            let (addr, _hits) = spawn_mock_upstream(vec![sse_route("/a", None)]).await;
+            let forwarder = failover_forwarder(1, "a");
+
+            let ForwardResult {
+                response,
+                stream_health,
+                ..
+            } = expect_ok(send(&forwarder, providers_for(addr, &["/a"]), streaming_body()).await);
+            assert!(stream_health.is_some());
+            // 聚合类路径整包读取 SSE 体，reporter 从未交给透传流就被丢弃
+            let body = response.bytes().await.expect("body");
+            assert_eq!(&body[..], SSE_EVENT.as_bytes());
+            drop(stream_health);
+
+            let stats = breaker_stats(&forwarder, "a", 1).await.expect("breaker a");
+            assert_eq!(stats.total_requests, 1);
+            assert_eq!(stats.failed_requests, 0);
+        }
+
+        #[tokio::test]
+        async fn json_answer_to_streaming_request_records_success_at_header_time() {
+            let (addr, _hits) = spawn_mock_upstream(vec![route("/a", vec![ok_response()])]).await;
+            let forwarder = failover_forwarder(1, "a");
+
+            let result =
+                expect_ok(send(&forwarder, providers_for(addr, &["/a"]), streaming_body()).await);
+            assert!(result.stream_health.is_none());
+
+            let stats = breaker_stats(&forwarder, "a", 1).await.expect("breaker a");
+            assert_eq!(stats.total_requests, 1);
+            assert_eq!(stats.failed_requests, 0);
         }
     }
 }
