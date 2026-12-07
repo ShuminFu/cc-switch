@@ -2562,6 +2562,15 @@ impl ProxyService {
         let live_taken_over = self.detect_takeover_in_live_config_for_app(&app_type_enum);
         let should_sync_backup = has_backup || live_taken_over;
 
+        // The prepare block below rebuilds Claude's backup and live purely from
+        // the target provider. Like switch_normal, first capture what Claude Code
+        // wrote into the live file while the proxy owned it (/plugin, hooks,
+        // permissions) into the common config snippet, so both carry it over.
+        if matches!(app_type_enum, AppType::Claude) && should_sync_backup && logical_target_changed
+        {
+            self.sync_claude_common_config_from_live(previous_provider_id.as_deref());
+        }
+
         // All fallible backup/live writes must finish before committing the logical
         // current provider. Otherwise a failed hot switch leaves the UI pointing at
         // the new provider while the proxy still serves the old one (and the next
@@ -2681,6 +2690,42 @@ impl ProxyService {
         Ok(HotSwitchOutcome {
             logical_target_changed,
         })
+    }
+
+    /// Re-extract the shareable part of the taken-over Claude `settings.json`
+    /// into the common config snippet on behalf of the provider being switched
+    /// away from (see `sync_common_config_snippet_from_live_db` for the opt-in
+    /// and cleared-snippet gates). Best effort: failures are only logged, and a
+    /// later failed hot switch does not revert the snippet since it only
+    /// reflects content that was already in live.
+    ///
+    /// Runs under the caller's switch lock.
+    fn sync_claude_common_config_from_live(&self, previous_provider_id: Option<&str>) {
+        let Some(previous_provider_id) = previous_provider_id else {
+            return;
+        };
+        let previous_provider = match self
+            .db
+            .get_provider_by_id(previous_provider_id, AppType::Claude.as_str())
+        {
+            Ok(Some(provider)) => provider,
+            Ok(None) => return,
+            Err(error) => {
+                log::warn!("读取 Claude 原供应商失败，跳过通用配置同步: {error}");
+                return;
+            }
+        };
+        let Ok(live) = self.read_claude_live() else {
+            return;
+        };
+        if let Some(warning) = crate::services::provider::sync_common_config_snippet_from_live_db(
+            self.db.as_ref(),
+            &AppType::Claude,
+            &previous_provider,
+            &live,
+        ) {
+            log::warn!("Claude 热切换前同步通用配置失败: {warning}");
+        }
     }
 
     #[cfg(test)]
@@ -8595,6 +8640,183 @@ experimental_bearer_token = "PROXY_MANAGED"
         assert!(live_backup_value(&db, "claude").await.is_none());
         assert!(!app_takeover_enabled(&db, "claude").await);
         assert!(!service.is_running().await);
+    }
+
+    fn in_app_plugins() -> Value {
+        json!({ "demo@marketplace": true })
+    }
+
+    /// Seeds Claude providers `a` (current) and `b` with the given
+    /// `commonConfigEnabled`, takes Claude over with the proxy running and then
+    /// simulates Claude Code installing a plugin into the taken-over live.
+    async fn seed_claude_takeover_with_in_app_plugins(
+        db: &Database,
+        service: &ProxyService,
+        common_config_enabled: Option<bool>,
+    ) {
+        let provider = |id: &str| {
+            let mut provider = Provider::with_id(
+                id.to_string(),
+                id.to_uppercase(),
+                json!({
+                    "env": {
+                        "ANTHROPIC_AUTH_TOKEN": format!("{id}-key"),
+                        "ANTHROPIC_BASE_URL": format!("https://api.{id}.example"),
+                        "ANTHROPIC_MODEL": format!("claude-{id}")
+                    }
+                }),
+                None,
+            );
+            provider.meta = Some(ProviderMeta {
+                common_config_enabled,
+                ..Default::default()
+            });
+            provider
+        };
+        db.save_provider("claude", &provider("b"))
+            .expect("save provider b");
+        let provider_a = provider("a");
+        seed_current_provider(db, AppType::Claude, provider_a.clone());
+        service
+            .write_claude_live(&provider_a.settings_config)
+            .expect("seed claude live");
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("enable claude takeover");
+
+        let mut live = service.read_claude_live().expect("read taken-over live");
+        live["enabledPlugins"] = in_app_plugins();
+        service
+            .write_claude_live(&live)
+            .expect("simulate /plugin install while taken over");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn hot_switch_claude_preserves_in_app_plugins_via_common_config() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        seed_claude_takeover_with_in_app_plugins(&db, &service, Some(true)).await;
+        let proxy_origin = running_proxy_origin(&service).await;
+
+        service
+            .hot_switch_provider("claude", "b")
+            .await
+            .expect("hot switch to b");
+
+        let live = service.read_claude_live().expect("read live after switch");
+        assert_eq!(live["enabledPlugins"], in_app_plugins());
+        assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], json!(proxy_origin));
+        assert_eq!(
+            live["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!(PROXY_TOKEN_PLACEHOLDER)
+        );
+
+        let snippet = db
+            .get_config_snippet("claude")
+            .expect("read common config")
+            .expect("in-app edits captured into the common config");
+        let snippet_value: Value = serde_json::from_str(&snippet).expect("parse common config");
+        assert_eq!(snippet_value["enabledPlugins"], in_app_plugins());
+        assert!(
+            !snippet.contains(PROXY_TOKEN_PLACEHOLDER)
+                && !snippet.contains("ANTHROPIC_BASE_URL")
+                && !snippet.contains("_MODEL"),
+            "takeover-owned fields must not leak into the common config: {snippet}"
+        );
+
+        let backup = live_backup_value(&db, "claude")
+            .await
+            .expect("claude backup exists");
+        assert_eq!(
+            backup["enabledPlugins"],
+            in_app_plugins(),
+            "releasing takeover must keep the plugin"
+        );
+        assert_eq!(backup["env"]["ANTHROPIC_AUTH_TOKEN"], json!("b-key"));
+
+        service
+            .set_takeover_for_app("claude", false)
+            .await
+            .expect("disable claude takeover");
+        assert_eq!(
+            service.read_claude_live().expect("read restored live")["enabledPlugins"],
+            in_app_plugins()
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn hot_switch_claude_does_not_capture_when_common_config_opted_out() {
+        // (commonConfigEnabled, snippet explicitly cleared)
+        for (common_config_enabled, cleared) in [(Some(false), false), (Some(true), true)] {
+            let _home = TempHome::new();
+            crate::settings::reload_settings().expect("reload settings");
+
+            let db = Arc::new(Database::memory().expect("init db"));
+            use_ephemeral_proxy_port(&db).await;
+            let service = ProxyService::new(db.clone());
+            if cleared {
+                db.set_config_snippet_cleared("claude", true)
+                    .expect("mark common config cleared");
+            }
+            seed_claude_takeover_with_in_app_plugins(&db, &service, common_config_enabled).await;
+
+            service
+                .hot_switch_provider("claude", "b")
+                .await
+                .expect("hot switch to b");
+
+            assert_eq!(
+                db.get_config_snippet("claude").expect("read common config"),
+                None,
+                "common config must stay untouched (enabled={common_config_enabled:?}, cleared={cleared})"
+            );
+            let live = service.read_claude_live().expect("read live after switch");
+            assert!(
+                live.get("enabledPlugins").is_none(),
+                "without capture the live is rebuilt from the target only: {live}"
+            );
+
+            service
+                .set_takeover_for_app("claude", false)
+                .await
+                .expect("disable claude takeover");
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn hot_switch_same_provider_does_not_touch_snippet() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        seed_claude_takeover_with_in_app_plugins(&db, &service, Some(true)).await;
+
+        let outcome = service
+            .hot_switch_provider("claude", "a")
+            .await
+            .expect("hot switch to the current provider");
+        assert!(!outcome.logical_target_changed);
+        assert_eq!(
+            db.get_config_snippet("claude").expect("read common config"),
+            None,
+            "re-aligning to the current provider must not capture into the common config"
+        );
+
+        service
+            .set_takeover_for_app("claude", false)
+            .await
+            .expect("disable claude takeover");
     }
 
     #[tokio::test]

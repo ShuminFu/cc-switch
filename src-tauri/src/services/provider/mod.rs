@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::app_config::AppType;
-use crate::database::{validate_cost_multiplier, validate_pricing_source};
+use crate::database::{validate_cost_multiplier, validate_pricing_source, Database};
 use crate::error::AppError;
 use crate::provider::{Provider, UsageResult};
 use crate::services::mcp::McpService;
@@ -3283,7 +3283,7 @@ impl ProviderService {
                         if let Some(mut current_provider) = providers.get(&current_id).cloned() {
                             // 切走前先把 live 里的可共享改动（含用户直接在应用内
                             // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
-                            // 详见 sync_common_config_snippet_from_live 的文档。
+                            // 详见 sync_common_config_snippet_from_live_db 的文档。
                             Self::sync_common_config_snippet_from_live(
                                 state,
                                 &app_type,
@@ -3568,30 +3568,9 @@ impl ProviderService {
         Self::migrate_legacy_common_config_usage(state, app_type, &snippet)
     }
 
-    /// 切走某供应商前，把它 live 配置里的可共享部分重新提取并**整体替换**到
-    /// 通用配置片段，使在 live 应用里直接做的改动不会因切换而丢失。
-    ///
-    /// 采用"整体重提取 + 替换"而非"只合并新增"，是为了同时覆盖三种情况：
-    /// - **新增**：用户直接在应用里装了插件、加了 hook、改了 env/主题/权限等共享
-    ///   偏好，被捕获进通用配置，切到别的供应商也带得过去；
-    /// - **删除**：被删掉的键不在新提取结果里，于是从片段里消失、下次切换不会被
-    ///   重新注入——否则会出现"插件怎么删也删不掉"的反直觉 bug；
-    /// - **密钥安全**：提取器已剥掉 auth / model / endpoint，密钥永不进共享片段。
-    ///
-    /// 之所以"整体替换"是安全的：每次写 live 都会把当前片段合并进去，所以切走时
-    /// 读到的 live 一定是"片段 + 本地改动"的超集，重提取只会丢掉用户真正删掉的键，
-    /// 不会误删其它供应商共享的内容。
-    ///
-    /// **作用域**：Claude + Codex。Codex 提取器（`extract_codex_common_config`）
-    /// 已剥离全部供应商专属与 cc-switch 注入内容：`model` / `model_provider` /
-    /// 顶层 `base_url` / 整张 `model_providers` 表（含端点与统一会话桶）、
-    /// `mcp_servers`（SSOT 在 DB 表）、顶层 `experimental_bearer_token`
-    /// fallback、`model_catalog_json`、`web_search = "disabled"` 哨兵——密钥与
-    /// 注入产物不会进共享片段。Gemini 暂未纳入，如需支持应单独验证后再加。
-    ///
-    /// 仅对**显式勾选"写入通用配置"**（`meta.common_config_enabled == Some(true)`）的
-    /// 供应商生效；用户**显式清空**过片段（`_cleared`）时跳过，避免把用户主动清掉的
-    /// 配置又塞回来。所有失败均为非致命，只记 warning，绝不阻断切换。
+    /// Normal-switch wrapper of [`sync_common_config_snippet_from_live_db`]: a
+    /// failure to persist the re-extracted snippet becomes a `SwitchResult`
+    /// warning.
     fn sync_common_config_snippet_from_live(
         state: &AppState,
         app_type: &AppType,
@@ -3599,69 +3578,13 @@ impl ProviderService {
         live_config: &Value,
         result: &mut SwitchResult,
     ) {
-        // 作用域限定 Claude + Codex（见函数文档）。
-        if !matches!(app_type, AppType::Claude | AppType::Codex) {
-            return;
-        }
-
-        let opted_in = provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.common_config_enabled)
-            == Some(true);
-        if !opted_in {
-            return;
-        }
-
-        match state.db.is_config_snippet_cleared(app_type.as_str()) {
-            Ok(true) => return, // 用户显式清空过通用配置，尊重其选择，不再自动塞回
-            Ok(false) => {}
-            Err(err) => {
-                log::warn!(
-                    "Failed to read common config cleared flag for {}: {err}",
-                    app_type.as_str()
-                );
-                return;
-            }
-        }
-
-        let new_snippet = match Self::extract_common_config_snippet_from_settings(
-            app_type.clone(),
+        if let Some(warning) = sync_common_config_snippet_from_live_db(
+            state.db.as_ref(),
+            app_type,
+            provider,
             live_config,
         ) {
-            Ok(snippet) => snippet,
-            Err(err) => {
-                log::warn!(
-                    "Failed to extract common config from live for {} provider '{}': {err}",
-                    app_type.as_str(),
-                    provider.id
-                );
-                return;
-            }
-        };
-
-        // 未变化则跳过，避免无谓写库（不切 live 配置时这是常态路径）。
-        let current = state
-            .db
-            .get_config_snippet(app_type.as_str())
-            .ok()
-            .flatten();
-        if current.as_deref() == Some(new_snippet.as_str()) {
-            return;
-        }
-
-        if let Err(err) = state
-            .db
-            .set_config_snippet(app_type.as_str(), Some(new_snippet))
-        {
-            log::warn!(
-                "Failed to persist synced common config for {} provider '{}': {err}",
-                app_type.as_str(),
-                provider.id
-            );
-            result
-                .warnings
-                .push(format!("common_config_sync_failed:{}", provider.id));
+            result.warnings.push(warning);
         }
     }
 
@@ -4459,6 +4382,98 @@ impl ProviderService {
             }
         }
     }
+}
+
+/// 切走某供应商前，把它 live 配置里的可共享部分重新提取并**整体替换**到
+/// 通用配置片段，使在 live 应用里直接做的改动不会因切换而丢失。
+///
+/// 采用"整体重提取 + 替换"而非"只合并新增"，是为了同时覆盖三种情况：
+/// - **新增**：用户直接在应用里装了插件、加了 hook、改了 env/主题/权限等共享
+///   偏好，被捕获进通用配置，切到别的供应商也带得过去；
+/// - **删除**：被删掉的键不在新提取结果里，于是从片段里消失、下次切换不会被
+///   重新注入——否则会出现"插件怎么删也删不掉"的反直觉 bug；
+/// - **密钥安全**：提取器已剥掉 auth / model / endpoint，密钥永不进共享片段。
+///
+/// 之所以"整体替换"是安全的：每次写 live 都会把当前片段合并进去，所以切走时
+/// 读到的 live 一定是"片段 + 本地改动"的超集，重提取只会丢掉用户真正删掉的键，
+/// 不会误删其它供应商共享的内容。
+///
+/// **作用域**：Claude + Codex。Codex 提取器（`extract_codex_common_config`）
+/// 已剥离全部供应商专属与 cc-switch 注入内容：`model` / `model_provider` /
+/// 顶层 `base_url` / 整张 `model_providers` 表（含端点与统一会话桶）、
+/// `mcp_servers`（SSOT 在 DB 表）、顶层 `experimental_bearer_token`
+/// fallback、`model_catalog_json`、`web_search = "disabled"` 哨兵——密钥与
+/// 注入产物不会进共享片段。Gemini 暂未纳入，如需支持应单独验证后再加。
+/// 普通切换（`switch_normal`）对 Claude + Codex 调用；代理接管下的热切换
+/// （`ProxyService::hot_switch_provider_inner`）只对 Claude 调用——接管写入的
+/// 代理地址、`PROXY_MANAGED` 占位符与模型别名都会被 Claude 提取器剥掉。
+///
+/// 仅对**显式勾选"写入通用配置"**（`meta.common_config_enabled == Some(true)`）的
+/// 供应商生效；用户**显式清空**过片段（`_cleared`）时跳过，避免把用户主动清掉的
+/// 配置又塞回来。所有失败均为非致命：只记日志，持久化失败时返回警告码
+/// `common_config_sync_failed:<provider id>` 交由调用方上报，绝不阻断切换。
+pub(crate) fn sync_common_config_snippet_from_live_db(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+    live_config: &Value,
+) -> Option<String> {
+    // 作用域限定 Claude + Codex（见函数文档）。
+    if !matches!(app_type, AppType::Claude | AppType::Codex) {
+        return None;
+    }
+
+    let opted_in = provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.common_config_enabled)
+        == Some(true);
+    if !opted_in {
+        return None;
+    }
+
+    match db.is_config_snippet_cleared(app_type.as_str()) {
+        Ok(true) => return None, // 用户显式清空过通用配置，尊重其选择，不再自动塞回
+        Ok(false) => {}
+        Err(err) => {
+            log::warn!(
+                "Failed to read common config cleared flag for {}: {err}",
+                app_type.as_str()
+            );
+            return None;
+        }
+    }
+
+    let new_snippet = match ProviderService::extract_common_config_snippet_from_settings(
+        app_type.clone(),
+        live_config,
+    ) {
+        Ok(snippet) => snippet,
+        Err(err) => {
+            log::warn!(
+                "Failed to extract common config from live for {} provider '{}': {err}",
+                app_type.as_str(),
+                provider.id
+            );
+            return None;
+        }
+    };
+
+    // 未变化则跳过，避免无谓写库（不切 live 配置时这是常态路径）。
+    let current = db.get_config_snippet(app_type.as_str()).ok().flatten();
+    if current.as_deref() == Some(new_snippet.as_str()) {
+        return None;
+    }
+
+    if let Err(err) = db.set_config_snippet(app_type.as_str(), Some(new_snippet)) {
+        log::warn!(
+            "Failed to persist synced common config for {} provider '{}': {err}",
+            app_type.as_str(),
+            provider.id
+        );
+        return Some(format!("common_config_sync_failed:{}", provider.id));
+    }
+    None
 }
 
 /// Normalize Claude model keys in a JSON value
