@@ -1772,10 +1772,40 @@
     "title": "MCP 管理",
     "import": "インポート",
     "importExisting": "既存をインポート",
+    "importJson": "JSON をインポート",
     "addMcp": "MCPを追加",
     "claudeTitle": "Claude Code MCP 管理",
     "codexTitle": "Codex MCP 管理",
     "geminiTitle": "Gemini MCP 管理",
+    "bulkImport": {
+      "title": "JSON から MCP サーバーをインポート",
+      "hint": "mcpServers ブロック（Claude Code、Cursor、多くの README の形式）、VS Code の servers ブロック、またはサーバー ID と設定の対応表を貼り付けると、複数のサーバーをまとめてインポートできます。",
+      "inputLabel": "JSON",
+      "placeholder": "{\n  \"mcpServers\": {\n    \"fetch\": { \"command\": \"uvx\", \"args\": [\"mcp-server-fetch\"] }\n  }\n}",
+      "preview": "検出されたサーバー：{{count}} 件",
+      "existing": "既に存在します — 選択したアプリで有効化され、既存の設定は保持されます",
+      "existingUnchanged": "既に存在します — アプリが選択されていないため変更されません",
+      "inputPlaceholderWarning": "${input:…} プレースホルダーを含みます。文字列のままインポートされます",
+      "targetApps": "有効にするアプリ",
+      "noAppsHint": "アプリが選択されていません：新しいサーバーは保存のみされ、どのアプリでも有効になりません",
+      "tooMany": "一度にインポートできるのは最大 {{max}} 件です",
+      "import": "{{count}} 件をインポート",
+      "importing": "インポート中...",
+      "summary": "{{ok}} 件をインポート、{{failed}} 件が失敗しました",
+      "failed": "インポートに失敗しました",
+      "error": {
+        "invalidJson": "JSON の形式が無効です",
+        "notObject": "JSON はオブジェクトである必要があります",
+        "noServers": "MCP サーバーが見つかりません。mcpServers または servers ブロック、あるいはサーバー ID と設定の対応表を貼り付けてください"
+      },
+      "issue": {
+        "invalidId": "ID が無効です：空にできず、128 文字以内で、前後の空白や制御文字を含めることはできません",
+        "notObject": "サーバー設定は JSON オブジェクトである必要があります",
+        "commandRequired": "command がありません",
+        "urlRequired": "url がありません",
+        "invalidType": "type は stdio、http、sse のいずれかである必要があります"
+      }
+    },
     "unifiedPanel": {
       "title": "MCP サーバー管理",
       "addServer": "サーバーを追加",
@@ -1884,7 +1914,7 @@
       "jsonInvalid": "JSON 形式が無効です",
       "tomlInvalid": "TOML 形式が無効です",
       "commandRequired": "コマンドを入力してください",
-      "singleServerObjectRequired": "単一の MCP サーバーオブジェクトを貼り付けてください（トップレベルの mcpServers は不要）",
+      "singleServerObjectRequired": "ここには単一の MCP サーバー設定のみ貼り付けられます。複数のサーバーをまとめて追加するには、MCP 画面上部の「JSON をインポート」を使用してください",
       "saveFailed": "保存に失敗しました",
       "deleteFailed": "削除に失敗しました"
     },

@@ -79,15 +79,24 @@ vi.mock("@/components/ui/textarea", () => ({
   ),
 }));
 
+// 最近一次渲染时 JsonEditor 收到的 onChange：jsdom 的 textarea 会把 CRLF 归一化为 LF，
+// 需要直接调用它才能模拟编辑器回传 CRLF 文本
+const jsonEditorOnChange = vi.hoisted(() => ({
+  current: null as ((value: string) => void) | null,
+}));
+
 vi.mock("@/components/JsonEditor", () => ({
-  default: ({ value, onChange, placeholder, ...rest }: any) => (
-    <textarea
-      value={value}
-      placeholder={placeholder}
-      onChange={(event) => onChange?.(event.target.value)}
-      {...rest}
-    />
-  ),
+  default: ({ value, onChange, placeholder, ...rest }: any) => {
+    jsonEditorOnChange.current = onChange ?? null;
+    return (
+      <textarea
+        value={value}
+        placeholder={placeholder}
+        onChange={(event) => onChange?.(event.target.value)}
+        {...rest}
+      />
+    );
+  },
 }));
 
 vi.mock("@/components/ui/checkbox", () => ({
@@ -100,14 +109,6 @@ vi.mock("@/components/ui/checkbox", () => ({
       {...rest}
     />
   ),
-}));
-
-vi.mock("@/components/ui/dialog", () => ({
-  Dialog: ({ children }: any) => <div>{children}</div>,
-  DialogContent: ({ children }: any) => <div>{children}</div>,
-  DialogHeader: ({ children }: any) => <div>{children}</div>,
-  DialogTitle: ({ children }: any) => <div>{children}</div>,
-  DialogFooter: ({ children }: any) => <div>{children}</div>,
 }));
 
 vi.mock("@/components/mcp/McpWizardModal", () => ({
@@ -269,6 +270,89 @@ describe("McpFormModal", () => {
     expect(upsertMock).not.toHaveBeenCalled();
     const [message] = toastErrorMock.mock.calls.at(-1) ?? [];
     expect(message).toBe("mcp.error.commandRequired");
+  });
+
+  it("pasting an mcpServers wrapper fills id fetch and saves the inner spec", async () => {
+    const { onSave } = renderForm();
+
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.jsonPlaceholder"), {
+      target: {
+        value:
+          '{"mcpServers":{"fetch":{"command":"uvx","args":["mcp-server-fetch"]}},"inputs":[]}',
+      },
+    });
+
+    const idInput = screen.getByPlaceholderText(
+      "mcp.form.titlePlaceholder",
+    ) as HTMLInputElement;
+    expect(idInput.value).toBe("fetch");
+    const nameInput = screen.getByPlaceholderText(
+      "mcp.form.namePlaceholder",
+    ) as HTMLInputElement;
+    expect(nameInput.value).toBe("fetch");
+    expect(
+      screen.queryByText("mcp.error.singleServerObjectRequired"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("common.add"));
+
+    await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
+    const [entry] = upsertMock.mock.calls.at(-1) ?? [];
+    expect(entry.id).toBe("fetch");
+    expect(entry.server).toEqual({
+      command: "uvx",
+      args: ["mcp-server-fetch"],
+    });
+    expect(entry.server).not.toHaveProperty("mcpServers");
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("mcpServers with two servers blocks submit", async () => {
+    renderForm();
+
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.titlePlaceholder"), {
+      target: { value: "multi" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.jsonPlaceholder"), {
+      target: {
+        value: '{"mcpServers":{"a":{"command":"x"},"b":{"command":"y"}}}',
+      },
+    });
+
+    expect(
+      screen.getByText("mcp.error.singleServerObjectRequired"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("common.add"));
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "mcp.error.singleServerObjectRequired",
+        expect.anything(),
+      ),
+    );
+    expect(upsertMock).not.toHaveBeenCalled();
+  });
+
+  it("mcpServers with zero servers blocks submit", async () => {
+    renderForm();
+
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.titlePlaceholder"), {
+      target: { value: "empty" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.jsonPlaceholder"), {
+      target: { value: '{"mcpServers":{}}' },
+    });
+
+    expect(
+      screen.getByText("mcp.error.singleServerObjectRequired"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("common.add"));
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
+    expect(upsertMock).not.toHaveBeenCalled();
   });
 
   it("支持向导生成配置并自动填充 ID", async () => {
@@ -469,5 +553,246 @@ type = "stdio"
 
     const addButton = screen.getByText("common.add") as HTMLButtonElement;
     expect(addButton.disabled).toBe(false);
+  });
+
+  describe("unsaved changes guard", () => {
+    const discardTitle = "common.unsavedChangesTitle";
+    const editingData: McpServer = {
+      id: "existing",
+      name: "Existing",
+      server: { type: "stdio", command: "old" },
+      apps: { claude: true, codex: false, gemini: false },
+    } as McpServer;
+
+    it("closes an untouched form without asking", () => {
+      const { onClose } = renderForm();
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole("dialog", { name: discardTitle }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("asks before discarding a changed form", async () => {
+      const { onClose } = renderForm();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.namePlaceholder"),
+        { target: { value: "Draft" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+
+      expect(
+        await screen.findByRole("dialog", { name: discardTitle }),
+      ).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // 继续编辑：保留修改
+      fireEvent.click(
+        screen.getByRole("button", { name: "common.keepEditing" }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: discardTitle }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(onClose).not.toHaveBeenCalled();
+      expect(
+        (
+          screen.getByPlaceholderText(
+            "mcp.form.namePlaceholder",
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("Draft");
+
+      // 放弃修改：关闭
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "common.discardChanges" }),
+      );
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("treats toggling an app as an edit", async () => {
+      const { onClose } = renderForm();
+
+      fireEvent.click(screen.getByLabelText("mcp.unifiedPanel.apps.codex"));
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+
+      expect(
+        await screen.findByRole("dialog", { name: discardTitle }),
+      ).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("reverting an edit, including CRLF line endings, clears the dirty state", () => {
+      const { onClose } = renderForm({
+        editingId: "existing",
+        initialData: editingData,
+      });
+
+      const config = screen.getByPlaceholderText(
+        "mcp.form.jsonPlaceholder",
+      ) as HTMLTextAreaElement;
+      const original = config.value;
+      fireEvent.change(config, {
+        target: { value: '{"type":"stdio","command":"new"}' },
+      });
+      // 通过编辑器回调直接回传 CRLF 文本（textarea 自身会吞掉 \r）
+      const crlf = original.replace(/\n/g, "\r\n");
+      expect(crlf).not.toBe(original);
+      act(() => {
+        jsonEditorOnChange.current?.(crlf);
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("normalises TOML quotes on both sides before comparing", () => {
+      const { onClose } = renderForm({
+        editingId: "existing",
+        // 已保存的参数本身含弯引号：输入框里的文本会被 normalizeTomlText 改写，
+        // 快照也必须做同样的归一化，撤销修改后才会恢复为未修改
+        initialData: {
+          ...editingData,
+          server: { type: "stdio", command: "old", args: ["\u201chi\u201d"] },
+        } as McpServer,
+        defaultFormat: "toml",
+      });
+
+      const config = screen.getByPlaceholderText(
+        "mcp.form.tomlPlaceholder",
+      ) as HTMLTextAreaElement;
+      const original = config.value;
+      expect(original).toContain("\u201chi\u201d");
+      fireEvent.change(config, {
+        target: { value: original.replace("old", "new") },
+      });
+      fireEvent.change(config, { target: { value: original } });
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("typing curly quotes that normalise back to the original is not an edit", () => {
+      const { onClose } = renderForm({
+        editingId: "existing",
+        initialData: editingData,
+        defaultFormat: "toml",
+      });
+
+      const config = screen.getByPlaceholderText(
+        "mcp.form.tomlPlaceholder",
+      ) as HTMLTextAreaElement;
+      const original = config.value;
+      fireEvent.change(config, {
+        target: { value: original.replace(/"/g, "\u201c") },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("Mod+S saves", async () => {
+      const { onSave } = renderForm();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.titlePlaceholder"),
+        { target: { value: "shortcut" } },
+      );
+      const config = screen.getByPlaceholderText("mcp.form.jsonPlaceholder");
+      fireEvent.change(config, {
+        target: { value: '{"type":"stdio","command":"run"}' },
+      });
+
+      fireEvent.keyDown(config, { key: "s", ctrlKey: true });
+
+      await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
+      const [entry] = upsertMock.mock.calls.at(-1) ?? [];
+      expect(entry).toMatchObject({
+        id: "shortcut",
+        server: { type: "stdio", command: "run" },
+      });
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    });
+
+    it("Mod+S is blocked by a duplicate id", async () => {
+      const props = {
+        onSave: vi.fn().mockResolvedValue(undefined),
+        onClose: vi.fn(),
+        defaultFormat: "json" as const,
+      };
+      const { rerender } = render(
+        <McpFormModal {...props} existingIds={["dup"]} />,
+      );
+
+      const idInput = screen.getByPlaceholderText("mcp.form.titlePlaceholder");
+      fireEvent.change(idInput, { target: { value: "dup" } });
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.jsonPlaceholder"),
+        {
+          target: { value: '{"type":"stdio","command":"run"}' },
+        },
+      );
+      expect(screen.getByText("mcp.error.idExists")).toBeInTheDocument();
+
+      // 列表刷新后 "dup" 已不在 existingIds 中，但 id 错误要等再次编辑 id 才清除，
+      // 底部按钮仍禁用：Mod+S 必须跟随按钮状态，而不是重新走一遍提交校验
+      rerender(<McpFormModal {...props} existingIds={[]} />);
+      expect(
+        (screen.getByText("common.add") as HTMLButtonElement).disabled,
+      ).toBe(true);
+
+      fireEvent.keyDown(idInput, { key: "s", metaKey: true });
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(upsertMock).not.toHaveBeenCalled();
+      expect(props.onSave).not.toHaveBeenCalled();
+      expect(toastErrorMock).not.toHaveBeenCalled();
+    });
+
+    it("Mod+S does nothing while a save is in flight", async () => {
+      let finishUpsert: () => void = () => {};
+      upsertMock.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishUpsert = resolve;
+          }),
+      );
+      const { onSave } = renderForm();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.titlePlaceholder"),
+        { target: { value: "busy" } },
+      );
+      const config = screen.getByPlaceholderText("mcp.form.jsonPlaceholder");
+      fireEvent.change(config, {
+        target: { value: '{"type":"stdio","command":"run"}' },
+      });
+
+      fireEvent.keyDown(config, { key: "s", ctrlKey: true });
+      await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
+      expect(
+        (screen.getByText("common.saving") as HTMLButtonElement).disabled,
+      ).toBe(true);
+
+      // 保存进行中：底部按钮禁用，第二次 Mod+S 不再触发保存
+      fireEvent.keyDown(config, { key: "s", ctrlKey: true });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        finishUpsert();
+      });
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

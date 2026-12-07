@@ -198,6 +198,18 @@ const NATIVE_USAGE_TEMPLATES = new Set<string>([
   TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION,
 ]);
 
+/** 键名排序后的 JSON，用于比较脚本配置是否有未保存修改（与字段顺序无关） */
+const stableStringify = (value: unknown): string =>
+  JSON.stringify(value, (_key, val: unknown) =>
+    val && typeof val === "object" && !Array.isArray(val)
+      ? Object.fromEntries(
+          Object.entries(val as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : val,
+  );
+
 const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   provider,
   appId,
@@ -449,6 +461,13 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       return TEMPLATE_TYPES.GENERAL;
     },
   );
+
+  // 打开时的快照：App 每次打开都会以新 key 重新挂载本组件，因此快照总是对应已保存的配置
+  const [initialSnapshot] = useState(() =>
+    stableStringify({ script, selectedTemplate }),
+  );
+  const isDirty =
+    stableStringify({ script, selectedTemplate }) !== initialSnapshot;
 
   const [showApiKey, setShowApiKey] = useState(false);
   const [showAccessToken, setShowAccessToken] = useState(false);
@@ -863,6 +882,9 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       isOpen={isOpen}
       title={`${t("usageScript.title")} - ${provider.name}`}
       onClose={onClose}
+      isDirty={isDirty}
+      onSave={handleSave}
+      saveDisabled={showUsageConfirm}
       footer={footer}
     >
       <div className="glass rounded-xl border border-white/10 px-6 py-4 flex items-center justify-between gap-4">

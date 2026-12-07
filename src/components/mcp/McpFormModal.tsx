@@ -9,6 +9,7 @@ import JsonEditor from "@/components/JsonEditor";
 import type { AppId } from "@/lib/api/types";
 import { McpServer, McpServerSpec } from "@/types";
 import { mcpPresets, getMcpPresetWithDescription } from "@/config/mcpPresets";
+import { DEFAULT_MCP_ENABLED_APPS } from "@/config/appConfig";
 import McpWizardModal from "./McpWizardModal";
 import {
   extractErrorMessage,
@@ -19,7 +20,7 @@ import {
   extractIdFromToml,
   mcpServerToToml,
 } from "@/utils/tomlUtils";
-import { normalizeTomlText } from "@/utils/textNormalization";
+import { isTextDirty, normalizeTomlText } from "@/utils/textNormalization";
 import { parseSmartMcpJson } from "@/utils/formatters";
 import { useMcpValidation } from "./useMcpValidation";
 import { useUpsertMcpServer } from "@/hooks/useMcp";
@@ -42,7 +43,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
   onClose,
   existingIds = [],
   defaultFormat = "json",
-  defaultEnabledApps = ["claude", "codex", "gemini", "grokbuild"],
+  defaultEnabledApps = DEFAULT_MCP_ENABLED_APPS,
 }) => {
   const { t } = useTranslation();
   const { formatTomlError, validateTomlConfig, validateJsonConfig } =
@@ -115,6 +116,53 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     }
     return JSON.stringify(spec, null, 2);
   });
+
+  // 打开时的表单快照（组件按需挂载，每次打开都会重新捕获），用于未保存守卫
+  const [initialSnapshot] = useState(() => ({
+    formId,
+    formName,
+    formDescription,
+    formHomepage,
+    formDocs,
+    formTags,
+    enabledApps,
+    formConfig,
+  }));
+
+  const isDirty = useMemo(() => {
+    const snap = initialSnapshot;
+    if (
+      formId !== snap.formId ||
+      formName !== snap.formName ||
+      formDescription !== snap.formDescription ||
+      formHomepage !== snap.formHomepage ||
+      formDocs !== snap.formDocs ||
+      formTags !== snap.formTags
+    ) {
+      return true;
+    }
+    const appKeys = new Set([
+      ...Object.keys(enabledApps),
+      ...Object.keys(snap.enabledApps),
+    ]) as Set<keyof typeof enabledApps>;
+    for (const key of appKeys) {
+      if (!!enabledApps[key] !== !!snap.enabledApps[key]) return true;
+    }
+    // TOML 模式下编辑内容会经过 normalizeTomlText，快照也做同样归一化后再比较
+    const normalize = useTomlFormat ? normalizeTomlText : (v: string) => v;
+    return isTextDirty(normalize(formConfig), normalize(snap.formConfig));
+  }, [
+    initialSnapshot,
+    formId,
+    formName,
+    formDescription,
+    formHomepage,
+    formDocs,
+    formTags,
+    enabledApps,
+    formConfig,
+    useTomlFormat,
+  ]);
 
   const [configError, setConfigError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -242,6 +290,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     } else {
       try {
         const result = parseSmartMcpJson(value);
+        if (result.wrapperError) {
+          setConfigError(t("mcp.error.singleServerObjectRequired"));
+          return;
+        }
         const configJson = JSON.stringify(result.config);
         const validationErr = validateJsonConfig(configJson);
 
@@ -335,6 +387,12 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       } else {
         try {
           const result = parseSmartMcpJson(formConfig);
+          if (result.wrapperError) {
+            const message = t("mcp.error.singleServerObjectRequired");
+            setConfigError(message);
+            toast.error(message, { duration: 4000 });
+            return;
+          }
           serverSpec = result.config as McpServerSpec;
         } catch (e: any) {
           const errorMessage = e?.message || String(e);
@@ -418,17 +476,24 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     return isEditing ? t("mcp.editServer") : t("mcp.addServer");
   };
 
+  // 与底部按钮的禁用条件保持一致：Mod+S 在按钮不可用时同样不触发
+  const submitDisabled = saving || (!isEditing && !!idError);
+
   return (
     <>
       <FullScreenPanel
         isOpen={true}
         title={getFormTitle()}
         onClose={onClose}
+        isDirty={isDirty}
+        onSave={handleSubmit}
+        // 向导对话框打开时底部按钮被遮挡，Mod+S 同样不触发
+        saveDisabled={submitDisabled || isWizardOpen}
         footer={
           <Button
             type="button"
             onClick={handleSubmit}
-            disabled={saving || (!isEditing && !!idError)}
+            disabled={submitDisabled}
             className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isEditing ? <Save size={16} /> : <Plus size={16} />}

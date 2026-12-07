@@ -12,6 +12,7 @@ import {
 import type { McpServer } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
+import McpBulkImportDialog from "./McpBulkImportDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
 import { settingsApi } from "@/lib/api";
@@ -29,6 +30,8 @@ interface UnifiedMcpPanelProps {
 export interface UnifiedMcpPanelHandle {
   openAdd: () => void;
   openImport: () => void;
+  /** Open the "Import JSON" dialog (paste several servers at once). */
+  openBulkImport: () => void;
 }
 
 const UnifiedMcpPanel = React.forwardRef<
@@ -37,6 +40,7 @@ const UnifiedMcpPanel = React.forwardRef<
 >(({ onOpenChange: _onOpenChange }, ref) => {
   const { t } = useTranslation();
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
@@ -116,6 +120,7 @@ const UnifiedMcpPanel = React.forwardRef<
   React.useImperativeHandle(ref, () => ({
     openAdd: handleAdd,
     openImport: handleImport,
+    openBulkImport: () => setIsBulkImportOpen(true),
   }));
 
   const handleDelete = (id: string) => {
@@ -197,6 +202,14 @@ const UnifiedMcpPanel = React.forwardRef<
             setEditingId(null);
           }}
           onClose={handleCloseForm}
+        />
+      )}
+
+      {isBulkImportOpen && (
+        <McpBulkImportDialog
+          isOpen={isBulkImportOpen}
+          onClose={() => setIsBulkImportOpen(false)}
+          existingIds={serversMap ? Object.keys(serversMap) : []}
         />
       )}
 

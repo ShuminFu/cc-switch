@@ -18,6 +18,7 @@ import {
   History,
   BarChart2,
   Download,
+  FileJson,
   FolderArchive,
   Search,
   FolderOpen,
@@ -243,6 +244,13 @@ function App() {
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);
+  // 用量配置面板关闭后仍保持挂载（退出动画），每次打开递增序号作为 key 的一部分，
+  // 使其从已保存的配置重新初始化，“放弃修改”才会真正丢弃编辑
+  const [usageOpenSeq, setUsageOpenSeq] = useState(0);
+  const handleConfigureUsage = (provider: Provider) => {
+    setUsageOpenSeq((seq) => seq + 1);
+    setUsageProvider(provider);
+  };
 
   const toolbarRef = useRef<HTMLDivElement>(null);
   const isToolbarCompact = useAutoCompact(toolbarRef);
@@ -935,7 +943,7 @@ function App() {
                           : undefined
                       }
                       onDuplicate={handleDuplicateProvider}
-                      onConfigureUsage={setUsageProvider}
+                      onConfigureUsage={handleConfigureUsage}
                       onOpenWebsite={handleOpenWebsite}
                       onOpenTerminal={
                         activeApp === "claude" ? handleOpenTerminal : undefined
@@ -1210,6 +1218,15 @@ function App() {
                     >
                       <Download className="w-4 h-4 mr-2" />
                       {t("mcp.importExisting")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => mcpPanelRef.current?.openBulkImport()}
+                      className="hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <FileJson className="w-4 h-4 mr-2" />
+                      {t("mcp.importJson")}
                     </Button>
                     <Button
                       variant="ghost"
@@ -1511,7 +1528,7 @@ function App() {
 
       {effectiveUsageProvider && (
         <UsageScriptModal
-          key={effectiveUsageProvider.id}
+          key={`${effectiveUsageProvider.id}:${usageOpenSeq}`}
           provider={effectiveUsageProvider}
           appId={activeApp}
           isOpen={Boolean(usageProvider)}

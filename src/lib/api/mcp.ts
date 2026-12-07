@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  McpApps,
   McpConfigResponse,
   McpServer,
   McpServerSpec,
   McpServersMap,
   McpStatus,
 } from "@/types";
+import type { McpImportResult } from "./deeplink";
 import type { AppId } from "./types";
 
 export const mcpApi = {
@@ -125,5 +127,19 @@ export const mcpApi = {
    */
   async importFromApps(): Promise<number> {
     return await invoke("import_mcp_from_apps");
+  },
+
+  /**
+   * 批量导入粘贴的 MCP 服务器（id → spec 映射，与深链接导入共用后端逻辑）。
+   * 已存在的 id 只合并 apps 中启用的应用并保留其配置；apps 全为 false 时仅入库。
+   */
+  async importServersJson(
+    servers: Record<string, unknown>,
+    apps: Pick<
+      McpApps,
+      "claude" | "codex" | "gemini" | "grokbuild" | "opencode" | "hermes"
+    >,
+  ): Promise<McpImportResult> {
+    return await invoke("import_mcp_servers_json", { servers, apps });
   },
 };

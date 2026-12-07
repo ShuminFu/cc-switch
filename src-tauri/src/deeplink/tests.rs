@@ -1,11 +1,12 @@
 //! Deep link module tests
 
-use super::mcp::{import_mcp_from_deeplink, parse_mcp_apps};
+use super::mcp::{import_mcp_from_deeplink, import_mcp_server_map, parse_mcp_apps};
 use super::parser::parse_deeplink_url;
 use super::prompt::import_prompt_from_deeplink;
 use super::provider::parse_and_merge_config;
 use super::utils::{infer_homepage_from_endpoint, validate_url};
 use super::DeepLinkImportRequest;
+use crate::app_config::McpApps;
 use crate::AppType;
 use crate::{store::AppState, Database};
 use base64::prelude::*;
@@ -972,6 +973,167 @@ fn deeplink_mcp_default_enabled_still_syncs() {
     assert!(stored.get("echo").unwrap().apps.claude);
     assert!(home.join(".claude.json").exists());
     assert!(claude_live_has_server("echo"));
+}
+
+// ---- import_mcp_server_map (shared by deep links and "Import JSON") ----
+
+fn seed_mcp_server(state: &AppState, id: &str, spec: serde_json::Value, apps: McpApps) {
+    let server = crate::app_config::McpServer {
+        id: id.to_string(),
+        name: format!("{id} (stored)"),
+        server: spec,
+        apps,
+        description: Some("kept".to_string()),
+        homepage: None,
+        docs: None,
+        tags: vec!["mine".to_string()],
+    };
+    state.db.save_mcp_server(&server).unwrap();
+}
+
+fn json_map(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    value.as_object().expect("object literal").clone()
+}
+
+#[test]
+#[serial_test::serial]
+fn import_server_map_merges_apps_for_existing_ids_and_keeps_spec() {
+    let (_guard, _home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    // Existing server enabled for Codex only, with its own spec and metadata.
+    seed_mcp_server(
+        &state,
+        "fetch",
+        serde_json::json!({ "command": "stored-cmd" }),
+        McpApps {
+            codex: true,
+            ..McpApps::default()
+        },
+    );
+
+    let servers = json_map(serde_json::json!({
+        "fetch": { "command": "pasted-cmd", "args": ["x"] },
+        "time": { "command": "uvx", "args": ["mcp-server-time"] },
+        "remote": { "type": "http", "url": "https://mcp.example.com" }
+    }));
+    let target = McpApps {
+        claude: true,
+        ..McpApps::default()
+    };
+    let result = import_mcp_server_map(&state, &servers, &target, false).expect("import runs");
+
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert_eq!(result.imported_count, 3);
+    assert_eq!(
+        result.imported_ids,
+        vec![
+            "fetch".to_string(),
+            "time".to_string(),
+            "remote".to_string()
+        ]
+    );
+
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    let fetch = stored.get("fetch").unwrap();
+    assert_eq!(
+        fetch.server,
+        serde_json::json!({ "command": "stored-cmd" }),
+        "existing spec must be kept"
+    );
+    assert!(fetch.apps.codex, "previously enabled app stays enabled");
+    assert!(fetch.apps.claude, "selected app is merged in");
+    assert_eq!(fetch.name, "fetch (stored)");
+    assert_eq!(fetch.description.as_deref(), Some("kept"));
+    assert_eq!(fetch.tags, vec!["mine".to_string()]);
+
+    let time = stored.get("time").unwrap();
+    assert_eq!(time.apps, target);
+    assert_eq!(time.tags, vec!["imported".to_string()]);
+    assert!(stored.get("remote").unwrap().apps.claude);
+
+    assert!(claude_live_has_server("fetch"));
+    assert!(claude_live_has_server("time"));
+    assert!(claude_live_has_server("remote"));
+}
+
+#[test]
+#[serial_test::serial]
+fn import_server_map_reports_invalid_ids_and_specs_per_entry() {
+    let (_guard, _home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    let servers = json_map(serde_json::json!({
+        " padded": { "command": "echo" },
+        "bad\nid": { "command": "echo" },
+        "no-command": { "type": "stdio" },
+        "no-url": { "type": "sse" },
+        "bad-type": { "type": "websocket", "url": "wss://x" },
+        "not-object": "echo",
+        "ok": { "command": "echo" }
+    }));
+    let target = McpApps {
+        claude: true,
+        ..McpApps::default()
+    };
+    let result = import_mcp_server_map(&state, &servers, &target, false).expect("import runs");
+
+    assert_eq!(result.imported_ids, vec!["ok".to_string()]);
+    let mut failed: Vec<&str> = result.failed.iter().map(|f| f.id.as_str()).collect();
+    failed.sort();
+    let mut expected = vec![
+        " padded",
+        "bad\nid",
+        "no-command",
+        "no-url",
+        "bad-type",
+        "not-object",
+    ];
+    expected.sort();
+    assert_eq!(failed, expected);
+    assert!(result.failed.iter().all(|f| !f.error.is_empty()));
+
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    assert_eq!(stored.keys().collect::<Vec<_>>(), vec!["ok"]);
+    assert!(claude_live_has_server("ok"));
+    assert!(!claude_live_has_server("no-command"));
+}
+
+#[test]
+#[serial_test::serial]
+fn import_server_map_store_only_when_no_apps() {
+    let (_guard, home) = prepare_claude_home();
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+
+    seed_mcp_server(
+        &state,
+        "existing",
+        serde_json::json!({ "command": "stored-cmd" }),
+        McpApps::default(),
+    );
+
+    let servers = json_map(serde_json::json!({
+        "existing": { "command": "other" },
+        "fresh": { "command": "echo" }
+    }));
+    let result =
+        import_mcp_server_map(&state, &servers, &McpApps::default(), true).expect("import runs");
+
+    assert!(result.failed.is_empty());
+    assert_eq!(
+        result.imported_ids,
+        vec!["existing".to_string(), "fresh".to_string()]
+    );
+
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    assert!(stored.get("fresh").unwrap().apps.is_empty());
+    let existing = stored.get("existing").unwrap();
+    assert!(existing.apps.is_empty());
+    assert_eq!(
+        existing.server,
+        serde_json::json!({ "command": "stored-cmd" })
+    );
+    assert!(!home.join(".claude.json").exists(), "no live config write");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Save, Plus, Globe } from "lucide-react";
@@ -37,6 +37,14 @@ export function PricingEditModal({
     cacheReadCost: model.cacheReadCostPerMillion,
     cacheCreationCost: model.cacheCreationCostPerMillion,
   });
+  // 打开时的快照（父组件按需挂载，每次打开都会重新捕获），用于未保存守卫
+  const [initialFormData] = useState(formData);
+  const isDirty = (
+    Object.keys(initialFormData) as Array<keyof typeof initialFormData>
+  ).some((key) => formData[key] !== initialFormData[key]);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Mod+S 与底部提交按钮走同一路径（含表单原生校验）
+  const submitViaShortcut = () => formRef.current?.requestSubmit();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,6 +102,9 @@ export function PricingEditModal({
           : `${t("usage.editPricing", "编辑定价")} - ${model.modelId}`
       }
       onClose={onClose}
+      isDirty={isDirty}
+      onSave={submitViaShortcut}
+      saveDisabled={updatePricing.isPending || isPickerOpen}
       footer={
         <Button
           type="submit"
@@ -134,7 +145,12 @@ export function PricingEditModal({
         </div>
       )}
 
-      <form id="pricing-form" onSubmit={handleSubmit} className="space-y-6">
+      <form
+        ref={formRef}
+        id="pricing-form"
+        onSubmit={handleSubmit}
+        className="space-y-6"
+      >
         {isNew && (
           <div className="space-y-2">
             <Label htmlFor="modelId">{t("usage.modelId", "模型 ID")}</Label>

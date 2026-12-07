@@ -30,6 +30,7 @@ pub(crate) use cold_start::{
     strip_deeplink_args,
 };
 pub use mcp::import_mcp_from_deeplink;
+pub(crate) use mcp::{import_mcp_server_map, McpImportResult};
 pub use parser::parse_deeplink_url;
 pub(crate) use pending::{drain_pending, push_pending};
 pub use prompt::import_prompt_from_deeplink;

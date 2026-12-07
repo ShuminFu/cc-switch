@@ -39,6 +39,14 @@ export const SKILLS_APP_IDS: AppId[] = [
 /** App IDs shown in MCP panels (excludes OpenClaw) */
 export const MCP_APP_IDS: AppId[] = [...SKILLS_APP_IDS];
 
+/** Apps a new MCP server is enabled for by default (add form and JSON import) */
+export const DEFAULT_MCP_ENABLED_APPS: AppId[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+];
+
 export const APP_ICON_MAP: Record<AppId, AppConfig> = {
   claude: {
     label: "Claude",
