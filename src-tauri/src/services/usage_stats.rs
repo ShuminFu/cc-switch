@@ -397,17 +397,55 @@ pub(crate) struct DedupKey<'a> {
 
 /// session 日志写入前的统一去重判定。
 ///
-/// 命中以下任一条件即跳过插入：① `request_id` 已存在；② 时间窗口内存在
-/// 与 `key` 匹配的 proxy 日志（指纹去重）。
+/// 命中以下任一条件即跳过插入：① `request_id` 已存在；② 该行所属的本地日已被
+/// 汇总（见 [`session_day_already_rolled_up`]，此时额外累加 `rolled_up_skipped`）；
+/// ③ 时间窗口内存在与 `key` 匹配的 proxy 日志（指纹去重）。
 pub(crate) fn should_skip_session_insert(
     conn: &Connection,
     request_id: &str,
     key: &DedupKey,
+    rolled_up_skipped: &mut u32,
 ) -> Result<bool, AppError> {
     if proxy_request_id_exists(conn, request_id)? {
         return Ok(true);
     }
+    if session_day_already_rolled_up(conn, key.app_type, key.created_at)? {
+        *rolled_up_skipped += 1;
+        return Ok(true);
+    }
     has_matching_proxy_usage_log(conn, key)
+}
+
+/// 由 `usage_daily_rollups` 主键前缀 (date, app_type) 直接定位。
+const ROLLED_UP_DAY_EXISTS_SQL: &str = "SELECT EXISTS(
+    SELECT 1 FROM usage_daily_rollups
+    WHERE date = date(?2, 'unixepoch', 'localtime') AND app_type = ?1
+)";
+
+/// `created_at` 所在的本地日是否已有该 app 的汇总行。
+///
+/// 一个本地日一旦为某个 app 汇总，当天的明细行就已被删除，之后再导入的同日
+/// session 行既无法按 request_id 去重，也无法做指纹去重（指纹去重只匹配同一
+/// app_type 仍存在的 proxy 明细）；导入它们会在汇总之上重复计数，所以 session
+/// 导入器跳过这些行。代价是一种有意的少计：某天已被汇总后才第一次出现在磁盘上的
+/// 会话数据（例如从另一台机器拷来的 Codex 日志，或在 CC Switch 运行期间一直不在
+/// 磁盘上、直到那天被汇总后才出现的日志）不会被计入。启动时先同步会话日志再做
+/// 首次汇总剪枝，正常情况下不会遇到这种少计。
+///
+/// 不按当前保留期的剪枝截止时间限定：用户调大保留期后，已汇总的日子可能落在
+/// 新的保留窗口内，其中的行同样无法去重。也不限定为导入器自己的占位 provider：
+/// 与 proxy 行去重而被丢弃的 session 行，当天只有 proxy provider 的汇总行。
+pub(crate) fn session_day_already_rolled_up(
+    conn: &Connection,
+    app_type: &str,
+    created_at: i64,
+) -> Result<bool, AppError> {
+    conn.query_row(
+        ROLLED_UP_DAY_EXISTS_SQL,
+        params![app_type, created_at],
+        |row| row.get::<_, bool>(0),
+    )
+    .map_err(|e| AppError::Database(format!("查询用量汇总日期失败: {e}")))
 }
 
 fn proxy_request_id_exists(conn: &Connection, request_id: &str) -> Result<bool, AppError> {
@@ -2588,6 +2626,48 @@ mod tests {
             created_at: 1000,
         };
         assert!(has_matching_proxy_usage_log(&conn, &key)?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn rolled_up_day_check_uses_pk_index() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {ROLLED_UP_DAY_EXISTS_SQL}"))?
+            .query_map(params!["claude", 0i64], |row| row.get::<_, String>(3))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(
+            plan.iter().any(|detail| {
+                detail.starts_with("SEARCH usage_daily_rollups")
+                    && detail.contains("sqlite_autoindex_usage_daily_rollups_1")
+                    && detail.contains("(date=? AND app_type=?)")
+            }),
+            "expected a primary-key search: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|detail| detail.starts_with("SCAN usage_daily_rollups")),
+            "unexpected scan: {plan:?}"
+        );
+
+        let noon = local_ts(2026, 6, 10, 12, 0, 0);
+        assert!(!session_day_already_rolled_up(&conn, "claude", noon)?);
+        conn.execute(
+            "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model)
+             VALUES ('2026-06-10', 'claude', 'p1', 'claude-sonnet-4-5')",
+            [],
+        )?;
+        assert!(session_day_already_rolled_up(&conn, "claude", noon)?);
+        assert!(!session_day_already_rolled_up(&conn, "codex", noon)?);
+        assert!(!session_day_already_rolled_up(
+            &conn,
+            "claude",
+            local_ts(2026, 6, 11, 12, 0, 0)
+        )?);
 
         Ok(())
     }

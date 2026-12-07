@@ -77,9 +77,9 @@ impl Database {
         }
 
         // 剪枝是不可逆的：明细一旦汇总删除，0 成本行就永远失去按 pricing_model
-        // 补价重算的机会（启动序列里 seed 定价先于 rollup、但启动回填在 rollup
-        // 之后；周期任务同理）。所以剪枝前先尽力回填一次。失败仅告警不阻断——
-        // 否则一行损坏的定价数据会永久卡死日志清理。
+        // 补价重算的机会（启动回填先于首次会话同步，同步可能写入新的 0 成本行；
+        // 两次周期任务之间用户也可能补齐定价）。所以剪枝前先尽力回填一次。
+        // 失败仅告警不阻断——否则一行损坏的定价数据会永久卡死日志清理。
         // 注意必须在 SAVEPOINT 之外调用：回填内部自己开顶层事务。
         if let Err(e) = Self::backfill_missing_usage_costs_on_conn(&conn, None) {
             log::warn!("Pre-prune cost backfill failed, pruning anyway: {e}");

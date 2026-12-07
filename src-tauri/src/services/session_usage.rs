@@ -15,9 +15,10 @@ use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::usage_stats::{
     effective_usage_log_filter, find_existing_row, find_model_pricing,
-    has_matching_proxy_usage_log, session_snapshot_supersedes, update_session_snapshot, DedupKey,
-    SessionCosts,
+    has_matching_proxy_usage_log, session_day_already_rolled_up, session_snapshot_supersedes,
+    update_session_snapshot, DedupKey, SessionCosts,
 };
+use rusqlite::Connection;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -27,6 +28,24 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const CLAUDE_SESSION_DATA_SOURCE: &str = "session_log";
+
+/// 会话文件的待写入行每个事务最多写入的行数。
+///
+/// 整份文件在少量事务内落库，免去逐行提交的开销；块与块之间释放数据库锁，
+/// 首次同步大量历史日志时代理与界面也不会被长时间阻塞。
+pub(crate) const SESSION_WRITE_CHUNK_ROWS: usize = 500;
+
+/// 单个会话文件同步期间的模型定价缓存：键为查价所用的模型名，查不到定价记为 `None`。
+pub(crate) type PricingCache = HashMap<String, Option<ModelPricing>>;
+
+#[cfg(test)]
+thread_local! {
+    /// 本线程上 [`cached_model_pricing`] 未命中缓存、实际查库的次数；按线程计数，
+    /// 并行运行的测试互不干扰。
+    static PRICING_CACHE_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 本线程上 [`write_rows_in_chunks`] 通知前端刷新的次数。
+    static ROWS_WRITTEN_NOTIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// 同步结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,7 +273,9 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     let reader = BufReader::new(file);
 
     let mut line_offset: i64 = 0;
-    let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
+    // 按首次出现的顺序保存消息，分块写库的顺序与文件一致
+    let mut messages: Vec<ParsedAssistantUsage> = Vec::new();
+    let mut message_index: HashMap<String, usize> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
     let mut lines = complete_lines(reader);
@@ -341,32 +362,29 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         };
 
         // 按 message.id 去重：优先保留有 stop_reason 的条目，否则保留最新的
-        let should_replace = match messages.get(&msg_id) {
-            None => true,
-            Some(existing) => {
-                // 新条目有 stop_reason 而旧条目没有 → 替换
-                if parsed.stop_reason.is_some() && existing.stop_reason.is_none() {
-                    true
-                }
-                // 两个都有或都没有 stop_reason → 取 output_tokens 更大的
-                else if parsed.stop_reason.is_some() == existing.stop_reason.is_some() {
-                    parsed.output_tokens > existing.output_tokens
-                } else {
-                    false
-                }
-            }
+        let Some(&index) = message_index.get(&msg_id) else {
+            message_index.insert(msg_id, messages.len());
+            messages.push(parsed);
+            continue;
+        };
+        let existing = &messages[index];
+        // 新条目有 stop_reason 而旧条目没有 → 替换；
+        // 两个都有或都没有 stop_reason → 取 output_tokens 更大的
+        let should_replace = if parsed.stop_reason.is_some() && existing.stop_reason.is_none() {
+            true
+        } else if parsed.stop_reason.is_some() == existing.stop_reason.is_some() {
+            parsed.output_tokens > existing.output_tokens
+        } else {
+            false
         };
 
         if should_replace {
-            messages.insert(msg_id, parsed);
+            messages[index] = parsed;
         }
     }
 
-    // 写入数据库
-    let mut imported: u32 = 0;
-    let mut skipped: u32 = 0;
-
-    for msg in messages.values() {
+    let mut rows: Vec<(String, &ParsedAssistantUsage)> = Vec::with_capacity(messages.len());
+    for msg in &messages {
         // 只要产生了真实计费 token 就导入，不再强制要求 stop_reason 或 output>0。
         //
         // Anthropic 在受理请求时即对 input + cache_read + cache_creation 计费
@@ -392,22 +410,150 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
             crate::proxy::usage::parser::SESSION_REQUEST_ID_PREFIX,
             msg.message_id
         );
+        rows.push((request_id, msg));
+    }
 
-        match insert_session_log_entry(db, &request_id, msg) {
-            Ok(true) => imported += 1,
-            Ok(false) => skipped += 1,
+    // 同步游标随最后一块一起提交：写入失败时游标不前进，下一轮同步重读本文件
+    let synced_modified = synced_modified_nanos(file_modified, lines.stopped_early());
+    let mut pricing_cache = PricingCache::new();
+    let mut rolled_up_skipped: u32 = 0;
+    let counts = write_rows_in_chunks(
+        db,
+        &rows,
+        SESSION_WRITE_CHUNK_ROWS,
+        Some((&file_path_str, synced_modified, line_offset)),
+        |conn, (request_id, msg)| {
+            insert_session_log_entry(
+                conn,
+                request_id,
+                msg,
+                &mut pricing_cache,
+                &mut rolled_up_skipped,
+            )
+        },
+    );
+    log_rolled_up_skips("SESSION-SYNC", &file_path_str, rolled_up_skipped);
+    counts
+}
+
+/// 以 debug 级别汇总一次同步中因所属本地日已被汇总而跳过的行数（见
+/// [`session_day_already_rolled_up`]），避免逐行刷日志。
+pub(crate) fn log_rolled_up_skips(tag: &str, source: &str, count: u32) {
+    if count > 0 {
+        log::debug!("[{tag}] {source}: 跳过 {count} 条所属日期已汇总的用量记录");
+    }
+}
+
+/// 把一个会话文件的待写入行分块落库，并在最后一块的同一事务里推进该文件的同步游标
+/// （`cursor` = (file_path, last_modified, last_line_offset)）。
+///
+/// 每块至多 `chunk` 行，持锁开一个事务，块与块之间释放锁。`write` 返回 `Ok(true)`
+/// 表示确实写入了一行（新插入或快照更新），`Ok(false)` 表示无需写入。任一行或游标
+/// 写入出错时回滚当前块并返回该错误：之前已提交的块保留（重试时按 request_id 去重，
+/// 是幂等的），游标不前进，下一轮同步会重读整个文件。没有待写入行时仍单独提交游标。
+///
+/// 返回 (written, skipped)；有行写入时通知前端刷新一次。
+pub(crate) fn write_rows_in_chunks<T>(
+    db: &Database,
+    rows: &[T],
+    chunk: usize,
+    cursor: Option<(&str, i64, i64)>,
+    mut write: impl FnMut(&Connection, &T) -> Result<bool, AppError>,
+) -> Result<(u32, u32), AppError> {
+    if rows.is_empty() && cursor.is_none() {
+        return Ok((0, 0));
+    }
+    let chunks: Vec<&[T]> = if rows.is_empty() {
+        vec![rows]
+    } else {
+        rows.chunks(chunk.max(1)).collect()
+    };
+    let last_chunk = chunks.len() - 1;
+
+    let mut written: u32 = 0;
+    let mut skipped: u32 = 0;
+    let mut outcome = Ok(());
+    for (index, chunk_rows) in chunks.into_iter().enumerate() {
+        let chunk_cursor = if index == last_chunk { cursor } else { None };
+        match write_chunk(db, chunk_rows, chunk_cursor, &mut write) {
+            Ok((chunk_written, chunk_skipped)) => {
+                written += chunk_written;
+                skipped += chunk_skipped;
+            }
             Err(e) => {
-                log::warn!("[SESSION-SYNC] 插入失败 ({}): {e}", msg.message_id);
-                skipped += 1;
+                outcome = Err(e);
+                break;
             }
         }
     }
 
-    // 更新同步状态
-    let synced_modified = synced_modified_nanos(file_modified, lines.stopped_early());
-    update_sync_state(db, &file_path_str, synced_modified, line_offset)?;
+    // 出错前已提交的块同样需要刷新界面
+    if written > 0 {
+        #[cfg(test)]
+        ROWS_WRITTEN_NOTIFICATIONS.with(|count| count.set(count.get() + 1));
+        crate::usage_events::notify_log_recorded();
+    }
+    outcome.map(|()| (written, skipped))
+}
 
-    Ok((imported, skipped))
+/// 在一个事务里写入一块行（及可选的同步游标）；出错时事务随 `tx` 析构回滚。
+fn write_chunk<T>(
+    db: &Database,
+    rows: &[T],
+    cursor: Option<(&str, i64, i64)>,
+    write: &mut impl FnMut(&Connection, &T) -> Result<bool, AppError>,
+) -> Result<(u32, u32), AppError> {
+    let conn = lock_conn!(db.conn);
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| AppError::Database(format!("开启会话日志写入事务失败: {e}")))?;
+    let tx_conn: &Connection = &tx;
+
+    let mut written: u32 = 0;
+    let mut skipped: u32 = 0;
+    for row in rows {
+        if write(tx_conn, row)? {
+            written += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    if let Some((file_path, last_modified, last_offset)) = cursor {
+        update_sync_state_on_conn(tx_conn, file_path, last_modified, last_offset)?;
+    }
+
+    tx.commit()
+        .map_err(|e| AppError::Database(format!("提交会话日志写入事务失败: {e}")))?;
+    Ok((written, skipped))
+}
+
+/// 带缓存地查找模型定价：同一文件内反复出现的模型（包括查不到定价的模型）只查一次库。
+pub(crate) fn cached_model_pricing(
+    conn: &Connection,
+    cache: &mut PricingCache,
+    model: &str,
+) -> Option<ModelPricing> {
+    if let Some(pricing) = cache.get(model) {
+        return pricing.clone();
+    }
+    #[cfg(test)]
+    PRICING_CACHE_MISSES.with(|count| count.set(count.get() + 1));
+    let pricing = find_model_pricing(conn, model);
+    cache.insert(model.to_string(), pricing.clone());
+    pricing
+}
+
+/// 会话日志行的 `created_at`（秒）：RFC3339 时间戳缺失或无法解析时取当前时间。
+pub(crate) fn session_created_at(timestamp: Option<&str>) -> i64 {
+    timestamp
+        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        })
 }
 
 /// 逐行读取 JSONL，只产出以 `\n` 结尾的完整行。
@@ -533,12 +679,22 @@ pub(crate) fn update_sync_state(
     last_modified: i64,
     last_offset: i64,
 ) -> Result<(), AppError> {
+    let conn = lock_conn!(db.conn);
+    update_sync_state_on_conn(&conn, file_path, last_modified, last_offset)
+}
+
+/// 在调用方已持有的连接（或事务）上写入 session_log_sync 同步进度。
+pub(crate) fn update_sync_state_on_conn(
+    conn: &Connection,
+    file_path: &str,
+    last_modified: i64,
+    last_offset: i64,
+) -> Result<(), AppError> {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let conn = lock_conn!(db.conn);
     conn.execute(
         "INSERT OR REPLACE INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -548,30 +704,19 @@ pub(crate) fn update_sync_state(
     Ok(())
 }
 
-/// 插入单条会话日志到 proxy_request_logs，或用更完整的快照更新已导入的同一消息。
+/// 在调用方的事务内插入单条会话日志到 proxy_request_logs，或用更完整的快照更新
+/// 已导入的同一消息。
 ///
-/// 返回 true 表示新插入或已更新，false 表示已存在（无需变更）或与 proxy 日志重复。
+/// 返回 true 表示确实新插入或更新了一行，false 表示已存在（无需变更）、与 proxy
+/// 日志重复，或所属本地日已被汇总（此时额外累加 `rolled_up_skipped`）。
 fn insert_session_log_entry(
-    db: &Database,
+    conn: &Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
+    pricing_cache: &mut PricingCache,
+    rolled_up_skipped: &mut u32,
 ) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-
-    let created_at = msg
-        .timestamp
-        .as_ref()
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
+    let created_at = session_created_at(msg.timestamp.as_deref());
 
     let dedup_key = DedupKey {
         app_type: "claude",
@@ -585,12 +730,15 @@ fn insert_session_log_entry(
     // 同一消息的 usage 可能跨两次同步才写完（message_start 中间快照在前、
     // 最终 usage 在后）：已落库的本来源行遇到更完整的快照时原地更新，
     // 其余已存在的行（含 proxy 行）一律跳过。
-    let existing = find_existing_row(&conn, request_id)?;
+    let existing = find_existing_row(conn, request_id)?;
     if let Some(row) = &existing {
         if !session_snapshot_supersedes(row, &dedup_key, CLAUDE_SESSION_DATA_SOURCE) {
             return Ok(false);
         }
-    } else if has_matching_proxy_usage_log(&conn, &dedup_key)? {
+    } else if session_day_already_rolled_up(conn, dedup_key.app_type, created_at)? {
+        *rolled_up_skipped += 1;
+        return Ok(false);
+    } else if has_matching_proxy_usage_log(conn, &dedup_key)? {
         return Ok(false);
     }
 
@@ -605,22 +753,18 @@ fn insert_session_log_entry(
     };
 
     let costs = SessionCosts::from_breakdown(
-        find_model_pricing_for_session(&conn, &msg.model)
+        cached_model_pricing(conn, pricing_cache, &msg.model)
             .map(|p| CostCalculator::calculate(&usage, &p, Decimal::from(1))),
     );
 
     if existing.is_some() {
-        let updated = update_session_snapshot(
-            &conn,
+        return update_session_snapshot(
+            conn,
             request_id,
             CLAUDE_SESSION_DATA_SOURCE,
             &dedup_key,
             &costs,
-        )?;
-        if updated {
-            crate::usage_events::notify_log_recorded();
-        }
-        return Ok(updated);
+        );
     }
 
     let inserted_rows = conn
@@ -661,20 +805,7 @@ fn insert_session_log_entry(
         )
         .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
 
-    // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
-    if inserted_rows > 0 {
-        crate::usage_events::notify_log_recorded();
-    }
-
-    Ok(true)
-}
-
-/// 从 model_pricing 表查找模型定价（支持模糊匹配）
-fn find_model_pricing_for_session(
-    conn: &rusqlite::Connection,
-    model_id: &str,
-) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
+    Ok(inserted_rows > 0)
 }
 
 /// 查询数据来源分布统计
@@ -709,10 +840,31 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
     Ok(summaries)
 }
 
+/// 测试用：`days_ago` 天前的本地正午。汇总按本地日划分，正午离日界足够远。
+#[cfg(test)]
+pub(crate) fn local_noon_days_ago(days_ago: i64) -> chrono::DateTime<chrono::Local> {
+    use chrono::TimeZone;
+    let day = chrono::Local::now().date_naive() - chrono::Duration::days(days_ago);
+    let noon = day.and_hms_opt(12, 0, 0).expect("valid noon");
+    chrono::Local
+        .from_local_datetime(&noon)
+        .earliest()
+        .expect("local noon exists")
+}
+
+/// 测试用：全时间范围的用量汇总（明细 + 日汇总），序列化后便于整体比较。
+#[cfg(test)]
+pub(crate) fn full_usage_summary(db: &Database) -> Result<serde_json::Value, AppError> {
+    let summary = db.get_usage_summary(None, None, None, None, None)?;
+    Ok(serde_json::to_value(summary).expect("serialize usage summary"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     fn collect_lines(bytes: &[u8]) -> Vec<Option<String>> {
@@ -746,6 +898,67 @@ mod tests {
             .unwrap()
             .write_all(contents.as_bytes())
             .unwrap();
+    }
+
+    fn write_lines(path: &Path, lines: impl IntoIterator<Item = String>) {
+        let contents: String = lines.into_iter().map(|line| line + "\n").collect();
+        fs::write(path, contents).unwrap();
+    }
+
+    /// 与同步路径一致：在事务内调用逐行写入函数。
+    fn insert_in_transaction(
+        db: &Database,
+        request_id: &str,
+        msg: &ParsedAssistantUsage,
+    ) -> Result<bool, AppError> {
+        let conn = lock_conn!(db.conn);
+        let tx = conn.unchecked_transaction()?;
+        let written =
+            insert_session_log_entry(&tx, request_id, msg, &mut PricingCache::new(), &mut 0)?;
+        tx.commit()?;
+        Ok(written)
+    }
+
+    /// 统计数据库连接此后的事务提交次数。
+    fn count_commits(db: &Database) -> Result<Arc<AtomicUsize>, AppError> {
+        let commits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&commits);
+        lock_conn!(db.conn).commit_hook(Some(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        Ok(commits)
+    }
+
+    /// 统计此后对 proxy_request_logs 的 INSERT / UPDATE 行数。
+    fn count_log_writes(db: &Database) -> Result<impl Fn() -> i64 + '_, AppError> {
+        lock_conn!(db.conn).execute_batch(
+            "CREATE TEMP TABLE log_writes (n INTEGER NOT NULL);
+             INSERT INTO log_writes VALUES (0);
+             CREATE TEMP TRIGGER count_log_inserts AFTER INSERT ON proxy_request_logs
+             BEGIN UPDATE log_writes SET n = n + 1; END;
+             CREATE TEMP TRIGGER count_log_updates AFTER UPDATE ON proxy_request_logs
+             BEGIN UPDATE log_writes SET n = n + 1; END;",
+        )?;
+        Ok(move || {
+            db.conn
+                .lock()
+                .expect("lock db")
+                .query_row("SELECT n FROM log_writes", [], |row| row.get(0))
+                .expect("read log write count")
+        })
+    }
+
+    fn written_notifications() -> usize {
+        ROWS_WRITTEN_NOTIFICATIONS.with(|count| count.get())
+    }
+
+    fn session_row_count(db: &Database) -> Result<i64, AppError> {
+        Ok(lock_conn!(db.conn).query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'session_log'",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// 文件系统 mtime 精度有限，显式把 mtime 推到未来，确保下一次同步不会被
@@ -993,7 +1206,7 @@ mod tests {
             timestamp: Some("2026-06-07T13:01:23Z".to_string()),
             session_id: None,
         };
-        assert!(!insert_session_log_entry(&db, "session:msg_clash", &msg)?);
+        assert!(!insert_in_transaction(&db, "session:msg_clash", &msg)?);
 
         let conn = lock_conn!(db.conn);
         let row: (i64, i64, String) = conn.query_row(
@@ -1127,7 +1340,7 @@ mod tests {
             session_id: Some("session-1".to_string()),
         };
 
-        let inserted = insert_session_log_entry(&db, "session:msg_1", &msg)?;
+        let inserted = insert_in_transaction(&db, "session:msg_1", &msg)?;
         assert!(!inserted);
 
         let conn = lock_conn!(db.conn);
@@ -1235,6 +1448,256 @@ mod tests {
         drop(conn);
 
         fs::remove_dir_all(&tmp).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn chunked_sync_commits_once_per_chunk() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let commits = count_commits(&db)?;
+        let notifications = written_notifications();
+
+        let big = temp.path().join("big.jsonl");
+        write_lines(
+            &big,
+            (0..1200).map(|i| assistant_line(&format!("msg_big_{i}"), 10, Some("end_turn"))),
+        );
+        assert_eq!(sync_single_file(&db, &big)?, (1200, 0));
+        assert_eq!(commits.load(Ordering::SeqCst), 3, "500 + 500 + 200 行");
+        assert_eq!(get_sync_state(&db, &big.to_string_lossy())?.1, 1200);
+        assert_eq!(written_notifications(), notifications + 1);
+
+        // 小文件：行与同步游标在同一次提交里落库
+        commits.store(0, Ordering::SeqCst);
+        let small = temp.path().join("small.jsonl");
+        write_lines(
+            &small,
+            (0..10).map(|i| assistant_line(&format!("msg_small_{i}"), 10, Some("end_turn"))),
+        );
+        assert_eq!(sync_single_file(&db, &small)?, (10, 0));
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
+        assert_eq!(get_sync_state(&db, &small.to_string_lossy())?.1, 10);
+        assert_eq!(session_row_count(&db)?, 1210);
+
+        Ok(())
+    }
+
+    #[test]
+    fn failed_insert_rolls_back_chunk_and_keeps_cursor() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+
+        write_lines(
+            &file,
+            (0..5).map(|i| assistant_line(&format!("msg_{i}"), 10, Some("end_turn"))),
+        );
+        assert_eq!(sync_single_file(&db, &file)?, (5, 0));
+        let cursor_before = get_sync_state(&db, &file_key)?;
+
+        // 追加 505 条：第一块 500 条，第二块（最后一块）5 条，其中含 msg_boom
+        let appended: String = (5..510)
+            .map(|i| {
+                let id = if i == 507 {
+                    "msg_boom".to_string()
+                } else {
+                    format!("msg_{i}")
+                };
+                assistant_line(&id, 10, Some("end_turn")) + "\n"
+            })
+            .collect();
+        append(&file, &appended);
+        bump_mtime(&file, 10);
+        lock_conn!(db.conn).execute_batch(
+            "CREATE TRIGGER t BEFORE INSERT ON proxy_request_logs
+             WHEN NEW.request_id = 'session:msg_boom'
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )?;
+
+        let err = sync_single_file(&db, &file).expect_err("insert failure must surface");
+        assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+        assert_eq!(get_sync_state(&db, &file_key)?, cursor_before);
+        // 已提交的第一块保留，失败的最后一块整体回滚
+        assert_eq!(session_row_count(&db)?, 505);
+        assert!(stored_output_tokens(&db, "session:msg_506")?.is_empty());
+
+        lock_conn!(db.conn).execute_batch("DROP TRIGGER t;")?;
+        assert_eq!(sync_single_file(&db, &file)?, (5, 500));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 510);
+        assert_eq!(session_row_count(&db)?, 510);
+        assert_eq!(stored_output_tokens(&db, "session:msg_boom")?, vec![10]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn pricing_miss_cached_per_file() -> Result<(), AppError> {
+        const UNPRICED_MODEL: &str = "acme-unpriced-model";
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            assert!(find_model_pricing(&conn, UNPRICED_MODEL).is_none());
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        write_lines(
+            &file,
+            (0..50).map(|i| {
+                assistant_line(&format!("msg_{i}"), 10, Some("end_turn"))
+                    .replace("claude-sonnet-4-5", UNPRICED_MODEL)
+            }),
+        );
+
+        PRICING_CACHE_MISSES.with(|count| count.set(0));
+        assert_eq!(sync_single_file(&db, &file)?, (50, 0));
+        assert_eq!(PRICING_CACHE_MISSES.with(|count| count.get()), 1);
+
+        let zero_cost_rows: i64 = lock_conn!(db.conn).query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs
+             WHERE model = ?1 AND total_cost_usd = '0'",
+            [UNPRICED_MODEL],
+            |row| row.get(0),
+        )?;
+        assert_eq!(zero_cost_rows, 50);
+
+        Ok(())
+    }
+
+    #[test]
+    fn resync_without_new_usage_writes_nothing() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+        write_lines(
+            &file,
+            (0..10).map(|i| assistant_line(&format!("msg_{i}"), 10, Some("end_turn"))),
+        );
+        assert_eq!(sync_single_file(&db, &file)?, (10, 0));
+
+        let log_writes = count_log_writes(&db)?;
+        let notifications = written_notifications();
+
+        // 文件未变化
+        assert_eq!(sync_single_file(&db, &file)?, (0, 0));
+
+        // 游标丢失后整份重读：计数来自实际写入结果，而不是尝试次数
+        lock_conn!(db.conn).execute("DELETE FROM session_log_sync", [])?;
+        assert_eq!(sync_single_file(&db, &file)?, (0, 10));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 10);
+
+        assert_eq!(log_writes(), 0);
+        assert_eq!(written_notifications(), notifications);
+        assert_eq!(session_row_count(&db)?, 10);
+
+        Ok(())
+    }
+
+    /// 带指定 token（input, output, cache_read, cache_creation）与时间的可计费 assistant 行。
+    fn usage_line(msg_id: &str, tokens: [u32; 4], at: chrono::DateTime<chrono::Local>) -> String {
+        let [input, output, cache_read, cache_creation] = tokens;
+        serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": msg_id,
+                "model": "claude-sonnet-4-5",
+                "usage": {
+                    "input_tokens": input,
+                    "output_tokens": output,
+                    "cache_read_input_tokens": cache_read,
+                    "cache_creation_input_tokens": cache_creation
+                },
+                "stop_reason": "end_turn"
+            },
+            "timestamp": at.to_rfc3339(),
+            "sessionId": "session-rollup"
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn claude_reimport_after_cursor_loss_does_not_double_count() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let (old_day, proxy_day, today) = (
+            local_noon_days_ago(40),
+            local_noon_days_ago(45),
+            local_noon_days_ago(0),
+        );
+
+        // proxy_day 的会话消息与这条 proxy 日志重复：那天只会有 proxy provider 的汇总行
+        lock_conn!(db.conn).execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at, data_source
+            ) VALUES ('proxy-twin', 'p1', 'claude', 'claude-sonnet-4-5', 'claude-sonnet-4-5',
+                      100, 20, 10, 5, '0.10', 100, 200, ?1, 'proxy')",
+            [proxy_day.timestamp()],
+        )?;
+        write_lines(
+            &file,
+            [
+                usage_line("msg_old", [3, 40, 5000, 10000], old_day),
+                usage_line("msg_proxy_twin", [100, 20, 10, 5], proxy_day),
+                usage_line("msg_today", [3, 77, 5000, 10000], today),
+            ],
+        );
+        assert_eq!(sync_single_file(&db, &file)?, (2, 1));
+
+        db.rollup_and_prune(30)?;
+        let before = full_usage_summary(&db)?;
+        assert_eq!(before["totalRequests"], 3);
+
+        // 游标丢失（例如配置目录改变）后整份重读
+        lock_conn!(db.conn).execute("DELETE FROM session_log_sync", [])?;
+        assert_eq!(sync_single_file(&db, &file)?, (0, 3));
+
+        assert_eq!(full_usage_summary(&db)?, before);
+        assert!(stored_output_tokens(&db, "session:msg_old")?.is_empty());
+        assert!(stored_output_tokens(&db, "session:msg_proxy_twin")?.is_empty());
+        assert_eq!(stored_output_tokens(&db, "session:msg_today")?, vec![77]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn first_import_of_old_history_still_counted() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let old_day = local_noon_days_ago(40);
+
+        // 同一天只有其他 app 的汇总行，不影响 Claude 的首次导入
+        lock_conn!(db.conn).execute(
+            "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, request_count)
+             VALUES (?1, 'codex', '_codex_session', 'gpt-5.6-sol', 1)",
+            [old_day.date_naive().to_string()],
+        )?;
+        write_lines(
+            &file,
+            [usage_line("msg_old", [3, 40, 5000, 10000], old_day)],
+        );
+        assert_eq!(sync_single_file(&db, &file)?, (1, 0));
+
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let summary = db.get_usage_summary(None, None, Some("claude"), None, None)?;
+        assert_eq!(
+            (summary.total_requests, summary.total_output_tokens),
+            (1, 40)
+        );
+        let rolled_up: i64 = lock_conn!(db.conn).query_row(
+            "SELECT COUNT(*) FROM usage_daily_rollups
+             WHERE date = ?1 AND app_type = 'claude' AND provider_id = '_session'",
+            [old_day.date_naive().to_string()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(rolled_up, 1);
+
         Ok(())
     }
 }

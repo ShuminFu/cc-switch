@@ -19,16 +19,17 @@ use crate::gemini_config::get_gemini_dir;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_state, log_rolled_up_skips, metadata_modified_nanos, session_created_at,
+    update_sync_state, SessionSyncResult,
 };
 use crate::services::usage_stats::{
     find_existing_row, find_model_pricing, has_matching_proxy_usage_log,
-    session_snapshot_supersedes, update_session_snapshot, DedupKey, SessionCosts,
+    session_day_already_rolled_up, session_snapshot_supersedes, update_session_snapshot, DedupKey,
+    SessionCosts,
 };
 use rust_decimal::Decimal;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 const GEMINI_SESSION_DATA_SOURCE: &str = "gemini_session";
 
@@ -163,6 +164,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
 
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
+    let mut rolled_up_skipped: u32 = 0;
     let mut gemini_msg_count: i64 = 0;
 
     for msg in messages {
@@ -203,6 +205,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
             model,
             session_id.as_deref(),
             timestamp,
+            &mut rolled_up_skipped,
         ) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
@@ -212,6 +215,8 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
             }
         }
     }
+
+    log_rolled_up_skips("GEMINI-SYNC", &file_path_str, rolled_up_skipped);
 
     // 更新同步状态
     update_sync_state(db, &file_path_str, file_modified, gemini_msg_count)?;
@@ -229,7 +234,9 @@ fn parse_gemini_tokens(tokens: &serde_json::Value) -> GeminiTokens {
     }
 }
 
-/// 插入单条 Gemini 会话记录到 proxy_request_logs
+/// 插入单条 Gemini 会话记录到 proxy_request_logs，或用更新后的快照覆盖已导入的同一消息。
+///
+/// 所属本地日已被汇总的新消息不再导入，并累加 `rolled_up_skipped`。
 fn insert_gemini_session_entry(
     db: &Database,
     request_id: &str,
@@ -237,21 +244,11 @@ fn insert_gemini_session_entry(
     model: &str,
     session_id: Option<&str>,
     timestamp: Option<&str>,
+    rolled_up_skipped: &mut u32,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
 
-    let created_at = timestamp
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
+    let created_at = session_created_at(timestamp);
 
     // 合并 thoughts 到 output（思考 token 按输出计费）
     let output_tokens = tokens.output + tokens.thoughts;
@@ -272,6 +269,9 @@ fn insert_gemini_session_entry(
         if !session_snapshot_supersedes(row, &dedup_key, GEMINI_SESSION_DATA_SOURCE) {
             return Ok(false);
         }
+    } else if session_day_already_rolled_up(&conn, dedup_key.app_type, created_at)? {
+        *rolled_up_skipped += 1;
+        return Ok(false);
     } else if has_matching_proxy_usage_log(&conn, &dedup_key)? {
         return Ok(false);
     }
@@ -358,6 +358,7 @@ fn find_gemini_pricing(conn: &rusqlite::Connection, model_id: &str) -> Option<Mo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     #[test]
     fn test_collect_gemini_session_files_nonexistent() {
@@ -408,6 +409,7 @@ mod tests {
             "gemini-2.5-pro",
             Some("session-1"),
             Some("1970-01-01T00:16:45Z"),
+            &mut 0,
         )?;
         assert!(!inserted);
 
@@ -505,6 +507,116 @@ mod tests {
         bump_mtime(&file, 20);
         assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 1));
         assert_eq!(update_count(&db)?, 1);
+
+        Ok(())
+    }
+
+    /// 写入会话文件：每条消息为 (id, 距今天数, output)，input/cached 固定为 1000/200。
+    /// 同时把 mtime 推后，模拟 Gemini CLI 整体重写会话文件。
+    fn write_rollup_session(path: &Path, messages: &[(&str, i64, u64)], mtime_ahead_secs: u64) {
+        use crate::services::session_usage::local_noon_days_ago;
+
+        let messages: Vec<serde_json::Value> = messages
+            .iter()
+            .map(|(id, days_ago, output)| {
+                serde_json::json!({
+                    "id": id,
+                    "type": "gemini",
+                    "model": "gemini-2.5-pro",
+                    "timestamp": local_noon_days_ago(*days_ago).to_rfc3339(),
+                    "tokens": { "input": 1000, "output": output, "cached": 200, "thoughts": 0 }
+                })
+            })
+            .collect();
+        let session = serde_json::json!({ "sessionId": "gem-rollup", "messages": messages });
+        fs::write(path, session.to_string()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(mtime_ahead_secs))
+            .unwrap();
+    }
+
+    #[test]
+    fn gemini_resumed_session_does_not_reimport_rolled_up_messages() -> Result<(), AppError> {
+        use crate::services::session_usage::full_usage_summary;
+
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session-rollup.json");
+
+        write_rollup_session(&file, &[("m_old", 40, 40), ("m_today", 0, 77)], 0);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+        db.rollup_and_prune(30)?;
+        let before = full_usage_summary(&db)?;
+
+        // 恢复会话后追加一条消息：整份文件被重读
+        write_rollup_session(
+            &file,
+            &[("m_old", 40, 40), ("m_today", 0, 77), ("m_new", 0, 33)],
+            10,
+        );
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 2));
+
+        let after = full_usage_summary(&db)?;
+        assert_eq!(
+            after["totalRequests"],
+            before["totalRequests"].as_u64().unwrap() + 1
+        );
+        assert_eq!(
+            after["totalOutputTokens"],
+            before["totalOutputTokens"].as_u64().unwrap() + 33
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn gemini_proxy_duplicate_not_reimported_after_prune() -> Result<(), AppError> {
+        use crate::services::session_usage::{full_usage_summary, local_noon_days_ago};
+
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session-rollup.json");
+        lock_conn!(db.conn).execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at, data_source
+            ) VALUES ('proxy-twin', 'google', 'gemini', 'gemini-2.5-pro', 'gemini-2.5-pro',
+                      1000, 50, 200, 0, '0.01', 100, 200, ?1, 'proxy')",
+            [local_noon_days_ago(40).timestamp()],
+        )?;
+
+        write_rollup_session(&file, &[("m_twin", 40, 50), ("m_today", 0, 77)], 0);
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 1));
+        db.rollup_and_prune(30)?;
+        let before = full_usage_summary(&db)?;
+
+        write_rollup_session(
+            &file,
+            &[("m_twin", 40, 50), ("m_today", 0, 77), ("m_new", 0, 33)],
+            10,
+        );
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (1, 2));
+
+        let after = full_usage_summary(&db)?;
+        assert_eq!(
+            after["totalRequests"],
+            before["totalRequests"].as_u64().unwrap() + 1
+        );
+        assert_eq!(
+            after["totalOutputTokens"],
+            before["totalOutputTokens"].as_u64().unwrap() + 33
+        );
+        let twin_rows: i64 = lock_conn!(db.conn).query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs
+             WHERE request_id = 'gemini_session:gem-rollup:m_twin'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(twin_rows, 0);
 
         Ok(())
     }

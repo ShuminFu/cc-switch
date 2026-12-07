@@ -107,6 +107,17 @@ fn restrict_db_files(db_path: &Path) {
     }
 }
 
+/// 执行 `PRAGMA incremental_vacuum`，直到所有空闲页都被回收。
+///
+/// 该 PRAGMA 每回收一页就产出一行结果，而 `execute_batch` 只 step 一次（只回收
+/// 一页），所以必须把结果行读完。
+pub(crate) fn run_incremental_vacuum(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("PRAGMA incremental_vacuum")?;
+    let mut rows = stmt.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
+}
+
 fn register_db_change_hook(conn: &Connection) {
     conn.update_hook(Some(
         |action: Action, _database: &str, table: &str, _row_id: i64| match action {
@@ -171,17 +182,14 @@ impl Database {
         }
         db.ensure_model_pricing_seeded()?;
 
-        // Startup cleanup: prune old logs and reclaim space
-        if let Err(e) = db.cleanup_old_stream_check_logs(7) {
-            log::warn!("Startup stream_check_logs cleanup failed: {e}");
-        }
-        if let Err(e) = db.rollup_and_prune(crate::settings::effective_usage_log_retain_days()) {
-            log::warn!("Startup rollup_and_prune failed: {e}");
-        }
-        // Reclaim disk space after cleanup
+        // Log pruning (rollup_and_prune, stream check cleanup) is deliberately not done
+        // here: startup runs periodic_backup_if_needed only after the initial session-log
+        // sync, so usage the CLIs wrote while the app was closed is imported before its
+        // day can be rolled up. Pages freed by earlier deletes are still reclaimed here,
+        // since periodic maintenance only vacuums when it pruned something itself.
         {
             let conn = lock_conn!(db.conn);
-            if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
+            if let Err(e) = run_incremental_vacuum(&conn) {
                 log::warn!("Startup incremental vacuum failed: {e}");
             }
         }
