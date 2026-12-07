@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import {
   ProviderForm,
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
+import { requestProviderFormSubmit } from "@/components/providers/forms/helpers/requestProviderFormSubmit";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
 import { UniversalProviderPanel } from "@/components/universal";
 import { providerPresets } from "@/config/claudeProviderPresets";
@@ -59,6 +60,13 @@ export function AddProviderDialog({
   const [selectedUniversalPreset, setSelectedUniversalPreset] =
     useState<UniversalProviderPreset | null>(null);
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  // Unsaved edits in the provider form (Back/Escape ask before discarding).
+  // Not tracked on the universal tab or for Claude Desktop / Grok Build yet.
+  const [isFormDirty, setIsFormDirty] = useState(false);
+
+  useEffect(() => {
+    setIsFormDirty(false);
+  }, [open]);
 
   const handleUniversalProviderSave = useCallback(
     async (provider: UniversalProvider) => {
@@ -357,6 +365,9 @@ export function AddProviderDialog({
       onClose={() => onOpenChange(false)}
       footer={footer}
       contentClassName="pt-3"
+      isDirty={isFormDirty}
+      onSave={requestProviderFormSubmit}
+      saveDisabled={isFormSubmitting}
     >
       {showUniversalTab ? (
         <Tabs
@@ -379,6 +390,7 @@ export function AddProviderDialog({
               onSubmit={handleSubmit}
               onCancel={() => onOpenChange(false)}
               onSubmittingChange={setIsFormSubmitting}
+              onDirtyChange={setIsFormDirty}
               showButtons={false}
             />
           </TabsContent>
@@ -395,6 +407,7 @@ export function AddProviderDialog({
           onSubmit={handleSubmit}
           onCancel={() => onOpenChange(false)}
           onSubmittingChange={setIsFormSubmitting}
+          onDirtyChange={setIsFormDirty}
           showButtons={false}
         />
       )}

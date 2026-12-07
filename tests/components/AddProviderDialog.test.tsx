@@ -24,13 +24,42 @@ vi.mock("@/components/ui/dialog", () => ({
   ),
 }));
 
+// Props the Add dialog last passed to its (real) FullScreenPanel.
+const panelProps = vi.hoisted(() => ({
+  current: null as null | {
+    isDirty?: boolean;
+    onSave?: () => void;
+    saveDisabled?: boolean;
+  },
+}));
+
+vi.mock("@/components/common/FullScreenPanel", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/common/FullScreenPanel")
+    >();
+  return {
+    FullScreenPanel: (
+      props: React.ComponentProps<typeof actual.FullScreenPanel>,
+    ) => {
+      // Ignore nested panels (e.g. the universal-provider modal)
+      if (props.title === "provider.addNewProvider") {
+        panelProps.current = props;
+      }
+      return <actual.FullScreenPanel {...props} />;
+    },
+  };
+});
+
 let mockFormValues: ProviderFormValues;
 
 vi.mock("@/components/providers/forms/ProviderForm", () => ({
   ProviderForm: ({
     onSubmit,
+    onDirtyChange,
   }: {
     onSubmit: (values: ProviderFormValues) => void;
+    onDirtyChange?: (dirty: boolean) => void;
   }) => (
     <form
       id="provider-form"
@@ -38,12 +67,20 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
         event.preventDefault();
         onSubmit(mockFormValues);
       }}
-    />
+    >
+      <button type="button" onClick={() => onDirtyChange?.(true)}>
+        mark-dirty
+      </button>
+      <button type="button" onClick={() => onDirtyChange?.(false)}>
+        mark-clean
+      </button>
+    </form>
   ),
 }));
 
 describe("AddProviderDialog", () => {
   beforeEach(() => {
+    panelProps.current = null;
     mockFormValues = {
       name: "Test Provider",
       websiteUrl: "https://provider.example.com",
@@ -165,5 +202,50 @@ context_window = 500000
     const submitted = handleSubmit.mock.calls[0][0];
     expect(submitted.icon).toBeUndefined();
     expect(submitted.iconColor).toBeUndefined();
+  });
+  it("passes isDirty from onDirtyChange to the panel", () => {
+    const handleOpenChange = vi.fn();
+    render(
+      <AddProviderDialog
+        open
+        onOpenChange={handleOpenChange}
+        appId="opencode"
+        onSubmit={vi.fn()}
+      />,
+    );
+    expect(panelProps.current?.isDirty).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "mark-dirty" }));
+    expect(panelProps.current?.isDirty).toBe(true);
+
+    // Back asks before discarding instead of closing
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+    expect(handleOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "mark-clean" }));
+    expect(panelProps.current?.isDirty).toBe(false);
+  });
+
+  it("onSave submits the provider form", async () => {
+    const handleSubmit = vi.fn().mockResolvedValue(undefined);
+    const handleOpenChange = vi.fn();
+    render(
+      <AddProviderDialog
+        open
+        onOpenChange={handleOpenChange}
+        appId="claude"
+        onSubmit={handleSubmit}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "mark-dirty" }));
+    expect(panelProps.current?.saveDisabled).toBe(false);
+
+    // Mod+S through the real panel's keyboard handler
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+
+    await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
+    expect(handleSubmit.mock.calls[0][0].name).toBe("Test Provider");
+    // A successful save closes directly, without the discard prompt
+    expect(handleOpenChange).toHaveBeenCalledWith(false);
   });
 });

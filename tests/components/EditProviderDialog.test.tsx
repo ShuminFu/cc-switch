@@ -33,15 +33,26 @@ vi.mock("@/components/common/FullScreenPanel", () => ({
     isOpen,
     children,
     footer,
+    isDirty,
+    onSave,
+    saveDisabled,
   }: {
     isOpen: boolean;
     children: React.ReactNode;
     footer?: React.ReactNode;
+    isDirty?: boolean;
+    onSave?: () => void;
+    saveDisabled?: boolean;
   }) =>
     isOpen ? (
       <div>
         <div>{children}</div>
         <div>{footer}</div>
+        <span data-testid="panel-dirty">{String(isDirty)}</span>
+        <span data-testid="panel-save-disabled">{String(saveDisabled)}</span>
+        <button type="button" onClick={() => onSave?.()}>
+          panel-mod-s
+        </button>
       </div>
     ) : null,
 }));
@@ -50,6 +61,8 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
   ProviderForm: ({
     initialData,
     onSubmit,
+    onDirtyChange,
+    onSubmittingChange,
     isProxyTakeover,
   }: {
     initialData: {
@@ -71,6 +84,8 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
       iconColor?: string;
       providerKey?: string;
     }) => void;
+    onDirtyChange?: (dirty: boolean) => void;
+    onSubmittingChange?: (submitting: boolean) => void;
     isProxyTakeover?: boolean;
   }) => {
     formRenders.push(initialData.settingsConfig);
@@ -97,6 +112,15 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
         <output data-testid="is-proxy-takeover">
           {isProxyTakeover ? "true" : "false"}
         </output>
+        <button type="button" onClick={() => onDirtyChange?.(true)}>
+          mark-dirty
+        </button>
+        <button type="button" onClick={() => onDirtyChange?.(false)}>
+          mark-clean
+        </button>
+        <button type="button" onClick={() => onSubmittingChange?.(true)}>
+          mark-submitting
+        </button>
       </form>
     );
   },
@@ -513,6 +537,99 @@ describe("EditProviderDialog", () => {
         screen.queryByRole("status", { name: "common.loading" }),
       ).not.toBeInTheDocument();
       expect(apiMocks.getCurrent).not.toHaveBeenCalled();
+    });
+  });
+  describe("unsaved-changes guard and Mod+S", () => {
+    const opencodeProvider: Provider = {
+      id: "relay",
+      name: "Relay",
+      settingsConfig: { npm: "x", models: {} },
+    };
+
+    it("passes isDirty from onDirtyChange to the panel", () => {
+      const props = {
+        provider: opencodeProvider,
+        onOpenChange: vi.fn(),
+        onSubmit: vi.fn(),
+        appId: "opencode" as const,
+      };
+      const { rerender } = render(<EditProviderDialog open {...props} />);
+      expect(screen.getByTestId("panel-dirty").textContent).toBe("false");
+
+      fireEvent.click(screen.getByRole("button", { name: "mark-dirty" }));
+      expect(screen.getByTestId("panel-dirty").textContent).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "mark-clean" }));
+      expect(screen.getByTestId("panel-dirty").textContent).toBe("false");
+
+      // Reset when the panel is closed and opened again
+      fireEvent.click(screen.getByRole("button", { name: "mark-dirty" }));
+      rerender(<EditProviderDialog open={false} {...props} />);
+      rerender(<EditProviderDialog open {...props} />);
+      expect(screen.getByTestId("panel-dirty").textContent).toBe("false");
+    });
+
+    it("onSave submits the provider form", async () => {
+      const handleSubmit = vi.fn().mockResolvedValue(undefined);
+      const handleOpenChange = vi.fn();
+      render(
+        <EditProviderDialog
+          open
+          provider={opencodeProvider}
+          onOpenChange={handleOpenChange}
+          onSubmit={handleSubmit}
+          appId="opencode"
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "mark-dirty" }));
+      expect(screen.getByTestId("panel-save-disabled").textContent).toBe(
+        "false",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "panel-mod-s" }));
+      await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
+      expect(handleSubmit.mock.calls[0][0].provider.id).toBe("relay");
+      // A successful save closes directly (no discard prompt)
+      expect(handleOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it("Mod+S is disabled while submitting", () => {
+      render(
+        <EditProviderDialog
+          open
+          provider={opencodeProvider}
+          onOpenChange={vi.fn()}
+          onSubmit={vi.fn()}
+          appId="opencode"
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "mark-submitting" }));
+      expect(screen.getByTestId("panel-save-disabled").textContent).toBe(
+        "true",
+      );
+      expect(
+        screen.getByRole("button", { name: "common.save" }),
+      ).toBeDisabled();
+    });
+
+    it("Mod+S is disabled while the live config loads", async () => {
+      apiMocks.getOpenClawLiveProvider.mockReturnValue(new Promise(() => {}));
+      const handleSubmit = vi.fn();
+      render(
+        <EditProviderDialog
+          open
+          provider={{ ...opencodeProvider, settingsConfig: {} }}
+          onOpenChange={vi.fn()}
+          onSubmit={handleSubmit}
+          appId="openclaw"
+        />,
+      );
+      expect(screen.getByTestId("panel-save-disabled").textContent).toBe(
+        "true",
+      );
+      // No form is mounted yet, so the shortcut is a no-op anyway
+      fireEvent.click(screen.getByRole("button", { name: "panel-mod-s" }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(handleSubmit).not.toHaveBeenCalled();
     });
   });
 });

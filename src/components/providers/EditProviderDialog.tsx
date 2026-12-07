@@ -8,6 +8,7 @@ import {
   ProviderForm,
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
+import { requestProviderFormSubmit } from "@/components/providers/forms/helpers/requestProviderFormSubmit";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
 import { isAdditiveProviderApp } from "@/utils/providerCapabilities";
 
@@ -39,6 +40,13 @@ export function EditProviderDialog({
 }: EditProviderDialogProps) {
   const { t } = useTranslation();
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  // Unsaved edits in the provider form (Back/Escape ask before discarding).
+  // Not tracked for Claude Desktop / Grok Build yet.
+  const [isFormDirty, setIsFormDirty] = useState(false);
+
+  useEffect(() => {
+    setIsFormDirty(false);
+  }, [open]);
 
   // 默认使用传入的 provider.settingsConfig，若当前编辑对象是"当前生效供应商"，则尝试读取实时配置替换初始值
   const [liveSettings, setLiveSettings] = useState<Record<
@@ -220,6 +228,9 @@ export function EditProviderDialog({
       isOpen={open}
       title={t("provider.editProvider")}
       onClose={() => onOpenChange(false)}
+      isDirty={isFormDirty}
+      onSave={requestProviderFormSubmit}
+      saveDisabled={isFormSubmitting || isWaitingForLive}
       footer={
         <Button
           type="submit"
@@ -249,6 +260,7 @@ export function EditProviderDialog({
           onSubmit={handleSubmit}
           onCancel={() => onOpenChange(false)}
           onSubmittingChange={setIsFormSubmitting}
+          onDirtyChange={setIsFormDirty}
           initialData={initialData}
           showButtons={false}
           isProxyTakeover={isProxyTakeover}

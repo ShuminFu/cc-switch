@@ -113,6 +113,7 @@ import {
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
+import { useFormDirtyReporter } from "./hooks/useFormDirtyReporter";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import {
@@ -197,6 +198,13 @@ export interface ProviderFormProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
+  /**
+   * Unsaved-changes state for the panel's discard guard. Reported by the
+   * Claude/Codex/Gemini/OpenCode/OpenClaw/Hermes form only; the Claude Desktop
+   * and Grok Build forms keep their routes/mode/format in component state and
+   * do not report yet (their panels still get Mod+S).
+   */
+  onDirtyChange?: (dirty: boolean) => void;
   initialData?: {
     name?: string;
     websiteUrl?: string;
@@ -231,6 +239,7 @@ function ProviderFormFull({
   onUniversalPresetSelect,
   onManageUniversalProviders,
   onSubmittingChange,
+  onDirtyChange,
   initialData,
   showButtons = true,
   isProxyTakeover = false,
@@ -1673,6 +1682,40 @@ function ProviderFormFull({
     initialData,
   });
 
+  // Unsaved-changes guard: everything the user edits, serialized. Codex and
+  // Gemini keep their editors in hook state (not synced into settingsConfig),
+  // OMO keeps its draft separately and the additive apps their provider key;
+  // the other fields sync into settingsConfig.
+  // Meta-only state built at submit (pricing, request overrides, custom
+  // User-Agent, prompt-cache routing, ...) is not covered yet.
+  const dirtyFormValues = useWatch({
+    control: form.control,
+    name: [
+      "name",
+      "notes",
+      "websiteUrl",
+      "settingsConfig",
+      "icon",
+      "iconColor",
+    ],
+  });
+  const dirtySnapshot = JSON.stringify({
+    form: dirtyFormValues,
+    providerKey: providerKeyConfig?.value,
+    editors:
+      appId === "codex"
+        ? { codexAuth, codexConfig, codexCatalogModels }
+        : appId === "gemini"
+          ? { geminiEnv, geminiConfig }
+          : isAnyOmoCategory
+            ? { omo: omoDraft.mergedOmoJsonPreview }
+            : null,
+  });
+  const { onInteractCapture, resetBaseline } = useFormDirtyReporter(
+    dirtySnapshot,
+    onDirtyChange,
+  );
+
   // Add mode (OpenCode / OpenClaw / Hermes): the provider key last filled in
   // by a preset suggestion, so a later preset may replace it.
   const lastSuggestedKeyRef = useRef("");
@@ -1704,6 +1747,9 @@ function ProviderFormFull({
   };
 
   const handlePresetChange = (value: string) => {
+    // Picking a preset is not an edit: the form is clean until the next
+    // interaction (the preset click itself already captured a baseline).
+    if (!isEditMode) resetBaseline();
     setSelectedPresetId(value);
     if (value === "custom") {
       setActivePreset(null);
@@ -1933,6 +1979,8 @@ function ProviderFormFull({
         <form
           id="provider-form"
           onSubmit={form.handleSubmit(handleSubmit)}
+          onPointerDownCapture={onInteractCapture}
+          onKeyDownCapture={onInteractCapture}
           className="space-y-6 glass rounded-xl p-6 border border-white/10"
         >
           {!initialData && (
