@@ -2040,8 +2040,8 @@ impl SkillService {
     /// - 符号链接 / junction：始终可删（只删链接本身，不触及任何内容，
     ///   也覆盖存储位置迁移后仍指向旧 SSOT 的链接）；
     /// - 真实目录：仅当该应用可以启用 Skill、且内容哈希与 SSOT 中的同名副本一致时才算
-    ///   （Copy 模式或 Auto 回退复制产生的副本）；SSOT 副本缺失或哈希失败时一律视为外部内容。
-    ///   无法启用 Skill 的应用（OpenClaw）中不会有 CC Switch 的副本，其中与 SSOT 一致的
+    ///   （Copy 模式或 Auto 回退复制产生的副本）；SSOT 副本缺失、目录内含符号链接
+    ///   或哈希失败时一律视为外部内容。无法启用 Skill 的应用（OpenClaw）中不会有 CC Switch 的副本，其中与 SSOT 一致的
     ///   真实目录通常正是"从应用导入"时的来源目录；
     /// - 其他（普通文件等）：CC Switch 从不创建，视为外部内容。
     fn is_owned_app_entry(path: &Path, ssot_dir: &Path, directory: &str, app: &AppType) -> bool {
@@ -2057,6 +2057,13 @@ impl SkillService {
             return false;
         }
 
+        // CC Switch 的复制副本由 copy_dir_recursive 生成，内部链接都已展开为真实内容；
+        // 含链接的目录必然不是它的副本。先排除这类目录，也避免 compute_dir_hash 跟随
+        // 外部目录里指向祖先的链接（如两个 `x -> .`）陷入指数级遍历。
+        if !matches!(Self::dir_tree_contains_symlink(path), Ok(false)) {
+            return false;
+        }
+
         match (
             Self::compute_dir_hash(path),
             Self::compute_dir_hash(&ssot_path),
@@ -2064,6 +2071,21 @@ impl SkillService {
             (Ok(entry_hash), Ok(ssot_hash)) => entry_hash == ssot_hash,
             _ => false,
         }
+    }
+
+    /// 目录树中是否含有符号链接 / junction（遍历时不跟随链接）。
+    fn dir_tree_contains_symlink(dir: &Path) -> Result<bool> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                return Ok(true);
+            }
+            if file_type.is_dir() && Self::dir_tree_contains_symlink(&entry.path())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// 仅当应用目录中的同名条目归 CC Switch 所有时才删除（见 [`Self::is_owned_app_entry`]），

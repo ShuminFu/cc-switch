@@ -902,3 +902,31 @@ fn toggle_app_off_removes_entry_from_app() {
 
     reset_test_fs();
 }
+
+#[test]
+fn sync_to_app_keeps_disabled_dir_with_self_referencing_links() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+    let (ssot_skill, _claude_link, codex_foo) =
+        seed_claude_only_skill_with_foreign_codex_dir(home, &state);
+    fs::write(codex_foo.join("prompt.md"), "content A").expect("match SSOT content");
+    // Following these links while hashing would walk 2^40 paths before ELOOP stops it.
+    symlink_dir(std::path::Path::new("."), &codex_foo.join("loop-a"));
+    symlink_dir(std::path::Path::new("."), &codex_foo.join("loop-b"));
+
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("reconcile codex skills");
+
+    assert_eq!(
+        fs::read_to_string(codex_foo.join("prompt.md")).expect("read codex prompt"),
+        "content A",
+        "a directory with links inside was not copied by CC Switch and must be kept"
+    );
+    assert!(
+        ssot_skill.join("prompt.md").is_file(),
+        "SSOT contents must never be touched"
+    );
+
+    reset_test_fs();
+}
