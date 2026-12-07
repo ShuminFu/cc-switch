@@ -87,11 +87,12 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 
     live::write_live_with_common_config(&state.db, &AppType::Codex, provider)?;
     drop(switch_guard);
-    // 重写 live 会整体替换 config.toml（有意设计），[mcp_servers] 随之丢失，
-    // 写完必须立刻从 DB 重新投影启用的 MCP。只投影 Codex 而非
-    // sync_all_enabled：后者按 AppType::all() 顺序逐应用短路，排在 Codex
-    // 前面的无关应用 live 损坏（如 ~/.claude.json 坏 JSON）会阻断 Codex
-    // 的重投影，让刚被清掉的 [mcp_servers] 无人补回。
+    // 重写 live 会整体替换 config.toml（有意设计），但写入时沿用 live 原有的
+    // [mcp_servers] 表（见 carry_over_live_mcp_servers）；写完仍须立刻从 DB
+    // 重新投影启用的 MCP，让 DB 管理的条目按当前启用状态更新/移除。只投影
+    // Codex 而非 sync_all_enabled：后者按 AppType::all() 顺序逐应用短路，
+    // 排在 Codex 前面的无关应用 live 损坏（如 ~/.claude.json 坏 JSON）会
+    // 阻断 Codex 的重投影。
     // 投影失败降级为警告：走到这里 live 已按新开关状态落盘，开关事实上
     // 已生效；若把错误上抛，save_settings 会回滚开关设置，制造"设置=旧值、
     // live=新桶"的会话分裂——正是该回滚要防止的状态。MCP 投影可自愈
@@ -3310,7 +3311,7 @@ impl ProviderService {
         }
 
         // 切换重写了目标应用的 live，只重投影该应用的 MCP（Codex 的
-        // [mcp_servers] 与 live 同文件，整体替换后必须补回；其余应用的
+        // [mcp_servers] 与 live 同文件，整体替换后需按 DB 启用状态校正；其余应用的
         // MCP 文件独立于 live，投影是幂等维护）。不用全量 sync_all_enabled：
         // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）不该阻断切换。
         // 走到这里 DB is_current 与 live 都已落盘，切换事实上已成功；

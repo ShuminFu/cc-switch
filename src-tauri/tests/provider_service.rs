@@ -1164,6 +1164,174 @@ fn switch_codex_projects_mcp_despite_broken_claude_json() {
     );
 }
 
+fn mcp_test_server(id: &str, codex: bool, grokbuild: bool) -> McpServer {
+    McpServer {
+        id: id.into(),
+        name: id.into(),
+        server: json!({ "type": "stdio", "command": id }),
+        apps: McpApps {
+            claude: false,
+            codex,
+            gemini: false,
+            grokbuild,
+            opencode: false,
+            hermes: false,
+        },
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    }
+}
+
+/// Servers added outside CC Switch (e.g. `codex mcp add`) exist only in the
+/// live config.toml, which a provider switch rewrites. They must survive the
+/// switch untouched, while the MCP projection still adds DB-enabled servers
+/// and removes DB-managed servers disabled for Codex.
+#[test]
+fn switch_codex_keeps_unmanaged_live_mcp_servers() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let manual_section = "\n# added with `codex mcp add`\n[mcp_servers.manual]\ncommand = \"manual-cmd\"\nargs = [\"--flag\"]\nenabled = false\ntool_timeout_sec = 30\n";
+    let live_config = format!(
+        "model = \"gpt-5.5\"\nmodel_provider = \"aprov\"\n\n[model_providers.aprov]\nbase_url = \"https://a.example/v1\"\n\n[mcp_servers.codex-off]\ntype = \"stdio\"\ncommand = \"codex-off\"\n{manual_section}"
+    );
+    write_codex_live_atomic(&json!({ "OPENAI_API_KEY": "sk-a" }), Some(&live_config))
+        .expect("seed codex live config");
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Codex)
+            .expect("codex manager");
+        manager.current = "a".to_string();
+        for (id, base_url) in [("a", "https://a.example/v1"), ("b", "https://b.example/v1")] {
+            manager.providers.insert(
+                id.to_string(),
+                Provider::with_id(
+                    id.to_string(),
+                    id.to_uppercase(),
+                    json!({
+                        "auth": { "OPENAI_API_KEY": format!("sk-{id}") },
+                        "config": format!(
+                            "model = \"gpt-5.5\"\nmodel_provider = \"{id}prov\"\n\n[model_providers.{id}prov]\nbase_url = \"{base_url}\"\n"
+                        )
+                    }),
+                    None,
+                ),
+            );
+        }
+    }
+    let servers = config.mcp.servers.get_or_insert_with(Default::default);
+    servers.insert(
+        "echo-server".into(),
+        mcp_test_server("echo-server", true, false),
+    );
+    servers.insert(
+        "codex-off".into(),
+        mcp_test_server("codex-off", false, false),
+    );
+    let state = create_test_state_with_config(&config).expect("create test state");
+
+    ProviderService::switch(&state, AppType::Codex, "b").expect("switch should succeed");
+
+    let live = std::fs::read_to_string(cc_switch_lib::get_codex_config_path())
+        .expect("read config.toml after switch");
+    assert!(
+        live.contains("model_provider = \"bprov\""),
+        "live should hold provider B's config, got: {live}"
+    );
+    assert!(
+        live.contains(manual_section),
+        "the unmanaged server must survive the switch byte-identical, got: {live}"
+    );
+    assert!(
+        live.contains("[mcp_servers.echo-server]"),
+        "DB-enabled servers must still be projected, got: {live}"
+    );
+    assert!(
+        !live.contains("codex-off"),
+        "a DB-managed server disabled for Codex must still be removed, got: {live}"
+    );
+    toml::from_str::<toml::Table>(&live).expect("live config.toml stays valid TOML");
+}
+
+/// Grok Build keeps MCP servers in the same config.toml as the provider
+/// settings, so a switch must keep unmanaged live servers the same way.
+#[test]
+fn switch_grok_keeps_unmanaged_live_mcp_servers() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let grok_config = |id: &str| {
+        format!(
+            "[models]\ndefault = \"grok-4.5\"\n\n[model.\"grok-4.5\"]\nmodel = \"grok-4.5\"\nbase_url = \"https://{id}.example/v1\"\nname = \"{id}\"\napi_key = \"sk-{id}\"\napi_backend = \"responses\"\ncontext_window = 500000\n"
+        )
+    };
+    let manual_section =
+        "\n[mcp_servers.manual]\ncommand = \"manual-cmd\"\nstartup_timeout_sec = 5\n";
+    let grok_path = home.join(".grok").join("config.toml");
+    std::fs::create_dir_all(grok_path.parent().unwrap()).expect("create grok dir");
+    std::fs::write(
+        &grok_path,
+        format!(
+            "{}\n[mcp_servers.grok-off]\ncommand = \"grok-off\"\n{manual_section}",
+            grok_config("a")
+        ),
+    )
+    .expect("seed grok live config");
+
+    let state = create_test_state().expect("create test state");
+    // The legacy JSON migration only knows the Claude/Codex/Gemini flags.
+    for server in [
+        mcp_test_server("echo-server", false, true),
+        mcp_test_server("grok-off", false, false),
+    ] {
+        state.db.save_mcp_server(&server).expect("save MCP server");
+    }
+    for id in ["a", "b"] {
+        state
+            .db
+            .save_provider(
+                AppType::GrokBuild.as_str(),
+                &Provider::with_id(
+                    id.to_string(),
+                    id.to_uppercase(),
+                    json!({ "config": grok_config(id) }),
+                    None,
+                ),
+            )
+            .expect("save grok provider");
+    }
+    state
+        .db
+        .set_current_provider(AppType::GrokBuild.as_str(), "a")
+        .expect("set current grok provider");
+
+    ProviderService::switch(&state, AppType::GrokBuild, "b").expect("switch should succeed");
+
+    let live = std::fs::read_to_string(&grok_path).expect("read grok config after switch");
+    assert!(
+        live.contains("https://b.example/v1"),
+        "live should hold provider B's config, got: {live}"
+    );
+    assert!(
+        live.contains(manual_section),
+        "the unmanaged server must survive the switch byte-identical, got: {live}"
+    );
+    assert!(
+        live.contains("[mcp_servers.echo-server]"),
+        "DB-enabled servers must still be projected, got: {live}"
+    );
+    assert!(
+        !live.contains("grok-off"),
+        "a DB-managed server disabled for Grok Build must still be removed, got: {live}"
+    );
+}
+
 /// sync_all_enabled 的全量语义（配置导入 / 云同步恢复）：单个应用的
 /// live 损坏不阻断其余应用的投影，但失败必须聚合上报——调用方需要
 /// 知道结果不完整。历史实现按 AppType::all() 顺序 `?` 短路，Claude
@@ -2592,9 +2760,11 @@ command = "ghost-cmd"
         !live_after.contains("sk-a-live-secret"),
         "provider A's bearer token must not leak into B's live, got: {live_after}"
     );
+    // echo 不在 DB 中，属于用户自管的 live 条目：随 live 沿用，
+    // 而不是从 A 的存储快照复活（下方断言 A 的快照已剥离 mcp_servers）
     assert!(
-        !live_after.contains("mcp_servers"),
-        "no DB-enabled MCP servers, so live must not resurrect stale entries, got: {live_after}"
+        live_after.contains("[mcp_servers.echo]\ntype = \"stdio\"\ncommand = \"echo\"\n"),
+        "an MCP server unknown to the DB must be carried over from live, got: {live_after}"
     );
     assert!(
         !live_after.contains("ghost-legacy"),
