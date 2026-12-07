@@ -524,6 +524,30 @@ impl DownloadedRepo {
     }
 }
 
+/// 复制模式下写入应用目录副本中的隐藏标记文件，内容为副本写入时的 `compute_dir_hash`。
+///
+/// 以 `.` 开头：`compute_dir_hash`、目录扫描与 skills.zip 打包都会忽略它。
+const COPY_MARKER_FILE: &str = ".cc-switch-copy";
+
+/// 应用 skills 目录中与托管 skill 同名的条目的归属。
+///
+/// 删除或替换应用目录条目前先分类：只有可证明属于 CC Switch 的条目才能直接删除，
+/// 其余条目可能是用户手写或编辑过的内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppEntry {
+    /// 条目不存在
+    Missing,
+    /// 指向 SSOT 内的符号链接
+    SsotLink,
+    /// 其他符号链接（删除链接本身不会丢失数据）
+    OtherLink,
+    /// CC Switch 复制出且未被修改的副本：哈希等于其标记中的哈希，
+    /// 或（无标记的旧版副本）等于 SSOT 中该 skill 的哈希
+    OwnedCopy,
+    /// 其他一切：编辑过的副本、用户手写的目录、普通文件、无法计算哈希的条目
+    Foreign,
+}
+
 /// 生成暂存/替换用兄弟目录的唯一后缀：`<pid>-<纳秒时间戳>-<进程内序号>`。
 fn swap_nonce() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1152,9 +1176,12 @@ impl SkillService {
         let backup_path =
             Self::create_uninstall_backup(&skill)?.map(|path| path.to_string_lossy().to_string());
 
-        // 从所有应用目录删除
+        // 从所有应用目录删除。必须在删除 SSOT 之前：无标记的旧版副本要与 SSOT 比较哈希才能认定归属。
+        // 未启用该 skill 的应用只删除可证明属于 CC Switch 的条目，用户自己的同名目录原样保留。
         for app in AppType::all() {
-            let _ = Self::remove_from_app(&skill.directory, &app);
+            if let Err(e) = Self::remove_from_app(&skill, &app) {
+                log::warn!("从 {app:?} 删除 Skill {} 失败: {e:#}", skill.directory);
+            }
         }
 
         // 从 SSOT 删除
@@ -1720,15 +1747,15 @@ impl SkillService {
             .ok_or_else(|| anyhow!("Skill not found: {id}"))?;
         ensure_safe_skill_dir(&skill.directory)?;
 
-        // 更新状态
-        skill.apps.set_enabled_for(app, enabled);
-
-        // 同步文件
+        // 同步文件（按切换前的启用状态判断应用目录中同名条目的归属）
         if enabled {
             Self::sync_to_app_dir(&skill.directory, app)?;
         } else {
-            Self::remove_from_app(&skill.directory, app)?;
+            Self::remove_from_app(&skill, app)?;
         }
+
+        // 更新状态
+        skill.apps.set_enabled_for(app, enabled);
 
         // 更新数据库
         db.update_skill_apps(id, &skill.apps)?;
@@ -2171,8 +2198,77 @@ impl SkillService {
         canonical_target.starts_with(&canonical_ssot)
     }
 
-    /// 从应用目录删除 Skill（支持 symlink 和真实目录）
-    pub fn remove_from_app(directory: &str, app: &AppType) -> Result<()> {
+    /// 对应用目录中与托管 skill 同名的条目分类，见 [`AppEntry`]。
+    ///
+    /// `ssot_skill_dir` 用于判断无标记的旧版副本；读取元数据或计算哈希失败时一律视为 `Foreign`。
+    fn classify_app_entry(path: &Path, ssot_dir: &Path, ssot_skill_dir: &Path) -> AppEntry {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return AppEntry::Missing,
+            Err(e) => {
+                log::warn!("读取应用 Skill 条目失败 {}: {e}", path.display());
+                return AppEntry::Foreign;
+            }
+        };
+
+        if metadata.file_type().is_symlink() {
+            return if Self::is_symlink_to_ssot(path, ssot_dir) {
+                AppEntry::SsotLink
+            } else {
+                AppEntry::OtherLink
+            };
+        }
+        if !metadata.is_dir() {
+            return AppEntry::Foreign;
+        }
+
+        let actual = match Self::compute_dir_hash(path) {
+            Ok(hash) => hash,
+            Err(e) => {
+                log::debug!("计算应用 Skill 条目哈希失败 {}: {e:#}", path.display());
+                return AppEntry::Foreign;
+            }
+        };
+        let expected = match Self::read_copy_marker(path) {
+            Ok(Some(hash)) => hash,
+            // 无标记的旧版副本：只有与 SSOT 内容一致时才认定为我们的副本
+            Ok(None) => match Self::compute_dir_hash(ssot_skill_dir) {
+                Ok(hash) => hash,
+                Err(_) => return AppEntry::Foreign,
+            },
+            Err(e) => {
+                log::warn!("读取复制标记失败 {}: {e:#}", path.display());
+                return AppEntry::Foreign;
+            }
+        };
+
+        if actual == expected {
+            AppEntry::OwnedCopy
+        } else {
+            AppEntry::Foreign
+        }
+    }
+
+    /// 读取副本中的复制标记（标记文件不存在时返回 `Ok(None)`）
+    fn read_copy_marker(dir: &Path) -> Result<Option<String>> {
+        let marker = dir.join(COPY_MARKER_FILE);
+        match fs::read_to_string(&marker) {
+            Ok(content) => Ok(Some(content.trim().to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => {
+                Err(anyhow::Error::new(e).context(format!("failed to read {}", marker.display())))
+            }
+        }
+    }
+
+    /// 从应用目录删除托管 skill 的同名条目。
+    ///
+    /// 按 skill 当前是否对该应用启用决定规则：
+    /// - 未启用：该位置不是我们放置的，只删除指向 SSOT 的链接和未修改的副本；
+    ///   其他链接与不属于 CC Switch 的目录/文件原样保留并记录警告；
+    /// - 已启用：链接与副本照常删除。
+    pub fn remove_from_app(skill: &InstalledSkill, app: &AppType) -> Result<()> {
+        let directory = skill.directory.as_str();
         ensure_safe_skill_dir(directory)?;
         if matches!(app, AppType::ClaudeDesktop) {
             return Ok(());
@@ -2180,13 +2276,40 @@ impl SkillService {
 
         let app_dir = Self::get_app_skills_dir(app)?;
         let skill_path = app_dir.join(directory);
+        let ssot_dir = Self::get_ssot_dir()?;
+        let ssot_skill_dir = ssot_dir.join(directory);
 
-        if skill_path.exists() || Self::is_symlink(&skill_path) {
-            Self::remove_path(&skill_path)?;
-            log::debug!("Skill {directory} 已从 {app:?} 删除");
+        if skill.apps.is_enabled_for(app) {
+            if skill_path.exists() || Self::is_symlink(&skill_path) {
+                Self::remove_path(&skill_path)?;
+                log::debug!("Skill {directory} 已从 {app:?} 删除");
+            }
+            return Ok(());
         }
 
+        if Self::remove_owned_entry(&skill_path, &ssot_dir, &ssot_skill_dir)? {
+            log::debug!("Skill {directory} 已从 {app:?} 删除");
+        }
         Ok(())
+    }
+
+    /// 删除未启用该 skill 的应用目录中的同名条目，但仅限可证明属于 CC Switch 的条目
+    /// （指向 SSOT 的链接、未修改的副本）。返回是否删除了条目。
+    fn remove_owned_entry(path: &Path, ssot_dir: &Path, ssot_skill_dir: &Path) -> Result<bool> {
+        match Self::classify_app_entry(path, ssot_dir, ssot_skill_dir) {
+            AppEntry::Missing => Ok(false),
+            AppEntry::SsotLink | AppEntry::OwnedCopy => {
+                Self::remove_path(path)?;
+                Ok(true)
+            }
+            kind @ (AppEntry::OtherLink | AppEntry::Foreign) => {
+                log::warn!(
+                    "保留不属于 CC Switch 的同名 Skill 条目（该 skill 未对此应用启用）: {} ({kind:?})",
+                    path.display()
+                );
+                Ok(false)
+            }
+        }
     }
 
     /// 同步所有已启用的 Skills 到指定应用
@@ -2216,7 +2339,9 @@ impl SkillService {
 
                 if let Some(skill) = indexed_skills.get(&dir_name.to_lowercase()) {
                     if !skill.apps.is_enabled_for(app) {
-                        Self::remove_path(&path)?;
+                        // 只删除可证明属于 CC Switch 的条目：同名目录可能是用户自己的 skill
+                        let ssot_skill_dir = ssot_dir.join(&skill.directory);
+                        Self::remove_owned_entry(&path, &ssot_dir, &ssot_skill_dir)?;
                     }
                     continue;
                 }
@@ -3204,8 +3329,19 @@ impl SkillService {
                 None => (install_name.clone(), None),
             };
 
-            // 复制到 SSOT（先暂存再换入，复制失败不会留下半成品目录）
+            // SSOT 中已有未登记的同名目录：与已登记的冲突一样跳过，不覆盖
+            // （统一存储 `~/.agents/skills` 下它可能属于其他工具）
             let dest = ssot_dir.join(&install_name);
+            if dest.exists() || Self::is_symlink(&dest) {
+                log::warn!(
+                    "Skill directory '{}' already exists in the SSOT but is not managed by CC Switch, skipping: {}",
+                    install_name,
+                    dest.display()
+                );
+                continue;
+            }
+
+            // 复制到 SSOT（先暂存再换入，复制失败不会留下半成品目录）
             Self::stage_and_swap_dir(&skill_dir, &dest)?;
 
             // 计算内容哈希
@@ -4498,5 +4634,75 @@ mod tests {
             fs::read_to_string(backups[0].path().join("skill").join("prompt.md")).expect("read"),
             "installed"
         );
+    }
+
+    // ---------- 应用目录条目归属 ----------
+
+    #[test]
+    fn classify_app_entry_cases() {
+        let temp = tempdir().expect("tempdir");
+        let ssot = temp.path().join("ssot");
+        let ssot_skill = ssot.join("demo");
+        write_skill(&ssot_skill, "Demo");
+        fs::write(ssot_skill.join("prompt.md"), "v1").expect("write prompt");
+        let app = temp.path().join("app");
+        fs::create_dir_all(&app).expect("create app dir");
+        let classify =
+            |name: &str| SkillService::classify_app_entry(&app.join(name), &ssot, &ssot_skill);
+
+        assert_eq!(classify("missing"), AppEntry::Missing);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&ssot_skill, app.join("ssot-link")).expect("ssot link");
+            assert_eq!(classify("ssot-link"), AppEntry::SsotLink);
+
+            let elsewhere = temp.path().join("elsewhere");
+            write_skill(&elsewhere, "Elsewhere");
+            symlink(&elsewhere, app.join("other-link")).expect("other link");
+            assert_eq!(classify("other-link"), AppEntry::OtherLink);
+            symlink(temp.path().join("nope"), app.join("dangling")).expect("dangling link");
+            assert_eq!(classify("dangling"), AppEntry::OtherLink);
+        }
+
+        // 无标记的旧版副本：与 SSOT 一致才属于我们
+        SkillService::copy_dir_recursive(&ssot_skill, &app.join("legacy")).expect("copy");
+        assert_eq!(classify("legacy"), AppEntry::OwnedCopy);
+
+        // 有标记的副本：哈希与标记一致即属于我们（与 SSOT 无关）
+        let marked = app.join("marked");
+        SkillService::copy_dir_recursive(&ssot_skill, &marked).expect("copy");
+        let marked_hash = SkillService::compute_dir_hash(&marked).expect("hash");
+        fs::write(marked.join(COPY_MARKER_FILE), format!("{marked_hash}\n")).expect("marker");
+        assert_eq!(classify("marked"), AppEntry::OwnedCopy);
+
+        // 编辑过的有标记副本
+        let edited = app.join("edited");
+        SkillService::copy_dir_recursive(&marked, &edited).expect("copy");
+        fs::write(edited.join("prompt.md"), "user edit").expect("edit");
+        assert_eq!(classify("edited"), AppEntry::Foreign);
+
+        // 用户手写的目录（无标记、内容不同于 SSOT）与普通文件
+        let hand_written = app.join("hand-written");
+        write_skill(&hand_written, "Mine");
+        assert_eq!(classify("hand-written"), AppEntry::Foreign);
+        fs::write(app.join("plain-file"), "file").expect("write file");
+        assert_eq!(classify("plain-file"), AppEntry::Foreign);
+
+        // SSOT 变更后：有标记的未修改副本仍属于我们，无标记的旧版副本不再能证明归属
+        fs::write(ssot_skill.join("prompt.md"), "v2").expect("update ssot");
+        assert_eq!(classify("marked"), AppEntry::OwnedCopy);
+        assert_eq!(classify("legacy"), AppEntry::Foreign);
+
+        // 无法计算哈希（悬空链接）视为 Foreign
+        #[cfg(unix)]
+        {
+            let broken = app.join("broken");
+            SkillService::copy_dir_recursive(&ssot_skill, &broken).expect("copy");
+            std::os::unix::fs::symlink(temp.path().join("gone"), broken.join("data.txt"))
+                .expect("dangling inner link");
+            assert_eq!(classify("broken"), AppEntry::Foreign);
+        }
     }
 }

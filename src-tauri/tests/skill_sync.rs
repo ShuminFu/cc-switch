@@ -558,3 +558,220 @@ fn sync_to_app_skips_invalid_directory_rows() {
         "valid rows must still be synced"
     );
 }
+
+// ---------- 应用目录中用户自己的同名目录（SYNC-21） ----------
+
+type TreeSnapshot = std::collections::BTreeMap<String, Option<Vec<u8>>>;
+
+/// 读取目录树（相对路径 -> 文件内容；目录为 `None`），用于逐字节比较
+fn snapshot_tree(dir: &std::path::Path) -> TreeSnapshot {
+    fn walk(base: &std::path::Path, current: &std::path::Path, out: &mut TreeSnapshot) {
+        for entry in fs::read_dir(current).expect("read dir").flatten() {
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(base)
+                .expect("relative path")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if entry.file_type().expect("file type").is_dir() {
+                out.insert(rel, None);
+                walk(base, &path, out);
+            } else {
+                out.insert(rel, Some(fs::read(&path).expect("read file")));
+            }
+        }
+    }
+    let mut out = TreeSnapshot::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn backup_entries(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let dir = home.join(".cc-switch").join("skill-backups");
+    let mut entries: Vec<_> = fs::read_dir(&dir)
+        .map(|entries| entries.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    entries.sort();
+    entries
+}
+
+fn backup_source_path(backup: &std::path::Path) -> String {
+    let metadata: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(backup.join("meta.json")).expect("read backup metadata"),
+    )
+    .expect("parse backup metadata");
+    metadata["sourcePath"]
+        .as_str()
+        .expect("sourcePath")
+        .to_string()
+}
+
+fn managed_skill_row(directory: &str, apps: SkillApps) -> InstalledSkill {
+    InstalledSkill {
+        id: format!("local:{directory}"),
+        name: "Managed".to_string(),
+        description: None,
+        directory: directory.to_string(),
+        repo_owner: None,
+        repo_name: None,
+        repo_branch: None,
+        readme_url: None,
+        apps,
+        installed_at: 0,
+        content_hash: None,
+        updated_at: 0,
+    }
+}
+
+/// SSOT 中的托管 skill `foo` 与 Claude 目录中用户手写的同名目录（内容不同、无标记）
+fn seed_managed_and_hand_written(
+    home: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let ssot_skill = home.join(".cc-switch").join("skills").join("foo");
+    write_skill(&ssot_skill, "Managed");
+    fs::write(ssot_skill.join("prompt.md"), "managed content").expect("write ssot prompt");
+
+    let claude_dir = home.join(".claude").join("skills").join("foo");
+    write_skill(&claude_dir, "Mine");
+    fs::write(claude_dir.join("notes.md"), "hand-written").expect("write notes");
+    fs::create_dir_all(claude_dir.join("nested")).expect("create nested");
+    fs::write(claude_dir.join("nested").join("deep.txt"), "deep").expect("write deep");
+    (ssot_skill, claude_dir)
+}
+
+#[test]
+fn sync_to_app_leaves_foreign_dir_of_disabled_skill() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let (_ssot_skill, claude_dir) = seed_managed_and_hand_written(home);
+    let before = snapshot_tree(&claude_dir);
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&managed_skill_row(
+            "foo",
+            SkillApps {
+                codex: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save skill");
+
+    SkillService::sync_to_app(&state.db, &AppType::Claude).expect("sync claude");
+
+    assert_eq!(
+        snapshot_tree(&claude_dir),
+        before,
+        "the user's own dir must be byte-identical"
+    );
+    assert!(
+        backup_entries(home).is_empty(),
+        "no backup is needed for an entry that is left alone"
+    );
+}
+
+#[test]
+fn uninstall_leaves_foreign_dir_in_disabled_app() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let (ssot_skill, claude_dir) = seed_managed_and_hand_written(home);
+    let before = snapshot_tree(&claude_dir);
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&managed_skill_row(
+            "foo",
+            SkillApps {
+                codex: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save skill");
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("sync codex");
+    let codex_entry = home.join(".codex").join("skills").join("foo");
+    assert!(codex_entry.join("SKILL.md").exists(), "codex entry synced");
+
+    SkillService::uninstall(&state.db, "local:foo").expect("uninstall");
+
+    assert_eq!(
+        snapshot_tree(&claude_dir),
+        before,
+        "the user's own dir in a disabled app must be byte-identical"
+    );
+    assert!(
+        !codex_entry.exists() && fs::symlink_metadata(&codex_entry).is_err(),
+        "the managed entry in the enabled app is removed"
+    );
+    assert!(!ssot_skill.exists(), "the SSOT dir is removed");
+
+    // 只有卸载前的 SSOT 备份，没有为 Claude 中的用户目录创建备份
+    let backups = backup_entries(home);
+    assert_eq!(backups.len(), 1, "only the uninstall backup: {backups:?}");
+    assert_eq!(
+        std::path::PathBuf::from(backup_source_path(&backups[0])),
+        ssot_skill,
+        "the uninstall backup is taken from the SSOT"
+    );
+}
+
+#[test]
+fn install_from_zip_skips_unregistered_ssot_dir() {
+    use std::io::Write;
+
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    // 其他工具放在 SSOT 中的同名目录（未登记到 CC Switch）
+    let ssot_dir = home.join(".cc-switch").join("skills");
+    let other = ssot_dir.join("zipped-skill");
+    write_skill(&other, "Other Tool");
+    fs::write(other.join("data.txt"), "belongs to another tool").expect("write data");
+    let before = snapshot_tree(&other);
+
+    let zip_path = home.join("zipped-skill.zip");
+    {
+        let file = fs::File::create(&zip_path).expect("create zip");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer
+            .start_file("zipped-skill/SKILL.md", options)
+            .expect("start file");
+        writer
+            .write_all(b"---\nname: From Zip\ndescription: zip\n---\n")
+            .expect("write SKILL.md");
+        writer.finish().expect("finish zip");
+    }
+
+    let state = create_test_state().expect("create test state");
+    let installed = SkillService::install_from_zip(&state.db, &zip_path, &AppType::Claude)
+        .expect("install from zip");
+
+    assert!(
+        installed.is_empty(),
+        "nothing may be installed over the unregistered dir: {installed:?}"
+    );
+    assert_eq!(snapshot_tree(&other), before, "SSOT dir must be untouched");
+    assert!(
+        state
+            .db
+            .get_all_installed_skills()
+            .expect("query skills")
+            .is_empty(),
+        "no DB row is created"
+    );
+    assert!(
+        !home
+            .join(".claude")
+            .join("skills")
+            .join("zipped-skill")
+            .exists(),
+        "nothing is synced to the app"
+    );
+
+    let _ = fs::remove_file(&zip_path);
+}
