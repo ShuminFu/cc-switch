@@ -1758,6 +1758,7 @@ fn log_forward_error(
     is_streaming: bool,
     error: &ProxyError,
 ) {
+    // 日志关闭时连错误信息（可含最多 64 KiB 上游响应体）都不必构造
     if !usage_logging_enabled(state) {
         return;
     }
