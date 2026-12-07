@@ -1806,6 +1806,22 @@ fn initialize_common_config_snippets(state: &store::AppState) {
             .should_auto_extract_config_snippet(app_type.as_str())
             .unwrap_or(false)
         {
+            // Stored snippets are never migrated; only report (by name, never value)
+            // Gemini keys that the current extractor would no longer share.
+            if matches!(app_type, crate::app_config::AppType::Gemini) {
+                if let Ok(Some(snippet)) = state.db.get_config_snippet(app_type.as_str()) {
+                    let dropped =
+                        crate::services::provider::ProviderService::gemini_snippet_excluded_keys(
+                            &snippet,
+                        );
+                    if !dropped.is_empty() {
+                        log::warn!(
+                            "Stored Gemini common config snippet keeps keys the extractor now drops: {}",
+                            dropped.join(", ")
+                        );
+                    }
+                }
+            }
             continue;
         }
 
