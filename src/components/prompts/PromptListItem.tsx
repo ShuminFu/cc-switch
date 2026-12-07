@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { Edit3, Trash2 } from "lucide-react";
+import { Copy, Edit3, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Prompt } from "@/lib/api";
 import PromptToggle from "./PromptToggle";
@@ -11,6 +11,7 @@ interface PromptListItemProps {
   onToggle: (id: string, enabled: boolean) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  onCopyTo?: (id: string) => void;
 }
 
 const PromptListItem: React.FC<PromptListItemProps> = ({
@@ -19,6 +20,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
   onToggle,
   onEdit,
   onDelete,
+  onCopyTo,
 }) => {
   const { t } = useTranslation();
 
@@ -54,6 +56,18 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
           >
             <Edit3 size={16} />
           </Button>
+          {onCopyTo && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => onCopyTo(id)}
+              title={t("prompts.copyTo")}
+              aria-label={t("prompts.copyTo")}
+            >
+              <Copy size={16} />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

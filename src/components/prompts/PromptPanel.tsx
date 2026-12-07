@@ -6,6 +6,7 @@ import { usePromptActions } from "@/hooks/usePromptActions";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import PromptListItem from "./PromptListItem";
 import PromptFormPanel from "./PromptFormPanel";
+import { CopyPromptDialog } from "./CopyPromptDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 
 interface PromptPanelProps {
@@ -23,6 +24,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
     const { t } = useTranslation();
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [editingId, setEditingId] = useState<string | null>(null);
+    const [copyingId, setCopyingId] = useState<string | null>(null);
     const [confirmDialog, setConfirmDialog] = useState<{
       isOpen: boolean;
       titleKey: string;
@@ -137,6 +139,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
                   onToggle={toggleEnabled}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
+                  onCopyTo={setCopyingId}
                 />
               ))}
             </div>
@@ -162,6 +165,15 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
             onCancel={() => setConfirmDialog(null)}
           />
         )}
+
+        <CopyPromptDialog
+          open={copyingId !== null}
+          appId={appId}
+          prompt={copyingId ? (prompts[copyingId] ?? null) : null}
+          onOpenChange={(isOpen) => {
+            if (!isOpen) setCopyingId(null);
+          }}
+        />
       </div>
     );
   },

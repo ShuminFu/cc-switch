@@ -1945,6 +1945,11 @@
     "disableFailed": "Failed to disable",
     "importSuccess": "Imported successfully",
     "importFailed": "Failed to import",
+    "copyTo": "Copy to other apps",
+    "copyToTitle": "Copy \"{{name}}\" to other apps",
+    "copyToHint": "Each selected app gets a disabled copy. Enable it there to write it to that app's prompt file (CLAUDE.md, AGENTS.md or GEMINI.md).",
+    "copyToResult": "Copy finished: {{created}} created, {{skipped}} already present, {{failed}} failed",
+    "copyToNoTargets": "No other app with prompts is shown. Turn on more apps in Settings to copy prompts to them.",
     "confirm": {
       "deleteTitle": "Confirm Delete",
       "deleteMessage": "Are you sure you want to delete prompt \"{{name}}\"?"

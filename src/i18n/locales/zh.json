@@ -1945,6 +1945,11 @@
     "disableFailed": "禁用失败",
     "importSuccess": "导入成功",
     "importFailed": "导入失败",
+    "copyTo": "复制到其他应用",
+    "copyToTitle": "将「{{name}}」复制到其他应用",
+    "copyToHint": "所选应用会各自获得一份未启用的副本。在对应应用中启用后，才会写入其提示词文件（CLAUDE.md、AGENTS.md 或 GEMINI.md）。",
+    "copyToResult": "复制完成：新建 {{created}} 个，已存在 {{skipped}} 个，失败 {{failed}} 个",
+    "copyToNoTargets": "没有其他已显示且支持提示词的应用。请先在设置中显示更多应用。",
     "confirm": {
       "deleteTitle": "确认删除",
       "deleteMessage": "确定要删除提示词 \"{{name}}\" 吗？"
