@@ -37,9 +37,9 @@ use super::{
         transform_responses,
     },
     response_processor::{
-        create_logged_passthrough_stream, process_response, read_decoded_body,
-        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        usage_logging_enabled, SseUsageCollector,
+        create_logged_passthrough_stream, non_streaming_body_timeout, process_response,
+        read_decoded_body, strip_entity_headers_for_rebuilt_body,
+        strip_hop_by_hop_response_headers, usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
     types::*,
@@ -493,28 +493,13 @@ async fn handle_claude_transform(
             connection_guard,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return Ok((sse_response_headers(), body).into_response());
     }
 
     // 非流式响应转换 (OpenAI/Responses → Anthropic)
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
-    let (mut response_headers, _status, body_bytes) =
+    let body_timeout = non_streaming_body_timeout(&ctx.app_config);
+    let (response_headers, _status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
 
     let body_str = String::from_utf8_lossy(&body_bytes);
@@ -605,32 +590,48 @@ async fn handle_claude_transform(
     // 在上游缺 stream_options.include_usage 时没有 usage，写入只会产生无意义空行
     spawn_claude_usage_log(state, ctx, &anthropic_response, status.as_u16(), false);
 
-    // 构建响应
-    let mut builder = axum::response::Response::builder().status(status);
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
+    build_rebuilt_json_response(status, response_headers, &anthropic_response, ctx.tag)
+}
 
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
+/// 转换后流式响应的固定响应头。
+fn sse_response_headers() -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-cache"),
+    );
+    headers
+}
 
-    builder = builder.header(
+/// 用改写后的 JSON 体重建非流式响应：沿用上游状态码与其余响应头，剥掉在重建
+/// body 后失真的实体头与 hop-by-hop 头，并把 Content-Type 统一为唯一的
+/// `application/json`（上游原值可能是 text/event-stream 等）。
+fn build_rebuilt_json_response(
+    status: StatusCode,
+    mut upstream_headers: axum::http::HeaderMap,
+    body: &Value,
+    tag: &str,
+) -> Result<axum::response::Response, ProxyError> {
+    let body = serde_json::to_vec(body).map_err(|e| {
+        log::error!("[{tag}] 序列化重建的响应体失败: {e}");
+        ProxyError::TransformError(format!("Failed to serialize response: {e}"))
+    })?;
+
+    strip_entity_headers_for_rebuilt_body(&mut upstream_headers);
+    strip_hop_by_hop_response_headers(&mut upstream_headers);
+    upstream_headers.insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/json"),
     );
 
-    let response_body = serde_json::to_vec(&anthropic_response).map_err(|e| {
-        log::error!("[Claude] 序列化响应失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize response: {e}"))
-    })?;
-
-    let body = axum::body::Body::from(response_body);
-    builder.body(body).map_err(|e| {
-        log::error!("[Claude] 构建响应失败: {e}");
-        ProxyError::Internal(format!("Failed to build response: {e}"))
-    })
+    let mut response = axum::response::Response::new(axum::body::Body::from(body));
+    *response.status_mut() = status;
+    *response.headers_mut() = upstream_headers;
+    Ok(response)
 }
 
 fn endpoint_with_query(uri: &axum::http::Uri, endpoint: &str) -> String {
@@ -808,107 +809,28 @@ pub async fn handle_responses(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(state, request, AppType::Codex, "Codex", "codex").await
+    handle_responses_endpoint(
+        state,
+        request,
+        AppType::Codex,
+        "Codex",
+        "codex",
+        "/responses",
+    )
+    .await
 }
 
 pub async fn handle_grokbuild_responses(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
+    handle_responses_endpoint(
         state,
         request,
         AppType::GrokBuild,
         "Grok Build",
         "grokbuild",
-    )
-    .await
-}
-
-async fn handle_responses_for_app(
-    state: ProxyState,
-    request: axum::extract::Request,
-    app_type: AppType,
-    tag: &'static str,
-    app_type_str: &'static str,
-) -> Result<axum::response::Response, ProxyError> {
-    let (parts, req_body) = request.into_parts();
-    let method = parts.method.clone();
-    let uri = parts.uri;
-    let mut headers = parts.headers;
-    let extensions = parts.extensions;
-    let body_bytes = read_request_body(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes, MAX_REQUEST_BODY_BYTES)?;
-    let body = parse_json_body(&body_bytes)?;
-
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
-    let endpoint = endpoint_with_query(&uri, "/responses");
-
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let codex_tool_context = transform_codex_chat::build_codex_tool_context_from_request(&body);
-
-    let forwarder = ctx.create_forwarder(&state);
-    let mut result = match forwarder
-        .forward_with_retry(
-            &app_type,
-            method,
-            &endpoint,
-            body,
-            headers,
-            extensions,
-            ctx.get_providers(),
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(mut err) => {
-            if let Some(provider) = err.provider.take() {
-                ctx.provider = provider;
-            }
-            log_forward_error(&state, &ctx, is_stream, &err.error);
-            return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
-        }
-    };
-
-    let connection_guard = result.connection_guard.take();
-    ctx.outbound_model = result.outbound_model.take();
-    ctx.provider = result.provider;
-    let response = result.response;
-
-    if super::providers::should_convert_codex_responses_to_anthropic(&ctx.provider, &endpoint) {
-        return handle_codex_anthropic_to_responses_transform(
-            response,
-            &ctx,
-            &state,
-            is_stream,
-            connection_guard,
-            codex_tool_context,
-        )
-        .await;
-    }
-
-    if super::providers::should_convert_codex_responses_to_chat(&ctx.provider, &endpoint) {
-        return handle_codex_chat_to_responses_transform(
-            response,
-            &ctx,
-            &state,
-            is_stream,
-            connection_guard,
-            codex_tool_context,
-        )
-        .await;
-    }
-
-    process_response(
-        response,
-        &ctx,
-        &state,
-        &CODEX_PARSER_CONFIG,
-        connection_guard,
+        "/responses",
     )
     .await
 }
@@ -918,29 +840,41 @@ pub async fn handle_responses_compact(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_compact_for_app(state, request, AppType::Codex, "Codex", "codex").await
+    handle_responses_endpoint(
+        state,
+        request,
+        AppType::Codex,
+        "Codex",
+        "codex",
+        "/responses/compact",
+    )
+    .await
 }
 
 pub async fn handle_grokbuild_responses_compact(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_compact_for_app(
+    handle_responses_endpoint(
         state,
         request,
         AppType::GrokBuild,
         "Grok Build",
         "grokbuild",
+        "/responses/compact",
     )
     .await
 }
 
-async fn handle_responses_compact_for_app(
+/// Responses 系列端点（`/responses`、`/responses/compact`）的共用处理流程；
+/// `endpoint` 是转发到上游的路径（客户端 query 原样保留）。
+async fn handle_responses_endpoint(
     state: ProxyState,
     request: axum::extract::Request,
     app_type: AppType,
     tag: &'static str,
     app_type_str: &'static str,
+    endpoint: &'static str,
 ) -> Result<axum::response::Response, ProxyError> {
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
@@ -953,7 +887,7 @@ async fn handle_responses_compact_for_app(
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
-    let endpoint = endpoint_with_query(&uri, "/responses/compact");
+    let endpoint = endpoint_with_query(&uri, endpoint);
 
     let is_stream = body
         .get("stream")
@@ -1117,28 +1051,13 @@ async fn handle_codex_chat_to_responses_transform(
             connection_guard,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return Ok((sse_response_headers(), body).into_response());
     }
 
     let _connection_guard = connection_guard;
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
-    let (mut response_headers, status, body_bytes) =
+    let body_timeout = non_streaming_body_timeout(&ctx.app_config);
+    let (response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
     let chat_response: Value = match serde_json::from_slice(&body_bytes) {
@@ -1221,31 +1140,7 @@ async fn handle_codex_chat_to_responses_transform(
         });
     }
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let response_body = serde_json::to_vec(&responses_response).map_err(|e| {
-        log::error!("[Codex] 序列化 Responses 响应失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses response: {e}"))
-    })?;
-
-    builder
-        .body(axum::body::Body::from(response_body))
-        .map_err(|e| {
-            log::error!("[Codex] 构建 Responses 响应失败: {e}");
-            ProxyError::Internal(format!("Failed to build response: {e}"))
-        })
+    build_rebuilt_json_response(status, response_headers, &responses_response, ctx.tag)
 }
 
 /// Response-transform handler for the Codex (Responses) ↔ Anthropic Messages gateway.
@@ -1286,13 +1181,8 @@ async fn handle_codex_anthropic_to_responses_transform(
         );
     }
 
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
-    let (mut response_headers, status, body_bytes) =
+    let body_timeout = non_streaming_body_timeout(&ctx.app_config);
+    let (response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
     let anthropic_response: Value = match serde_json::from_slice(&body_bytes) {
@@ -1385,30 +1275,7 @@ async fn handle_codex_anthropic_to_responses_transform(
         });
     }
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let response_body = serde_json::to_vec(&responses_response).map_err(|e| {
-        log::error!("[Codex] Failed to serialize Responses response: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses response: {e}"))
-    })?;
-
-    builder
-        .body(axum::body::Body::from(response_body))
-        .map_err(|e| {
-            log::error!("[Codex] Failed to build Responses response: {e}");
-            ProxyError::Internal(format!("Failed to build response: {e}"))
-        })
+    build_rebuilt_json_response(status, response_headers, &responses_response, ctx.tag)
 }
 
 fn build_codex_anthropic_sse_response(
@@ -1483,18 +1350,8 @@ fn build_codex_anthropic_sse_response(
         connection_guard,
     );
 
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        "Content-Type",
-        axum::http::HeaderValue::from_static("text/event-stream"),
-    );
-    headers.insert(
-        "Cache-Control",
-        axum::http::HeaderValue::from_static("no-cache"),
-    );
-
     let body = axum::body::Body::from_stream(logged_stream);
-    Ok((headers, body).into_response())
+    Ok((sse_response_headers(), body).into_response())
 }
 
 /// 把上游 Chat Completions 的错误响应转换为 Responses API 错误形状。
@@ -1508,13 +1365,8 @@ async fn handle_codex_chat_error_response(
     ctx: &RequestContext,
     status: axum::http::StatusCode,
 ) -> Result<axum::response::Response, ProxyError> {
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
-    let (mut response_headers, _status, body_bytes) =
+    let body_timeout = non_streaming_body_timeout(&ctx.app_config);
+    let (response_headers, _status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
 
     // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
@@ -1540,29 +1392,7 @@ async fn handle_codex_chat_error_response(
 
     let responses_error = transform_codex_chat::chat_error_to_response_error(Some(&parsed_value));
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let body = serde_json::to_vec(&responses_error).map_err(|e| {
-        log::error!("[Codex] 序列化 Responses 错误体失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses error: {e}"))
-    })?;
-
-    builder.body(axum::body::Body::from(body)).map_err(|e| {
-        log::error!("[Codex] 构建 Responses 错误响应失败: {e}");
-        ProxyError::Internal(format!("Failed to build response: {e}"))
-    })
+    build_rebuilt_json_response(status, response_headers, &responses_error, ctx.tag)
 }
 
 /// 把转发层（非上游响应）的失败构造成富化的 Codex 错误响应。
@@ -1992,12 +1822,72 @@ async fn log_usage(
 #[cfg(test)]
 mod tests {
     use super::{
-        body_snippet, codex_proxy_error_code, codex_proxy_error_json, decode_codex_request_body,
-        handle_chat_completions, parse_gemini_body, parse_json_body, read_request_body,
-        should_use_claude_transform_streaming, upstream_body_parse_error,
+        body_snippet, build_rebuilt_json_response, codex_proxy_error_code, codex_proxy_error_json,
+        decode_codex_request_body, handle_chat_completions, parse_gemini_body, parse_json_body,
+        read_request_body, should_use_claude_transform_streaming, sse_response_headers,
+        upstream_body_parse_error,
     };
     use crate::proxy::ProxyError;
+    use axum::http::{header, HeaderMap, StatusCode};
     use bytes::Bytes;
+    use http_body_util::BodyExt;
+
+    #[test]
+    fn sse_response_headers_mark_event_stream_without_caching() {
+        let headers = sse_response_headers();
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers[header::CONTENT_TYPE], "text/event-stream");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    }
+
+    #[tokio::test]
+    async fn rebuilt_json_response_drops_stale_entity_and_hop_by_hop_headers() {
+        let mut upstream = HeaderMap::new();
+        for (name, value) in [
+            ("content-type", "text/event-stream"),
+            ("content-length", "999"),
+            ("content-encoding", "gzip"),
+            ("transfer-encoding", "chunked"),
+            ("connection", "keep-alive, x-hop"),
+            ("x-hop", "1"),
+            ("keep-alive", "timeout=5"),
+            ("x-request-id", "req-1"),
+        ] {
+            upstream.append(name, value.parse().unwrap());
+        }
+        upstream.append("set-cookie", "a=1".parse().unwrap());
+        upstream.append("set-cookie", "b=2".parse().unwrap());
+
+        let body = serde_json::json!({"id": "resp_1"});
+        let response =
+            build_rebuilt_json_response(StatusCode::CREATED, upstream, &body, "Test").unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let headers = response.headers();
+        let content_types: Vec<_> = headers.get_all(header::CONTENT_TYPE).iter().collect();
+        assert_eq!(content_types, ["application/json"]);
+        for stripped in [
+            "content-length",
+            "content-encoding",
+            "transfer-encoding",
+            "connection",
+            "x-hop",
+            "keep-alive",
+        ] {
+            assert!(
+                !headers.contains_key(stripped),
+                "{stripped} must be dropped"
+            );
+        }
+        assert_eq!(headers["x-request-id"], "req-1");
+        assert_eq!(headers.get_all("set-cookie").iter().count(), 2);
+
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            body
+        );
+    }
 
     #[test]
     fn upstream_body_parse_error_carries_field_diagnostics() {

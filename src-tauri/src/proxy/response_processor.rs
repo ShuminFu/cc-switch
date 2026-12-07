@@ -10,6 +10,7 @@ use super::{
     hyper_client::ProxyResponse,
     server::ProxyState,
     sse::{strip_sse_field, take_sse_block},
+    types::AppProxyConfig,
     usage::parser::TokenUsage,
     ProxyError,
 };
@@ -77,6 +78,17 @@ pub(crate) fn strip_entity_headers_for_rebuilt_body(headers: &mut HeaderMap) {
 /// 非流式上游响应体解压后的大小上限：压缩炸弹（几 KB 的 gzip/zstd 膨胀成数 GB）
 /// 不能在内存里无界展开。
 pub(crate) const MAX_UPSTREAM_DECODED_BYTES: usize = 256 * 1024 * 1024;
+
+/// 非流式响应体的整包读取超时（传给 [`read_decoded_body`]）。
+///
+/// 仅在故障转移开启且配置值非零时生效；否则返回 `Duration::ZERO`（不限时）。
+pub(crate) fn non_streaming_body_timeout(cfg: &AppProxyConfig) -> Duration {
+    if cfg.auto_failover_enabled && cfg.non_streaming_timeout > 0 {
+        Duration::from_secs(cfg.non_streaming_timeout as u64)
+    } else {
+        Duration::ZERO
+    }
+}
 
 /// 读取响应体并在需要时解压，确保 headers 与返回 body 一致。
 ///
@@ -233,13 +245,7 @@ pub async fn handle_non_streaming(
     // guard 在函数 scope 内持有，整包响应读取完成后随函数返回一并 drop
     _connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
-    // 整包超时：仅在故障转移开启且配置值非零时生效
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            Duration::ZERO
-        };
+    let body_timeout = non_streaming_body_timeout(&ctx.app_config);
     let (mut response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     strip_hop_by_hop_response_headers(&mut response_headers);
@@ -865,6 +871,32 @@ mod tests {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(payload).unwrap();
         Bytes::from(encoder.finish().unwrap())
+    }
+
+    #[test]
+    fn non_streaming_body_timeout_requires_failover_and_a_positive_timeout() {
+        let cfg = |auto_failover_enabled, non_streaming_timeout| AppProxyConfig {
+            app_type: "codex".to_string(),
+            enabled: true,
+            auto_failover_enabled,
+            max_retries: 0,
+            streaming_first_byte_timeout: 0,
+            streaming_idle_timeout: 0,
+            non_streaming_timeout,
+            circuit_failure_threshold: 4,
+            circuit_success_threshold: 2,
+            circuit_timeout_seconds: 60,
+            circuit_error_rate_threshold: 0.6,
+            circuit_min_requests: 10,
+        };
+
+        assert_eq!(
+            non_streaming_body_timeout(&cfg(true, 30)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(non_streaming_body_timeout(&cfg(true, 0)), Duration::ZERO);
+        assert_eq!(non_streaming_body_timeout(&cfg(false, 30)), Duration::ZERO);
+        assert_eq!(non_streaming_body_timeout(&cfg(false, 0)), Duration::ZERO);
     }
 
     #[test]
