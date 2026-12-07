@@ -583,3 +583,188 @@ async fn gemini_get_models_with_empty_body_reaches_upstream() {
 
     server.stop().await.expect("stop proxy server");
 }
+
+fn codex_provider(id: &str, base_url: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("Codex {id}"),
+        json!({
+            "base_url": base_url,
+            "auth": {"OPENAI_API_KEY": format!("sk-{id}")}
+        }),
+        None,
+    )
+}
+
+/// 请求体前置处理（读取 → 解压 → 解析 JSON）把格式错误的 JSON 映射为 400：
+/// 不转发上游、不写 usage 日志（错误发生在 `RequestContext::new` 之前）。
+/// 每个被测路由所属的 app 都配置了指向同一录制上游的当前供应商，
+/// 因此“未转发”断言对每条路由都有意义。
+///
+/// 413 只由单元测试覆盖（`read_request_body`、`decode_codex_request_body`、
+/// `ProxyError` 的 `IntoResponse`）：上限 `MAX_REQUEST_BODY_BYTES` 是 200MB 常量。
+#[tokio::test]
+#[serial]
+async fn malformed_json_body_returns_400_without_logging_or_forwarding() {
+    let _home = TempHome::new();
+    let (addr, requests) =
+        spawn_recording_upstream(json_response(StatusCode::OK, r#"{"ok":true}"#)).await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    install_current_provider(
+        &db,
+        AppType::Claude,
+        &claude_provider("a", &format!("http://{addr}/a"), "sk-e2e-a", 1),
+    );
+    install_current_provider(
+        &db,
+        AppType::Codex,
+        &codex_provider("codex-a", &format!("http://{addr}/codex/v1")),
+    );
+    install_current_provider(
+        &db,
+        AppType::Gemini,
+        &Provider::with_id(
+            "g".to_string(),
+            "Gemini Mock".to_string(),
+            json!({
+                "env": {
+                    "GOOGLE_GEMINI_BASE_URL": format!("http://{addr}/g"),
+                    "GEMINI_API_KEY": "AIza-e2e-key"
+                }
+            }),
+            None,
+        ),
+    );
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    for path in [
+        "/v1/messages",
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1/responses/compact",
+        "/v1beta/models/gemini-2.5-pro:generateContent",
+    ] {
+        let response = client()
+            .post(format!("http://127.0.0.1:{port}{path}"))
+            .header("content-type", "application/json")
+            .body(r#"{"model":"#)
+            .send()
+            .await
+            .expect("send malformed request through proxy");
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "malformed JSON on {path} must be a client error"
+        );
+        let body: Value = response.json().await.expect("error body is JSON");
+        assert_eq!(body["error"]["type"], "proxy_error", "{path}: {body}");
+    }
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let rows = usage_rows(&db);
+    assert!(
+        rows.is_empty(),
+        "rejected bodies must not be logged: {rows:?}"
+    );
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "rejected bodies must not reach the upstream"
+    );
+
+    server.stop().await.expect("stop proxy server");
+}
+
+/// Responses Compact 路由必须转发到上游的 `/responses/compact`，而不是普通的
+/// `/responses`；Grok Build 走自己的 provider 命名空间。
+#[tokio::test]
+#[serial]
+async fn responses_compact_reaches_upstream_compact_endpoint() {
+    let _home = TempHome::new();
+    let upstream_body = r#"{"id":"resp_1","object":"response","output":[],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}"#;
+    let (addr, requests) =
+        spawn_recording_upstream(json_response(StatusCode::OK, upstream_body)).await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    install_current_provider(
+        &db,
+        AppType::Codex,
+        &codex_provider("codex-a", &format!("http://{addr}/codex/v1")),
+    );
+    install_current_provider(
+        &db,
+        AppType::GrokBuild,
+        &codex_provider("grok-a", &format!("http://{addr}/grok/v1")),
+    );
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    for (path, expected_upstream, expected_provider) in [
+        (
+            "/v1/responses/compact",
+            "/codex/v1/responses/compact",
+            "codex-a",
+        ),
+        ("/v1/responses", "/codex/v1/responses", "codex-a"),
+        (
+            "/grokbuild/v1/responses/compact",
+            "/grok/v1/responses/compact",
+            "grok-a",
+        ),
+    ] {
+        let response = client()
+            .post(format!("http://127.0.0.1:{port}{path}"))
+            .header("authorization", "Bearer PROXY_MANAGED")
+            .json(&json!({"model": "gpt-5", "input": "hi"}))
+            .send()
+            .await
+            .expect("send Responses request through proxy");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let body = response.bytes().await.expect("read proxy response");
+        assert_eq!(body.as_ref(), upstream_body.as_bytes(), "{path}");
+
+        let upstream_request = requests
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("upstream recorded the request");
+        assert_eq!(upstream_request.method, Method::POST, "{path}");
+        assert_eq!(upstream_request.path_and_query, expected_upstream, "{path}");
+        let expected_auth = format!("Bearer sk-{expected_provider}");
+        assert_eq!(
+            upstream_request
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some(expected_auth.as_str()),
+            "{path}"
+        );
+        let forwarded: Value =
+            serde_json::from_slice(&upstream_request.body).expect("upstream body is JSON");
+        assert_eq!(forwarded["input"], "hi", "{path}");
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+
+    let rows = wait_for_usage_rows(&db, 3).await;
+    assert_eq!(
+        rows.len(),
+        3,
+        "expected one usage row per request: {rows:?}"
+    );
+    let mut logged: Vec<_> = rows
+        .iter()
+        .map(|row| (row.provider_id.as_str(), row.app_type.as_str()))
+        .collect();
+    logged.sort_unstable();
+    assert_eq!(
+        logged,
+        [
+            ("codex-a", "codex"),
+            ("codex-a", "codex"),
+            ("grok-a", "grokbuild"),
+        ]
+    );
+    assert!(rows.iter().all(|row| row.status_code == 200), "{rows:?}");
+
+    server.stop().await.expect("stop proxy server");
+}
