@@ -1,5 +1,42 @@
 use std::process::Command;
 
+use crate::session_manager::providers::is_safe_session_id;
+
+/// The resume command templates the session providers produce, up to the session id.
+///
+/// Keep in sync with the `resume_command` builders in `session_manager/providers/*.rs`;
+/// a new template must be added here (and to the validator tests below) or its sessions
+/// cannot be resumed in a terminal.
+const RESUME_COMMAND_PREFIXES: &[&str] = &[
+    "claude --resume ",
+    "codex resume ",
+    "gemini --resume ",
+    "grok --resume ",
+    "opencode -s ",
+];
+
+/// Check that a frontend-supplied resume command is exactly one of the backend templates
+/// (`<prefix><id>`, single spaces, nothing trailing) with an id that passes
+/// [`is_safe_session_id`].
+///
+/// `launch_session_terminal` splices the command into a shell string, so anything else
+/// (extra tokens, `;`, `&&`, quotes, `$(`) is refused before any terminal is launched.
+pub(crate) fn validate_resume_command(command: &str) -> Result<(), String> {
+    let is_template = RESUME_COMMAND_PREFIXES
+        .iter()
+        .any(|prefix| command.strip_prefix(prefix).is_some_and(is_safe_session_id));
+
+    if is_template {
+        Ok(())
+    } else {
+        Err(format!("Unsupported resume command: {command:?}"))
+    }
+}
+
+/// macOS session-resume launchers. Linux resumes through
+/// `commands::misc::launch_terminal_running` instead (see `launch_session_terminal`), so
+/// this dispatcher and the launchers below are unused there.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn launch_terminal(
     target: &str,
     command: &str,
@@ -11,7 +48,7 @@ pub fn launch_terminal(
     }
 
     if !cfg!(target_os = "macos") {
-        return Err("Terminal resume is only supported on macOS".to_string());
+        return Err("Terminal resume is only supported on macOS and Linux".to_string());
     }
 
     match target {
@@ -325,7 +362,7 @@ fn build_custom_command_line(
 ///
 /// Fails (instead of silently dropping the `cd`) when the directory cannot be
 /// quoted unambiguously for every common login shell; see [`quote_cwd_for_shell`].
-fn build_shell_command(command: &str, cwd: Option<&str>) -> Result<String, String> {
+pub(crate) fn build_shell_command(command: &str, cwd: Option<&str>) -> Result<String, String> {
     match cwd {
         Some(dir) if !dir.trim().is_empty() => {
             Ok(format!("cd {} && {}", quote_cwd_for_shell(dir)?, command))
@@ -367,6 +404,65 @@ fn escape_osascript(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const UUID_ID: &str = "4f8a2c1e-9b3d-4e5f-8a7b-1c2d3e4f5a6b";
+
+    /// One case per provider template in `RESUME_COMMAND_PREFIXES`. A provider that adds a
+    /// new resume template must add it to the validator and to this test.
+    #[test]
+    fn validate_resume_command_accepts_every_provider_template() {
+        for command in [
+            format!("claude --resume {UUID_ID}"),
+            format!("codex resume {UUID_ID}"),
+            format!("gemini --resume {UUID_ID}"),
+            format!("grok --resume {UUID_ID}"),
+            format!("opencode -s {UUID_ID}"),
+            "opencode -s ses_1".to_string(),
+            "codex resume 0193b1e2-7c4d-7a8b-9c0d-1e2f3a4b5c6d".to_string(),
+        ] {
+            assert_eq!(validate_resume_command(&command), Ok(()), "{command}");
+        }
+        assert_eq!(
+            RESUME_COMMAND_PREFIXES.len(),
+            5,
+            "update the cases above when adding a template"
+        );
+    }
+
+    #[test]
+    fn validate_resume_command_rejects_injection_and_unknown_commands() {
+        for command in [
+            String::new(),
+            "claude --resume".to_string(),
+            "claude --resume ".to_string(),
+            format!("claude --resume {UUID_ID}; rm -rf ~"),
+            format!("claude --resume {UUID_ID} && x"),
+            format!("claude --resume {UUID_ID} "),
+            format!("claude --resume  {UUID_ID}"),
+            format!(" claude --resume {UUID_ID}"),
+            format!("claude  --resume {UUID_ID}"),
+            format!("claude --resume {UUID_ID}\nid"),
+            format!("claude --resume {UUID_ID} --dangerously-skip-permissions"),
+            format!("claude --continue {UUID_ID}"),
+            format!("rm --resume {UUID_ID}"),
+            format!("/usr/bin/claude --resume {UUID_ID}"),
+            format!("bash -c {UUID_ID}"),
+            "claude --resume -rf".to_string(),
+            "codex resume --last".to_string(),
+            "claude --resume 'abc'".to_string(),
+            "claude --resume \"abc\"".to_string(),
+            "claude --resume $(id)".to_string(),
+            "claude --resume abc$(id)".to_string(),
+            "claude --resume `id`".to_string(),
+            "claude --resume a|b".to_string(),
+            format!("claude --resume {}", "a".repeat(129)),
+        ] {
+            assert!(
+                validate_resume_command(&command).is_err(),
+                "{command:?} must be rejected"
+            );
+        }
+    }
 
     #[test]
     fn build_shell_command_keeps_command_without_cwd_prefix_when_not_provided() {

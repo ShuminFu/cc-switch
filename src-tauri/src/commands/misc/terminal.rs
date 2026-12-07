@@ -48,7 +48,7 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 
 /// 获取用户默认 shell 的完整路径；异常或被污染的 SHELL 回退到平台默认值。
 #[cfg_attr(windows, allow(dead_code))]
-fn get_user_shell() -> String {
+pub(crate) fn get_user_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|shell| valid_user_shell_path(shell))
@@ -89,11 +89,18 @@ fn build_provider_command_line(shell: &str, config_path: &str, cwd: Option<&Path
         })
         .unwrap_or(claude_command);
 
+    build_user_shell_command_line(shell, &command)
+}
+
+/// 构建 `'<shell>' <flag> '<inner>'`：通过用户 shell 的交互模式（zsh 为 `-lic`，其余 `-ic`，
+/// sh/dash 为 `-c`）执行 `inner`，让 GUI 拉起的终端也加载用户 PATH（nvm、volta、`~/.local/bin`）。
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn build_user_shell_command_line(shell: &str, inner: &str) -> String {
     format!(
         "{} {} {}",
         shell_single_quote(shell),
         provider_command_flag_for_shell(shell),
-        shell_single_quote(&command)
+        shell_single_quote(inner)
     )
 }
 
@@ -661,28 +668,137 @@ fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Linux: 根据用户首选终端启动
+/// Linux 终端候选表：终端名 + 在 `sh <script>` 之前传入的参数，按默认尝试顺序排列。
+///
+/// 这是 Linux 上唯一的终端列表，`launch_linux_terminal` 与 `launch_terminal_running`
+/// 都经由 [`spawn_first_linux_terminal`] 使用它；新增终端或修正参数只需改这里。
 #[cfg(target_os = "linux")]
-fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> Result<(), String> {
+const LINUX_TERMINALS: &[(&str, &[&str])] = &[
+    ("gnome-terminal", &["--"]),
+    ("konsole", &["-e"]),
+    ("xfce4-terminal", &["-e"]),
+    ("mate-terminal", &["--"]),
+    ("lxterminal", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("kitty", &["-e"]),
+    ("ghostty", &["-e"]),
+];
+
+/// 不在 PATH 上时额外查找终端可执行文件的固定目录（按顺序）。
+#[cfg(target_os = "linux")]
+const LINUX_FALLBACK_BIN_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
+
+/// 按尝试顺序列出 Linux 终端候选：首选终端排第一（使用表中的参数，未知终端用 `-e`），
+/// 其余表内终端按原顺序跟随且不重复。空字符串视为未设置首选终端。
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_terminal_candidates(
+    preferred: Option<&str>,
+) -> Vec<(String, Vec<&'static str>)> {
+    let preferred = preferred.filter(|name| !name.is_empty());
+    let mut candidates = Vec::with_capacity(LINUX_TERMINALS.len() + 1);
+
+    if let Some(pref) = preferred {
+        let pref_args = LINUX_TERMINALS
+            .iter()
+            .find(|(name, _)| *name == pref)
+            .map(|(_, args)| args.to_vec())
+            .unwrap_or_else(|| vec!["-e"]); // 未知终端的默认参数
+        candidates.push((pref.to_string(), pref_args));
+    }
+
+    candidates.extend(
+        LINUX_TERMINALS
+            .iter()
+            .filter(|(name, _)| Some(*name) != preferred)
+            .map(|(name, args)| (name.to_string(), args.to_vec())),
+    );
+    candidates
+}
+
+/// 在进程内查找可执行文件（不再派生 `which`）。
+///
+/// - 含 `/` 的名称直接检查该路径（与 `Command::new("/abs/path")` 一致）；
+/// - 否则依次查找 `path_var` 中的绝对目录（忽略空项与相对目录，避免按应用工作目录解析），
+///   再查找 `extra_dirs`；
+/// - 仅接受跟随符号链接后为普通文件且带执行权限的路径；
+/// - 返回找到的路径本身而不做 canonicalize，使 `x-terminal-emulator` 这类 alternatives
+///   符号链接保留自己的 argv[0]。
+#[cfg(target_os = "linux")]
+fn find_executable(
+    name: &str,
+    path_var: Option<&std::ffi::OsStr>,
+    extra_dirs: &[&Path],
+) -> Option<PathBuf> {
+    fn is_executable_candidate(path: &Path) -> bool {
+        // `is_file` 跟随符号链接；目录与悬空链接都会被拒绝。
+        path.is_file() && is_executable_file(path)
+    }
+
+    if name.is_empty() {
+        return None;
+    }
+
+    if name.contains('/') {
+        let path = Path::new(name);
+        return is_executable_candidate(path).then(|| path.to_path_buf());
+    }
+
+    let path_dirs = path_var
+        .map(|value| std::env::split_paths(value).collect::<Vec<_>>())
+        .unwrap_or_default();
+
+    path_dirs
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|dir| dir.is_absolute())
+        .chain(extra_dirs.iter().copied())
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable_candidate(candidate))
+}
+
+/// 依次尝试 [`linux_terminal_candidates`] 中的终端，以 `<terminal> <args> sh <script>`
+/// 拉起第一个能在 PATH 或固定目录中找到、且成功派生的终端。
+///
+/// 候选按解析出的完整路径启动（`/usr/local/bin` 下但不在 PATH 上的终端也能启动）。
+/// 失败时不删除脚本，由调用方清理。
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_first_linux_terminal(script: &Path) -> Result<(), String> {
     use std::process::Command;
 
     let preferred = crate::settings::get_preferred_terminal();
+    let path_var = std::env::var_os("PATH");
+    let fallback_dirs: Vec<&Path> = LINUX_FALLBACK_BIN_DIRS.iter().map(Path::new).collect();
 
+    let mut last_error = String::from("未找到可用的终端");
+
+    for (terminal, args) in linux_terminal_candidates(preferred.as_deref()) {
+        let Some(executable) = find_executable(&terminal, path_var.as_deref(), &fallback_dirs)
+        else {
+            continue;
+        };
+
+        match Command::new(&executable)
+            .args(&args)
+            .arg("sh")
+            .arg(script)
+            .spawn()
+        {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last_error = format!("执行 {} 失败: {}", terminal, e);
+            }
+        }
+    }
+
+    Err(last_error)
+}
+
+/// Linux: 根据用户首选终端启动
+#[cfg(target_os = "linux")]
+fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> Result<(), String> {
     let shell = get_user_shell();
     let exec_line = build_exec_line(&shell, cwd);
     let final_cd_command = build_final_shell_cd_command(&shell, cwd);
-
-    // Default terminal list with their arguments
-    let default_terminals = [
-        ("gnome-terminal", vec!["--"]),
-        ("konsole", vec!["-e"]),
-        ("xfce4-terminal", vec!["-e"]),
-        ("mate-terminal", vec!["--"]),
-        ("lxterminal", vec!["-e"]),
-        ("alacritty", vec!["-e"]),
-        ("kitty", vec!["-e"]),
-        ("ghostty", vec!["-e"]),
-    ];
 
     // Create a private temp script file (random name, 0o700)
     let config_path = config_file.to_string_lossy();
@@ -699,69 +815,10 @@ fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> R
     })
     .map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
-    // Build terminal list: preferred terminal first (if specified), then defaults
-    let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
-        // Find the preferred terminal's args from default list
-        let pref_args = default_terminals
-            .iter()
-            .find(|(name, _)| *name == pref.as_str())
-            .map(|(_, args)| args.to_vec())
-            .unwrap_or_else(|| vec!["-e"]); // Default args for unknown terminals
-
-        let mut list = vec![(pref.as_str(), pref_args)];
-        // Add remaining terminals as fallbacks
-        for (name, args) in &default_terminals {
-            if *name != pref.as_str() {
-                list.push((*name, args.to_vec()));
-            }
-        }
-        list
-    } else {
-        default_terminals
-            .iter()
-            .map(|(name, args)| (*name, args.to_vec()))
-            .collect()
-    };
-
-    let mut last_error = String::from("未找到可用的终端");
-
-    for (terminal, args) in terminals_to_try {
-        // Check if terminal exists in common paths
-        let terminal_exists = std::path::Path::new(&format!("/usr/bin/{}", terminal)).exists()
-            || std::path::Path::new(&format!("/bin/{}", terminal)).exists()
-            || std::path::Path::new(&format!("/usr/local/bin/{}", terminal)).exists()
-            || which_command(terminal);
-
-        if terminal_exists {
-            let result = Command::new(terminal)
-                .args(&args)
-                .arg("sh")
-                .arg(script_file.to_string_lossy().as_ref())
-                .spawn();
-
-            match result {
-                Ok(_) => return Ok(()),
-                Err(e) => {
-                    last_error = format!("执行 {} 失败: {}", terminal, e);
-                }
-            }
-        }
-    }
-
     // Clean up on failure (the config file is removed by the caller)
-    let _ = std::fs::remove_file(&script_file);
-    Err(last_error)
-}
-
-/// Check if a command exists using `which`
-#[cfg(target_os = "linux")]
-fn which_command(cmd: &str) -> bool {
-    use std::process::Command;
-    Command::new("which")
-        .arg(cmd)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    spawn_first_linux_terminal(&script_file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&script_file);
+    })
 }
 
 /// Windows: 根据用户首选终端启动
@@ -894,7 +951,9 @@ fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), S
 /// not found` / `ModuleNotFoundError` 这类诊断信息。
 ///
 /// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
-/// 保证它是可信字符串（当前只由后端硬编码调用）。
+/// 保证它是可信字符串：要么由后端硬编码（hermes），要么像 Linux 会话恢复
+/// （`launch_session_terminal`）那样先经 `validate_resume_command` 校验命令、
+/// 再对目录与整行做单引号转义。`label` 会进入临时文件名与 `echo`，只能传常量。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
     // 私有临时脚本（随机文件名、0o700）。脚本以 `read -r` 结尾而非 `exec`，正常退出时 trap 会删除自身。
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -954,65 +1013,9 @@ read -r _
 
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-
-        let preferred = crate::settings::get_preferred_terminal();
-        let default_terminals = [
-            ("gnome-terminal", vec!["--"]),
-            ("konsole", vec!["-e"]),
-            ("xfce4-terminal", vec!["-e"]),
-            ("mate-terminal", vec!["--"]),
-            ("lxterminal", vec!["-e"]),
-            ("alacritty", vec!["-e"]),
-            ("kitty", vec!["-e"]),
-            ("ghostty", vec!["-e"]),
-        ];
-
-        let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
-            let pref_args = default_terminals
-                .iter()
-                .find(|(name, _)| *name == pref.as_str())
-                .map(|(_, args)| args.to_vec())
-                .unwrap_or_else(|| vec!["-e"]);
-            let mut list = vec![(pref.as_str(), pref_args)];
-            for (name, args) in &default_terminals {
-                if *name != pref.as_str() {
-                    list.push((*name, args.to_vec()));
-                }
-            }
-            list
-        } else {
-            default_terminals
-                .iter()
-                .map(|(name, args)| (*name, args.to_vec()))
-                .collect()
-        };
-
-        let mut last_error = String::from("未找到可用的终端");
-
-        for (terminal, args) in terminals_to_try {
-            let terminal_exists = which_command(terminal)
-                || ["/usr/bin", "/bin", "/usr/local/bin"]
-                    .iter()
-                    .any(|dir| std::path::Path::new(&format!("{}/{}", dir, terminal)).exists());
-
-            if terminal_exists {
-                let spawn_result = Command::new(terminal)
-                    .args(&args)
-                    .arg("sh")
-                    .arg(script_file.to_string_lossy().as_ref())
-                    .spawn();
-                match spawn_result {
-                    Ok(_) => return Ok(()),
-                    Err(e) => {
-                        last_error = format!("执行 {} 失败: {}", terminal, e);
-                    }
-                }
-            }
-        }
-
-        let _ = std::fs::remove_file(&script_file);
-        Err(last_error)
+        spawn_first_linux_terminal(&script_file).inspect_err(|_| {
+            let _ = std::fs::remove_file(&script_file);
+        })
     }
 
     #[cfg(target_os = "windows")]
@@ -1133,6 +1136,71 @@ mod tests {
             ),
             r#"'/bin/sh' -c 'cd '"'"'/tmp/project O'"'"'"'"'"'"'"'"'Brien'"'"' && claude --settings '"'"'/tmp/claude config.json'"'"''"#
         );
+    }
+
+    #[test]
+    fn user_shell_command_line_uses_interactive_flag() {
+        assert_eq!(
+            build_user_shell_command_line("/bin/bash", "claude --resume abc"),
+            "'/bin/bash' -ic 'claude --resume abc'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/usr/bin/zsh", "claude --resume abc"),
+            "'/usr/bin/zsh' -lic 'claude --resume abc'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/bin/sh", "claude --resume abc"),
+            "'/bin/sh' -c 'claude --resume abc'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/bin/dash", "x"),
+            "'/bin/dash' -c 'x'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/usr/bin/fish", "x"),
+            "'/usr/bin/fish' -ic 'x'"
+        );
+    }
+
+    #[test]
+    fn user_shell_command_line_quotes_inner_cd_and_command() {
+        let inner = crate::session_manager::terminal::build_shell_command(
+            "codex resume 0193b1e2-7c4d-7a8b-9c0d-1e2f3a4b5c6d",
+            Some("/tmp/my project's dir"),
+        )
+        .expect("quotable cwd");
+
+        assert_eq!(
+            build_user_shell_command_line("/bin/bash", &inner),
+            r#"'/bin/bash' -ic 'cd '"'"'/tmp/my project'"'"'\'"'"''"'"'s dir'"'"' && codex resume 0193b1e2-7c4d-7a8b-9c0d-1e2f3a4b5c6d'"#
+        );
+    }
+
+    /// The outer line is run by `sh` (the launcher script); the inner `cd` and command must
+    /// reach the user's shell verbatim, without expanding anything in the directory name.
+    #[cfg(unix)]
+    #[test]
+    fn user_shell_command_line_round_trips_through_sh() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path().canonicalize().expect("canonical tempdir");
+        let dir = root.join("it's a $(touch pwned) `touch pwned2` dir");
+        std::fs::create_dir(&dir).expect("create hostile dir");
+        let dir_str = dir.to_str().expect("utf-8 path");
+
+        let inner = crate::session_manager::terminal::build_shell_command("pwd -P", Some(dir_str))
+            .expect("quotable cwd");
+        let line = build_user_shell_command_line("/bin/sh", &inner);
+
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&line)
+            .current_dir(&root)
+            .output()
+            .expect("run /bin/sh");
+        assert!(output.status.success(), "sh failed: {line}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), dir_str);
+        assert!(!root.join("pwned").exists());
+        assert!(!root.join("pwned2").exists());
     }
 
     #[test]
@@ -1640,6 +1708,244 @@ mod tests {
         assert_eq!(
             command,
             "pushd \"\\\\server\\share\\100%%^&^(test^)\" || exit /b 1\r\n"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn candidate_names(candidates: &[(String, Vec<&'static str>)]) -> Vec<String> {
+        candidates.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    const DEFAULT_LINUX_TERMINAL_ORDER: &[&str] = &[
+        "gnome-terminal",
+        "konsole",
+        "xfce4-terminal",
+        "mate-terminal",
+        "lxterminal",
+        "alacritty",
+        "kitty",
+        "ghostty",
+    ];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn candidates_default_order() {
+        let candidates = linux_terminal_candidates(None);
+
+        assert_eq!(candidate_names(&candidates), DEFAULT_LINUX_TERMINAL_ORDER);
+        assert_eq!(candidates[0].1, vec!["--"]);
+        assert_eq!(candidates[1].1, vec!["-e"]);
+        assert_eq!(candidates[3].1, vec!["--"]);
+        // An empty preference behaves like no preference.
+        assert_eq!(linux_terminal_candidates(Some("")), candidates);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn candidates_known_preferred_first_with_own_args() {
+        let candidates = linux_terminal_candidates(Some("mate-terminal"));
+
+        assert_eq!(
+            candidates[0],
+            ("mate-terminal".to_string(), vec!["--"]),
+            "known preference keeps its table args"
+        );
+        assert_eq!(
+            candidate_names(&candidates),
+            [
+                "mate-terminal",
+                "gnome-terminal",
+                "konsole",
+                "xfce4-terminal",
+                "lxterminal",
+                "alacritty",
+                "kitty",
+                "ghostty",
+            ]
+        );
+        assert_eq!(linux_terminal_candidates(Some("kitty"))[0].1, vec!["-e"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn candidates_unknown_preferred_gets_dash_e() {
+        let candidates = linux_terminal_candidates(Some("foot"));
+
+        assert_eq!(candidates[0], ("foot".to_string(), vec!["-e"]));
+        assert_eq!(
+            candidate_names(&candidates[1..]),
+            DEFAULT_LINUX_TERMINAL_ORDER
+        );
+
+        let absolute = linux_terminal_candidates(Some("/opt/term/bin/wezterm"));
+        assert_eq!(
+            absolute[0],
+            ("/opt/term/bin/wezterm".to_string(), vec!["-e"])
+        );
+        assert_eq!(absolute.len(), DEFAULT_LINUX_TERMINAL_ORDER.len() + 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn candidates_have_no_duplicates() {
+        for preferred in [None, Some("gnome-terminal"), Some("ghostty"), Some("foot")] {
+            let names = candidate_names(&linux_terminal_candidates(preferred));
+            let unique: std::collections::HashSet<_> = names.iter().collect();
+            assert_eq!(unique.len(), names.len(), "duplicates for {preferred:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_test_program(path: &Path, executable: bool) {
+        std::fs::write(path, "#!/bin/sh\n").expect("program fixture should be written");
+        set_test_executable(path, executable);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_executable_finds_exec_file_in_path() {
+        let temp = tempfile::tempdir().expect("temp dir should be created");
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        let extra = temp.path().join("extra");
+        for dir in [&first, &second, &extra] {
+            std::fs::create_dir(dir).expect("fixture dir should be created");
+        }
+        write_test_program(&second.join("konsole"), true);
+        write_test_program(&extra.join("konsole"), true);
+        write_test_program(&extra.join("kitty"), true);
+
+        let path_var = std::env::join_paths([&first, &second]).expect("PATH should join");
+
+        assert_eq!(
+            find_executable("konsole", Some(&path_var), &[extra.as_path()]),
+            Some(second.join("konsole")),
+            "PATH entries win over the extra dirs"
+        );
+        assert_eq!(
+            find_executable("kitty", Some(&path_var), &[extra.as_path()]),
+            Some(extra.join("kitty")),
+            "the extra dirs are searched after PATH"
+        );
+        assert_eq!(
+            find_executable("kitty", None, &[extra.as_path()]),
+            Some(extra.join("kitty")),
+            "a missing PATH still searches the extra dirs"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_executable_skips_non_executable() {
+        let temp = tempfile::tempdir().expect("temp dir should be created");
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        std::fs::create_dir(&first).expect("fixture dir should be created");
+        std::fs::create_dir(&second).expect("fixture dir should be created");
+        write_test_program(&first.join("alacritty"), false);
+        write_test_program(&second.join("alacritty"), true);
+
+        let path_var = std::env::join_paths([&first, &second]).expect("PATH should join");
+
+        assert_eq!(
+            find_executable("alacritty", Some(&path_var), &[]),
+            Some(second.join("alacritty"))
+        );
+        assert_eq!(
+            find_executable("alacritty", Some(first.as_os_str()), &[]),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_executable_skips_directories() {
+        let temp = tempfile::tempdir().expect("temp dir should be created");
+        let dir_entry = temp.path().join("ghostty");
+        std::fs::create_dir(&dir_entry).expect("fixture dir should be created");
+        set_test_executable(&dir_entry, true);
+
+        assert_eq!(
+            find_executable("ghostty", Some(temp.path().as_os_str()), &[]),
+            None
+        );
+        assert_eq!(
+            find_executable(&dir_entry.to_string_lossy(), None, &[]),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_executable_follows_symlink_and_returns_link_path() {
+        let temp = tempfile::tempdir().expect("temp dir should be created");
+        let real_dir = temp.path().join("real");
+        let link_dir = temp.path().join("links");
+        std::fs::create_dir(&real_dir).expect("fixture dir should be created");
+        std::fs::create_dir(&link_dir).expect("fixture dir should be created");
+        let target = real_dir.join("gnome-terminal.real");
+        write_test_program(&target, true);
+        let link = link_dir.join("x-terminal-emulator");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink should be created");
+        let dangling = link_dir.join("dangling");
+        std::os::unix::fs::symlink(real_dir.join("missing"), &dangling)
+            .expect("symlink should be created");
+
+        assert_eq!(
+            find_executable("x-terminal-emulator", Some(link_dir.as_os_str()), &[]),
+            Some(link),
+            "the symlink itself is returned, not its target"
+        );
+        assert_eq!(
+            find_executable("dangling", Some(link_dir.as_os_str()), &[]),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_executable_checks_absolute_name_directly() {
+        let temp = tempfile::tempdir().expect("temp dir should be created");
+        let program = temp.path().join("my-term");
+        write_test_program(&program, true);
+        let other = tempfile::tempdir().expect("temp dir should be created");
+
+        assert_eq!(
+            find_executable(
+                &program.to_string_lossy(),
+                Some(other.path().as_os_str()),
+                &[other.path()]
+            ),
+            Some(program.clone())
+        );
+
+        set_test_executable(&program, false);
+        assert_eq!(find_executable(&program.to_string_lossy(), None, &[]), None);
+        assert_eq!(
+            find_executable(&temp.path().join("missing").to_string_lossy(), None, &[]),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_executable_returns_none_when_missing() {
+        let temp = tempfile::tempdir().expect("temp dir should be created");
+        write_test_program(&temp.path().join("kitty"), true);
+
+        assert_eq!(
+            find_executable("konsole", Some(temp.path().as_os_str()), &[temp.path()]),
+            None
+        );
+        assert_eq!(
+            find_executable("", Some(temp.path().as_os_str()), &[]),
+            None
+        );
+        // Relative PATH entries are not resolved against the app's working directory.
+        assert_eq!(
+            find_executable("kitty", Some(std::ffi::OsStr::new("relative-dir")), &[]),
+            None
         );
     }
 }

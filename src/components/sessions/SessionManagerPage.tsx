@@ -65,7 +65,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { isMac } from "@/lib/platform";
+import { isLinux, isMac } from "@/lib/platform";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
@@ -239,6 +239,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   // Filtering (FlexSearch) and highlighting run against a deferred copy of the
   // query so typing stays responsive with large session lists.
   const deferredSearch = useDeferredValue(search);
+  // Highlights use the same trimmed query the list search matches against.
+  const deferredSearchNeedle = deferredSearch.trim();
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>(() =>
     isProviderFilter(appId) ? appId : "all",
   );
@@ -590,10 +592,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     [handleCopy, t],
   );
 
+  // macOS and Linux open the resume command in a terminal; elsewhere it is only copied.
+  const canLaunchResume = isMac() || isLinux();
+
   const handleResume = async () => {
     if (!selectedSession?.resumeCommand) return;
 
-    if (!isMac()) {
+    if (!canLaunchResume) {
       await handleCopy(
         selectedSession.resumeCommand,
         t("sessionManager.resumeCommandCopied"),
@@ -873,7 +878,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         session={session}
         isSelected={isSelected}
         selectionMode={selectionMode}
-        searchQuery={deferredSearch}
+        searchQuery={deferredSearchNeedle}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}
@@ -1711,7 +1716,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                       {/* 右侧：操作按钮组 */}
                       <div className="flex items-center gap-2 shrink-0">
-                        {isMac() && (
+                        {canLaunchResume && (
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button
@@ -1956,7 +1961,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                         findActiveIndex === virtualRow.index
                                       }
                                       searchQuery={
-                                        findQueryActive ? findNeedle : search
+                                        findQueryActive
+                                          ? findNeedle
+                                          : deferredSearchNeedle
                                       }
                                       onCopy={handleMessageCopy}
                                     />
