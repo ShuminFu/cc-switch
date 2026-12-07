@@ -1653,6 +1653,90 @@ mod tests {
         Ok(())
     }
 
+    /// Creates a backup holding provider "from-backup", then replaces the live
+    /// rows with "after-backup". Returns the backup file name.
+    fn backup_then_diverge(db: &Database) -> Result<String, AppError> {
+        insert_provider(db, "from-backup")?;
+        let backup = db.backup_database_file()?.expect("backup created");
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+        }
+        insert_provider(db, "after-backup")?;
+        Ok(file_name(&backup))
+    }
+
+    #[test]
+    #[serial]
+    fn restore_and_sync_runs_sync_after_restore() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = std::sync::Arc::new(Database::memory()?);
+        let backup = backup_then_diverge(&db)?;
+
+        let mut synced_providers = None;
+        let payload = crate::commands::restore_and_sync(db.clone(), &backup, |synced_db| {
+            synced_providers = Some(provider_ids(&synced_db)?);
+            Ok(())
+        })?;
+
+        assert_eq!(
+            synced_providers,
+            Some(vec!["from-backup".to_string()]),
+            "the sync must run once, after the restore, on the restored DB"
+        );
+        assert_eq!(payload["success"], serde_json::json!(true));
+        let safety_id = payload["backupId"].as_str().expect("backupId");
+        assert!(env.backups_dir().join(format!("{safety_id}.db")).exists());
+        assert!(payload.get("warning").is_none(), "no warning on success");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_and_sync_reports_sync_failure_as_warning() -> Result<(), AppError> {
+        let _env = BackupTestHome::new();
+        let db = std::sync::Arc::new(Database::memory()?);
+        let backup = backup_then_diverge(&db)?;
+
+        let payload = crate::commands::restore_and_sync(db.clone(), &backup, |_| {
+            Err(AppError::Message("live sync boom".to_string()))
+        })?;
+
+        assert_eq!(payload["success"], serde_json::json!(true));
+        assert!(payload["backupId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        let warning = payload["warning"].as_str().expect("warning field");
+        assert!(warning.contains("live sync boom"), "warning: {warning}");
+        assert_eq!(
+            provider_ids(&db)?,
+            vec!["from-backup".to_string()],
+            "a failed sync must not roll the restore back"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_and_sync_skips_sync_when_restore_fails() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let db = std::sync::Arc::new(Database::memory()?);
+        insert_provider(&db, "live")?;
+        std::fs::create_dir_all(env.backups_dir()).expect("create backups dir");
+
+        for filename in ["../evil.db", "missing.db"] {
+            let mut sync_called = false;
+            let result = crate::commands::restore_and_sync(db.clone(), filename, |_| {
+                sync_called = true;
+                Ok(())
+            });
+            assert!(result.is_err(), "restoring {filename} must fail");
+            assert!(!sync_called, "no sync after a failed restore of {filename}");
+        }
+        assert_eq!(provider_ids(&db)?, vec!["live".to_string()]);
+        Ok(())
+    }
+
     #[test]
     #[serial]
     fn backup_rotation_never_deletes_the_backup_just_written() -> Result<(), AppError> {
