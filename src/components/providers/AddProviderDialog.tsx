@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useDiscardChangesGuard } from "@/hooks/useDiscardChangesGuard";
 import type { Provider, CustomEndpoint, UniversalProvider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { universalProvidersApi } from "@/lib/api";
@@ -58,6 +60,12 @@ export function AddProviderDialog({
   const [selectedUniversalPreset, setSelectedUniversalPreset] =
     useState<UniversalProviderPreset | null>(null);
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  const closePanel = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const {
+    requestClose,
+    setDirty,
+    confirmDialogProps: discardDialogProps,
+  } = useDiscardChangesGuard(closePanel);
 
   const handleUniversalProviderSave = useCallback(
     async (provider: UniversalProvider) => {
@@ -318,7 +326,7 @@ export function AddProviderDialog({
         </span>
         <Button
           variant="outline"
-          onClick={() => onOpenChange(false)}
+          onClick={requestClose}
           className="border-border/20 hover:bg-accent hover:text-accent-foreground"
         >
           {t("common.cancel")}
@@ -337,7 +345,7 @@ export function AddProviderDialog({
       <>
         <Button
           variant="outline"
-          onClick={() => onOpenChange(false)}
+          onClick={requestClose}
           className="border-border/20 hover:bg-accent hover:text-accent-foreground"
         >
           {t("common.cancel")}
@@ -353,62 +361,69 @@ export function AddProviderDialog({
     );
 
   return (
-    <FullScreenPanel
-      isOpen={open}
-      title={t("provider.addNewProvider")}
-      onClose={() => onOpenChange(false)}
-      footer={footer}
-      contentClassName="pt-3"
-    >
-      {showUniversalTab ? (
-        <Tabs
-          value={activeTab}
-          onValueChange={(v) => setActiveTab(v as "app-specific" | "universal")}
-        >
-          <TabsList className="grid w-full grid-cols-2 mb-6">
-            <TabsTrigger value="app-specific">
-              {t(`apps.${appId}`)} {t("provider.tabProvider")}
-            </TabsTrigger>
-            <TabsTrigger value="universal">
-              {t("provider.tabUniversal")}
-            </TabsTrigger>
-          </TabsList>
+    <>
+      <FullScreenPanel
+        isOpen={open}
+        title={t("provider.addNewProvider")}
+        onClose={requestClose}
+        footer={footer}
+        contentClassName="pt-3"
+      >
+        {showUniversalTab ? (
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) =>
+              setActiveTab(v as "app-specific" | "universal")
+            }
+          >
+            <TabsList className="grid w-full grid-cols-2 mb-6">
+              <TabsTrigger value="app-specific">
+                {t(`apps.${appId}`)} {t("provider.tabProvider")}
+              </TabsTrigger>
+              <TabsTrigger value="universal">
+                {t("provider.tabUniversal")}
+              </TabsTrigger>
+            </TabsList>
 
-          <TabsContent value="app-specific" className="mt-0">
-            <ProviderForm
-              appId={appId}
-              submitLabel={t("common.add")}
-              onSubmit={handleSubmit}
-              onCancel={() => onOpenChange(false)}
-              onSubmittingChange={setIsFormSubmitting}
-              showButtons={false}
-            />
-          </TabsContent>
+            <TabsContent value="app-specific" className="mt-0">
+              <ProviderForm
+                appId={appId}
+                submitLabel={t("common.add")}
+                onSubmit={handleSubmit}
+                onCancel={requestClose}
+                onSubmittingChange={setIsFormSubmitting}
+                onDirtyChange={setDirty}
+                showButtons={false}
+              />
+            </TabsContent>
 
-          <TabsContent value="universal" className="mt-0">
-            <UniversalProviderPanel />
-          </TabsContent>
-        </Tabs>
-      ) : (
-        // OpenCode/OpenClaw: directly show form without tabs
-        <ProviderForm
-          appId={appId}
-          submitLabel={t("common.add")}
-          onSubmit={handleSubmit}
-          onCancel={() => onOpenChange(false)}
-          onSubmittingChange={setIsFormSubmitting}
-          showButtons={false}
-        />
-      )}
+            <TabsContent value="universal" className="mt-0">
+              <UniversalProviderPanel />
+            </TabsContent>
+          </Tabs>
+        ) : (
+          // OpenCode/OpenClaw: directly show form without tabs
+          <ProviderForm
+            appId={appId}
+            submitLabel={t("common.add")}
+            onSubmit={handleSubmit}
+            onCancel={requestClose}
+            onSubmittingChange={setIsFormSubmitting}
+            onDirtyChange={setDirty}
+            showButtons={false}
+          />
+        )}
 
-      {showUniversalTab && (
-        <UniversalProviderFormModal
-          isOpen={universalFormOpen}
-          onClose={handleUniversalFormClose}
-          onSave={handleUniversalProviderSave}
-          initialPreset={selectedUniversalPreset}
-        />
-      )}
-    </FullScreenPanel>
+        {showUniversalTab && (
+          <UniversalProviderFormModal
+            isOpen={universalFormOpen}
+            onClose={handleUniversalFormClose}
+            onSave={handleUniversalProviderSave}
+            initialPreset={selectedUniversalPreset}
+          />
+        )}
+      </FullScreenPanel>
+      <ConfirmDialog {...discardDialogProps} />
+    </>
   );
 }

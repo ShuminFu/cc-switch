@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Loader2, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useDiscardChangesGuard } from "@/hooks/useDiscardChangesGuard";
 import type { Provider } from "@/types";
 import {
   ProviderForm,
@@ -80,6 +82,12 @@ export function EditProviderDialog({
 }: EditProviderDialogProps) {
   const { t } = useTranslation();
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  const closePanel = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const {
+    requestClose,
+    setDirty,
+    confirmDialogProps: discardDialogProps,
+  } = useDiscardChangesGuard(closePanel);
 
   // 默认使用传入的 provider.settingsConfig，若当前编辑对象是"当前生效供应商"，则尝试读取实时配置替换初始值。
   // 表单只在读取结束（无论成功与否）后挂载，保证各表单状态 hook 用最终数据初始化一次，
@@ -210,44 +218,48 @@ export function EditProviderDialog({
   }
 
   return (
-    <FullScreenPanel
-      isOpen={open}
-      title={t("provider.editProvider")}
-      onClose={() => onOpenChange(false)}
-      footer={
-        <Button
-          type="submit"
-          form="provider-form"
-          disabled={isFormSubmitting || !isLiveLoaded}
-          className="bg-primary text-primary-foreground hover:bg-primary/90"
-        >
-          <Save className="h-4 w-4 mr-2" />
-          {t("common.save")}
-        </Button>
-      }
-    >
-      {isLiveLoaded ? (
-        <ProviderForm
-          key={provider.id}
-          appId={appId}
-          providerId={provider.id}
-          submitLabel={t("common.save")}
-          onSubmit={handleSubmit}
-          onCancel={() => onOpenChange(false)}
-          onSubmittingChange={setIsFormSubmitting}
-          initialData={initialData}
-          showButtons={false}
-          isProxyTakeover={isProxyTakeover}
-        />
-      ) : (
-        <div
-          role="status"
-          aria-label={t("common.loading")}
-          className="flex items-center justify-center py-16 text-muted-foreground"
-        >
-          <Loader2 className="h-5 w-5 animate-spin" />
-        </div>
-      )}
-    </FullScreenPanel>
+    <>
+      <FullScreenPanel
+        isOpen={open}
+        title={t("provider.editProvider")}
+        onClose={requestClose}
+        footer={
+          <Button
+            type="submit"
+            form="provider-form"
+            disabled={isFormSubmitting || !isLiveLoaded}
+            className="bg-primary text-primary-foreground hover:bg-primary/90"
+          >
+            <Save className="h-4 w-4 mr-2" />
+            {t("common.save")}
+          </Button>
+        }
+      >
+        {isLiveLoaded ? (
+          <ProviderForm
+            key={provider.id}
+            appId={appId}
+            providerId={provider.id}
+            submitLabel={t("common.save")}
+            onSubmit={handleSubmit}
+            onCancel={requestClose}
+            onSubmittingChange={setIsFormSubmitting}
+            onDirtyChange={setDirty}
+            initialData={initialData}
+            showButtons={false}
+            isProxyTakeover={isProxyTakeover}
+          />
+        ) : (
+          <div
+            role="status"
+            aria-label={t("common.loading")}
+            className="flex items-center justify-center py-16 text-muted-foreground"
+          >
+            <Loader2 className="h-5 w-5 animate-spin" />
+          </div>
+        )}
+      </FullScreenPanel>
+      <ConfirmDialog {...discardDialogProps} />
+    </>
   );
 }

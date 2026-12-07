@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import type { FormEvent } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -193,6 +194,13 @@ export interface ProviderFormProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
+  /**
+   * Reports whether the user has edited the form since it was opened, a
+   * preset was applied or it was saved. Only typed input counts (inputs,
+   * textareas, the JSON editor); switch / select-only changes are not
+   * tracked. Not supported by the Claude Desktop and Grok Build forms.
+   */
+  onDirtyChange?: (dirty: boolean) => void;
   initialData?: {
     name?: string;
     websiteUrl?: string;
@@ -227,6 +235,7 @@ function ProviderFormFull({
   onUniversalPresetSelect,
   onManageUniversalProviders,
   onSubmittingChange,
+  onDirtyChange,
   initialData,
   showButtons = true,
   isProxyTakeover = false,
@@ -417,6 +426,35 @@ function ProviderFormFull({
   useEffect(() => {
     onSubmittingChange?.(isSubmitting || isConfirmSubmitting);
   }, [isSubmitting, isConfirmSubmitting, onSubmittingChange]);
+
+  // Dirty tracking follows real user input only: programmatic setValue /
+  // form.reset and the field hooks' normalization never fire DOM input
+  // events, so opening a provider does not count as an edit.
+  const userEditedRef = useRef(false);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  useEffect(() => {
+    onDirtyChangeRef.current = onDirtyChange;
+  }, [onDirtyChange]);
+
+  const setUserEdited = useCallback((edited: boolean) => {
+    if (userEditedRef.current === edited) return;
+    userEditedRef.current = edited;
+    onDirtyChangeRef.current?.(edited);
+  }, []);
+
+  const handleFormInputCapture = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      // React input events also bubble from portaled children (modals).
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-dirty-ignore]")) {
+        return;
+      }
+      setUserEdited(true);
+    },
+    [setUserEdited],
+  );
+
+  useEffect(() => () => setUserEdited(false), [setUserEdited]);
 
   const {
     apiKey,
@@ -1478,6 +1516,7 @@ function ProviderFormFull({
     payload.meta = nextMeta;
 
     await onSubmit(payload);
+    setUserEdited(false);
   };
 
   const shouldShowSpeedTest =
@@ -1575,6 +1614,8 @@ function ProviderFormFull({
 
   const handlePresetChange = (value: string) => {
     setSelectedPresetId(value);
+    // Applying a preset (or custom) replaces whatever was typed so far.
+    setUserEdited(false);
     if (value === "custom") {
       setActivePreset(null);
       form.reset(defaultValues);
@@ -1773,6 +1814,7 @@ function ProviderFormFull({
         <form
           id="provider-form"
           onSubmit={form.handleSubmit(handleSubmit)}
+          onInputCapture={handleFormInputCapture}
           className="space-y-6 glass rounded-xl p-6 border border-white/10"
         >
           {!initialData && (
