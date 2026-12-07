@@ -338,6 +338,12 @@
       "copilotDescription": "Manage GitHub Copilot accounts",
       "codexOauthDescription": "Manage ChatGPT accounts"
     },
+    "logs": {
+      "openFolder": "Open log folder",
+      "diagnostics": "Diagnostics…",
+      "diagnosticsHint": "A redacted summary for bug reports: app version, OS, providers (name, category, API format, endpoint host), proxy state and counts. API keys, tokens, full URLs, sync credentials and your home path are never included. Review it before sharing.",
+      "diagnosticsCopied": "Diagnostics copied to clipboard"
+    },
     "advanced": {
       "configDir": {
         "title": "Configuration Directory",
@@ -1770,6 +1776,13 @@
     "title": "MCP Management",
     "import": "Import",
     "importExisting": "Import Existing",
+    "pasteJson": "Paste JSON",
+    "pasteJsonTitle": "Import MCP Servers from JSON",
+    "pasteJsonHint": "Paste an {\"mcpServers\": {...}} block (Claude Desktop, Cursor, README snippets), a map of servers, or a single \"name\": {...} entry. Existing servers keep their configuration and are only enabled for the selected apps.",
+    "pasteJsonNew": "new",
+    "pasteJsonExists": "exists - apps will be added",
+    "pasteJsonResult": "Imported {{count}} MCP server(s), {{failed}} failed",
+    "pasteJsonInvalid": "No MCP servers found: paste valid JSON with an mcpServers block or server entries that have a command or url.",
     "addMcp": "Add MCP",
     "claudeTitle": "Claude Code MCP Management",
     "codexTitle": "Codex MCP Management",

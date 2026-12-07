@@ -338,6 +338,12 @@
       "copilotDescription": "管理 GitHub Copilot 账号",
       "codexOauthDescription": "管理 ChatGPT 账号"
     },
+    "logs": {
+      "openFolder": "打开日志文件夹",
+      "diagnostics": "诊断信息…",
+      "diagnosticsHint": "用于问题反馈的脱敏摘要：应用版本、系统、供应商（名称、分类、API 格式、端点主机）、代理状态与数量统计。不会包含 API Key、令牌、完整 URL、同步凭据或家目录路径。分享前请先检查内容。",
+      "diagnosticsCopied": "诊断信息已复制到剪贴板"
+    },
     "advanced": {
       "configDir": {
         "title": "配置文件目录",
@@ -1770,6 +1776,13 @@
     "title": "MCP 管理",
     "import": "导入",
     "importExisting": "导入已有",
+    "pasteJson": "粘贴 JSON",
+    "pasteJsonTitle": "从 JSON 导入 MCP 服务器",
+    "pasteJsonHint": "粘贴 {\"mcpServers\": {...}} 配置块（Claude Desktop、Cursor、README 示例）、服务器映射，或单个 \"名称\": {...} 条目。已存在的服务器保留原有配置，仅为所选应用启用。",
+    "pasteJsonNew": "新增",
+    "pasteJsonExists": "已存在 - 将添加应用",
+    "pasteJsonResult": "已导入 {{count}} 个 MCP 服务器，{{failed}} 个失败",
+    "pasteJsonInvalid": "未识别到 MCP 服务器：请粘贴包含 mcpServers 配置块、或带有 command / url 的服务器条目的有效 JSON。",
     "addMcp": "添加MCP",
     "claudeTitle": "Claude Code MCP 管理",
     "codexTitle": "Codex MCP 管理",

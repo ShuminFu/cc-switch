@@ -2,6 +2,7 @@ pub mod auto_sync;
 pub mod balance;
 pub mod codex_oauth_models;
 pub mod coding_plan;
+pub mod diagnostics;
 pub mod env_checker;
 pub mod env_manager;
 pub mod mcp;

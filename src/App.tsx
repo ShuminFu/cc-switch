@@ -18,6 +18,7 @@ import {
   History,
   BarChart2,
   Download,
+  ClipboardPaste,
   FolderArchive,
   Search,
   FolderOpen,
@@ -1434,6 +1435,15 @@ function App() {
                     >
                       <Download className="w-4 h-4 mr-2" />
                       {t("mcp.importExisting")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => mcpPanelRef.current?.openJsonImport()}
+                      className="hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <ClipboardPaste className="w-4 h-4 mr-2" />
+                      {t("mcp.pasteJson")}
                     </Button>
                     <Button
                       variant="ghost"

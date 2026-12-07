@@ -1368,6 +1368,8 @@ pub fn run() {
             commands::set_copilot_optimizer_config,
             commands::get_log_config,
             commands::set_log_config,
+            commands::open_log_folder,
+            commands::get_diagnostics_report,
             commands::restart_app,
             commands::install_update_and_restart,
             commands::check_app_update_available,
@@ -1395,6 +1397,7 @@ pub fn run() {
             commands::delete_mcp_server,
             commands::toggle_mcp_app,
             commands::import_mcp_from_apps,
+            commands::import_mcp_servers_from_json,
             // Prompt management
             commands::get_prompts,
             commands::upsert_prompt,

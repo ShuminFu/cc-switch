@@ -217,6 +217,28 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
     })
 }
 
+/// 生成用于问题反馈的脱敏诊断报告（Markdown），不含任何密钥、完整 URL 或家目录路径。
+#[tauri::command]
+pub async fn get_diagnostics_report(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<String, String> {
+    use crate::services::diagnostics::{
+        build_diagnostics_report, collect_diagnostics, ProxyRuntime,
+    };
+
+    let status = state.proxy_service.get_status().await?;
+    let proxy = ProxyRuntime {
+        running: status.running,
+        listen_port: status.running.then_some(status.port),
+    };
+    let app_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        build_diagnostics_report(&collect_diagnostics(&app_state, proxy))
+    })
+    .await
+    .map_err(|e| format!("生成诊断信息失败: {e}"))
+}
+
 /// 重启应用程序（当 app_config_dir 变更后使用）
 #[tauri::command]
 pub async fn restart_app(app: AppHandle) -> Result<bool, String> {

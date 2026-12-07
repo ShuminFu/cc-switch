@@ -6,6 +6,8 @@ use std::str::FromStr;
 use tauri::State;
 
 use crate::app_config::{AppType, McpServer};
+use crate::error::AppError;
+use crate::services::mcp::McpImportResult;
 use crate::services::McpService;
 use crate::store::AppState;
 
@@ -52,4 +54,25 @@ pub async fn toggle_mcp_app(
 #[tauri::command]
 pub async fn import_mcp_from_apps(state: State<'_, AppState>) -> Result<usize, String> {
     McpService::import_from_all_apps(&state).map_err(|e| e.to_string())
+}
+
+/// 从粘贴的 JSON（`{"mcpServers": {...}}`、`{id: spec}` 或 `"id": {...}` 片段）
+/// 批量导入 MCP 服务器，并为所选应用启用
+#[tauri::command]
+pub async fn import_mcp_servers_from_json(
+    state: State<'_, AppState>,
+    content: String,
+    apps: Vec<String>,
+) -> Result<McpImportResult, String> {
+    if apps.is_empty() {
+        return Err(AppError::InvalidInput("At least one app must be selected".to_string()).into());
+    }
+    let target_apps = crate::deeplink::parse_mcp_apps(&apps.join(",")).map_err(String::from)?;
+    let app_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        McpService::import_from_json_text(&app_state, &content, &target_apps)
+    })
+    .await
+    .map_err(|e| format!("导入 MCP 服务器失败: {e}"))?
+    .map_err(String::from)
 }

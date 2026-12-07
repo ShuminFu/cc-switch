@@ -338,6 +338,12 @@
       "copilotDescription": "GitHub Copilot アカウントを管理します",
       "codexOauthDescription": "ChatGPT アカウントを管理します"
     },
+    "logs": {
+      "openFolder": "ログフォルダを開く",
+      "diagnostics": "診断情報…",
+      "diagnosticsHint": "不具合報告用の秘匿化済みサマリーです：アプリのバージョン、OS、プロバイダー（名前・カテゴリ・API 形式・エンドポイントのホスト）、プロキシの状態、各種件数。API キー、トークン、完全な URL、同期の認証情報、ホームディレクトリのパスは含まれません。共有する前に内容を確認してください。",
+      "diagnosticsCopied": "診断情報をクリップボードにコピーしました"
+    },
     "advanced": {
       "configDir": {
         "title": "設定ディレクトリ",
@@ -1770,6 +1776,13 @@
     "title": "MCP 管理",
     "import": "インポート",
     "importExisting": "既存をインポート",
+    "pasteJson": "JSON を貼り付け",
+    "pasteJsonTitle": "JSON から MCP サーバーをインポート",
+    "pasteJsonHint": "{\"mcpServers\": {...}} ブロック（Claude Desktop、Cursor、README のスニペット）、サーバーのマップ、または単一の \"名前\": {...} エントリを貼り付けてください。既存のサーバーは設定を保持したまま、選択したアプリでのみ有効化されます。",
+    "pasteJsonNew": "新規",
+    "pasteJsonExists": "既存 - アプリを追加",
+    "pasteJsonResult": "{{count}} 件の MCP サーバーをインポートしました（失敗 {{failed}} 件）",
+    "pasteJsonInvalid": "MCP サーバーが見つかりません：mcpServers ブロック、または command / url を持つサーバーエントリを含む有効な JSON を貼り付けてください。",
     "addMcp": "MCPを追加",
     "claudeTitle": "Claude Code MCP 管理",
     "codexTitle": "Codex MCP 管理",
