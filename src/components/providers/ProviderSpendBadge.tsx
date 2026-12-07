@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
@@ -35,9 +36,20 @@ export function ProviderSpendBadge({
 }: ProviderSpendBadgeProps) {
   const { t } = useTranslation();
   const meta = provider.meta ?? {};
-  const { data: status } = useProviderLimits(provider.id, appId, {
+  const { data: status, refetch } = useProviderLimits(provider.id, appId, {
     refetchInterval: isProxyRunning ? 60_000 : false,
   });
+
+  // The exceeded flags are computed by the backend against the stored limits.
+  // Re-check when the limits are edited, or the colour would keep the old
+  // verdict until the next refresh (never, while the proxy is stopped).
+  const limitsSignature = `${meta.limitDailyUsd ?? ""}\n${meta.limitMonthlyUsd ?? ""}`;
+  const checkedSignature = useRef(limitsSignature);
+  useEffect(() => {
+    if (checkedSignature.current === limitsSignature) return;
+    checkedSignature.current = limitsSignature;
+    void refetch();
+  }, [limitsSignature, refetch]);
 
   if (!status) return null;
   const summary = summarizeSpendLimit(status, meta);

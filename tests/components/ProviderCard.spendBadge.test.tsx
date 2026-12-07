@@ -134,6 +134,56 @@ describe("ProviderCard spend badge", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("re-checks when the limit is edited so the colour does not lag behind", async () => {
+    limitStatus = {
+      ...limitStatus,
+      dailyUsage: "6.000000",
+      dailyLimit: "5.00",
+      dailyExceeded: true,
+    };
+    const client = createTestQueryClient();
+    const cardFor = (meta: Provider["meta"]) => (
+      <QueryClientProvider client={client}>
+        <ProviderCard
+          provider={relay(meta)}
+          isCurrent={false}
+          appId="claude"
+          onSwitch={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onConfigureUsage={vi.fn()}
+          onOpenWebsite={vi.fn()}
+          onDuplicate={vi.fn()}
+          isProxyRunning={false}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(cardFor({ limitDailyUsd: "5" }));
+
+    const badge = await screen.findByTestId("provider-spend-badge");
+    expect(badge).toHaveAttribute("data-level", "exceeded");
+    expect(limitCalls).toHaveLength(1);
+
+    // The user raises the limit; the backend now reports it as not exceeded.
+    limitStatus = {
+      ...limitStatus,
+      dailyLimit: "10.00",
+      dailyExceeded: false,
+    };
+    rerender(cardFor({ limitDailyUsd: "10" }));
+
+    await waitFor(() => expect(limitCalls).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-spend-badge")).toHaveAttribute(
+        "data-level",
+        "ok",
+      ),
+    );
+    expect(screen.getByTestId("provider-spend-badge")).toHaveTextContent(
+      "$6.00 / $10 today",
+    );
+  });
+
   it("refreshes every 60 s while the proxy runs", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
