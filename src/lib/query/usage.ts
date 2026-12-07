@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
@@ -143,11 +144,42 @@ export const usageKeys = {
   detail: (requestId: string) =>
     [...usageKeys.all, "detail", requestId] as const,
   pricing: () => [...usageKeys.all, "pricing"] as const,
+  // 以下两类是按供应商的额度/用量脚本查询（脚本会发第三方 HTTP 请求），刻意放在
+  // 独立根键下：对 `usageKeys.all` 的 invalidate（新日志、价格表变更、刷新间隔变更）
+  // 不应让每张供应商卡片在重新挂载时都重跑脚本。
   limits: (providerId: string, appType: string) =>
-    [...usageKeys.all, "limits", providerId, appType] as const,
+    ["usageLimits", providerId, appType] as const,
   script: (providerId: string, appType: string) =>
-    [...usageKeys.all, providerId, appType] as const,
+    ["usageScript", providerId, appType] as const,
 };
+
+/**
+ * `usageKeys.all` 下不随新日志变化的子族：价格表、单条请求详情（日志写入后不可变）。
+ * 用排除表而非白名单，未来新增的统计子族默认会被刷新，不会被静默漏掉。
+ */
+const USAGE_NON_STATS_FAMILIES: ReadonlySet<unknown> = new Set([
+  "pricing",
+  "detail",
+]);
+
+/** 该 queryKey 是否属于用量统计（summary / trends / stats / logs 等）查询 */
+export function isUsageStatsQueryKey(queryKey: QueryKey): boolean {
+  return (
+    queryKey[0] === usageKeys.all[0] &&
+    !USAGE_NON_STATS_FAMILIES.has(queryKey[1])
+  );
+}
+
+/**
+ * 仅 invalidate 用量统计查询（不含价格表、请求详情和供应商用量脚本）。
+ * 用于新日志事件与仪表盘刷新间隔变更；价格变更会影响费用，仍应 invalidate
+ * 整个 `usageKeys.all`。
+ */
+export function invalidateUsageStats(queryClient: QueryClient) {
+  return queryClient.invalidateQueries({
+    predicate: (query) => isUsageStatsQueryKey(query.queryKey),
+  });
+}
 
 /** 把 UI 侧的 "all" 哨兵归一成 undefined（后端语义：不过滤）。 */
 function normalizeScopeFilters(filters?: UsageScopeFilters): UsageScopeFilters {
