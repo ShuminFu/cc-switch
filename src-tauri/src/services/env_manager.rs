@@ -30,7 +30,35 @@ const MAX_BACKUP_NAME_ATTEMPTS: usize = 1000;
 pub struct BackupInfo {
     pub backup_path: String,
     pub timestamp: String,
-    pub conflicts: Vec<EnvConflict>,
+    pub conflicts: Vec<BackupEntry>,
+}
+
+/// One deleted variable of a backup: the conflict, plus how its rc file assignment was
+/// written (absent in backups made before this was recorded, and for registry and process
+/// variables).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupEntry {
+    #[serde(flatten)]
+    pub conflict: EnvConflict,
+    /// The value as written in the rc file, quotes and expansions included (`$B`,
+    /// `"${B:-x}/y"`, `~/k`), so a restore writes back what the shell expanded rather than
+    /// the literal text. Read from the file at deletion time, never taken from the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_value: Option<String>,
+    /// Whether the assignment was an `export` command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported: Option<bool>,
+}
+
+impl From<EnvConflict> for BackupEntry {
+    fn from(conflict: EnvConflict) -> Self {
+        Self {
+            conflict,
+            raw_value: None,
+            exported: None,
+        }
+    }
 }
 
 /// Delete environment variables with automatic backup
@@ -38,12 +66,20 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
     // Validate every requested removal and compute the new file contents up front, so a
     // rejected or stale request leaves both the rc files and the backup directory untouched.
     #[cfg(not(target_os = "windows"))]
-    let edits = plan_rc_file_removals(&conflicts)?;
-
-    let backup_info = create_backup(&conflicts)?;
+    let plan = plan_rc_file_removals(&conflicts)?;
+    #[cfg(not(target_os = "windows"))]
+    let backup_info = create_backup(&plan.backup)?;
+    #[cfg(target_os = "windows")]
+    let backup_info = create_backup(
+        &conflicts
+            .iter()
+            .cloned()
+            .map(BackupEntry::from)
+            .collect::<Vec<_>>(),
+    )?;
 
     #[cfg(not(target_os = "windows"))]
-    let result = write_rc_files(&edits);
+    let result = write_rc_files(&plan.edits);
     #[cfg(target_os = "windows")]
     let result = conflicts.iter().try_for_each(delete_single_env);
 
@@ -59,7 +95,7 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
 }
 
 /// Create backup file before deletion
-fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
+fn create_backup(conflicts: &[BackupEntry]) -> Result<BackupInfo, String> {
     let backup_dir = get_backup_dir();
     fs::create_dir_all(&backup_dir).map_err(|e| format!("创建备份目录失败: {e}"))?;
     // Backups contain the removed values, which are usually API keys
@@ -159,49 +195,105 @@ struct RcFileEdit {
     content: String,
 }
 
-/// Validates the requested removals and computes the resulting rc file contents.
+/// A deletion request checked against the rc files: their new contents and the backup.
+#[cfg(not(target_os = "windows"))]
+struct RemovalPlan {
+    edits: Vec<RcFileEdit>,
+    /// The requested conflicts in request order; file entries carry their assignment's
+    /// source text as found in the file.
+    backup: Vec<BackupEntry>,
+}
+
+/// An assignment as [`remove_assignments`] found it on the line it was removed from.
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemovedAssignment {
+    /// The value with shell quoting removed, as the checker reports it.
+    value: String,
+    /// The value as written, quotes and expansions included.
+    raw_value: String,
+    exported: bool,
+}
+
+/// The result of [`remove_assignments`].
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug)]
+struct LineRemoval {
+    content: String,
+    /// Each removed name with its assignment; the last one when the line assigns the name
+    /// twice (`A=1 A=2`), which is the value the shell keeps.
+    removed: BTreeMap<String, RemovedAssignment>,
+}
+
+/// Validates the requested removals and computes the resulting rc file contents and backup.
 ///
 /// Removals are grouped per file (by canonical path, so a symlinked rc file is read and
 /// written once) and per line, since one line may assign several variables
 /// (`export A=1 B=2`). Lines are edited in descending order so earlier line numbers stay
 /// valid when a line is removed.
 #[cfg(not(target_os = "windows"))]
-fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<Vec<RcFileEdit>, String> {
+fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<RemovalPlan, String> {
     type Removals<'a> = BTreeMap<usize, BTreeSet<&'a str>>;
     let mut per_file: BTreeMap<PathBuf, (PathBuf, Removals)> = BTreeMap::new();
+    // Per conflict: the canonical rc file and line of a file entry, `None` for the others.
+    let mut locations = Vec::with_capacity(conflicts.len());
 
     for conflict in conflicts {
-        match conflict.source_type.as_str() {
+        let location = match conflict.source_type.as_str() {
             "file" => {
                 let (path, line_no) = parse_source_path(&conflict.source_path)?;
                 let rc_file = resolve_rc_file(path)?;
+                let key = canonical_or_self(&rc_file);
                 per_file
-                    .entry(canonical_or_self(&rc_file))
+                    .entry(key.clone())
                     .or_insert_with(|| (rc_file, BTreeMap::new()))
                     .1
                     .entry(line_no)
                     .or_default()
                     .insert(conflict.var_name.as_str());
+                Some((key, line_no))
             }
             // On Unix, we can't directly delete process environment variables
-            "system" => {}
+            "system" => None,
             other => return Err(format!("未知的环境变量来源类型: {other}")),
-        }
+        };
+        locations.push(location);
     }
 
-    per_file
-        .into_values()
-        .map(|(path, removals)| {
-            let mut content = fs::read_to_string(&path)
-                .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
-            for (line_no, names) in removals.into_iter().rev() {
-                let names: Vec<&str> = names.into_iter().collect();
-                content = remove_assignments(&content, line_no, &names)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut removed = BTreeMap::new();
+    let mut edits = Vec::with_capacity(per_file.len());
+    for (key, (path, removals)) in per_file {
+        let mut content = fs::read_to_string(&path)
+            .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
+        for (line_no, names) in removals.into_iter().rev() {
+            let names: Vec<&str> = names.into_iter().collect();
+            let removal = remove_assignments(&content, line_no, &names)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            for (name, assignment) in removal.removed {
+                removed.insert((key.clone(), line_no, name), assignment);
             }
-            Ok(RcFileEdit { path, content })
+            content = removal.content;
+        }
+        edits.push(RcFileEdit { path, content });
+    }
+
+    let backup = conflicts
+        .iter()
+        .zip(locations)
+        .map(|(conflict, location)| {
+            let mut entry = BackupEntry::from(conflict.clone());
+            let assignment = location.and_then(|(file, line_no)| {
+                removed.get(&(file, line_no, conflict.var_name.clone()))
+            });
+            if let Some(assignment) = assignment {
+                entry.raw_value = Some(assignment.raw_value.clone());
+                entry.exported = Some(assignment.exported);
+            }
+            entry
         })
-        .collect()
+        .collect();
+
+    Ok(RemovalPlan { edits, backup })
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -245,7 +337,7 @@ fn canonical_or_self(path: &Path) -> PathBuf {
 }
 
 /// Removes the assignments of `names` from the 1-based line `line_no`, which must still
-/// assign each of them.
+/// assign each of them, and returns the new content with the removed assignments as written.
 ///
 /// When the line assigns nothing else (and `export` lists no further names), the whole line
 /// is removed: every other line keeps its exact bytes and line ending (`\n` or `\r\n`), and
@@ -260,7 +352,11 @@ fn canonical_or_self(path: &Path) -> PathBuf {
 /// another command after the assignments (`A=1; B=2`), whose unrelated part would be lost,
 /// and a value that runs a command (`$(…)`, backticks), which a restore could not write back.
 #[cfg(not(target_os = "windows"))]
-fn remove_assignments(content: &str, line_no: usize, names: &[&str]) -> Result<String, String> {
+fn remove_assignments(
+    content: &str,
+    line_no: usize,
+    names: &[&str],
+) -> Result<LineRemoval, String> {
     let var_names = names.join("、");
     let stale =
         || format!("第 {line_no} 行已不是 {var_names} 的赋值语句，文件可能已被修改，请重新检测");
@@ -310,13 +406,29 @@ fn remove_assignments(content: &str, line_no: usize, names: &[&str]) -> Result<S
             "第 {line_no} 行的 {var_names} 的值包含命令替换等无法自动恢复的写法，无法自动删除，请手动编辑该文件"
         ));
     }
+    let removed = parsed
+        .assignments
+        .iter()
+        .filter(|a| requested(a.name))
+        .map(|a| {
+            let assignment = RemovedAssignment {
+                value: a.value.clone(),
+                raw_value: line[a.span.start + a.name.len() + 1..a.span.end].to_string(),
+                exported: parsed.exported,
+            };
+            (a.name.to_string(), assignment)
+        })
+        .collect();
 
     if parsed.exports_names || !parsed.assignments.iter().all(|a| requested(a.name)) {
         let ending = &lines[index][line.len()..];
         let edited = format!("{}{ending}", remove_words(line, &parsed, names));
         let mut kept: Vec<&str> = lines.clone();
         kept[index] = &edited;
-        return Ok(kept.concat());
+        return Ok(LineRemoval {
+            content: kept.concat(),
+            removed,
+        });
     }
 
     let next = lines[index + 1..]
@@ -340,7 +452,10 @@ fn remove_assignments(content: &str, line_no: usize, names: &[&str]) -> Result<S
     }
     kept.extend_from_slice(&lines[index + 1..]);
 
-    Ok(kept.concat())
+    Ok(LineRemoval {
+        content: kept.concat(),
+        removed,
+    })
 }
 
 /// Rebuilds `line` without the assignment words of `names`, dropping the blanks before each
@@ -431,9 +546,9 @@ pub fn restore_from_backup(backup_path: String) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
-    for conflict in conflicts {
-        restore_single_env(conflict)?;
+fn restore_conflicts(entries: &[BackupEntry]) -> Result<(), String> {
+    for entry in entries {
+        restore_single_env(&entry.conflict)?;
     }
     Ok(())
 }
@@ -469,14 +584,15 @@ fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
     }
 }
 
-/// Re-appends file-sourced variables as `export NAME='value'` lines.
+/// Re-appends file-sourced variables to their rc files, each as [`restore_line`] writes it.
 ///
 /// All entries are validated before any file is written. Process-environment ("system")
 /// entries cannot be restored on Unix and are skipped.
 #[cfg(not(target_os = "windows"))]
-fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
+fn restore_conflicts(entries: &[BackupEntry]) -> Result<(), String> {
     let mut targets = Vec::new();
-    for conflict in conflicts {
+    for entry in entries {
+        let conflict = &entry.conflict;
         match conflict.source_type.as_str() {
             "file" => {
                 let (path, _) = parse_source_path(&conflict.source_path)?;
@@ -484,7 +600,7 @@ fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
                 if !is_shell_var_name(&conflict.var_name) {
                     return Err(format!("无效的环境变量名: {}", conflict.var_name));
                 }
-                targets.push((rc_file, conflict));
+                targets.push((rc_file, restore_line(entry)));
             }
             "system" => log::warn!(
                 "跳过恢复进程环境变量 {}：无法写回运行中进程的环境",
@@ -494,14 +610,66 @@ fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
         }
     }
 
-    for (rc_file, conflict) in targets {
-        append_export_line(&rc_file, &conflict.var_name, &conflict.var_value)?;
+    for (rc_file, line) in targets {
+        append_line(&rc_file, &line)?;
     }
     Ok(())
 }
 
+/// The line that re-creates a deleted assignment: as it was written (`export A=$B`, or
+/// `A=1` for a line without `export`) when the backup recorded that and it passes
+/// [`verbatim_assignment`], otherwise (and for older backups) the literal value as
+/// `export NAME='value'`.
 #[cfg(not(target_os = "windows"))]
-fn append_export_line(path: &Path, var_name: &str, value: &str) -> Result<(), String> {
+fn restore_line(entry: &BackupEntry) -> String {
+    let conflict = &entry.conflict;
+    let verbatim = entry.raw_value.as_deref().and_then(|raw| {
+        let exported = entry.exported != Some(false);
+        let line = verbatim_assignment(&conflict.var_name, &conflict.var_value, raw, exported);
+        if line.is_none() {
+            log::warn!(
+                "备份中 {} 的原始写法无法安全写回，改为按字面值恢复",
+                conflict.var_name
+            );
+        }
+        line
+    });
+    verbatim.unwrap_or_else(|| {
+        format!(
+            "export {}={}",
+            conflict.var_name,
+            shell_single_quote(&conflict.var_value)
+        )
+    })
+}
+
+/// `[export ]NAME=RAW`, if that line is one plain assignment of `name` with the unquoted
+/// value `value`, as deletion would accept it: on one line, with no command substitution,
+/// other command, redirection or comment. A restore request may name any backup file, so
+/// its text is checked rather than trusted.
+#[cfg(not(target_os = "windows"))]
+fn verbatim_assignment(name: &str, value: &str, raw: &str, exported: bool) -> Option<String> {
+    if raw.contains(['\n', '\r']) {
+        return None;
+    }
+    let prefix = if exported { "export " } else { "" };
+    let line = format!("{prefix}{name}={raw}");
+    let parsed = parse_assignments(&line)?;
+    let [assignment] = parsed.assignments.as_slice() else {
+        return None;
+    };
+    let plain = parsed.manual_edit.is_none()
+        && parsed.exported == exported
+        && !parsed.exports_names
+        && !assignment.needs_manual_edit
+        && assignment.name == name
+        && assignment.value == value
+        && assignment.span == (prefix.len()..line.len());
+    plain.then_some(line)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn append_line(path: &Path, line: &str) -> Result<(), String> {
     let mut content = match fs::read_to_string(path) {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -515,10 +683,8 @@ fn append_export_line(path: &Path, var_name: &str, value: &str) -> Result<(), St
     if !content.is_empty() && !content.ends_with('\n') {
         content.push_str(newline);
     }
-    content.push_str(&format!(
-        "export {var_name}={}{newline}",
-        shell_single_quote(value)
-    ));
+    content.push_str(line);
+    content.push_str(newline);
 
     atomic_write(path, content.as_bytes())
         .map_err(|e| format!("写入文件失败 {}: {e}", path.display()))
@@ -549,11 +715,15 @@ mod tests {
         fn remove_assignments_removes_only_the_given_line() {
             let content = "export OPENAI_API_KEY=a\nf() {\n  OPENAI_API_KEY=b\n  echo hi\n}\n";
             assert_eq!(
-                remove_assignments(content, 1, &["OPENAI_API_KEY"]).unwrap(),
+                remove_assignments(content, 1, &["OPENAI_API_KEY"])
+                    .unwrap()
+                    .content,
                 "f() {\n  OPENAI_API_KEY=b\n  echo hi\n}\n"
             );
             assert_eq!(
-                remove_assignments(content, 3, &["OPENAI_API_KEY"]).unwrap(),
+                remove_assignments(content, 3, &["OPENAI_API_KEY"])
+                    .unwrap()
+                    .content,
                 "export OPENAI_API_KEY=a\nf() {\n  echo hi\n}\n"
             );
         }
@@ -595,15 +765,17 @@ mod tests {
                 ),
             ];
             for (content, line_no, expected) in cases {
-                let updated = remove_assignments(content, line_no, &["A"]).unwrap();
+                let updated = remove_assignments(content, line_no, &["A"])
+                    .unwrap()
+                    .content;
                 assert_eq!(updated, expected, "{content:?}");
                 assert_sh_syntax_ok(&updated.replace('\r', ""));
             }
 
             // Removing both assignments of a block (descending order) leaves one placeholder.
             let content = "if x; then\n  A=1\n  B=1\nfi\n";
-            let updated = remove_assignments(content, 3, &["B"]).unwrap();
-            let updated = remove_assignments(&updated, 2, &["A"]).unwrap();
+            let updated = remove_assignments(content, 3, &["B"]).unwrap().content;
+            let updated = remove_assignments(&updated, 2, &["A"]).unwrap().content;
             assert_eq!(updated, "if x; then\n  :\nfi\n");
         }
 
@@ -663,7 +835,7 @@ mod tests {
             }
             let content = "# see C:\\\nexport A=1\n";
             assert_eq!(
-                remove_assignments(content, 2, &["A"]).unwrap(),
+                remove_assignments(content, 2, &["A"]).unwrap().content,
                 "# see C:\\\n"
             );
         }
@@ -715,7 +887,9 @@ mod tests {
                 ),
             ];
             for (content, line_no, expected) in cases {
-                let updated = remove_assignments(content, line_no, &["A"]).unwrap();
+                let updated = remove_assignments(content, line_no, &["A"])
+                    .unwrap()
+                    .content;
                 assert_eq!(updated, expected, "{content:?}");
                 assert_sh_syntax_ok(&updated);
             }
@@ -743,7 +917,9 @@ mod tests {
 
             // Another variable of the same line can still be removed.
             assert_eq!(
-                remove_assignments("export A=\"$(x)\" B=2\n", 1, &["B"]).unwrap(),
+                remove_assignments("export A=\"$(x)\" B=2\n", 1, &["B"])
+                    .unwrap()
+                    .content,
                 "export A=\"$(x)\"\n"
             );
         }
@@ -798,7 +974,7 @@ mod tests {
                 ),
             ];
             for &(content, line_no, names, expected) in cases {
-                let updated = remove_assignments(content, line_no, names).unwrap();
+                let updated = remove_assignments(content, line_no, names).unwrap().content;
                 assert_eq!(updated, expected, "{content:?} {names:?}");
                 assert_sh_syntax_ok(&updated);
             }
@@ -808,7 +984,9 @@ mod tests {
                 .arg("-c")
                 .arg(format!(
                     "{}printf '%s|%s' \"$ANTHROPIC_API_KEY\" \"$OPENAI_API_KEY\"",
-                    remove_assignments(content, 2, &["ANTHROPIC_API_KEY"]).unwrap()
+                    remove_assignments(content, 2, &["ANTHROPIC_API_KEY"])
+                        .unwrap()
+                        .content
                 ))
                 .env_remove("ANTHROPIC_API_KEY")
                 .env_remove("OPENAI_API_KEY")
@@ -820,15 +998,21 @@ mod tests {
         #[test]
         fn remove_assignments_preserves_line_endings_of_edited_lines() {
             assert_eq!(
-                remove_assignments("# rc\r\nexport A=1 B=2\r\nC=3", 2, &["A"]).unwrap(),
+                remove_assignments("# rc\r\nexport A=1 B=2\r\nC=3", 2, &["A"])
+                    .unwrap()
+                    .content,
                 "# rc\r\nexport B=2\r\nC=3"
             );
             assert_eq!(
-                remove_assignments("# rc\r\nA=1 B=2", 2, &["B"]).unwrap(),
+                remove_assignments("# rc\r\nA=1 B=2", 2, &["B"])
+                    .unwrap()
+                    .content,
                 "# rc\r\nA=1"
             );
             assert_eq!(
-                remove_assignments("# rc\r\nA=1 B=2\r\n", 2, &["A", "B"]).unwrap(),
+                remove_assignments("# rc\r\nA=1 B=2\r\n", 2, &["A", "B"])
+                    .unwrap()
+                    .content,
                 "# rc\r\n"
             );
         }
@@ -837,15 +1021,21 @@ mod tests {
         fn remove_assignments_preserves_crlf_and_trailing_newline_state() {
             let crlf = "# rc\r\nexport A=1\r\nB=2\r\n";
             assert_eq!(
-                remove_assignments(crlf, 2, &["A"]).unwrap(),
+                remove_assignments(crlf, 2, &["A"]).unwrap().content,
                 "# rc\r\nB=2\r\n"
             );
 
             let no_trailing = "# rc\r\nA=1";
-            assert_eq!(remove_assignments(no_trailing, 2, &["A"]).unwrap(), "# rc");
+            assert_eq!(
+                remove_assignments(no_trailing, 2, &["A"]).unwrap().content,
+                "# rc"
+            );
 
             let only_line = "A=1\n";
-            assert_eq!(remove_assignments(only_line, 1, &["A"]).unwrap(), "");
+            assert_eq!(
+                remove_assignments(only_line, 1, &["A"]).unwrap().content,
+                ""
+            );
         }
 
         #[test]
@@ -1073,7 +1263,7 @@ mod tests {
 
         #[test]
         #[serial]
-        fn delete_then_restore_writes_back_the_unquoted_value() {
+        fn delete_then_restore_writes_back_the_assignment_as_written() {
             let home = TestHome::new();
             let zshrc = home.write(
                 ".zshrc",
@@ -1090,7 +1280,109 @@ mod tests {
             restore_from_backup(info.backup_path).expect("restore");
             assert_eq!(
                 fs::read_to_string(&zshrc).unwrap(),
-                "# rc\nexport KEEP=1\nexport ANTHROPIC_BASE_URL='abc'\n"
+                "# rc\nexport KEEP=1\nexport ANTHROPIC_BASE_URL=\"abc\"\n"
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn delete_then_restore_round_trips_the_source_text() {
+            let home = TestHome::new();
+            let cases = [
+                ("export A=$B", "$B"),
+                ("export A='$B'", "$B"),
+                ("export A=\"${B:-x}/y\"", "${B:-x}/y"),
+                ("export A=~/k", "~/k"),
+                ("export A='it'\\''s'", "it's"),
+                ("A=1", "1"),
+                ("A=(x y)", "(x y)"),
+            ];
+            for (line, value) in cases {
+                let zshrc = home.write(".zshrc", &format!("export KEEP=1\n{line}\n"));
+                let info =
+                    delete_env_vars(vec![file_conflict("A", value, &zshrc, 2)]).expect("delete");
+                assert_eq!(fs::read_to_string(&zshrc).unwrap(), "export KEEP=1\n");
+                let saved: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&info.backup_path).unwrap()).unwrap();
+                let entry = &saved["conflicts"][0];
+                assert_eq!(entry["rawValue"], line.split_once('=').unwrap().1, "{line}");
+                assert_eq!(entry["exported"], line.starts_with("export "), "{line}");
+
+                restore_from_backup(info.backup_path).expect("restore");
+                assert_eq!(
+                    fs::read_to_string(&zshrc).unwrap(),
+                    format!("export KEEP=1\n{line}\n"),
+                    "{line}"
+                );
+            }
+
+            // One variable of a shared line comes back on its own line, as written.
+            let zshrc = home.write(".zshrc", "export A=\"$B\" C=1\n");
+            let info = delete_env_vars(vec![file_conflict("A", "$B", &zshrc, 1)]).expect("delete");
+            restore_from_backup(info.backup_path).expect("restore");
+            assert_eq!(
+                fs::read_to_string(&zshrc).unwrap(),
+                "export C=1\nexport A=\"$B\"\n"
+            );
+        }
+
+        /// Sources `rc` in a clean `sh` and prints the variables the CFG-01 scenario uses;
+        /// `ANTHROPIC_PLAIN` is read in a child process, so it only shows when exported.
+        fn sourced_values(rc: &Path) -> String {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(
+                    ". \"$1\"; printf '%s|' \"$OPENAI_API_KEY\" \"$ANTHROPIC_BASE_URL\" \"$OPENAI_CFG\"; \
+                     sh -c 'printf %s \"$ANTHROPIC_PLAIN\"'",
+                )
+                .arg("sh")
+                .arg(rc)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", "/home/cc-switch-test")
+                .output()
+                .expect("run sh");
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        }
+
+        #[test]
+        #[serial]
+        fn restored_variables_expand_as_before_deletion() {
+            let home = TestHome::new();
+            let zshrc = home.write(
+                ".zshrc",
+                "export OPENAI_KEY_WORK=sk-real\n\
+                 export OPENAI_API_KEY=$OPENAI_KEY_WORK\n\
+                 export ANTHROPIC_BASE_URL=\"${P:-https://a}\"\n\
+                 export OPENAI_CFG=~/oai\n\
+                 ANTHROPIC_PLAIN=x\n",
+            );
+            let before = sourced_values(&zshrc);
+            assert!(before.starts_with("sk-real|https://a|"), "{before}");
+
+            let conflicts: Vec<EnvConflict> = scanned_conflicts(&home, "codex")
+                .into_iter()
+                .chain(scanned_conflicts(&home, "claude"))
+                .filter(|c| c.var_name != "OPENAI_KEY_WORK")
+                .collect();
+            assert_eq!(conflicts.len(), 4, "{conflicts:?}");
+
+            let info = delete_env_vars(conflicts).expect("delete");
+            assert_eq!(
+                fs::read_to_string(&zshrc).unwrap(),
+                "export OPENAI_KEY_WORK=sk-real\n"
+            );
+
+            restore_from_backup(info.backup_path).expect("restore");
+            assert_eq!(sourced_values(&zshrc), before);
+            assert_eq!(
+                fs::read_to_string(&zshrc).unwrap(),
+                "export OPENAI_KEY_WORK=sk-real\n\
+                 export OPENAI_API_KEY=$OPENAI_KEY_WORK\n\
+                 export OPENAI_CFG=~/oai\n\
+                 export ANTHROPIC_BASE_URL=\"${P:-https://a}\"\n\
+                 ANTHROPIC_PLAIN=x\n"
             );
         }
 
@@ -1153,7 +1445,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
 
             let _home = TestHome::new();
-            let conflicts = vec![file_conflict("A", "1", Path::new("/x/.zshrc"), 1)];
+            let conflicts = vec![BackupEntry::from(file_conflict(
+                "A",
+                "1",
+                Path::new("/x/.zshrc"),
+                1,
+            ))];
 
             let first = create_backup(&conflicts).expect("first backup");
             let second = create_backup(&conflicts).expect("second backup");
@@ -1187,6 +1484,10 @@ mod tests {
         }
 
         fn write_backup(home: &TestHome, conflicts: Vec<EnvConflict>) -> String {
+            write_backup_entries(home, conflicts.into_iter().map(BackupEntry::from).collect())
+        }
+
+        fn write_backup_entries(home: &TestHome, conflicts: Vec<BackupEntry>) -> String {
             let path = home.path().join("backup.json");
             let info = BackupInfo {
                 backup_path: path.to_string_lossy().to_string(),
@@ -1195,6 +1496,50 @@ mod tests {
             };
             fs::write(&path, serde_json::to_string(&info).unwrap()).unwrap();
             path.to_string_lossy().to_string()
+        }
+
+        #[test]
+        #[serial]
+        fn restore_writes_unsafe_source_text_only_as_a_literal() {
+            let home = TestHome::new();
+            let zshrc = home.write(".zshrc", "");
+            let entry = |raw: &str, value: &str, exported: Option<bool>| BackupEntry {
+                raw_value: Some(raw.to_string()),
+                exported,
+                ..BackupEntry::from(file_conflict("A", value, &zshrc, 1))
+            };
+            let cases = [
+                (entry("x; touch /tmp/pwned", "x", None), "x"),
+                (entry("$(id)", "$(id)", None), "$(id)"),
+                (entry("`id`", "`id`", None), "`id`"),
+                (entry("x\ntouch /tmp/pwned", "x\ntouch", None), "x\ntouch"),
+                (entry("x >/tmp/pwned", "x", None), "x"),
+                (entry("x # c", "x", None), "x"),
+                (entry("x B=1", "x", None), "x"),
+                (entry("\"x", "x", None), "x"),
+                (entry("$'\\x41'", "A", None), "A"),
+                // Source text that does not spell the recorded value.
+                (entry("$B", "sk", Some(true)), "sk"),
+            ];
+            for (bad, value) in cases {
+                fs::write(&zshrc, "").unwrap();
+                let raw = bad.raw_value.clone().unwrap();
+                restore_from_backup(write_backup_entries(&home, vec![bad])).expect("restore");
+                assert_eq!(
+                    fs::read_to_string(&zshrc).unwrap(),
+                    format!("export A={}\n", shell_single_quote(value)),
+                    "{raw:?}"
+                );
+            }
+
+            // Older backups carry no source text: the literal value is written.
+            fs::write(&zshrc, "").unwrap();
+            let old = r#"{"backupPath":"b","timestamp":"t","conflicts":[{"varName":"A","varValue":"$B","sourceType":"file","sourcePath":"ZSHRC:1"}]}"#
+                .replace("ZSHRC", &zshrc.to_string_lossy());
+            let old_backup = home.path().join("old-backup.json");
+            fs::write(&old_backup, old).unwrap();
+            restore_from_backup(old_backup.to_string_lossy().to_string()).expect("restore");
+            assert_eq!(fs::read_to_string(&zshrc).unwrap(), "export A='$B'\n");
         }
 
         #[test]
