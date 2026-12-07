@@ -2149,8 +2149,8 @@ impl SkillService {
     ///
     /// 应用目录中的清理遵循 SSOT 所有权规则：
     /// - 数据库中已知、但未对该应用启用的 Skill：仅移除 CC Switch 放置的条目
-    ///   （可启用 Skill 的应用中的符号链接或与 SSOT 副本内容一致的复制目录，
-    ///   见 [`Self::is_owned_app_entry`]）；其他同名条目属于用户或其他工具，
+    ///   （可启用 Skill 的应用中的符号链接，或复制后未被修改、或与 SSOT 副本内容一致的
+    ///   复制目录，见 [`Self::is_owned_app_entry`]）；其他同名条目属于用户或其他工具，
     ///   保留并记录警告。无法启用 Skill 的应用（OpenClaw）中只移除悬空链接；
     /// - 指向 SSOT 但数据库中没有记录的符号链接：CcSwitch 模式下 SSOT
     ///   (`~/.cc-switch/skills`) 归 CC Switch 独占，直接移除；Unified 模式下 SSOT
