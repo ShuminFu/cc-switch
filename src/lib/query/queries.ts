@@ -50,23 +50,24 @@ export interface ProvidersQueryData {
   currentProviderId: string;
 }
 
-export interface UseProvidersQueryOptions {
-  isProxyRunning?: boolean; // 代理服务是否运行中
-}
-
+/**
+ * Provider list + current id of one app.
+ *
+ * Deliberately not polled (not even while the proxy runs): no backend path
+ * changes provider rows without an event or an explicit invalidation. The
+ * circuit breaker writes `provider_health` only (read by `useProviderHealth`).
+ * Freshness comes from mutation invalidations, `provider-switched`
+ * (`useProviderEventBridge`) and focus/visibility refetch. A new backend path
+ * that mutates providers should emit an event handled by that bridge.
+ */
 export const useProvidersQuery = (
   appId: AppId,
-  options?: UseProvidersQueryOptions,
 ): UseQueryResult<ProvidersQueryData> => {
-  const { isProxyRunning = false } = options || {};
   const queryClient = useQueryClient();
 
   return useQuery({
     queryKey: ["providers", appId],
     placeholderData: keepPreviousData,
-    // 当代理服务运行时，每 10 秒刷新一次供应商列表
-    // 这样可以自动反映后端熔断器自动禁用代理目标的变更
-    refetchInterval: isProxyRunning ? 10000 : false,
     queryFn: async () => {
       // 列表读取失败必须抛出：吞掉错误会把一次瞬时故障渲染成「空列表」，
       // 覆盖已加载的数据，并暴露「从当前配置导入」入口（可能导入重复供应商）。
