@@ -507,6 +507,35 @@ fn clear_dir_contents(dir: &Path) {
     }
 }
 
+/// 已下载并解压到临时目录的仓库归档。
+///
+/// 临时目录由 guard 持有，丢弃时自动删除：调用方只需持有到不再读取为止，
+/// 超时丢弃 future、`?` 提前返回或 panic 都不会泄漏临时目录。
+struct DownloadedRepo {
+    tmp: tempfile::TempDir,
+    /// 实际下载成功的分支（可能因回退而不同于请求的分支）
+    branch: String,
+}
+
+impl DownloadedRepo {
+    /// 解压后的仓库根目录（已剥离 GitHub 归档的 `<repo>-<branch>/` 前缀）
+    fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+}
+
+/// 生成暂存/替换用兄弟目录的唯一后缀：`<pid>-<纳秒时间戳>-<进程内序号>`。
+fn swap_nonce() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{nanos}-{seq}", std::process::id())
+}
+
 /// 技能元数据 (从 SKILL.md 解析)
 #[derive(Debug, Clone, Deserialize)]
 pub struct SkillMetadata {
@@ -978,8 +1007,8 @@ impl SkillService {
                 enabled: true,
             };
 
-            // 下载仓库
-            let (temp_dir, used_branch) = timeout(
+            // 下载仓库（临时目录由 `downloaded` 持有，本分支任何返回路径都会删除它）
+            let downloaded = timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
             )
@@ -995,13 +1024,13 @@ impl SkillService {
                     Some("checkNetwork"),
                 ))
             })??;
-            repo_branch = used_branch;
+            repo_branch = downloaded.branch.clone();
+            let temp_dir = downloaded.root();
 
             // 复制到 SSOT
             let source =
-                Self::resolve_skill_source_dir(&temp_dir, &skill.directory).ok_or_else(|| {
+                Self::resolve_skill_source_dir(temp_dir, &skill.directory).ok_or_else(|| {
                     let missing = temp_dir.join(&source_rel).display().to_string();
-                    let _ = fs::remove_dir_all(&temp_dir);
                     anyhow!(format_skill_error(
                         "SKILL_DIR_NOT_FOUND",
                         &[("path", &missing)],
@@ -1009,7 +1038,9 @@ impl SkillService {
                     ))
                 })?;
 
-            let canonical_temp = temp_dir.canonicalize().unwrap_or_else(|_| temp_dir.clone());
+            let canonical_temp = temp_dir
+                .canonicalize()
+                .unwrap_or_else(|_| temp_dir.to_path_buf());
             let canonical_source = source.canonicalize().map_err(|_| {
                 anyhow!(format_skill_error(
                     "SKILL_DIR_NOT_FOUND",
@@ -1018,7 +1049,6 @@ impl SkillService {
                 ))
             })?;
             if !canonical_source.starts_with(&canonical_temp) || !canonical_source.is_dir() {
-                let _ = fs::remove_dir_all(&temp_dir);
                 return Err(anyhow!(format_skill_error(
                     "INVALID_SKILL_DIRECTORY",
                     &[("directory", &skill.directory)],
@@ -1026,8 +1056,10 @@ impl SkillService {
                 )));
             }
 
-            Self::copy_dir_recursive(&canonical_source, &dest)?;
-            let _ = fs::remove_dir_all(&temp_dir);
+            // 先复制到兄弟临时目录再换入：复制失败不会留下半成品 SSOT 目录
+            // （否则下次安装会因 `dest.exists()` 跳过下载并登记残缺的 skill）
+            Self::stage_and_swap_dir(&canonical_source, &dest)?;
+            drop(downloaded);
 
             // 使用实际下载成功的分支，避免 readme_url / repo_branch 与真实分支不一致。
             if repo_branch != skill.repo_branch {
@@ -1231,8 +1263,8 @@ impl SkillService {
                 enabled: true,
             };
 
-            // 下载仓库 ZIP
-            let (temp_dir, _used_branch) = match timeout(
+            // 下载仓库 ZIP（临时目录随 `downloaded` 在本轮循环结束时删除）
+            let downloaded = match timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
             )
@@ -1249,9 +1281,11 @@ impl SkillService {
                 }
             };
 
+            let temp_dir = downloaded.root();
+
             // 扫描仓库中的所有 Skill 目录
             let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-            let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+            let _ = self.scan_dir_recursive(temp_dir, temp_dir, &repo, &mut remote_skills);
 
             for skill in group_skills {
                 // 在远程仓库中找到匹配的 Skill 目录
@@ -1263,7 +1297,7 @@ impl SkillService {
                 });
 
                 let remote_skill_dir = match remote_match {
-                    Some(rs) => match Self::resolve_skill_source_dir(&temp_dir, &rs.directory) {
+                    Some(rs) => match Self::resolve_skill_source_dir(temp_dir, &rs.directory) {
                         Some(path) => path,
                         None => continue,
                     },
@@ -1306,8 +1340,6 @@ impl SkillService {
                     });
                 }
             }
-
-            let _ = fs::remove_dir_all(&temp_dir);
         }
 
         Ok(updates)
@@ -1341,8 +1373,8 @@ impl SkillService {
 
         let ssot_dir = Self::get_ssot_dir()?;
 
-        // 下载仓库
-        let (temp_dir, used_branch) = timeout(
+        // 下载仓库（临时目录由 `downloaded` 持有，任何返回路径都会删除它）
+        let downloaded = timeout(
             std::time::Duration::from_secs(60),
             self.download_repo(&repo),
         )
@@ -1354,10 +1386,12 @@ impl SkillService {
                 Some("checkNetwork"),
             ))
         })??;
+        let used_branch = downloaded.branch.clone();
+        let temp_dir = downloaded.root();
 
         // 在解压的仓库中查找 Skill 源目录
         let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-        let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+        let _ = self.scan_dir_recursive(temp_dir, temp_dir, &repo, &mut remote_skills);
 
         let remote_match = remote_skills
             .iter()
@@ -1366,7 +1400,6 @@ impl SkillService {
                 remote_install_name.eq_ignore_ascii_case(&skill.directory)
             })
             .ok_or_else(|| {
-                let _ = fs::remove_dir_all(&temp_dir);
                 anyhow!(format_skill_error(
                     "SKILL_DIR_NOT_FOUND",
                     &[("path", &skill.directory)],
@@ -1374,10 +1407,9 @@ impl SkillService {
                 ))
             })?;
 
-        let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
-            .ok_or_else(|| {
+        let source =
+            Self::resolve_skill_source_dir(temp_dir, &remote_match.directory).ok_or_else(|| {
                 let missing = temp_dir.join(&remote_match.directory).display().to_string();
-                let _ = fs::remove_dir_all(&temp_dir);
                 anyhow!(format_skill_error(
                     "SKILL_DIR_NOT_FOUND",
                     &[("path", &missing)],
@@ -1385,16 +1417,10 @@ impl SkillService {
                 ))
             })?;
 
-        // 备份旧文件
-        let _ = Self::create_uninstall_backup(&skill);
-
-        // 删除旧 SSOT 目录并复制新文件
+        // 备份旧文件后换入新文件；备份失败时中止，SSOT 保持原样
         let dest = ssot_dir.join(&skill.directory);
-        if dest.exists() {
-            fs::remove_dir_all(&dest)?;
-        }
-        Self::copy_dir_recursive(&source, &dest)?;
-        let _ = fs::remove_dir_all(&temp_dir);
+        Self::replace_installed_skill_dir(&skill, &source, &dest)?;
+        drop(downloaded);
 
         // 计算新哈希 + 解析新元数据
         let new_hash = Self::compute_dir_hash(&dest).ok();
@@ -1528,7 +1554,7 @@ impl SkillService {
             // 优先 rename（同文件系统原子操作），失败则 copy+delete
             match fs::rename(&src, &dst) {
                 Ok(()) => result.migrated_count += 1,
-                Err(_) => match Self::copy_dir_recursive(&src, &dst) {
+                Err(_) => match Self::stage_and_swap_dir(&src, &dst) {
                     Ok(()) => {
                         let _ = fs::remove_dir_all(&src);
                         result.migrated_count += 1;
@@ -1655,7 +1681,8 @@ impl SkillService {
         restored_skill.apps = SkillApps::only(current_app);
         restored_skill.updated_at = 0;
 
-        Self::copy_dir_recursive(&backup_skill_dir, &restore_path)?;
+        // 先暂存再换入：复制失败不会留下阻止下次恢复的半成品目录
+        Self::stage_and_swap_dir(&backup_skill_dir, &restore_path)?;
 
         // 重新计算内容哈希
         restored_skill.content_hash = Self::compute_dir_hash(&restore_path).ok();
@@ -1832,10 +1859,10 @@ impl SkillService {
                 continue;
             }
 
-            // 复制到 SSOT
+            // 复制到 SSOT（先暂存再换入，复制失败不会留下半成品目录）
             let dest = ssot_dir.join(&dir_name);
             if !dest.exists() {
-                Self::copy_dir_recursive(&source, &dest)?;
+                Self::stage_and_swap_dir(&source, &dest)?;
             }
 
             // 解析元数据
@@ -2020,45 +2047,101 @@ impl SkillService {
         Ok(())
     }
 
+    /// 用 SSOT 中的 skill 目录替换应用目录中的 `dest`（复制模式）。
+    ///
+    /// 源目录必须包含 `SKILL.md`，避免用空目录覆盖应用中的现有 skill。
     fn replace_dest_with_copy(source: &Path, dest: &Path, directory: &str) -> Result<()> {
         Self::validate_sync_source_dir(source, directory)?;
+        Self::stage_and_swap_dir(source, dest)
+    }
 
+    /// 以“先暂存、再换入”的方式用 `source` 的副本替换 `dest`（`dest` 可以不存在）。
+    ///
+    /// 1. 复制到兄弟目录 `.<name>.tmp-<pid>-<nonce>`；复制失败时删除暂存目录，`dest` 不受影响；
+    /// 2. `dest` 存在时先重命名为 `.<name>.old-<pid>-<nonce>`；
+    /// 3. 把暂存目录重命名为 `dest`；失败时把旧目录改回原名并删除暂存目录；
+    /// 4. 删除旧目录。
+    ///
+    /// 不要求源目录包含 `SKILL.md`。崩溃可能留下 `.tmp-*`/`.old-*` 兄弟目录，
+    /// 它们以 `.` 开头，扫描、应用同步与同步归档都会跳过。
+    fn stage_and_swap_dir(source: &Path, dest: &Path) -> Result<()> {
         let parent = dest
             .parent()
             .ok_or_else(|| anyhow!("Invalid skill destination: {}", dest.display()))?;
+        let name = dest
+            .file_name()
+            .map(|n| Self::sanitize_backup_segment(&n.to_string_lossy()))
+            .ok_or_else(|| anyhow!("Invalid skill destination: {}", dest.display()))?;
         fs::create_dir_all(parent)?;
 
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp_name = Self::sanitize_backup_segment(directory);
-        let tmp = parent.join(format!(".{tmp_name}.tmp-{}-{nonce}", std::process::id()));
-
+        let nonce = swap_nonce();
+        let tmp = parent.join(format!(".{name}.tmp-{nonce}"));
         if tmp.exists() || Self::is_symlink(&tmp) {
             Self::remove_path(&tmp)?;
         }
 
-        let copy_result = Self::copy_dir_recursive(source, &tmp);
-        if let Err(err) = copy_result {
+        if let Err(err) = Self::copy_dir_recursive(source, &tmp) {
             let _ = Self::remove_path(&tmp);
-            return Err(err);
+            return Err(err.context(format!(
+                "复制 Skill 目录失败: {} -> {}",
+                source.display(),
+                tmp.display()
+            )));
         }
 
-        if dest.exists() || Self::is_symlink(dest) {
-            Self::remove_path(dest)?;
-        }
+        let old = if dest.exists() || Self::is_symlink(dest) {
+            let old = parent.join(format!(".{name}.old-{nonce}"));
+            if let Err(err) = fs::rename(dest, &old) {
+                let _ = Self::remove_path(&tmp);
+                return Err(anyhow::Error::new(err).context(format!(
+                    "移开旧 Skill 目录失败: {} -> {}",
+                    dest.display(),
+                    old.display()
+                )));
+            }
+            Some(old)
+        } else {
+            None
+        };
 
-        fs::rename(&tmp, dest).with_context(|| {
+        if let Err(err) = fs::rename(&tmp, dest) {
+            if let Some(old) = &old {
+                if let Err(restore_err) = fs::rename(old, dest) {
+                    // 旧内容仍完整保留在隐藏的 `.old-*` 目录中，只是需要手动改回原名
+                    log::error!(
+                        "替换失败后恢复旧 Skill 目录失败，旧内容保留在 {}: {restore_err}",
+                        old.display()
+                    );
+                }
+            }
             let _ = Self::remove_path(&tmp);
-            format!(
+            return Err(anyhow::Error::new(err).context(format!(
                 "替换 Skill 目录失败: {} -> {}",
                 tmp.display(),
                 dest.display()
-            )
-        })?;
+            )));
+        }
+
+        if let Some(old) = old {
+            if let Err(err) = Self::remove_path(&old) {
+                log::warn!("删除被替换的旧 Skill 目录失败 {}: {err}", old.display());
+            }
+        }
 
         Ok(())
+    }
+
+    /// 用 `source` 替换已安装 skill 的 SSOT 目录 `dest`：先备份当前内容，再暂存并换入。
+    ///
+    /// 备份失败时直接返回错误，`dest` 保持原样；没有可备份的目录（`Ok(None)`）时照常替换。
+    fn replace_installed_skill_dir(
+        skill: &InstalledSkill,
+        source: &Path,
+        dest: &Path,
+    ) -> Result<()> {
+        Self::create_uninstall_backup(skill)
+            .with_context(|| format!("更新前备份 Skill {} 失败", skill.directory))?;
+        Self::stage_and_swap_dir(source, dest)
     }
 
     /// 判断路径是否为指向 SSOT 目录内的符号链接。
@@ -2261,28 +2344,26 @@ impl SkillService {
 
     /// 从仓库获取技能列表
     async fn fetch_repo_skills(&self, repo: &SkillRepo) -> Result<Vec<DiscoverableSkill>> {
-        let (temp_dir, resolved_branch) =
-            timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
-                .await
-                .map_err(|_| {
-                    anyhow!(format_skill_error(
-                        "DOWNLOAD_TIMEOUT",
-                        &[
-                            ("owner", &repo.owner),
-                            ("name", &repo.name),
-                            ("timeout", "60")
-                        ],
-                        Some("checkNetwork"),
-                    ))
-                })??;
+        let downloaded = timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
+            .await
+            .map_err(|_| {
+                anyhow!(format_skill_error(
+                    "DOWNLOAD_TIMEOUT",
+                    &[
+                        ("owner", &repo.owner),
+                        ("name", &repo.name),
+                        ("timeout", "60")
+                    ],
+                    Some("checkNetwork"),
+                ))
+            })??;
 
+        // 扫描失败经 `?` 返回时，临时目录同样随 `downloaded` 删除
         let mut skills = Vec::new();
-        let scan_dir = temp_dir.clone();
+        let scan_dir = downloaded.root();
         let mut resolved_repo = repo.clone();
-        resolved_repo.branch = resolved_branch;
-        self.scan_dir_recursive(&scan_dir, &scan_dir, &resolved_repo, &mut skills)?;
-
-        let _ = fs::remove_dir_all(&temp_dir);
+        resolved_repo.branch = downloaded.branch.clone();
+        self.scan_dir_recursive(scan_dir, scan_dir, &resolved_repo, &mut skills)?;
 
         Ok(skills)
     }
@@ -2544,11 +2625,12 @@ impl SkillService {
         });
     }
 
-    /// 下载仓库
-    async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
-        let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep();
+    /// 下载仓库并解压到临时目录。
+    ///
+    /// 返回的 [`DownloadedRepo`] 持有临时目录：调用方用完后丢弃即可删除，
+    /// 超时丢弃整个 future、`?` 提前返回等任何路径都不会留下临时目录。
+    async fn download_repo(&self, repo: &SkillRepo) -> Result<DownloadedRepo> {
+        let tmp = tempfile::tempdir()?;
 
         let mut branches = Vec::new();
         if !repo.branch.is_empty() && !repo.branch.eq_ignore_ascii_case("HEAD") {
@@ -2568,27 +2650,30 @@ impl SkillService {
                 repo.owner, repo.name, branch
             );
 
-            match self.download_and_extract(&url, &temp_path).await {
-                Ok(_) => {
-                    return Ok((temp_path, branch.to_string()));
+            let result = self.download_and_extract(&url, tmp.path()).await;
+            match result {
+                Ok(()) => {
+                    return Ok(DownloadedRepo {
+                        tmp,
+                        branch: branch.to_string(),
+                    });
                 }
                 Err(e) => {
                     // 超出解压预算时不再尝试其他分支，否则真实原因会被后续的 404 掩盖
+                    // （返回时 `tmp` 被丢弃，临时目录随之删除）
                     if e.downcast_ref::<ArchiveTooLarge>().is_some() {
-                        let _ = fs::remove_dir_all(&temp_path);
                         return Err(e);
                     }
                     // 清掉失败分支可能留下的部分解压内容，避免与下一个分支混在一起。
                     // 只清空内容、保留 tempfile 以私有权限创建的目录本身：删除后再按同名重建
                     // 会在共享临时目录中留下可被他人抢先创建（例如换成符号链接）的窗口。
-                    clear_dir_contents(&temp_path);
+                    clear_dir_contents(tmp.path());
                     last_error = Some(e);
                     continue;
                 }
             }
         }
 
-        let _ = fs::remove_dir_all(&temp_path);
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 
@@ -3029,14 +3114,14 @@ impl SkillService {
         zip_path: &Path,
         current_app: &AppType,
     ) -> Result<Vec<InstalledSkill>> {
-        // 解压到临时目录
-        let temp_dir = Self::extract_local_zip(zip_path)?;
+        // 解压到临时目录（由 `extracted` 持有，函数返回时删除，包括所有 `?` 错误路径）
+        let extracted = Self::extract_local_zip(zip_path)?;
+        let temp_dir = extracted.path();
 
         // 扫描所有包含 SKILL.md 的目录
-        let skill_dirs = Self::scan_skills_in_dir(&temp_dir)?;
+        let skill_dirs = Self::scan_skills_in_dir(temp_dir)?;
 
         if skill_dirs.is_empty() {
-            let _ = fs::remove_dir_all(&temp_dir);
             return Err(anyhow!(format_skill_error(
                 "NO_SKILLS_IN_ZIP",
                 &[],
@@ -3089,7 +3174,6 @@ impl SkillService {
             let install_name = match install_name {
                 Some(name) => name,
                 None => {
-                    let _ = fs::remove_dir_all(&temp_dir);
                     return Err(anyhow!(format_skill_error(
                         "INVALID_SKILL_DIRECTORY",
                         &[("zip", &zip_path.display().to_string())],
@@ -3120,12 +3204,9 @@ impl SkillService {
                 None => (install_name.clone(), None),
             };
 
-            // 复制到 SSOT
+            // 复制到 SSOT（先暂存再换入，复制失败不会留下半成品目录）
             let dest = ssot_dir.join(&install_name);
-            if dest.exists() {
-                let _ = fs::remove_dir_all(&dest);
-            }
-            Self::copy_dir_recursive(&skill_dir, &dest)?;
+            Self::stage_and_swap_dir(&skill_dir, &dest)?;
 
             // 计算内容哈希
             let content_hash = Self::compute_dir_hash(&dest).ok();
@@ -3160,14 +3241,13 @@ impl SkillService {
             installed.push(skill);
         }
 
-        // 清理临时目录
-        let _ = fs::remove_dir_all(&temp_dir);
-
         Ok(installed)
     }
 
-    /// 解压本地 ZIP 文件到临时目录
-    fn extract_local_zip(zip_path: &Path) -> Result<PathBuf> {
+    /// 解压本地 ZIP 文件到临时目录。
+    ///
+    /// 返回的 guard 持有临时目录，调用方用完后丢弃即可删除（包括提前返回的错误路径）。
+    fn extract_local_zip(zip_path: &Path) -> Result<tempfile::TempDir> {
         let file = fs::File::open(zip_path)
             .with_context(|| format!("Failed to open ZIP file: {}", zip_path.display()))?;
 
@@ -3182,19 +3262,12 @@ impl SkillService {
             )));
         }
 
+        // 解压失败经 `?` 返回时 `temp_dir` 被丢弃，临时目录随之删除
         let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep(); // Keep the directory, we'll clean up later
-
         let mut budget = ExtractBudget::for_local_zip();
-        if let Err(err) =
-            Self::extract_zip_with_symlinks(&mut archive, &temp_path, false, &mut budget)
-        {
-            let _ = fs::remove_dir_all(&temp_path);
-            return Err(err);
-        }
+        Self::extract_zip_with_symlinks(&mut archive, temp_dir.path(), false, &mut budget)?;
 
-        Ok(temp_path)
+        Ok(temp_dir)
     }
 
     /// 递归扫描目录查找包含 SKILL.md 的技能目录
@@ -4165,6 +4238,265 @@ mod tests {
         assert!(
             dest.join("SKILL.md").is_file(),
             "existing destination skill should be preserved"
+        );
+    }
+
+    // ---------- 暂存换入与临时目录 guard ----------
+
+    /// 列出 `dir` 中由暂存换入产生的 `.tmp-*`/`.old-*` 兄弟目录
+    fn swap_siblings(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .filter(|name| name.contains(".tmp-") || name.contains(".old-"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 读取目录树中所有条目（相对路径 -> 文件内容；目录为 `None`），用于逐字节比较
+    fn snapshot_tree(dir: &Path) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+        fn walk(
+            base: &Path,
+            current: &Path,
+            out: &mut std::collections::BTreeMap<String, Option<Vec<u8>>>,
+        ) {
+            for entry in fs::read_dir(current).expect("read dir").flatten() {
+                let path = entry.path();
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
+                let file_type = entry.file_type().expect("file type");
+                if file_type.is_dir() {
+                    out.insert(rel, None);
+                    walk(base, &path, out);
+                } else if file_type.is_symlink() {
+                    let target = fs::read_link(&path).expect("read link");
+                    out.insert(
+                        format!("{rel} -> link"),
+                        Some(target.to_string_lossy().as_bytes().to_vec()),
+                    );
+                } else {
+                    out.insert(rel, Some(fs::read(&path).expect("read file")));
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+
+    /// 构造一个包含悬空 symlink 的源目录：`copy_dir_recursive` 复制到该条目时 `fs::copy` 失败
+    #[cfg(unix)]
+    fn source_with_dangling_link(dir: &Path) {
+        write_skill(dir, "Broken");
+        fs::write(dir.join("a.txt"), "new content").expect("write file");
+        std::os::unix::fs::symlink(dir.join("missing-target"), dir.join("zz-dangling"))
+            .expect("create dangling symlink");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stage_and_swap_keeps_old_dest_on_copy_error() {
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("source");
+        source_with_dangling_link(&source);
+        let parent = temp.path().join("ssot");
+        let dest = parent.join("my-skill");
+        write_skill(&dest, "Existing");
+        fs::write(dest.join("prompt.md"), "keep me").expect("write prompt");
+        let before = snapshot_tree(&dest);
+
+        SkillService::stage_and_swap_dir(&source, &dest)
+            .expect_err("copying a dangling symlink must fail");
+
+        assert_eq!(snapshot_tree(&dest), before, "dest must be byte-identical");
+        assert!(
+            swap_siblings(&parent).is_empty(),
+            "no staging leftovers: {:?}",
+            swap_siblings(&parent)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stage_and_swap_leaves_no_partial_dest_on_copy_error() {
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("source");
+        source_with_dangling_link(&source);
+        let parent = temp.path().join("ssot");
+        let dest = parent.join("my-skill");
+
+        SkillService::stage_and_swap_dir(&source, &dest)
+            .expect_err("copying a dangling symlink must fail");
+
+        assert!(
+            !dest.exists() && !SkillService::is_symlink(&dest),
+            "no partial dest may be left behind"
+        );
+        assert!(
+            swap_siblings(&parent).is_empty(),
+            "no staging leftovers: {:?}",
+            swap_siblings(&parent)
+        );
+    }
+
+    #[test]
+    fn stage_and_swap_replaces_content_and_cleans_siblings() {
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("source");
+        write_skill(&source, "New");
+        fs::create_dir_all(source.join("nested")).expect("create nested");
+        fs::write(source.join("nested").join("data.txt"), "new data").expect("write data");
+
+        let parent = temp.path().join("ssot");
+        let dest = parent.join("my-skill");
+        write_skill(&dest, "Old");
+        fs::write(dest.join("stale.txt"), "stale").expect("write stale");
+
+        SkillService::stage_and_swap_dir(&source, &dest).expect("swap succeeds");
+
+        assert_eq!(snapshot_tree(&dest), snapshot_tree(&source));
+        assert!(!dest.join("stale.txt").exists(), "old content is replaced");
+        assert!(swap_siblings(&parent).is_empty());
+
+        // 目标不存在时直接换入；源目录不要求 SKILL.md
+        let plain = temp.path().join("plain");
+        fs::create_dir_all(&plain).expect("create plain");
+        fs::write(plain.join("readme.txt"), "no manifest").expect("write readme");
+        let fresh = parent.join("fresh");
+        SkillService::stage_and_swap_dir(&plain, &fresh).expect("swap into missing dest");
+        assert_eq!(
+            fs::read_to_string(fresh.join("readme.txt")).expect("read"),
+            "no manifest"
+        );
+        assert!(swap_siblings(&parent).is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stage_and_swap_replaces_symlink_dest_without_touching_target() {
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("source");
+        write_skill(&source, "New");
+        let target = temp.path().join("link-target");
+        write_skill(&target, "Target");
+        let parent = temp.path().join("app");
+        fs::create_dir_all(&parent).expect("create app dir");
+        let dest = parent.join("my-skill");
+        std::os::unix::fs::symlink(&target, &dest).expect("symlink");
+
+        SkillService::stage_and_swap_dir(&source, &dest).expect("swap succeeds");
+
+        assert!(!SkillService::is_symlink(&dest), "dest is now a real dir");
+        assert_eq!(snapshot_tree(&dest), snapshot_tree(&source));
+        assert!(
+            target.join("SKILL.md").is_file(),
+            "the old link target must not be deleted"
+        );
+        assert!(swap_siblings(&parent).is_empty());
+    }
+
+    #[test]
+    fn downloaded_repo_tempdir_removed_on_drop() {
+        let downloaded = DownloadedRepo {
+            tmp: tempfile::tempdir().expect("tempdir"),
+            branch: "main".to_string(),
+        };
+        let root = downloaded.root().to_path_buf();
+        write_skill(&root.join("skills").join("demo"), "Demo");
+        assert!(root.is_dir());
+
+        drop(downloaded);
+
+        assert!(!root.exists(), "the temp dir must be removed on drop");
+    }
+
+    #[test]
+    fn extract_local_zip_guard_removes_dir_on_drop() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let temp = tempdir().expect("tempdir");
+        let zip_path = temp.path().join("skill.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&zip_path).expect("create zip"));
+        let options = SimpleFileOptions::default();
+        writer
+            .start_file("demo/SKILL.md", options)
+            .expect("start file");
+        writer
+            .write_all(b"---\nname: Demo\n---\n")
+            .expect("write body");
+        writer.finish().expect("finish zip");
+
+        let extracted = SkillService::extract_local_zip(&zip_path).expect("extract");
+        let root = extracted.path().to_path_buf();
+        assert!(root.join("demo").join("SKILL.md").is_file());
+
+        drop(extracted);
+
+        assert!(!root.exists(), "the extraction dir must be removed on drop");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn replace_installed_skill_dir_aborts_when_backup_fails() {
+        let _home = TestHome::new();
+        let ssot = SkillService::get_ssot_dir().expect("resolve ssot");
+        let dest = ssot.join("update-me");
+        write_skill(&dest, "Installed");
+        fs::write(dest.join("prompt.md"), "installed").expect("write prompt");
+        let before = snapshot_tree(&dest);
+
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("update-me");
+        write_skill(&source, "Remote");
+        fs::write(source.join("prompt.md"), "remote").expect("write prompt");
+
+        // skill-backups 被一个普通文件占位：创建备份目录必然失败（不依赖 chmod，root 下同样有效）
+        let backup_dir = get_app_config_dir().join("skill-backups");
+        fs::create_dir_all(backup_dir.parent().unwrap()).expect("create config dir");
+        fs::write(&backup_dir, "not a directory").expect("block backup dir");
+
+        let skill = InstalledSkill {
+            id: "owner/repo:update-me".to_string(),
+            name: "Installed".to_string(),
+            description: None,
+            directory: "update-me".to_string(),
+            repo_owner: Some("owner".to_string()),
+            repo_name: Some("repo".to_string()),
+            repo_branch: Some("main".to_string()),
+            readme_url: None,
+            apps: SkillApps::default(),
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        };
+
+        SkillService::replace_installed_skill_dir(&skill, &source, &dest)
+            .expect_err("a failed backup must abort the update");
+        assert_eq!(snapshot_tree(&dest), before, "SSOT dir must be untouched");
+        assert!(swap_siblings(&ssot).is_empty());
+
+        // 备份恢复可用后，同一调用备份旧内容并换入新内容
+        fs::remove_file(&backup_dir).expect("unblock backup dir");
+        SkillService::replace_installed_skill_dir(&skill, &source, &dest).expect("update");
+        assert_eq!(
+            fs::read_to_string(dest.join("prompt.md")).expect("read"),
+            "remote"
+        );
+        let backups: Vec<_> = fs::read_dir(&backup_dir)
+            .expect("backup dir")
+            .flatten()
+            .collect();
+        assert_eq!(backups.len(), 1, "exactly one backup is created");
+        assert_eq!(
+            fs::read_to_string(backups[0].path().join("skill").join("prompt.md")).expect("read"),
+            "installed"
         );
     }
 }
