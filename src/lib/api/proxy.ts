@@ -4,6 +4,7 @@ import type {
   ProxyStatus,
   ProxyServerInfo,
   ProxyTakeoverStatus,
+  AppTakeoverHealth,
   GlobalProxyConfig,
   AppProxyConfig,
 } from "@/types/proxy";
@@ -54,6 +55,11 @@ export const proxyApi = {
   // 获取各应用接管状态
   async getProxyTakeoverStatus(): Promise<ProxyTakeoverStatus> {
     return invoke("get_proxy_takeover_status");
+  },
+
+  // 获取各应用接管健康状况（检测 Live 配置是否已被外部改写）
+  async getTakeoverHealth(): Promise<AppTakeoverHealth[]> {
+    return invoke("get_proxy_takeover_health");
   },
 
   // 为指定应用开启/关闭接管

@@ -5,6 +5,7 @@
 use crate::error::AppError;
 use crate::proxy::types::*;
 use crate::proxy::{CircuitBreakerConfig, CircuitBreakerStats};
+use crate::services::proxy::AppTakeoverHealth;
 use crate::store::AppState;
 use std::str::FromStr;
 
@@ -47,6 +48,14 @@ pub async fn get_proxy_takeover_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<ProxyTakeoverStatus, String> {
     state.proxy_service.get_takeover_status().await
+}
+
+/// 获取各应用接管健康状况（检测 Live 配置是否已被外部改写而不再指向代理）
+#[tauri::command]
+pub async fn get_proxy_takeover_health(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<AppTakeoverHealth>, String> {
+    state.proxy_service.get_takeover_health().await
 }
 
 /// 为指定应用开启/关闭接管

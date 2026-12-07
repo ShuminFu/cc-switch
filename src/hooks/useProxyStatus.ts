@@ -179,6 +179,7 @@ export function useProxyStatus() {
 
       queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
       queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverHealth"] });
       queryClient.invalidateQueries({
         queryKey: ["appProxyConfig", variables.appType],
       });

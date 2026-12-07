@@ -26,6 +26,8 @@ export function useProxyFlagsBridge() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["proxyStatus"] }),
         queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] }),
+        // 托盘 Auto 会调用 set_takeover_for_app(app, true)，可能已修复接管漂移
+        queryClient.invalidateQueries({ queryKey: ["proxyTakeoverHealth"] }),
         queryClient.invalidateQueries({
           queryKey: scoped("autoFailoverEnabled"),
         }),

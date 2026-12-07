@@ -15,6 +15,7 @@ export function useSetProxyTakeoverForApp() {
       proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverHealth"] });
       queryClient.invalidateQueries({
         queryKey: ["appProxyConfig", variables.appType],
       });

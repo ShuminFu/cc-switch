@@ -2668,8 +2668,10 @@
       "tooltip": {
         "active": "{{appLabel}} 路由中 - {{address}}:{{port}}\n切換該應用程式供應商為熱切換",
         "broken": "{{appLabel}} 路由中，但路由服務未執行",
-        "inactive": "路由 {{appLabel}} 的請求，讓該應用程式請求走本地路由"
-      }
+        "inactive": "路由 {{appLabel}} 的請求，讓該應用程式請求走本地路由",
+        "drifted": "{{appLabel}} 的設定已在 CC Switch 之外被修改，不再經過本地路由。重新套用會還原儲存的原始設定並重新路由"
+      },
+      "reapply": "重新套用路由"
     },
     "failover": {
       "proxyRequired": "需要先啟動路由服務才能設定故障轉移",
