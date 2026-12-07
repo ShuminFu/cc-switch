@@ -320,15 +320,18 @@ fn anthropic_error_bytes(error_type: &str, message: &str) -> Bytes {
     )
 }
 
-/// Maps an upstream Chat error `type`/`code` onto an Anthropic error type.
-fn anthropic_error_type(upstream: Option<&str>) -> &'static str {
-    const ANTHROPIC_ERROR_TYPES: [&str; 7] = [
+/// Maps an upstream error `type`/`code` onto a documented Anthropic error type.
+pub(crate) fn anthropic_error_type(upstream: Option<&str>) -> &'static str {
+    const ANTHROPIC_ERROR_TYPES: [&str; 10] = [
         "invalid_request_error",
         "authentication_error",
+        "billing_error",
         "permission_error",
         "not_found_error",
+        "request_too_large",
         "rate_limit_error",
         "api_error",
+        "timeout_error",
         "overloaded_error",
     ];
 
@@ -905,7 +908,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                     let error_event = json!({
                         "type": "error",
                         "error": {
-                            "type": "stream_error",
+                            "type": "api_error",
                             "message": format!("Stream error: {e}")
                         }
                     });
@@ -1575,9 +1578,39 @@ mod tests {
             (Some("503"), "overloaded_error"),
             (Some("529"), "overloaded_error"),
             (Some("500"), "api_error"),
+            (Some("request_too_large"), "request_too_large"),
+            (Some("billing_error"), "billing_error"),
+            (Some("timeout_error"), "timeout_error"),
         ] {
             assert_eq!(anthropic_error_type(upstream), expected, "{upstream:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_transport_error_uses_api_error() {
+        let upstream = stream::iter(vec![
+            Ok(Bytes::from_static(
+                b"data: {\"id\":\"chatcmpl_t\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            )),
+            Err(std::io::Error::other("upstream disconnected")),
+        ]);
+        let merged = create_anthropic_sse_stream(upstream)
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect::<String>()
+            .await;
+        let events: Vec<Value> = merged
+            .split("\n\n")
+            .filter_map(|block| {
+                let data = block
+                    .lines()
+                    .find_map(|line| strip_sse_field(line, "data"))?;
+                serde_json::from_str::<Value>(data).ok()
+            })
+            .collect();
+
+        let (error_type, message) = assert_single_error_terminal(&events);
+        assert_eq!(error_type, "api_error");
+        assert_eq!(message, "Stream error: upstream disconnected");
     }
 
     #[tokio::test]

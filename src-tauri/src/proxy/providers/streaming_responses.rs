@@ -8,7 +8,9 @@
 //!
 //! 与 Chat Completions 的 delta chunk 模型完全不同，需要独立的状态机处理。
 
+use super::codex_chat_common::chat_error_type;
 use super::reasoning_bridge::{encode_openai_reasoning_item, reasoning_summary_text};
+use super::streaming::anthropic_error_type;
 use super::transform_responses::{
     build_anthropic_usage_from_responses, map_responses_stop_reason, responses_to_anthropic,
     sanitize_anthropic_tool_use_input_json,
@@ -31,7 +33,7 @@ fn anthropic_sse(event_name: &str, payload: &Value) -> Bytes {
     ))
 }
 
-fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
+fn responses_error_details(data: &Value, fallback: &str) -> (String, &'static str) {
     let response = response_object_from_event(data);
     let error = response.get("error").unwrap_or(response);
     let message = error
@@ -41,13 +43,13 @@ fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
         .filter(|message| !message.trim().is_empty())
         .unwrap_or(fallback)
         .to_string();
-    let error_type = error
-        .get("type")
-        .and_then(Value::as_str)
-        .or_else(|| error.get("code").and_then(Value::as_str))
-        .unwrap_or("upstream_error")
-        .to_string();
-    (message, error_type)
+    let upstream_type = if error.get("type").and_then(Value::as_str) == Some("error") {
+        // A bare `error` event names itself in `type`; its failure kind is `code`.
+        chat_error_type(&json!({ "code": error.get("code") }))
+    } else {
+        chat_error_type(error)
+    };
+    (message, anthropic_error_type(upstream_type.as_deref()))
 }
 
 fn anthropic_error_sse(message: &str, error_type: &str) -> Bytes {
@@ -66,12 +68,7 @@ fn anthropic_error_sse(message: &str, error_type: &str) -> Bytes {
 fn responses_json_to_anthropic_sse(body: Value) -> Vec<Bytes> {
     let message = match responses_to_anthropic(body) {
         Ok(message) => message,
-        Err(error) => {
-            return vec![anthropic_error_sse(
-                &error.to_string(),
-                "response_transform_error",
-            )]
-        }
+        Err(error) => return vec![anthropic_error_sse(&error.to_string(), "api_error")],
     };
 
     let usage = message.get("usage").cloned().unwrap_or_else(|| json!({}));
@@ -356,7 +353,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             Err(error) => {
                                 yield Ok(anthropic_error_sse(
                                     &format!("Invalid JSON response from Responses upstream: {error}"),
-                                    "response_parse_error",
+                                    "api_error",
                                 ));
                                 terminated = true;
                             }
@@ -1162,7 +1159,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         &data,
                                         "Responses upstream returned a failed terminal response",
                                     );
-                                    yield Ok(anthropic_error_sse(&message, &error_type));
+                                    yield Ok(anthropic_error_sse(&message, error_type));
                                     terminated = true;
                                     continue;
                                 }
@@ -1266,7 +1263,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         "Responses upstream emitted an error event"
                                     },
                                 );
-                                yield Ok(anthropic_error_sse(&message, &error_type));
+                                yield Ok(anthropic_error_sse(&message, error_type));
                                 terminated = true;
                             }
 
@@ -1465,7 +1462,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                     let error_event = json!({
                         "type": "error",
                         "error": {
-                            "type": "stream_error",
+                            "type": "api_error",
                             "message": format!("Stream error: {e}")
                         }
                     });
@@ -1528,7 +1525,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                 // JSON may be partial and thinking may be missing its signature.
                 yield Ok(anthropic_error_sse(
                     "Responses upstream stream ended before a terminal event",
-                    "stream_truncated",
+                    "api_error",
                 ));
             }
         }
@@ -1599,6 +1596,124 @@ mod tests {
         assert!(merged.contains("event: error"));
         assert!(merged.contains("backend exploded"));
         assert!(!merged.contains("event: message_stop"));
+        assert_eq!(
+            single_error(&merged),
+            ("api_error".into(), "backend exploded".into())
+        );
+    }
+
+    /// The `(error.type, error.message)` of the only event of `merged`, which
+    /// must be an Anthropic `error` event after an optional `message_start`.
+    fn single_error(merged: &str) -> (String, String) {
+        let events = merged
+            .split("\n\n")
+            .filter_map(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .filter(|event| event["type"] != "message_start")
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1, "{merged}");
+        assert_eq!(events[0]["type"], "error", "{merged}");
+        (
+            events[0]["error"]["type"].as_str().unwrap().to_string(),
+            events[0]["error"]["message"].as_str().unwrap().to_string(),
+        )
+    }
+
+    async fn response_failed_error_type(error: Value) -> String {
+        let event = json!({
+            "type": "response.failed",
+            "response": {"status": "failed", "error": error}
+        });
+        let merged =
+            convert_stream_text(format!("event: response.failed\ndata: {event}\n\n")).await;
+        single_error(&merged).0
+    }
+
+    #[tokio::test]
+    async fn response_failed_rate_limit_code_maps_to_rate_limit_error() {
+        let error_type = response_failed_error_type(
+            json!({"code": "rate_limit_exceeded", "message": "slow down"}),
+        )
+        .await;
+        assert_eq!(error_type, "rate_limit_error");
+    }
+
+    #[tokio::test]
+    async fn response_failed_numeric_code_429_maps_to_rate_limit_error() {
+        let error_type =
+            response_failed_error_type(json!({"code": 429, "message": "slow down"})).await;
+        assert_eq!(error_type, "rate_limit_error");
+    }
+
+    #[tokio::test]
+    async fn response_failed_overloaded_maps_to_overloaded_error() {
+        let error_type =
+            response_failed_error_type(json!({"code": "server_is_overloaded", "message": "busy"}))
+                .await;
+        assert_eq!(error_type, "overloaded_error");
+    }
+
+    #[tokio::test]
+    async fn response_failed_error_types_stay_documented() {
+        for (error, expected) in [
+            (json!({"code": "server_error", "message": "x"}), "api_error"),
+            (json!({"message": "x"}), "api_error"),
+            (
+                json!({"type": "invalid_request_error", "message": "x"}),
+                "invalid_request_error",
+            ),
+            (
+                json!({"type": "upstream_error", "message": "x"}),
+                "api_error",
+            ),
+        ] {
+            assert_eq!(
+                response_failed_error_type(error.clone()).await,
+                expected,
+                "{error}"
+            );
+        }
+
+        // A bare `error` event carries its event name in `type`.
+        let merged = convert_stream_text(
+            "event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}\n\n",
+        )
+        .await;
+        assert_eq!(
+            single_error(&merged),
+            ("rate_limit_error".into(), "slow down".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_and_parse_failures_use_api_error() {
+        let upstream = stream::iter(vec![
+            Ok(Bytes::from_static(
+                b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+            )),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let merged = create_anthropic_sse_stream_from_responses(upstream)
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect::<String>()
+            .await;
+        let error = merged
+            .split("\n\n")
+            .find(|block| block.starts_with("event: error"))
+            .and_then(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .expect("error event");
+        assert_eq!(error["error"]["type"], "api_error");
+        assert_eq!(error["error"]["message"], "Stream error: connection reset");
+        assert!(!merged.contains("event: message_stop"));
+
+        let merged = convert_stream_text("{\"id\":\"resp_json\",").await;
+        let (error_type, message) = single_error(&merged);
+        assert_eq!(error_type, "api_error");
+        assert!(
+            message.starts_with("Invalid JSON response from Responses upstream: "),
+            "{message}"
+        );
     }
 
     #[tokio::test]
@@ -1668,7 +1783,7 @@ mod tests {
         let merged = convert_stream_text(input).await;
         assert!(merged.contains("\"stop_reason\":\"end_turn\""));
         assert_eq!(merged.matches("event: message_stop").count(), 1);
-        assert!(!merged.contains("stream_truncated"));
+        assert!(!merged.contains("event: error"));
     }
 
     #[tokio::test]
@@ -1697,7 +1812,11 @@ mod tests {
 
         let merged = convert_stream_text(input).await;
         assert!(merged.contains("event: error"));
-        assert!(merged.contains("stream_truncated"));
+        assert!(merged.contains("\"type\":\"api_error\""), "{merged}");
+        assert!(
+            merged.contains("Responses upstream stream ended before a terminal event"),
+            "{merged}"
+        );
         assert!(!merged.contains("event: message_stop"));
     }
 

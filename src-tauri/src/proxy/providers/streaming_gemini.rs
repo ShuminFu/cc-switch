@@ -476,7 +476,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                 }
                 Err(error) => {
                     log::error!("[Claude/Gemini] Stream error: {error}");
-                    yield Ok(encode_error("stream_error", &format!("Stream error: {error}")));
+                    yield Ok(encode_error("api_error", &format!("Stream error: {error}")));
                     return;
                 }
             }
@@ -500,7 +500,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                     "no output was produced"
                 };
                 Err((
-                    "stream_truncated",
+                    "api_error",
                     format!("Gemini stream ended before a finishReason; {detail}"),
                 ))
             }
@@ -794,7 +794,7 @@ mod tests {
 
         let errors = event_payloads(&output, "error");
         assert_eq!(errors.len(), 1, "{output}");
-        assert_eq!(errors[0]["error"]["type"], "stream_truncated");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
         assert!(!output.contains("event: message_delta"));
         assert!(!output.contains("event: message_stop"));
 
@@ -817,7 +817,7 @@ mod tests {
 
         let errors = event_payloads(&output, "error");
         assert_eq!(errors.len(), 1, "{output}");
-        assert_eq!(errors[0]["error"]["type"], "stream_truncated");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
         assert!(!output.contains("\"type\":\"tool_use\""));
         assert!(!output.contains("event: message_stop"));
         assert!(store
@@ -906,7 +906,7 @@ mod tests {
             .collect::<String>();
         let errors = event_payloads(&output, "error");
         assert_eq!(errors.len(), 1, "{output}");
-        assert_eq!(errors[0]["error"]["type"], "stream_error");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
         assert!(errors[0]["error"]["message"]
             .as_str()
             .unwrap()
