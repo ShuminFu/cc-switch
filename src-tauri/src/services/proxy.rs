@@ -12,6 +12,7 @@ use crate::proxy::types::*;
 use crate::services::provider::{
     build_effective_settings_with_common_config, write_live_with_common_config,
 };
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -66,6 +67,17 @@ pub struct ProxyService {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HotSwitchOutcome {
     pub logical_target_changed: bool,
+}
+
+/// 单个应用的接管健康状况：DB 标记为已接管时，Live 配置是否仍指向正在运行的代理。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppTakeoverHealth {
+    pub app_type: String,
+    pub enabled: bool,
+    pub live_routed: bool,
+    /// 已接管且代理在运行，但 Live 已被外部改写、不再指向代理
+    pub drifted: bool,
 }
 
 impl ProxyService {
@@ -812,6 +824,50 @@ impl ProxyService {
             opencode: opencode_enabled,
             openclaw: openclaw_enabled,
         })
+    }
+
+    /// 检测各应用的接管漂移：DB 标记为已接管、代理正在运行，但 Live 配置已被外部改写
+    /// 而不再指向当前代理地址。
+    ///
+    /// 只读、不加锁：与 `set_takeover_for_app` 并发时可能短暂报告漂移，下一次轮询即恢复。
+    /// 漂移可通过 `set_takeover_for_app(app, true)` 重新接管（从原始备份重建 Live）。
+    pub async fn get_takeover_health(&self) -> Result<Vec<AppTakeoverHealth>, String> {
+        let running = self.is_running().await;
+        let mut health = Vec::with_capacity(4);
+
+        for app in [
+            AppType::Claude,
+            AppType::Codex,
+            AppType::Gemini,
+            AppType::GrokBuild,
+        ] {
+            let app_type = app.as_str();
+            let enabled = self
+                .db
+                .get_proxy_config_for_app(app_type)
+                .await
+                .map(|c| c.enabled)
+                .unwrap_or(false);
+
+            let live_routed = running
+                && enabled
+                && match self.live_takeover_matches_current_proxy(&app).await {
+                    Ok(routed) => routed,
+                    Err(e) => {
+                        log::debug!("检测 {app_type} 接管配置失败（视为未路由到代理）: {e}");
+                        false
+                    }
+                };
+
+            health.push(AppTakeoverHealth {
+                app_type: app_type.to_string(),
+                enabled,
+                live_routed,
+                drifted: enabled && running && !live_routed,
+            });
+        }
+
+        Ok(health)
     }
 
     /// 为指定应用开启/关闭 Live 接管
@@ -8725,5 +8781,143 @@ experimental_bearer_token = "PROXY_MANAGED"
         );
         assert_eq!(read_grok_live_text(), grok_original);
         assert!(live_backup_value(&db, "grokbuild").await.is_none());
+    }
+
+    // ---- Takeover health (drift detection) ----
+
+    fn takeover_health_for<'a>(
+        health: &'a [AppTakeoverHealth],
+        app_type: &str,
+    ) -> &'a AppTakeoverHealth {
+        health
+            .iter()
+            .find(|entry| entry.app_type == app_type)
+            .unwrap_or_else(|| panic!("takeover health must include {app_type}"))
+    }
+
+    /// Simulates another tool rewriting `settings.json` behind CC Switch's back.
+    fn overwrite_claude_settings_externally() {
+        let external = json!({
+            "env": {
+                "ANTHROPIC_AUTH_TOKEN": "sk-external",
+                "ANTHROPIC_BASE_URL": "https://api.example.com"
+            }
+        });
+        std::fs::write(
+            get_claude_settings_path(),
+            serde_json::to_string_pretty(&external).expect("serialize external settings"),
+        )
+        .expect("overwrite claude settings.json");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn takeover_health_reports_drift_and_reapply_clears_it() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let original = seed_claude_provider_and_live(&db, &service);
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("enable claude takeover");
+
+        let health = service.get_takeover_health().await.expect("get health");
+        let claude = takeover_health_for(&health, "claude");
+        assert!(claude.enabled && claude.live_routed && !claude.drifted);
+
+        overwrite_claude_settings_externally();
+
+        let health = service.get_takeover_health().await.expect("get health");
+        assert_eq!(health.len(), 4);
+        let claude = takeover_health_for(&health, "claude");
+        assert!(claude.enabled);
+        assert!(!claude.live_routed);
+        assert!(
+            claude.drifted,
+            "an external rewrite must be reported as drift"
+        );
+        for app_type in ["codex", "gemini", "grokbuild"] {
+            assert!(!takeover_health_for(&health, app_type).drifted);
+        }
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("re-apply claude takeover");
+
+        let health = service.get_takeover_health().await.expect("get health");
+        let claude = takeover_health_for(&health, "claude");
+        assert!(claude.enabled && claude.live_routed && !claude.drifted);
+        let proxy_origin = running_proxy_origin(&service).await;
+        let live = service.read_claude_live().expect("read re-applied live");
+        assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], json!(proxy_origin));
+        assert_eq!(
+            live["permissions"], original["permissions"],
+            "re-apply rebuilds the takeover from the original backup"
+        );
+
+        service
+            .set_takeover_for_app("claude", false)
+            .await
+            .expect("disable claude takeover");
+        assert_eq!(
+            service.read_claude_live().expect("read restored live"),
+            original
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn takeover_health_not_drifted_when_stopped_or_disabled() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        seed_claude_provider_and_live(&db, &service);
+
+        let health = service.get_takeover_health().await.expect("get health");
+        assert_eq!(health.len(), 4);
+        for entry in &health {
+            assert!(!entry.enabled && !entry.live_routed && !entry.drifted);
+        }
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("enable claude takeover");
+        overwrite_claude_settings_externally();
+        let health = service.get_takeover_health().await.expect("get health");
+        assert!(takeover_health_for(&health, "claude").drifted);
+
+        // Running, Live rewritten, but takeover not enabled for the app: not drift.
+        set_app_takeover_enabled(&db, "claude", false).await;
+        let health = service.get_takeover_health().await.expect("get health");
+        for entry in &health {
+            assert!(!entry.enabled, "{} must not be enabled", entry.app_type);
+            assert!(!entry.drifted, "{} must not be drifted", entry.app_type);
+        }
+
+        // Enabled with a rewritten Live, but the server is stopped: not drift.
+        set_app_takeover_enabled(&db, "claude", true).await;
+        service.stop().await.expect("stop proxy");
+        assert!(!service.is_running().await);
+        let health = service.get_takeover_health().await.expect("get health");
+        let claude = takeover_health_for(&health, "claude");
+        assert!(claude.enabled);
+        assert!(!claude.live_routed);
+        for entry in &health {
+            assert!(
+                !entry.drifted,
+                "{} must not be drifted while stopped",
+                entry.app_type
+            );
+        }
     }
 }

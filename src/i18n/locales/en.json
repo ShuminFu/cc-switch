@@ -2662,8 +2662,10 @@
       "tooltip": {
         "active": "{{appLabel}} is routing - {{address}}:{{port}}\nSwitch provider for hot switching",
         "broken": "{{appLabel}} is routing, but routing service is not running",
-        "inactive": "Route {{appLabel}}'s requests through local routing"
-      }
+        "inactive": "Route {{appLabel}}'s requests through local routing",
+        "drifted": "{{appLabel}} config was changed outside CC Switch and no longer routes through local routing. Re-apply restores the saved original and routes it again"
+      },
+      "reapply": "Re-apply routing"
     },
     "failover": {
       "proxyRequired": "Routing service must be started to configure failover",

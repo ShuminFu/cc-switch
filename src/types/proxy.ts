@@ -52,6 +52,15 @@ export interface ProxyTakeoverStatus {
   hermes: boolean;
 }
 
+/** 单个应用的接管健康状况（Live 配置是否仍指向正在运行的代理） */
+export interface AppTakeoverHealth {
+  appType: string;
+  enabled: boolean;
+  liveRouted: boolean;
+  /** 已接管且代理在运行，但 Live 配置已被外部改写、不再走本地路由 */
+  drifted: boolean;
+}
+
 export interface ProviderHealth {
   provider_id: string;
   app_type: string;
