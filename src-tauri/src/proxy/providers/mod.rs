@@ -11,6 +11,7 @@
 //! - `transform`: 格式转换
 
 mod adapter;
+pub(crate) mod anthropic_sse;
 mod auth;
 mod claude;
 mod codex;

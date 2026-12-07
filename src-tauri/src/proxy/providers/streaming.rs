@@ -2,6 +2,7 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
+use super::anthropic_sse::anthropic_error_type;
 use super::codex_chat_common::{
     chat_sse_payload_error, chat_tool_arguments_text, extract_reasoning_from_fields,
     resolve_chat_tool_slot, truncate_chars, ERROR_EXCERPT_MAX_CHARS,
@@ -318,37 +319,6 @@ fn anthropic_error_bytes(error_type: &str, message: &str) -> Bytes {
             "error": {"type": error_type, "message": message}
         }),
     )
-}
-
-/// Maps an upstream error `type`/`code` onto a documented Anthropic error type.
-pub(crate) fn anthropic_error_type(upstream: Option<&str>) -> &'static str {
-    const ANTHROPIC_ERROR_TYPES: [&str; 10] = [
-        "invalid_request_error",
-        "authentication_error",
-        "billing_error",
-        "permission_error",
-        "not_found_error",
-        "request_too_large",
-        "rate_limit_error",
-        "api_error",
-        "timeout_error",
-        "overloaded_error",
-    ];
-
-    let upstream = upstream.unwrap_or_default().trim().to_ascii_lowercase();
-    if let Some(known) = ANTHROPIC_ERROR_TYPES
-        .into_iter()
-        .find(|known| *known == upstream)
-    {
-        return known;
-    }
-    if upstream.contains("rate_limit") || upstream == "429" {
-        "rate_limit_error"
-    } else if upstream.contains("overloaded") || matches!(upstream.as_str(), "503" | "529") {
-        "overloaded_error"
-    } else {
-        "api_error"
-    }
 }
 
 /// Closes the open text/thinking block, late-starts tool blocks that buffered
@@ -1557,33 +1527,6 @@ mod tests {
             })
             .filter_map(|event| event.pointer("/delta/text").and_then(|v| v.as_str()))
             .collect()
-    }
-
-    #[test]
-    fn test_anthropic_error_type_mapping() {
-        for (upstream, expected) in [
-            (None, "api_error"),
-            (Some(""), "api_error"),
-            (Some("server_error"), "api_error"),
-            (Some("invalid_request_error"), "invalid_request_error"),
-            (Some("authentication_error"), "authentication_error"),
-            (Some("permission_error"), "permission_error"),
-            (Some("not_found_error"), "not_found_error"),
-            (Some("rate_limit_error"), "rate_limit_error"),
-            (Some("api_error"), "api_error"),
-            (Some("overloaded_error"), "overloaded_error"),
-            (Some("rate_limit_exceeded"), "rate_limit_error"),
-            (Some("429"), "rate_limit_error"),
-            (Some("model_overloaded"), "overloaded_error"),
-            (Some("503"), "overloaded_error"),
-            (Some("529"), "overloaded_error"),
-            (Some("500"), "api_error"),
-            (Some("request_too_large"), "request_too_large"),
-            (Some("billing_error"), "billing_error"),
-            (Some("timeout_error"), "timeout_error"),
-        ] {
-            assert_eq!(anthropic_error_type(upstream), expected, "{upstream:?}");
-        }
     }
 
     #[tokio::test]
