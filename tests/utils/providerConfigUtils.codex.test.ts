@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { parse as parseToml } from "smol-toml";
 import {
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
   extractCodexModelName,
   extractCodexTopLevelInt,
+  extractCodexWireApi,
+  hasTomlCommonConfigSnippet,
+  isCodexChatWireApi,
   isCodexGoalModeEnabled,
   removeCodexTopLevelField,
   setCodexBaseUrl,
   setCodexGoalMode,
   setCodexModelName,
   setCodexTopLevelInt,
+  setCodexWireApi,
   updateCodexExperimentalBearerToken,
 } from "@/utils/providerConfigUtils";
 
@@ -70,9 +75,9 @@ describe("Codex TOML utils", () => {
       "",
       "[model_providers.custom]",
       'name = "custom"',
-      "base_url = \"https://su'us.codes/v1\"",
+      'base_url = "https://su\'us.codes/v1"',
       'wire_api = "responses"',
-      'requires_openai_auth = true',
+      "requires_openai_auth = true",
       "",
     ].join("\n");
 
@@ -93,7 +98,7 @@ describe("Codex TOML utils", () => {
       'base_url = "https://old.example/v1"',
       'base_url = "https://older.example/v1"',
       'wire_api = "responses"',
-      'requires_openai_auth = true',
+      "requires_openai_auth = true",
       "",
     ].join("\n");
 
@@ -445,5 +450,327 @@ describe("Codex TOML utils", () => {
     ].join("\n");
 
     expect(extractCodexExperimentalBearerToken(input)).toBe("top-level-key");
+  });
+});
+
+describe("setCodexWireApi", () => {
+  const providerConfig = (...sectionLines: string[]) =>
+    [
+      'model_provider = "custom"',
+      'model = "gpt-5"',
+      "",
+      "[model_providers.custom]",
+      'name = "custom"',
+      ...sectionLines,
+      "",
+    ].join("\n");
+
+  it("adds wire_api at the end of the active provider section", () => {
+    const output = setCodexWireApi(
+      providerConfig('base_url = "https://api.example.com/v1"'),
+      "chat",
+    );
+    expect(output).toBe(
+      providerConfig(
+        'base_url = "https://api.example.com/v1"',
+        'wire_api = "chat"',
+      ),
+    );
+    expect(extractCodexWireApi(output)).toBe("chat");
+  });
+
+  it("replaces an existing value in place", () => {
+    const input = providerConfig(
+      'wire_api = "responses" # old',
+      'base_url = "https://api.example.com/v1"',
+    );
+    expect(setCodexWireApi(input, "chat")).toBe(
+      providerConfig(
+        'wire_api = "chat"',
+        'base_url = "https://api.example.com/v1"',
+      ),
+    );
+  });
+
+  it("is idempotent", () => {
+    const once = setCodexWireApi(providerConfig(), "chat");
+    expect(setCodexWireApi(once, "chat")).toBe(once);
+    const responses = setCodexWireApi(once, "responses");
+    expect(extractCodexWireApi(responses)).toBe("responses");
+    expect(responses.match(/wire_api/g)).toHaveLength(1);
+  });
+
+  it("creates the provider section when model_provider has none", () => {
+    const output = setCodexWireApi(
+      ['model_provider = "custom"', 'model = "gpt-5"', ""].join("\n"),
+      "chat",
+    );
+    expect(output).toBe(
+      [
+        'model_provider = "custom"',
+        'model = "gpt-5"',
+        "",
+        "[model_providers.custom]",
+        'wire_api = "chat"',
+      ].join("\n"),
+    );
+    expect(parseToml(output)).toMatchObject({
+      model_providers: { custom: { wire_api: "chat" } },
+    });
+  });
+
+  it("writes a top-level value when there is no model_provider", () => {
+    expect(setCodexWireApi("", "chat")).toBe('wire_api = "chat"\n');
+    expect(
+      setCodexWireApi('wire_api = "chat"\nmodel = "x"\n', "responses"),
+    ).toBe('wire_api = "responses"\nmodel = "x"\n');
+    const output = setCodexWireApi('model = "gpt-5"\n', "responses");
+    expect(output).toBe('model = "gpt-5"\n\nwire_api = "responses"');
+    expect(parseToml(output)).toEqual({
+      model: "gpt-5",
+      wire_api: "responses",
+    });
+  });
+
+  it("moves a single stray top-level value into the provider section", () => {
+    const input = [
+      'model_provider = "custom"',
+      'wire_api = "chat"',
+      "",
+      "[model_providers.custom]",
+      'name = "custom"',
+      "",
+    ].join("\n");
+    expect(setCodexWireApi(input, "responses")).toBe(
+      [
+        'model_provider = "custom"',
+        "",
+        "[model_providers.custom]",
+        'name = "custom"',
+        'wire_api = "responses"',
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("leaves other provider and MCP sections untouched", () => {
+    const otherProvider = [
+      'model_provider = "a"',
+      "",
+      "[model_providers.b]",
+      'wire_api = "chat"',
+      "",
+      "[model_providers.a]",
+      'name = "a"',
+      "",
+    ].join("\n");
+    const output = setCodexWireApi(otherProvider, "responses");
+    expect(parseToml(output)).toMatchObject({
+      model_providers: {
+        a: { name: "a", wire_api: "responses" },
+        b: { wire_api: "chat" },
+      },
+    });
+
+    const mcp = setCodexWireApi(
+      'model_provider = "a"\n\n[mcp_servers.x]\nwire_api = "chat"\n',
+      "responses",
+    );
+    expect(parseToml(mcp)).toMatchObject({
+      mcp_servers: { x: { wire_api: "chat" } },
+      model_providers: { a: { wire_api: "responses" } },
+    });
+  });
+
+  it("handles CRLF input (the rewritten line ends with LF)", () => {
+    const crlf =
+      'model_provider = "custom"\r\n\r\n[model_providers.custom]\r\nname = "custom"\r\nwire_api = "responses"\r\n';
+    const output = setCodexWireApi(crlf, "chat");
+    expect(output).toBe(
+      'model_provider = "custom"\r\n\r\n[model_providers.custom]\r\nname = "custom"\r\nwire_api = "chat"\n',
+    );
+    expect(parseToml(output)).toMatchObject({
+      model_providers: { custom: { name: "custom", wire_api: "chat" } },
+    });
+
+    const inserted = setCodexWireApi(
+      'model_provider = "custom"\r\n\r\n[model_providers.custom]\r\nname = "custom"\r\n',
+      "chat",
+    );
+    expect(extractCodexWireApi(inserted)).toBe("chat");
+  });
+
+  it("keeps malformed lines and still writes a value", () => {
+    // Unclosed section header: not recognised as the provider section, so a
+    // new section is appended after the untouched malformed text.
+    expect(
+      setCodexWireApi(
+        'model_provider = "c"\n[model_providers.c\nname = "c"\n',
+        "chat",
+      ),
+    ).toBe(
+      'model_provider = "c"\n[model_providers.c\nname = "c"\n\n[model_providers.c]\nwire_api = "chat"',
+    );
+    expect(setCodexWireApi("this is = = not toml\n", "chat")).toBe(
+      'this is = = not toml\n\nwire_api = "chat"',
+    );
+    // An unquoted model_provider is not recognised; the top-level value is replaced.
+    expect(
+      setCodexWireApi('model_provider = c\nwire_api = "responses"\n', "chat"),
+    ).toBe('model_provider = c\nwire_api = "chat"\n');
+  });
+
+  it("normalizes smart quotes before locating the provider", () => {
+    const output = setCodexWireApi(
+      'model_provider = “custom”\n\n[model_providers.custom]\nname = "custom"\n',
+      "chat",
+    );
+    expect(output).toBe(
+      'model_provider = "custom"\n\n[model_providers.custom]\nname = "custom"\nwire_api = "chat"\n',
+    );
+  });
+});
+
+describe("extractCodexWireApi", () => {
+  it.each([
+    {
+      name: "active provider section",
+      input:
+        'model_provider = "custom"\n\n[model_providers.custom]\nwire_api = "responses"\n',
+      expected: "responses",
+    },
+    {
+      name: "single-quoted value",
+      input: "model_provider = 'c'\n[model_providers.c]\nwire_api = 'chat'\n",
+      expected: "chat",
+    },
+    {
+      name: "top-level value with a trailing comment",
+      input: 'wire_api = "chat" # comment\n',
+      expected: "chat",
+    },
+    {
+      name: "a single recoverable value in another table",
+      input: 'model_provider = "a"\n[profiles.x]\nwire_api = "chat"\n',
+      expected: "chat",
+    },
+    {
+      name: "CRLF line endings",
+      input:
+        'model_provider = "custom"\r\n\r\n[model_providers.custom]\r\nwire_api = "responses"\r\n',
+      expected: "responses",
+    },
+    {
+      name: "no wire_api",
+      input: 'model = "x"\n',
+      expected: undefined,
+    },
+    {
+      name: "only another provider's value",
+      input: 'model_provider = "a"\n[model_providers.b]\nwire_api = "chat"\n',
+      expected: undefined,
+    },
+    {
+      name: "ambiguous recoverable values",
+      input:
+        'model_provider = "a"\n[profiles.x]\nwire_api = "chat"\n[profiles.y]\nwire_api = "responses"\n',
+      expected: undefined,
+    },
+    {
+      name: "unquoted (malformed) value",
+      input: "wire_api = chat\n[[[broken",
+      expected: undefined,
+    },
+    {
+      name: "mismatched quotes",
+      input: "wire_api = \"chat'\n",
+      expected: undefined,
+    },
+  ])("$name", ({ input, expected }) => {
+    expect(extractCodexWireApi(input)).toBe(expected);
+  });
+
+  it.each([null, undefined, ""])("returns undefined for %j", (input) => {
+    expect(extractCodexWireApi(input)).toBeUndefined();
+  });
+});
+
+describe("isCodexChatWireApi", () => {
+  it.each([
+    "chat",
+    " Chat ",
+    "CHAT_COMPLETIONS",
+    "chat-completions",
+    "openai_chat",
+    "openai-chat",
+    "openai_chat_completions",
+  ])("%j is a chat wire API", (value) => {
+    expect(isCodexChatWireApi(value)).toBe(true);
+  });
+
+  it.each(["responses", "anthropic", "chatty", "", null, undefined])(
+    "%j is not a chat wire API",
+    (value) => {
+      expect(isCodexChatWireApi(value)).toBe(false);
+    },
+  );
+});
+
+describe("hasTomlCommonConfigSnippet", () => {
+  it.each([
+    {
+      name: "nested table subset",
+      config: 'model = "x"\n[features]\ngoals = true\nother = 1\n',
+      snippet: "[features]\ngoals = true\n",
+      expected: true,
+    },
+    {
+      name: "differing value",
+      config: 'model = "x"\n',
+      snippet: 'model = "y"\n',
+      expected: false,
+    },
+    {
+      name: "array items match as a multiset",
+      config: 'allowed_tools = ["a", "b"]\n',
+      snippet: 'allowed_tools = ["b"]\n',
+      expected: true,
+    },
+    {
+      name: "notify must match exactly",
+      config: 'notify = ["python3", "a.py", "--verbose"]\n',
+      snippet: 'notify = ["python3", "a.py"]\n',
+      expected: false,
+    },
+    {
+      name: "equal notify",
+      config: 'notify = ["python3", "a.py"]\n',
+      snippet: 'notify = ["python3", "a.py"]\n',
+      expected: true,
+    },
+    {
+      name: "smart quotes are normalized",
+      config: "model = “x”\n",
+      snippet: 'model = "x"\n',
+      expected: true,
+    },
+    {
+      name: "empty config",
+      config: "",
+      snippet: 'model = "y"\n',
+      expected: false,
+    },
+  ])("$name -> $expected", ({ config, snippet, expected }) => {
+    expect(hasTomlCommonConfigSnippet(config, snippet)).toBe(expected);
+  });
+
+  it("returns false for an empty snippet", () => {
+    expect(hasTomlCommonConfigSnippet('model = "x"\n', "   ")).toBe(false);
+  });
+
+  it("falls back to whitespace-insensitive text matching for malformed TOML", () => {
+    const broken = 'model = "x"\n[[[ broken\n';
+    expect(hasTomlCommonConfigSnippet(broken, 'model   =  "x"')).toBe(true);
+    expect(hasTomlCommonConfigSnippet(broken, 'model = "y"')).toBe(false);
   });
 });
