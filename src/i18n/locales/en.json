@@ -2232,7 +2232,8 @@
       "confirm": "Confirm Delete"
     },
     "error": {
-      "noSelection": "Please select environment variables to delete"
+      "noSelection": "Please select environment variables to delete",
+      "staleConflict": "The shell file changed since the last check. The list has been refreshed; review it and try again."
     }
   },
   "skills": {

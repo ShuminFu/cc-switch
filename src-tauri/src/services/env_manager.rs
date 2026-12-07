@@ -124,11 +124,32 @@ fn plan_file_deletions(
         .map(|(_, path, targets)| {
             let content = fs::read_to_string(&path)
                 .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
-            let new_content = remove_lines(&content, &targets)
-                .map_err(|e| format!("{e}（{}），请重新检测环境变量后再试", path.display()))?;
+            let new_content = remove_lines(&content, &targets).map_err(|e| {
+                log::warn!(
+                    "env delete rejected, {} changed since the check: {e}",
+                    path.display()
+                );
+                stale_conflict_error(&path)
+            })?;
             Ok((path, new_content))
         })
         .collect()
+}
+
+/// Error code returned when a shell config file changed since the conflicts
+/// were checked. The frontend maps it to a localized message and re-checks.
+#[cfg(not(target_os = "windows"))]
+const ENV_CONFLICT_STALE: &str = "ENV_CONFLICT_STALE";
+
+/// The unwrapped JSON marker `{"code":"ENV_CONFLICT_STALE","context":{"path":…}}`
+/// (same shape as the skill errors), passed through the command unchanged.
+#[cfg(not(target_os = "windows"))]
+fn stale_conflict_error(path: &Path) -> String {
+    crate::error::format_skill_error(
+        ENV_CONFLICT_STALE,
+        &[("path", &path.display().to_string())],
+        None,
+    )
 }
 
 /// Parse a `path:line` source and make sure the file is one of the scanned
@@ -778,6 +799,44 @@ mod tests {
             fs::write(&rc, changed).unwrap();
             assert!(delete_env_vars(conflicts).is_err());
             assert_eq!(fs::read(&rc).unwrap(), changed.as_bytes());
+        }
+
+        #[test]
+        #[serial]
+        fn plan_file_deletions_stale_line_returns_code() {
+            let home = TestHome::new();
+            let rc = home.path().join(".zshrc");
+            fs::write(&rc, "# rc\nexport ANTHROPIC_X=old\n").unwrap();
+            let conflicts = conflicts_for(&rc);
+            assert_eq!(conflicts.len(), 1);
+
+            let assert_stale_marker = |err: String| {
+                let marker: serde_json::Value =
+                    serde_json::from_str(&err).expect("stale error is an unwrapped JSON marker");
+                assert_eq!(marker["code"], ENV_CONFLICT_STALE);
+                assert_eq!(marker["context"]["path"], rc.display().to_string());
+                assert!(
+                    !err.contains("请重新检测"),
+                    "no Chinese wrapper around the marker: {err}"
+                );
+            };
+
+            // The line changed since the check.
+            let changed = "# rc\nexport ANTHROPIC_X=new\n";
+            fs::write(&rc, changed).unwrap();
+            assert_stale_marker(plan_file_deletions(&conflicts, home.path()).unwrap_err());
+            assert_stale_marker(delete_env_vars(conflicts.clone()).unwrap_err());
+            assert_eq!(fs::read(&rc).unwrap(), changed.as_bytes());
+
+            // The line no longer exists.
+            let shorter = "# rc\n";
+            fs::write(&rc, shorter).unwrap();
+            assert_stale_marker(plan_file_deletions(&conflicts, home.path()).unwrap_err());
+            assert_eq!(fs::read(&rc).unwrap(), shorter.as_bytes());
+            assert!(
+                dir_entries(&get_backup_dir()).is_empty(),
+                "no backup is written for a stale delete"
+            );
         }
 
         #[test]

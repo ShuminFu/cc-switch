@@ -82,7 +82,7 @@ describe("icon-only controls have accessible names", () => {
           },
         ]}
         onDismiss={onDismiss}
-        onDeleted={vi.fn()}
+        onRefresh={vi.fn()}
       />,
     );
 

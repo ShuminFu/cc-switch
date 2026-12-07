@@ -2233,7 +2233,8 @@
       "confirm": "確認刪除"
     },
     "error": {
-      "noSelection": "請選擇要刪除的環境變數"
+      "noSelection": "請選擇要刪除的環境變數",
+      "staleConflict": "Shell 設定檔在上次偵測後已被修改，清單已重新整理，請檢查後再試一次。"
     }
   },
   "skills": {
