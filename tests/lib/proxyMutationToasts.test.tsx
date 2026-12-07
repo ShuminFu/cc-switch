@@ -15,6 +15,7 @@ import {
 } from "@/lib/query/proxy";
 import { useScanProxies, useTestProxy } from "@/hooks/useGlobalProxy";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
+import { ProxyPanel } from "@/components/proxy/ProxyPanel";
 import type { AppProxyConfig, GlobalProxyConfig } from "@/types/proxy";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -184,6 +185,60 @@ describe("AutoFailoverConfigPanel save feedback", () => {
     const saveButton = await screen.findByRole("button", {
       name: "common.save",
     });
+    fireEvent.click(saveButton);
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
+    expect(toastArgsContain(toastErrorMock, "boom")).toBe(true);
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+
+    updateFails = false;
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    fireEvent.click(saveButton);
+
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledTimes(1));
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ProxyPanel listen-address save feedback", () => {
+  it("shows one error toast with the backend reason, then one success toast", async () => {
+    let updateFails = true;
+    invokeMock.mockImplementation((command: string) => {
+      switch (command) {
+        case "get_proxy_status":
+          return Promise.resolve({ running: false, address: "", port: 0 });
+        case "get_proxy_takeover_status":
+          return Promise.resolve({});
+        case "get_global_proxy_config":
+          return Promise.resolve(GLOBAL_CONFIG);
+        case "get_failover_queue":
+          return Promise.resolve([]);
+        case "update_global_proxy_config":
+          return updateFails ? Promise.reject("boom") : Promise.resolve(null);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+    const { wrapper } = createWrapper();
+    render(
+      <ProxyPanel
+        enableLocalProxy
+        onEnableLocalProxyChange={() => {}}
+        onToggleProxy={async () => {}}
+        isProxyPending={false}
+      />,
+      { wrapper },
+    );
+
+    const saveButton = await screen.findByRole("button", {
+      name: "common.save",
+    });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("get_global_proxy_config"),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText(/listenPort/)).toHaveValue(15721),
+    );
     fireEvent.click(saveButton);
 
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
