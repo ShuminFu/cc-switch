@@ -2,7 +2,7 @@
 //!
 //! 负责数据库表结构的创建和版本迁移。
 
-use super::dao::model_pricing::load_deleted_pricing_ids;
+use super::dao::model_pricing::{load_deleted_pricing_ids, normalize_stored_pricing_ids_on_conn};
 use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::error::AppError;
 use rusqlite::{params, Connection};
@@ -2761,11 +2761,13 @@ impl Database {
     pub(super) fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
         // 每次启动都执行 INSERT OR IGNORE，增量追加新模型；仅修复仍等于旧内置值的定价
         // （repair 只 UPDATE 已存在的行，不会复活用户删除的定价）。
+        // 最后把早期原样保存的自定义定价 ID 改成查价层使用的归一化形式。
         // 用 SAVEPOINT 让约 200 条语句共用一个写事务；它在外层事务内也可以嵌套。
         conn.execute_batch("SAVEPOINT seed_model_pricing")
             .map_err(|e| AppError::Database(format!("启动模型定价补种事务失败: {e}")))?;
-        let result =
-            Self::seed_model_pricing(conn).and_then(|()| Self::repair_current_model_pricing(conn));
+        let result = Self::seed_model_pricing(conn)
+            .and_then(|()| Self::repair_current_model_pricing(conn))
+            .and_then(|()| normalize_stored_pricing_ids_on_conn(conn));
         match result {
             Ok(()) => conn
                 .execute_batch("RELEASE seed_model_pricing")

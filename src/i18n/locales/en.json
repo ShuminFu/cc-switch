@@ -1628,6 +1628,7 @@
     "never": "Never",
     "modelId": "Model ID",
     "modelIdRequired": "Model ID is required",
+    "pricingIdNormalizedHint": "Will be saved as: {{id}}",
     "inputCostPerMillion": "Input Cost (per million tokens, USD)",
     "outputCostPerMillion": "Output Cost (per million tokens, USD)",
     "invalidPrice": "Price must be non-negative",

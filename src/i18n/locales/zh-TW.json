@@ -1629,6 +1629,7 @@
     "never": "從不",
     "modelId": "模型 ID",
     "modelIdRequired": "模型 ID 不能為空",
+    "pricingIdNormalizedHint": "將儲存為：{{id}}",
     "inputCostPerMillion": "輸入成本 (每百萬 tokens, USD)",
     "outputCostPerMillion": "輸出成本 (每百萬 tokens, USD)",
     "invalidPrice": "價格必須為非負數",

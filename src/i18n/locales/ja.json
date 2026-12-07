@@ -1628,6 +1628,7 @@
     "never": "なし",
     "modelId": "モデル ID",
     "modelIdRequired": "モデル ID は必須です",
+    "pricingIdNormalizedHint": "保存時の ID: {{id}}",
     "inputCostPerMillion": "入力コスト（100万トークンあたり、USD）",
     "outputCostPerMillion": "出力コスト（100万トークンあたり、USD）",
     "invalidPrice": "価格は負でない数値である必要があります",
