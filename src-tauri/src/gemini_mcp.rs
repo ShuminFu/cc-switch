@@ -4,20 +4,24 @@ use std::path::{Path, PathBuf};
 
 use crate::config::atomic_write;
 use crate::error::AppError;
-use crate::gemini_config::get_gemini_settings_path;
+use crate::gemini_config::{
+    backup_gemini_settings, get_gemini_settings_path, parse_gemini_settings_lenient,
+};
 
 /// 获取 Gemini MCP 配置文件路径（~/.gemini/settings.json）
 fn user_config_path() -> PathBuf {
     get_gemini_settings_path()
 }
 
-fn read_json_value(path: &Path) -> Result<Value, AppError> {
-    if !path.exists() {
-        return Ok(serde_json::json!({}));
+/// 宽松读取 settings.json（容忍 JSON5 注释与尾逗号），不做任何备份或写入
+///
+/// 返回根对象与是否按 JSON5 解析；文件不存在时返回空对象。
+fn read_settings(path: &Path) -> Result<(Map<String, Value>, bool), AppError> {
+    match fs::read_to_string(path) {
+        Ok(content) => parse_gemini_settings_lenient(path, &content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Map::new(), false)),
+        Err(e) => Err(AppError::io(path, e)),
     }
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-    let value: Value = serde_json::from_str(&content).map_err(|e| AppError::json(path, e))?;
-    Ok(value)
 }
 
 fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
@@ -29,30 +33,24 @@ fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
     atomic_write(path, json.as_bytes())
 }
 
-/// 读取 Gemini settings.json 中的 mcpServers 映射
+/// 读取 Gemini settings.json 中的 mcpServers 映射（保持文件中的顺序）
 ///
 /// 执行反向格式转换以保持与统一 MCP 结构的兼容性：
 /// - httpUrl → url + type: "http"
 /// - 仅有 url 字段 → 补齐 type: "sse"（Gemini 以字段名推断传输类型）
 /// - 仅有 command 字段 → 补齐 type: "stdio"
-pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>, AppError> {
-    let path = user_config_path();
-    if !path.exists() {
-        return Ok(std::collections::HashMap::new());
-    }
-
-    let root = read_json_value(&path)?;
-    let mut servers: std::collections::HashMap<String, Value> = root
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default();
+pub fn read_mcp_servers_map() -> Result<Map<String, Value>, AppError> {
+    let (mut root, _) = read_settings(&user_config_path())?;
+    let mut servers = match root.shift_remove("mcpServers") {
+        Some(Value::Object(servers)) => servers,
+        _ => Map::new(),
+    };
 
     // 反向格式转换：Gemini 特有格式 → 统一 MCP 格式
     for (_, spec) in servers.iter_mut() {
         if let Some(obj) = spec.as_object_mut() {
             // httpUrl → url + type: "http"
-            if let Some(http_url) = obj.remove("httpUrl") {
+            if let Some(http_url) = obj.shift_remove("httpUrl") {
                 obj.insert("url".to_string(), http_url);
                 obj.insert("type".to_string(), Value::String("http".to_string()));
             }
@@ -102,7 +100,7 @@ fn to_gemini_spec(id: &str, spec: &Value) -> Result<Value, AppError> {
         .cloned()
         .ok_or_else(|| AppError::McpValidation(format!("MCP 服务器 '{id}' 不是对象")))?;
 
-    if let Some(server_val) = obj.remove("server") {
+    if let Some(server_val) = obj.shift_remove("server") {
         obj = server_val.as_object().cloned().ok_or_else(|| {
             AppError::McpValidation(format!("MCP 服务器 '{id}' server 字段不是对象"))
         })?;
@@ -110,11 +108,12 @@ fn to_gemini_spec(id: &str, spec: &Value) -> Result<Value, AppError> {
 
     // Gemini 从字段名推断传输类型：HTTP 使用 "httpUrl"，SSE 使用 "url"
     if obj.get("type").and_then(|v| v.as_str()) == Some("http") {
-        if let Some(url_value) = obj.remove("url") {
+        if let Some(url_value) = obj.shift_remove("url") {
             obj.insert("httpUrl".to_string(), url_value);
         }
     }
 
+    // shift_remove 保留其余键的顺序（preserve_order 下 `remove` 是 swap_remove）
     for key in [
         "type",
         "enabled",
@@ -126,13 +125,13 @@ fn to_gemini_spec(id: &str, spec: &Value) -> Result<Value, AppError> {
         "homepage",
         "docs",
     ] {
-        obj.remove(key);
+        obj.shift_remove(key);
     }
 
     let cross_app_ms = CROSS_APP_TIMEOUT_KEYS
         .iter()
         .filter_map(|(key, ms_per_unit)| {
-            obj.remove(*key)
+            obj.shift_remove(*key)
                 .and_then(|val| timeout_to_ms(&val, *ms_per_unit))
         })
         .max();
@@ -145,32 +144,50 @@ fn to_gemini_spec(id: &str, spec: &Value) -> Result<Value, AppError> {
     Ok(Value::Object(obj))
 }
 
-/// 将给定的启用 MCP 服务器映射写入到 Gemini settings.json 的 mcpServers 字段
-/// 仅覆盖 mcpServers，其他字段保持不变
-pub fn set_mcp_servers_map(
-    servers: &std::collections::HashMap<String, Value>,
-) -> Result<(), AppError> {
+/// 在 Gemini settings.json 的 mcpServers 中原地写入/删除 MCP 服务器，返回是否写了文件
+///
+/// - 只改动 `upserts` / `removals` 中的 id：已有条目保持原位置，新条目追加到末尾，
+///   其他条目（包括用户手写的）与其余字段原样保留
+/// - 结果与原内容结构相同时不写文件；文件不存在时的纯删除不会创建文件
+/// - settings.json 含注释/尾逗号（JSON5）时照常读取；只有真正写入前才备份原文件
+pub fn apply_mcp_server_changes(
+    upserts: &[(&str, &Value)],
+    removals: &[&str],
+) -> Result<bool, AppError> {
     let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
+    let converted = upserts
+        .iter()
+        .map(|(id, spec)| Ok((*id, to_gemini_spec(id, spec)?)))
+        .collect::<Result<Vec<_>, AppError>>()?;
 
-    let mut out: Map<String, Value> = Map::new();
-    for (id, spec) in servers.iter() {
-        out.insert(id.clone(), to_gemini_spec(id, spec)?);
+    let (original, was_json5) = read_settings(&path)?;
+    let mut root = original.clone();
+
+    if !converted.is_empty() && !root.get("mcpServers").is_some_and(Value::is_object) {
+        root.insert("mcpServers".into(), Value::Object(Map::new()));
+    }
+    if let Some(servers) = root.get_mut("mcpServers").and_then(Value::as_object_mut) {
+        for (id, spec) in converted {
+            servers.insert(id.to_string(), spec);
+        }
+        for id in removals {
+            servers.shift_remove(*id);
+        }
     }
 
-    {
-        let obj = root
-            .as_object_mut()
-            .ok_or_else(|| AppError::Config("~/.gemini/settings.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), Value::Object(out));
+    if root == original {
+        return Ok(false);
     }
 
-    write_json_value(&path, &root)?;
-    Ok(())
+    if was_json5 {
+        let backup = backup_gemini_settings(&path)?;
+        log::warn!(
+            "Gemini settings.json 不是严格 JSON；重写后注释将丢失，原文件已备份到 {}",
+            backup.display()
+        );
+    }
+    write_json_value(&path, &Value::Object(root))?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -293,5 +310,252 @@ mod tests {
     fn invalid_specs_are_rejected() {
         assert!(to_gemini_spec("srv", &json!("nope")).is_err());
         assert!(to_gemini_spec("srv", &json!({ "server": 1 })).is_err());
+    }
+
+    #[test]
+    fn helper_field_strip_keeps_inner_key_order() {
+        let out = convert(json!({
+            "command": "x",
+            "enabled": true,
+            "args": ["a"],
+            "type": "stdio",
+            "env": { "B": "1", "A": "2" },
+            "cwd": "/tmp"
+        }));
+        assert_eq!(keys(&out), vec!["command", "args", "env", "cwd"]);
+        assert_eq!(keys(&out["env"]), vec!["B", "A"]);
+    }
+
+    /// 将 CC_SWITCH_TEST_HOME 指向临时目录；析构时恢复设置与原环境变量
+    struct TestHome {
+        dir: tempfile::TempDir,
+        original: Option<std::ffi::OsString>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let original = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            crate::settings::reload_settings().expect("reload settings");
+            fs::create_dir_all(dir.path().join(".gemini")).expect("create .gemini dir");
+            Self { dir, original }
+        }
+
+        fn settings_path(&self) -> PathBuf {
+            let path = self.dir.path().join(".gemini").join("settings.json");
+            assert_eq!(user_config_path(), path);
+            path
+        }
+
+        fn write(&self, content: &str) -> PathBuf {
+            let path = self.settings_path();
+            fs::write(&path, content).expect("seed settings.json");
+            path
+        }
+
+        fn backups(&self) -> Vec<PathBuf> {
+            fs::read_dir(self.dir.path().join(".gemini"))
+                .expect("read .gemini dir")
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("settings.json.bak-"))
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            let _ = crate::settings::update_settings(crate::settings::AppSettings::default());
+            match self.original.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn read_value(path: &Path) -> Value {
+        serde_json::from_str(&fs::read_to_string(path).expect("read file")).expect("parse")
+    }
+
+    fn keys(value: &Value) -> Vec<&str> {
+        value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// 文件内容与 inode：atomic_write 总是 rename 一个新 inode 进来，inode 不变即未写入
+    fn snapshot(path: &Path) -> (Vec<u8>, Option<u64>) {
+        #[cfg(unix)]
+        let ino = {
+            use std::os::unix::fs::MetadataExt;
+            Some(fs::metadata(path).expect("metadata").ino())
+        };
+        #[cfg(not(unix))]
+        let ino = None;
+        (fs::read(path).expect("read file"), ino)
+    }
+
+    const ZAM: &str = r#"{
+  "theme": "dark",
+  "mcpServers": {
+    "z": { "command": "z-cmd", "args": ["1"], "env": { "K": "v" } },
+    "a": { "httpUrl": "https://a.example.com" },
+    "m": { "command": "m-cmd" }
+  },
+  "security": {}
+}"#;
+
+    #[test]
+    #[serial_test::serial]
+    fn upsert_and_remove_keep_mcp_servers_order() {
+        let home = TestHome::new();
+        let path = home.write(ZAM);
+
+        let new_spec = json!({ "type": "stdio", "command": "new-cmd" });
+        assert!(apply_mcp_server_changes(&[("new", &new_spec)], &[]).unwrap());
+        let written = read_value(&path);
+        assert_eq!(keys(&written), vec!["theme", "mcpServers", "security"]);
+        assert_eq!(keys(&written["mcpServers"]), vec!["z", "a", "m", "new"]);
+
+        let a_updated = json!({ "type": "http", "url": "https://a2.example.com" });
+        assert!(apply_mcp_server_changes(&[("a", &a_updated)], &[]).unwrap());
+        let written = read_value(&path);
+        assert_eq!(keys(&written["mcpServers"]), vec!["z", "a", "m", "new"]);
+        assert_eq!(
+            written["mcpServers"]["a"],
+            json!({ "httpUrl": "https://a2.example.com" })
+        );
+
+        assert!(apply_mcp_server_changes(&[], &["a"]).unwrap());
+        let written = read_value(&path);
+        assert_eq!(keys(&written["mcpServers"]), vec!["z", "m", "new"]);
+        assert_eq!(
+            keys(&written["mcpServers"]["z"]),
+            vec!["command", "args", "env"]
+        );
+        assert!(home.backups().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn unmanaged_entries_are_left_untouched() {
+        let home = TestHome::new();
+        let path = home.write(
+            r#"{ "mcpServers": { "manual": { "command": "npx", "enabled": true, "description": "x", "tool_timeout_sec": 5 } } }"#,
+        );
+
+        let spec = json!({ "type": "sse", "url": "https://s.example.com" });
+        assert!(apply_mcp_server_changes(&[("other", &spec)], &[]).unwrap());
+
+        let written = read_value(&path);
+        assert_eq!(
+            written["mcpServers"]["manual"],
+            json!({ "command": "npx", "enabled": true, "description": "x", "tool_timeout_sec": 5 })
+        );
+        assert_eq!(keys(&written["mcpServers"]), vec!["manual", "other"]);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn noop_upsert_and_absent_removal_do_not_write() {
+        let home = TestHome::new();
+        let path = home.write(ZAM);
+        let before = snapshot(&path);
+
+        let m_same = json!({ "type": "stdio", "command": "m-cmd" });
+        assert!(!apply_mcp_server_changes(&[("m", &m_same)], &[]).unwrap());
+        assert_eq!(snapshot(&path), before);
+
+        assert!(!apply_mcp_server_changes(&[], &["missing"]).unwrap());
+        assert_eq!(snapshot(&path), before);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn removal_without_settings_file_does_not_create_it() {
+        let home = TestHome::new();
+        let path = home.settings_path();
+
+        assert!(!apply_mcp_server_changes(&[], &["missing"]).unwrap());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn json5_settings_are_read_and_backed_up_only_on_write() {
+        let home = TestHome::new();
+        let original = r#"// my settings
+{
+  "theme": "dark", // inline
+  "mcpServers": {
+    "z": { "command": "z-cmd", },
+    "a": { "httpUrl": "https://a.example.com" },
+  },
+}
+"#;
+        let path = home.write(original);
+
+        let imported = read_mcp_servers_map().expect("json5 settings are readable");
+        assert_eq!(imported.keys().collect::<Vec<_>>(), vec!["z", "a"]);
+        assert_eq!(
+            imported["a"],
+            json!({ "url": "https://a.example.com", "type": "http" })
+        );
+        assert_eq!(
+            imported["z"],
+            json!({ "command": "z-cmd", "type": "stdio" })
+        );
+
+        let z_same = json!({ "type": "stdio", "command": "z-cmd" });
+        assert!(!apply_mcp_server_changes(&[("z", &z_same)], &[]).unwrap());
+        assert!(!apply_mcp_server_changes(&[], &["missing"]).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        assert!(
+            home.backups().is_empty(),
+            "import and no-op syncs never back up"
+        );
+
+        let spec = json!({ "type": "stdio", "command": "new-cmd" });
+        assert!(apply_mcp_server_changes(&[("new", &spec)], &[]).unwrap());
+        let backups = home.backups();
+        assert_eq!(backups.len(), 1, "a real write backs up once: {backups:?}");
+        assert_eq!(fs::read(&backups[0]).unwrap(), original.as_bytes());
+
+        let written = read_value(&path);
+        assert_eq!(keys(&written), vec!["theme", "mcpServers"]);
+        assert_eq!(keys(&written["mcpServers"]), vec!["z", "a", "new"]);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn unparseable_or_non_object_settings_are_rejected_without_writing() {
+        for original in ["{ not json", "[1, 2]"] {
+            let home = TestHome::new();
+            let path = home.write(original);
+
+            let spec = json!({ "command": "x" });
+            let err = apply_mcp_server_changes(&[("srv", &spec)], &[])
+                .expect_err("invalid settings must error");
+            assert!(
+                matches!(
+                    err,
+                    AppError::Localized {
+                        key: "gemini.settings.invalid",
+                        ..
+                    }
+                ),
+                "unexpected error for {original:?}: {err:?}"
+            );
+            assert!(read_mcp_servers_map().is_err());
+            assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+            assert!(home.backups().is_empty());
+        }
     }
 }

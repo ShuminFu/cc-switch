@@ -393,28 +393,42 @@ pub(crate) fn read_gemini_settings_object(path: &Path) -> Result<Map<String, Val
 
 /// 解析用户的 Gemini settings.json，绝不在解析失败时把整个文件当作 `{}` 覆盖
 ///
-/// Gemini CLI 加载 settings.json 时会剥离注释，因此先按严格 JSON 解析，
-/// 失败后回退到 JSON5（容忍注释与尾逗号）。JSON5 能解析时先把原文件
+/// 解析规则见 [`parse_gemini_settings_lenient`]。按 JSON5 解析时先把原文件
 /// 复制为 `settings.json.bak-<时间戳>`，因为重写后注释会丢失。
-/// 两者都无法解析、或根节点不是对象时返回错误，调用方不得写入。
+/// 无法解析、或根节点不是对象时返回错误，调用方不得写入。
 fn parse_gemini_settings(path: &Path, content: &str) -> Result<Map<String, Value>, AppError> {
+    let (map, was_json5) = parse_gemini_settings_lenient(path, content)?;
+    if was_json5 {
+        let backup = backup_gemini_settings(path)?;
+        log::warn!(
+            "Gemini settings.json 不是严格 JSON，已按 JSON5 解析；重写后注释将丢失，原文件已备份到 {}",
+            backup.display()
+        );
+    }
+    Ok(map)
+}
+
+/// 宽松解析 Gemini settings.json 内容，不产生任何副作用（不备份、不写入）
+///
+/// Gemini CLI 加载 settings.json 时会剥离注释，因此先按严格 JSON 解析，
+/// 失败后回退到 JSON5（容忍注释与尾逗号）；空白内容视为空对象。
+/// 返回的 bool 表示是否按 JSON5 解析：准备重写文件的调用方应先用
+/// [`backup_gemini_settings`] 备份原文件。无法解析或根节点不是对象时返回错误。
+pub(crate) fn parse_gemini_settings_lenient(
+    path: &Path,
+    content: &str,
+) -> Result<(Map<String, Value>, bool), AppError> {
     if content.trim().is_empty() {
-        return Ok(Map::new());
+        return Ok((Map::new(), false));
     }
 
-    let value = match serde_json::from_str::<Value>(content) {
-        Ok(value) => value,
+    let (value, was_json5) = match serde_json::from_str::<Value>(content) {
+        Ok(value) => (value, false),
         Err(json_err) => match json5::from_str::<Value>(content) {
-            Ok(value) if value.is_object() => {
-                let backup = backup_gemini_settings(path)?;
-                log::warn!(
-                    "Gemini settings.json 不是严格 JSON（{json_err}），已按 JSON5 解析；\
-                     重写后注释将丢失，原文件已备份到 {}",
-                    backup.display()
-                );
-                value
+            Ok(value) => {
+                log::debug!("Gemini settings.json 不是严格 JSON（{json_err}），按 JSON5 解析");
+                (value, true)
             }
-            Ok(value) => value,
             Err(json5_err) => {
                 return Err(invalid_gemini_settings(path, &json5_err.to_string()));
             }
@@ -422,7 +436,7 @@ fn parse_gemini_settings(path: &Path, content: &str) -> Result<Map<String, Value
     };
 
     match value {
-        Value::Object(map) => Ok(map),
+        Value::Object(map) => Ok((map, was_json5)),
         _ => Err(invalid_gemini_settings(path, "root is not a JSON object")),
     }
 }
@@ -442,7 +456,7 @@ fn invalid_gemini_settings(path: &Path, detail: &str) -> AppError {
 }
 
 /// 将原始 settings.json 复制到同目录的 `settings.json.bak-<YYYYmmddHHMMSS>`（冲突时追加 `-N`）
-fn backup_gemini_settings(path: &Path) -> Result<PathBuf, AppError> {
+pub(crate) fn backup_gemini_settings(path: &Path) -> Result<PathBuf, AppError> {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

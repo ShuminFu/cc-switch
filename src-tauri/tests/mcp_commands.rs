@@ -1610,3 +1610,113 @@ fn opencode_sync_preserves_user_owned_fields_on_managed_server() {
         "imported unified spec must not carry enabled/timeout/oauth"
     );
 }
+
+fn object_keys(value: &serde_json::Value) -> Vec<String> {
+    value.as_object().expect("object").keys().cloned().collect()
+}
+
+fn live_mcp_server_ids(path: &std::path::Path) -> Vec<String> {
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("read live file"))
+            .expect("parse live file");
+    object_keys(&value["mcpServers"])
+}
+
+/// Bytes plus inode: atomic_write always renames a fresh inode into place, so an
+/// unchanged inode proves the file was not rewritten.
+fn file_snapshot(path: &std::path::Path) -> (Vec<u8>, Option<u64>) {
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        Some(fs::metadata(path).expect("metadata").ino())
+    };
+    #[cfg(not(unix))]
+    let ino = None;
+    (fs::read(path).expect("read file"), ino)
+}
+
+#[test]
+fn claude_and_gemini_mcp_projection_keeps_order_and_skips_noop_writes() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude dir");
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).expect("create ~/.gemini dir");
+
+    let manual = json!({ "command": "npx", "enabled": true, "description": "x" });
+    let claude_path = get_claude_mcp_path();
+    fs::write(
+        &claude_path,
+        serde_json::to_string_pretty(&json!({
+            "numStartups": 1,
+            "mcpServers": { "manual": manual.clone() },
+            "projects": {}
+        }))
+        .unwrap(),
+    )
+    .expect("seed ~/.claude.json");
+    let gemini_path = gemini_dir.join("settings.json");
+    fs::write(
+        &gemini_path,
+        serde_json::to_string_pretty(&json!({
+            "theme": "dark",
+            "mcpServers": { "manual": manual.clone() }
+        }))
+        .unwrap(),
+    )
+    .expect("seed ~/.gemini/settings.json");
+
+    let state = create_test_state().expect("create test state");
+    let apps = McpApps {
+        claude: true,
+        gemini: true,
+        ..McpApps::default()
+    };
+    let spec =
+        |id: &str| json!({ "type": "stdio", "command": format!("{id}-cmd"), "args": ["--x"] });
+    for id in ["zulu", "alpha", "mike"] {
+        McpService::upsert_server(&state, test_mcp_server(id, spec(id), apps.clone()))
+            .expect("upsert server");
+    }
+    for path in [&claude_path, &gemini_path] {
+        assert_eq!(
+            live_mcp_server_ids(path),
+            ["manual", "zulu", "alpha", "mike"]
+        );
+    }
+
+    for app in [AppType::Claude, AppType::Gemini] {
+        McpService::toggle_app(&state, "alpha", app, false).expect("toggle off");
+    }
+    for path in [&claude_path, &gemini_path] {
+        assert_eq!(live_mcp_server_ids(path), ["manual", "zulu", "mike"]);
+    }
+
+    for app in [AppType::Claude, AppType::Gemini] {
+        McpService::toggle_app(&state, "alpha", app, true).expect("toggle on");
+    }
+    for path in [&claude_path, &gemini_path] {
+        assert_eq!(
+            live_mcp_server_ids(path),
+            ["manual", "zulu", "mike", "alpha"]
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(
+            value["mcpServers"]["manual"], manual,
+            "hand-written entries are never re-normalised"
+        );
+    }
+
+    // Re-syncing an unchanged server and removing an absent one rewrite neither file.
+    let claude_before = file_snapshot(&claude_path);
+    let gemini_before = file_snapshot(&gemini_path);
+    McpService::upsert_server(&state, test_mcp_server("zulu", spec("zulu"), apps.clone()))
+        .expect("re-upsert unchanged server");
+    cc_switch_lib::remove_server_from_claude("absent").expect("remove absent from claude");
+    cc_switch_lib::remove_server_from_gemini("absent").expect("remove absent from gemini");
+    assert_eq!(file_snapshot(&claude_path), claude_before);
+    assert_eq!(file_snapshot(&gemini_path), gemini_before);
+}

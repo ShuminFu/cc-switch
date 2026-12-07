@@ -158,7 +158,7 @@ pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
         .as_object_mut()
         .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
 
-    let existed = obj.remove("hasCompletedOnboarding").is_some();
+    let existed = obj.shift_remove("hasCompletedOnboarding").is_some();
     if !existed {
         return Ok(false);
     }
@@ -167,84 +167,152 @@ pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
     Ok(true)
 }
 
-/// 读取 ~/.claude.json 中的 mcpServers 映射
-pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>, AppError> {
-    let path = user_config_path();
-    if !path.exists() {
-        return Ok(std::collections::HashMap::new());
+/// 统一 MCP 结构中仅供 CC Switch UI 使用、不写入 live 配置的辅助字段
+const UI_HELPER_FIELDS: &[&str] = &[
+    "enabled",
+    "source",
+    "id",
+    "name",
+    "description",
+    "tags",
+    "homepage",
+    "docs",
+];
+
+/// ~/.claude.json 在读取与写入之间被外部改动时，读-改-写的最大尝试次数
+const MAX_APPLY_ATTEMPTS: usize = 3;
+
+/// 将单个统一格式 MCP 条目转换为 ~/.claude.json 中的条目
+///
+/// 解包 `server` 字段并移除 UI 辅助字段；非 WSL 目标在 Windows 上为 npx 等命令加 `cmd /c`。
+/// 删除字段用 `shift_remove` 以保留其余键的顺序（preserve_order 下 `remove` 是 swap_remove）。
+fn to_claude_spec(id: &str, spec: &Value, is_wsl_target: bool) -> Result<Value, AppError> {
+    let mut obj = spec
+        .as_object()
+        .cloned()
+        .ok_or_else(|| AppError::McpValidation(format!("MCP 服务器 '{id}' 不是对象")))?;
+
+    if let Some(server_val) = obj.shift_remove("server") {
+        obj = server_val.as_object().cloned().ok_or_else(|| {
+            AppError::McpValidation(format!("MCP 服务器 '{id}' server 字段不是对象"))
+        })?;
     }
 
-    let root = read_json_value(&path)?;
-    let servers = root
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default();
+    for key in UI_HELPER_FIELDS {
+        obj.shift_remove(*key);
+    }
 
-    Ok(servers)
+    if !is_wsl_target {
+        wrap_command_for_windows(&mut obj);
+    }
+
+    Ok(Value::Object(obj))
 }
 
-/// 将给定的启用 MCP 服务器映射写入到用户级 ~/.claude.json 的 mcpServers 字段
-/// 仅覆盖 mcpServers，其他字段保持不变
-pub fn set_mcp_servers_map(
-    servers: &std::collections::HashMap<String, Value>,
+/// 读取文件原始字节；文件不存在时返回 None
+fn read_raw(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AppError::io(path, e)),
+    }
+}
+
+/// 在 root 的 mcpServers 上原地应用增删：已有 id 保持原位置，新 id 追加到末尾，
+/// 其余条目不做任何转换；只有存在 upsert 时才会创建 mcpServers 对象
+fn apply_to_root(
+    root: &mut Value,
+    upserts: &[(&str, Value)],
+    removals: &[&str],
 ) -> Result<(), AppError> {
-    let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
+
+    if !upserts.is_empty() && !obj.get("mcpServers").is_some_and(Value::is_object) {
+        obj.insert("mcpServers".into(), Value::Object(Map::new()));
+    }
+    let Some(servers) = obj.get_mut("mcpServers").and_then(Value::as_object_mut) else {
+        return Ok(());
     };
 
-    // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
-    // 检测目标路径是否为 WSL，若是则跳过 cmd /c 包装
+    for (id, spec) in upserts {
+        servers.insert((*id).to_string(), spec.clone());
+    }
+    for id in removals {
+        servers.shift_remove(*id);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+type RecheckHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// 测试钩子：在算出新内容之后、写入前重新校验文件之前调用，用于模拟 Claude Code 的并发写入
+    static BEFORE_RECHECK_HOOK: std::cell::RefCell<Option<RecheckHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 在 ~/.claude.json 的 mcpServers 中原地写入/删除 MCP 服务器，返回是否写了文件
+///
+/// - 只改动 `upserts` / `removals` 中的 id：已有条目保持原位置，新条目追加到末尾，
+///   其他条目（包括用户手写的）与其余字段原样保留
+/// - 结果与原内容结构相同时不写文件；文件不存在时的纯删除不会创建文件
+/// - Claude Code 会频繁重写 ~/.claude.json：写入前重新读取，内容已变化则基于新内容重做，
+///   最多尝试 [`MAX_APPLY_ATTEMPTS`] 次
+pub fn apply_mcp_server_changes(
+    upserts: &[(&str, &Value)],
+    removals: &[&str],
+) -> Result<bool, AppError> {
+    let path = user_config_path();
+
     let is_wsl_target = is_wsl_path(&path);
-    if is_wsl_target {
+    if is_wsl_target && !upserts.is_empty() {
         log::info!("检测到 WSL 路径，跳过 cmd /c 包装: {}", path.display());
     }
-    let mut out: Map<String, Value> = Map::new();
-    for (id, spec) in servers.iter() {
-        let mut obj = if let Some(map) = spec.as_object() {
-            map.clone()
-        } else {
-            return Err(AppError::McpValidation(format!(
-                "MCP 服务器 '{id}' 不是对象"
-            )));
+    let converted = upserts
+        .iter()
+        .map(|(id, spec)| Ok((*id, to_claude_spec(id, spec, is_wsl_target)?)))
+        .collect::<Result<Vec<_>, AppError>>()?;
+
+    for _ in 0..MAX_APPLY_ATTEMPTS {
+        let raw = read_raw(&path)?;
+        let original = match &raw {
+            Some(bytes) => serde_json::from_slice(bytes).map_err(|e| AppError::json(&path, e))?,
+            None => serde_json::json!({}),
         };
 
-        if let Some(server_val) = obj.remove("server") {
-            let server_obj = server_val.as_object().cloned().ok_or_else(|| {
-                AppError::McpValidation(format!("MCP 服务器 '{id}' server 字段不是对象"))
-            })?;
-            obj = server_obj;
+        let mut root = original.clone();
+        apply_to_root(&mut root, &converted, removals)?;
+        if root == original {
+            return Ok(false);
         }
 
-        obj.remove("enabled");
-        obj.remove("source");
-        obj.remove("id");
-        obj.remove("name");
-        obj.remove("description");
-        obj.remove("tags");
-        obj.remove("homepage");
-        obj.remove("docs");
+        #[cfg(test)]
+        BEFORE_RECHECK_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(&path);
+            }
+        });
 
-        // Windows 平台自动包装 npx/npm 等命令为 cmd /c 格式（WSL 路径除外）
-        if !is_wsl_target {
-            wrap_command_for_windows(&mut obj);
+        if read_raw(&path)? != raw {
+            log::info!(
+                "{} 在读取后被修改，基于最新内容重新应用 MCP 变更",
+                path.display()
+            );
+            continue;
         }
 
-        out.insert(id.clone(), Value::Object(obj));
+        write_json_value(&path, &root)?;
+        return Ok(true);
     }
 
-    {
-        let obj = root
-            .as_object_mut()
-            .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), Value::Object(out));
-    }
-
-    write_json_value(&path, &root)?;
-    Ok(())
+    Err(AppError::Config(format!(
+        "{} 在写入 MCP 配置期间被反复修改（已尝试 {MAX_APPLY_ATTEMPTS} 次），已放弃写入，请稍后重试",
+        path.display()
+    )))
 }
 
 #[cfg(test)]
@@ -441,5 +509,274 @@ mod tests {
             assert!(!is_wsl_path(Path::new(r"\\localhost\c$\Users")));
             assert!(!is_wsl_path(Path::new(r"\\192.168.1.1\share")));
         }
+    }
+
+    /// 将 CC_SWITCH_TEST_HOME 指向临时目录；析构时清除测试钩子并恢复设置与原环境变量
+    struct TestHome {
+        dir: tempfile::TempDir,
+        original: Option<std::ffi::OsString>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let original = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            crate::settings::reload_settings().expect("reload settings");
+            Self { dir, original }
+        }
+
+        fn mcp_path(&self) -> PathBuf {
+            let path = self.dir.path().join(".claude.json");
+            assert_eq!(user_config_path(), path);
+            path
+        }
+
+        fn write(&self, value: &Value) -> PathBuf {
+            let path = self.mcp_path();
+            fs::write(&path, serde_json::to_string_pretty(value).unwrap()).expect("seed file");
+            path
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            set_recheck_hook(None);
+            let _ = crate::settings::update_settings(crate::settings::AppSettings::default());
+            match self.original.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn set_recheck_hook(hook: Option<RecheckHook>) {
+        BEFORE_RECHECK_HOOK.with(|slot| *slot.borrow_mut() = hook);
+    }
+
+    fn read_value(path: &Path) -> Value {
+        serde_json::from_str(&fs::read_to_string(path).expect("read file")).expect("parse")
+    }
+
+    fn keys(value: &Value) -> Vec<&str> {
+        value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// 文件内容与 inode：atomic_write 总是 rename 一个新 inode 进来，inode 不变即未写入
+    fn snapshot(path: &Path) -> (Vec<u8>, Option<u64>) {
+        #[cfg(unix)]
+        let ino = {
+            use std::os::unix::fs::MetadataExt;
+            Some(fs::metadata(path).expect("metadata").ino())
+        };
+        #[cfg(not(unix))]
+        let ino = None;
+        (fs::read(path).expect("read file"), ino)
+    }
+
+    fn seed_zam() -> Value {
+        json!({
+            "numStartups": 3,
+            "mcpServers": {
+                "z": { "command": "z-cmd", "args": ["1"], "env": { "K": "v" }, "type": "stdio" },
+                "a": { "type": "http", "url": "https://a.example.com" },
+                "m": { "command": "m-cmd" }
+            },
+            "projects": {}
+        })
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn upsert_and_remove_keep_mcp_servers_order() {
+        let home = TestHome::new();
+        let path = home.write(&seed_zam());
+
+        let new_spec = json!({ "type": "stdio", "command": "new-cmd" });
+        assert!(apply_mcp_server_changes(&[("new", &new_spec)], &[]).unwrap());
+        let written = read_value(&path);
+        assert_eq!(
+            keys(&written),
+            vec!["numStartups", "mcpServers", "projects"]
+        );
+        assert_eq!(keys(&written["mcpServers"]), vec!["z", "a", "m", "new"]);
+
+        let a_updated = json!({ "type": "http", "url": "https://a2.example.com" });
+        assert!(apply_mcp_server_changes(&[("a", &a_updated)], &[]).unwrap());
+        let written = read_value(&path);
+        assert_eq!(keys(&written["mcpServers"]), vec!["z", "a", "m", "new"]);
+        assert_eq!(written["mcpServers"]["a"], a_updated);
+
+        assert!(apply_mcp_server_changes(&[], &["a"]).unwrap());
+        let written = read_value(&path);
+        assert_eq!(keys(&written["mcpServers"]), vec!["z", "m", "new"]);
+    }
+
+    #[test]
+    fn to_claude_spec_keeps_inner_key_order() {
+        let spec = json!({
+            "command": "x",
+            "enabled": true,
+            "args": ["a"],
+            "description": "d",
+            "env": { "B": "1", "A": "2" },
+            "type": "stdio"
+        });
+        let out = to_claude_spec("srv", &spec, false).unwrap();
+        assert_eq!(keys(&out), vec!["command", "args", "env", "type"]);
+        assert_eq!(keys(&out["env"]), vec!["B", "A"]);
+
+        let wrapped = json!({ "id": "srv", "server": { "url": "u", "type": "sse" }, "tags": [] });
+        let out = to_claude_spec("srv", &wrapped, false).unwrap();
+        assert_eq!(keys(&out), vec!["url", "type"]);
+
+        assert!(to_claude_spec("srv", &json!("nope"), false).is_err());
+        assert!(to_claude_spec("srv", &json!({ "server": 1 }), false).is_err());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn resync_with_helper_fields_keeps_inner_key_order() {
+        let home = TestHome::new();
+        let path = home.write(&seed_zam());
+
+        // 同一规范带上 UI 辅助字段再次同步：结构相同，不写文件，内部键顺序不变
+        let z_with_helpers = json!({
+            "command": "z-cmd",
+            "enabled": true,
+            "args": ["1"],
+            "env": { "K": "v" },
+            "type": "stdio",
+            "name": "Z"
+        });
+        let before = snapshot(&path);
+        assert!(!apply_mcp_server_changes(&[("z", &z_with_helpers)], &[]).unwrap());
+        assert_eq!(snapshot(&path), before);
+        assert_eq!(
+            keys(&read_value(&path)["mcpServers"]["z"]),
+            vec!["command", "args", "env", "type"]
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn unmanaged_entries_are_left_untouched() {
+        let home = TestHome::new();
+        let manual = json!({ "command": "npx", "enabled": true, "description": "x" });
+        let path = home.write(&json!({ "mcpServers": { "manual": manual.clone() } }));
+
+        let spec = json!({ "type": "stdio", "command": "python3" });
+        assert!(apply_mcp_server_changes(&[("other", &spec)], &[]).unwrap());
+
+        let written = read_value(&path);
+        assert_eq!(written["mcpServers"]["manual"], manual);
+        assert_eq!(
+            keys(&written["mcpServers"]["manual"]),
+            vec!["command", "enabled", "description"]
+        );
+        assert_eq!(keys(&written["mcpServers"]), vec!["manual", "other"]);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn noop_upsert_and_absent_removal_do_not_write() {
+        let home = TestHome::new();
+        let path = home.write(&seed_zam());
+        let before = snapshot(&path);
+
+        let m_same = json!({ "command": "m-cmd" });
+        assert!(!apply_mcp_server_changes(&[("m", &m_same)], &[]).unwrap());
+        assert_eq!(snapshot(&path), before);
+
+        assert!(!apply_mcp_server_changes(&[], &["missing"]).unwrap());
+        assert_eq!(snapshot(&path), before);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn removal_without_file_does_not_create_it() {
+        let home = TestHome::new();
+        let path = home.mcp_path();
+
+        assert!(!apply_mcp_server_changes(&[], &["missing"]).unwrap());
+        assert!(!path.exists());
+
+        let spec = json!({ "type": "stdio", "command": "python3" });
+        assert!(apply_mcp_server_changes(&[("srv", &spec)], &[]).unwrap());
+        assert_eq!(read_value(&path), json!({ "mcpServers": { "srv": spec } }));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn root_that_is_not_an_object_is_rejected_without_writing() {
+        let home = TestHome::new();
+        let path = home.write(&json!([1, 2]));
+        let before = snapshot(&path);
+
+        let spec = json!({ "command": "x" });
+        assert!(apply_mcp_server_changes(&[("srv", &spec)], &[]).is_err());
+        assert_eq!(snapshot(&path), before);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn concurrent_change_is_reread_and_merged() {
+        let home = TestHome::new();
+        let path = home.write(&seed_zam());
+
+        let mut fired = false;
+        set_recheck_hook(Some(Box::new(move |path: &Path| {
+            if fired {
+                return;
+            }
+            fired = true;
+            // 模拟 Claude Code 在 CC Switch 读取之后写入了新字段
+            let mut current: Value =
+                serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+            current["numStartups"] = json!(4);
+            current["mcpServers"]["claude-added"] = json!({ "command": "c" });
+            fs::write(path, serde_json::to_string_pretty(&current).unwrap()).unwrap();
+        })));
+
+        let spec = json!({ "command": "new-cmd" });
+        assert!(apply_mcp_server_changes(&[("new", &spec)], &[]).unwrap());
+
+        let written = read_value(&path);
+        assert_eq!(written["numStartups"], json!(4));
+        assert_eq!(
+            keys(&written["mcpServers"]),
+            vec!["z", "a", "m", "claude-added", "new"]
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn gives_up_after_repeated_concurrent_changes() {
+        let home = TestHome::new();
+        let path = home.write(&seed_zam());
+
+        let mut counter = 0;
+        set_recheck_hook(Some(Box::new(move |path: &Path| {
+            counter += 1;
+            fs::write(path, format!("{{\"numStartups\": {counter}}}")).unwrap();
+        })));
+
+        let spec = json!({ "command": "new-cmd" });
+        let err = apply_mcp_server_changes(&[("new", &spec)], &[])
+            .expect_err("must give up when the file keeps changing");
+        assert!(
+            matches!(err, AppError::Config(_)),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(
+            read_value(&path),
+            json!({ "numStartups": MAX_APPLY_ATTEMPTS }),
+            "the external write must not be overwritten"
+        );
     }
 }
