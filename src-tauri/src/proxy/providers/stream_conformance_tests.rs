@@ -963,6 +963,19 @@ const GEMINI_FIXTURES: &[Fixture] = &[
             "\n\n",
         ),
     },
+    // PXT2-07: an incremental stream sending parallel id-less calls in
+    // separate chunks must not merge the second call into the first.
+    Fixture {
+        name: "gemini_parallel_tools_in_separate_chunks",
+        body: concat!(
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Two lookups."}]}}],"responseId":"gem_ps","modelVersion":"gemini-2.5-flash"}"#,
+            "\n\n",
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"a"}}}]}}],"responseId":"gem_ps","modelVersion":"gemini-2.5-flash"}"#,
+            "\n\n",
+            r#"data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"b"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":9,"totalTokenCount":29},"responseId":"gem_ps","modelVersion":"gemini-2.5-flash"}"#,
+            "\n\n",
+        ),
+    },
 ];
 
 const ANTHROPIC_FIXTURES: &[Fixture] = &[
@@ -1438,6 +1451,10 @@ fn regression_fixtures_keep_their_outcome() {
             ),
             ("gemini_malformed_function_call", "[] error"),
             ("gemini_truncated_tool_call", "[text] error"),
+            (
+                "gemini_parallel_tools_in_separate_chunks",
+                "[text+tool_use+tool_use] stop:tool_use",
+            ),
         ],
     );
 

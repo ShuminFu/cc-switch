@@ -8,6 +8,8 @@
 //!
 //! 与 Chat Completions 的 delta chunk 模型完全不同，需要独立的状态机处理。
 
+use super::anthropic_sse::{self, anthropic_error_type};
+use super::codex_chat_common::chat_error_type;
 use super::reasoning_bridge::{encode_openai_reasoning_item, reasoning_summary_text};
 use super::transform_responses::{
     build_anthropic_usage_from_responses, map_responses_stop_reason, responses_to_anthropic,
@@ -24,14 +26,7 @@ fn response_object_from_event(data: &Value) -> &Value {
     data.get("response").unwrap_or(data)
 }
 
-fn anthropic_sse(event_name: &str, payload: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(payload).unwrap_or_default()
-    ))
-}
-
-fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
+fn responses_error_details(data: &Value, fallback: &str) -> (String, &'static str) {
     let response = response_object_from_event(data);
     let error = response.get("error").unwrap_or(response);
     let message = error
@@ -41,23 +36,13 @@ fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
         .filter(|message| !message.trim().is_empty())
         .unwrap_or(fallback)
         .to_string();
-    let error_type = error
-        .get("type")
-        .and_then(Value::as_str)
-        .or_else(|| error.get("code").and_then(Value::as_str))
-        .unwrap_or("upstream_error")
-        .to_string();
-    (message, error_type)
-}
-
-fn anthropic_error_sse(message: &str, error_type: &str) -> Bytes {
-    anthropic_sse(
-        "error",
-        &json!({
-            "type": "error",
-            "error": {"type": error_type, "message": message}
-        }),
-    )
+    let upstream_type = if error.get("type").and_then(Value::as_str) == Some("error") {
+        // A bare `error` event names itself in `type`; its failure kind is `code`.
+        chat_error_type(&json!({ "code": error.get("code") }))
+    } else {
+        chat_error_type(error)
+    };
+    (message, anthropic_error_type(upstream_type.as_deref()))
 }
 
 /// Convert a compatible gateway's non-streaming Responses JSON into a complete
@@ -66,137 +51,80 @@ fn anthropic_error_sse(message: &str, error_type: &str) -> Bytes {
 fn responses_json_to_anthropic_sse(body: Value) -> Vec<Bytes> {
     let message = match responses_to_anthropic(body) {
         Ok(message) => message,
-        Err(error) => {
-            return vec![anthropic_error_sse(
-                &error.to_string(),
-                "response_transform_error",
-            )]
-        }
+        Err(error) => return vec![anthropic_sse::error("api_error", &error.to_string())],
     };
 
     let usage = message.get("usage").cloned().unwrap_or_else(|| json!({}));
     let mut start_usage = usage.clone();
     start_usage["output_tokens"] = json!(0);
-    let mut events = vec![anthropic_sse(
-        "message_start",
-        &json!({
-            "type": "message_start",
-            "message": {
-                "id": message.get("id").cloned().unwrap_or_else(|| json!("")),
-                "type": "message",
-                "role": "assistant",
-                "model": message.get("model").cloned().unwrap_or_else(|| json!("")),
-                "usage": start_usage
-            }
-        }),
+    let mut events = vec![anthropic_sse::message_start(
+        message
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        message
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        start_usage,
     )];
 
     if let Some(content) = message.get("content").and_then(Value::as_array) {
         for (index, block) in content.iter().enumerate() {
-            let index = index as u64;
+            let index = index as u32;
             match block.get("type").and_then(Value::as_str) {
                 Some("text") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
-                    ));
+                    events.push(anthropic_sse::text_block_start(index));
                     if let Some(text) = block.get("text").and_then(Value::as_str) {
                         if !text.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}),
-                            ));
+                            events.push(anthropic_sse::text_delta(index, text));
                         }
                     }
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
+                    events.push(anthropic_sse::content_block_stop(index));
                 }
                 Some("tool_use") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({
-                            "type":"content_block_start",
-                            "index":index,
-                            "content_block":{
-                                "type":"tool_use",
-                                "id":block.get("id").cloned().unwrap_or_else(|| json!("")),
-                                "name":block.get("name").cloned().unwrap_or_else(|| json!("")),
-                                "input":{}
-                            }
-                        }),
+                    // Unlike the live path, this start block carries `"input": {}`.
+                    let id = block.get("id").cloned().unwrap_or_else(|| json!(""));
+                    let name = block.get("name").cloned().unwrap_or_else(|| json!(""));
+                    events.push(anthropic_sse::content_block_start(
+                        index,
+                        &json!({"type": "tool_use", "id": id, "name": name, "input": {}}),
                     ));
                     let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                    events.push(anthropic_sse(
-                        "content_block_delta",
-                        &json!({
-                            "type":"content_block_delta",
-                            "index":index,
-                            "delta":{"type":"input_json_delta","partial_json":serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string())}
-                        }),
+                    events.push(anthropic_sse::input_json_delta(
+                        index,
+                        &serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string()),
                     ));
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
+                    events.push(anthropic_sse::content_block_stop(index));
                 }
                 Some("thinking") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}}),
-                    ));
+                    events.push(anthropic_sse::thinking_block_start(index));
                     if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
                         if !thinking.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":thinking}}),
-                            ));
+                            events.push(anthropic_sse::thinking_delta(index, thinking));
                         }
                     }
                     if let Some(signature) = block.get("signature").and_then(Value::as_str) {
                         if !signature.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}),
-                            ));
+                            events.push(anthropic_sse::signature_delta(index, signature));
                         }
                     }
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
+                    events.push(anthropic_sse::content_block_stop(index));
                 }
                 Some("redacted_thinking") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":block}),
-                    ));
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
+                    events.push(anthropic_sse::content_block_start(index, block));
+                    events.push(anthropic_sse::content_block_stop(index));
                 }
                 _ => {}
             }
         }
     }
 
-    events.push(anthropic_sse(
-        "message_delta",
-        &json!({
-            "type":"message_delta",
-            "delta":{
-                "stop_reason":message.get("stop_reason").cloned().unwrap_or(Value::Null),
-                "stop_sequence":null
-            },
-            "usage":usage
-        }),
+    events.push(anthropic_sse::message_delta(
+        message.get("stop_reason").and_then(Value::as_str),
+        usage,
     ));
-    events.push(anthropic_sse(
-        "message_stop",
-        &json!({"type":"message_stop"}),
-    ));
+    events.push(anthropic_sse::message_stop());
     events
 }
 
@@ -354,9 +282,9 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                 terminated = true;
                             }
                             Err(error) => {
-                                yield Ok(anthropic_error_sse(
+                                yield Ok(anthropic_sse::error(
+                                    "api_error",
                                     &format!("Invalid JSON response from Responses upstream: {error}"),
-                                    "response_parse_error",
                                 ));
                                 terminated = true;
                             }
@@ -430,18 +358,10 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             has_substantive_output = true;
                         }
                         if delta_requires_message_start && !has_sent_message_start {
-                            yield Ok(anthropic_sse(
-                                "message_start",
-                                &json!({
-                                    "type":"message_start",
-                                    "message":{
-                                        "id":message_id.clone().unwrap_or_default(),
-                                        "type":"message",
-                                        "role":"assistant",
-                                        "model":current_model.clone().unwrap_or_default(),
-                                        "usage":{"input_tokens":0,"output_tokens":0}
-                                    }
-                                }),
+                            yield Ok(anthropic_sse::message_start(
+                                message_id.as_deref().unwrap_or_default(),
+                                current_model.as_deref().unwrap_or_default(),
+                                json!({"input_tokens": 0, "output_tokens": 0}),
                             ));
                             has_sent_message_start = true;
                         }
@@ -470,20 +390,12 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     Some(response_obj.get("usage").unwrap_or(&json!({}))),
                                 );
 
-                                let event = json!({
-                                    "type": "message_start",
-                                    "message": {
-                                        "id": message_id.clone().unwrap_or_default(),
-                                        "type": "message",
-                                        "role": "assistant",
-                                        "model": current_model.clone().unwrap_or_default(),
-                                        "usage": start_usage
-                                    }
-                                });
-                                let sse = format!("event: message_start\ndata: {}\n\n",
-                                    serde_json::to_string(&event).unwrap_or_default());
                                 log::debug!("[Claude/Responses] >>> Anthropic SSE: message_start");
-                                yield Ok(Bytes::from(sse));
+                                yield Ok(anthropic_sse::message_start(
+                                    message_id.as_deref().unwrap_or_default(),
+                                    current_model.as_deref().unwrap_or_default(),
+                                    start_usage,
+                                ));
                             }
 
                             // ================================================
@@ -492,19 +404,11 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             "response.content_part.added" => {
                                 // 确保 message_start 已发送
                                 if !has_sent_message_start {
-                                    let start_event = json!({
-                                        "type": "message_start",
-                                        "message": {
-                                            "id": message_id.clone().unwrap_or_default(),
-                                            "type": "message",
-                                            "role": "assistant",
-                                            "model": current_model.clone().unwrap_or_default(),
-                                            "usage": { "input_tokens": 0, "output_tokens": 0 }
-                                        }
-                                    });
-                                    let sse = format!("event: message_start\ndata: {}\n\n",
-                                        serde_json::to_string(&start_event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
+                                    yield Ok(anthropic_sse::message_start(
+                                        message_id.as_deref().unwrap_or_default(),
+                                        current_model.as_deref().unwrap_or_default(),
+                                        json!({"input_tokens": 0, "output_tokens": 0}),
+                                    ));
                                     has_sent_message_start = true;
                                 }
 
@@ -528,17 +432,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                             continue;
                                         }
 
-                                        let event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "text",
-                                                "text": ""
-                                            }
-                                        });
-                                        let sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        yield Ok(Bytes::from(sse));
+                                        yield Ok(anthropic_sse::text_block_start(index));
                                         open_indices.insert(index);
                                     }
                                 }
@@ -563,30 +457,10 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     };
 
                                     if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "text",
-                                                "text": ""
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
+                                        yield Ok(anthropic_sse::text_block_start(index));
                                         open_indices.insert(index);
                                     }
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "text_delta",
-                                            "text": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
+                                    yield Ok(anthropic_sse::text_delta(index, delta));
                                 }
                             }
 
@@ -609,31 +483,11 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     };
 
                                     if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "text",
-                                                "text": ""
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
+                                        yield Ok(anthropic_sse::text_block_start(index));
                                         open_indices.insert(index);
                                     }
 
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "text_delta",
-                                            "text": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
+                                    yield Ok(anthropic_sse::text_delta(index, delta));
                                 }
                             }
 
@@ -653,13 +507,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         has_substantive_output = true;
                                         if let Some(index) = current_text_index.take() {
                                             if open_indices.remove(&index) {
-                                                let stop_event = json!({
-                                                    "type": "content_block_stop",
-                                                    "index": index
-                                                });
-                                                let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                    serde_json::to_string(&stop_event).unwrap_or_default());
-                                                yield Ok(Bytes::from(stop_sse));
+                                                yield Ok(anthropic_sse::content_block_stop(index));
                                             }
                                             if fallback_open_index == Some(index) {
                                                 fallback_open_index = None;
@@ -667,19 +515,11 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         }
                                         // 确保 message_start 已发送
                                         if !has_sent_message_start {
-                                            let start_event = json!({
-                                                "type": "message_start",
-                                                "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
-                                                    "type": "message",
-                                                    "role": "assistant",
-                                                    "model": current_model.clone().unwrap_or_default(),
-                                                    "usage": { "input_tokens": 0, "output_tokens": 0 }
-                                                }
-                                            });
-                                            let sse = format!("event: message_start\ndata: {}\n\n",
-                                                serde_json::to_string(&start_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
+                                            yield Ok(anthropic_sse::message_start(
+                                                message_id.as_deref().unwrap_or_default(),
+                                                current_model.as_deref().unwrap_or_default(),
+                                                json!({"input_tokens": 0, "output_tokens": 0}),
+                                            ));
                                             has_sent_message_start = true;
                                         }
 
@@ -715,34 +555,15 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
 
                                         tool_args_by_index.insert(index, String::new());
 
-                                        let event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "tool_use",
-                                                "id": call_id,
-                                                "name": name
-                                            }
-                                        });
-                                        let sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        yield Ok(Bytes::from(sse));
+                                        yield Ok(anthropic_sse::tool_use_block_start(index, call_id, name));
                                         open_indices.insert(index);
                                     } else if item_type == "reasoning" {
                                         if !has_sent_message_start {
-                                            let start_event = json!({
-                                                "type": "message_start",
-                                                "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
-                                                    "type": "message",
-                                                    "role": "assistant",
-                                                    "model": current_model.clone().unwrap_or_default(),
-                                                    "usage": { "input_tokens": 0, "output_tokens": 0 }
-                                                }
-                                            });
-                                            let sse = format!("event: message_start\ndata: {}\n\n",
-                                                serde_json::to_string(&start_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
+                                            yield Ok(anthropic_sse::message_start(
+                                                message_id.as_deref().unwrap_or_default(),
+                                                current_model.as_deref().unwrap_or_default(),
+                                                json!({"input_tokens": 0, "output_tokens": 0}),
+                                            ));
                                             has_sent_message_start = true;
                                         }
 
@@ -808,25 +629,11 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     last_tool_index = Some(index);
 
                                     if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "tool_use",
-                                                "id": data
-                                                    .get("call_id")
-                                                    .and_then(|v| v.as_str())
-                                                    .or(item_id)
-                                                    .unwrap_or(""),
-                                                "name": data
-                                                    .get("name")
-                                                    .and_then(|v| v.as_str())
-                                                    .unwrap_or("")
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
+                                        yield Ok(anthropic_sse::tool_use_block_start(
+                                            index,
+                                            data.get("call_id").and_then(|v| v.as_str()).or(item_id).unwrap_or(""),
+                                            data.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                                        ));
                                         open_indices.insert(index);
                                     }
 
@@ -840,17 +647,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         continue;
                                     }
 
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "input_json_delta",
-                                            "partial_json": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
+                                    yield Ok(anthropic_sse::input_json_delta(index, delta));
                                 }
                             }
 
@@ -888,17 +685,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                             });
                                         let sanitized = sanitize_anthropic_tool_use_input_json("Read", &raw);
                                         if !sanitized.is_empty() {
-                                            let event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {
-                                                    "type": "input_json_delta",
-                                                    "partial_json": sanitized
-                                                }
-                                            });
-                                            let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
+                                            yield Ok(anthropic_sse::input_json_delta(index, &sanitized));
                                         }
                                     } else if !tool_had_delta.contains(&index) {
                                         // Some compatible gateways skip delta events and only
@@ -909,26 +696,10 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                             .and_then(Value::as_str)
                                             .filter(|value| !value.is_empty())
                                         {
-                                            let event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {
-                                                    "type": "input_json_delta",
-                                                    "partial_json": arguments
-                                                }
-                                            });
-                                            let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
+                                            yield Ok(anthropic_sse::input_json_delta(index, arguments));
                                         }
                                     }
-                                    let event = json!({
-                                        "type": "content_block_stop",
-                                        "index": index
-                                    });
-                                    let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
+                                    yield Ok(anthropic_sse::content_block_stop(index));
                                     if let Some(item_id) = item_id {
                                         tool_index_by_item_id.remove(item_id);
                                     }
@@ -954,13 +725,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     if !open_indices.remove(&index) {
                                         continue;
                                     }
-                                    let event = json!({
-                                        "type": "content_block_stop",
-                                        "index": index
-                                    });
-                                    let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
+                                    yield Ok(anthropic_sse::content_block_stop(index));
                                     if fallback_open_index == Some(index) {
                                         fallback_open_index = None;
                                     }
@@ -981,13 +746,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                 {
                                     if let Some(index) = current_text_index.take() {
                                         if open_indices.remove(&index) {
-                                            let stop_event = json!({
-                                                "type": "content_block_stop",
-                                                "index": index
-                                            });
-                                            let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                serde_json::to_string(&stop_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(stop_sse));
+                                            yield Ok(anthropic_sse::content_block_stop(index));
                                         }
                                         if fallback_open_index == Some(index) {
                                             fallback_open_index = None;
@@ -1024,17 +783,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         });
 
                                     if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "thinking",
-                                                "thinking": ""
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
+                                        yield Ok(anthropic_sse::thinking_block_start(index));
                                         open_indices.insert(index);
                                     }
 
@@ -1043,17 +792,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         .or_default()
                                         .push_str(delta);
 
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "thinking_delta",
-                                            "thinking": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
+                                    yield Ok(anthropic_sse::thinking_delta(index, delta));
                                 }
                             }
 
@@ -1089,28 +828,14 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                             .filter(|value| !value.is_empty())
                                         {
                                             if !open_indices.contains(&index) {
-                                                let start_event = json!({
-                                                    "type": "content_block_start",
-                                                    "index": index,
-                                                    "content_block": {"type": "thinking", "thinking": ""}
-                                                });
-                                                let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                                    serde_json::to_string(&start_event).unwrap_or_default());
-                                                yield Ok(Bytes::from(start_sse));
+                                                yield Ok(anthropic_sse::thinking_block_start(index));
                                                 open_indices.insert(index);
                                             }
                                             reasoning_text_by_index
                                                 .entry(index)
                                                 .or_default()
                                                 .push_str(text);
-                                            let event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {"type": "thinking_delta", "thinking": text}
-                                            });
-                                            let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
+                                            yield Ok(anthropic_sse::thinking_delta(index, text));
                                         }
                                     }
                                 }
@@ -1135,10 +860,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     });
                                 if let Some(index) = index {
                                     if open_indices.remove(&index) {
-                                        let event = json!({"type": "content_block_stop", "index": index});
-                                        let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        yield Ok(Bytes::from(sse));
+                                        yield Ok(anthropic_sse::content_block_stop(index));
                                     }
                                     if legacy_reasoning_index == Some(index) {
                                         legacy_reasoning_index = None;
@@ -1162,7 +884,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         &data,
                                         "Responses upstream returned a failed terminal response",
                                     );
-                                    yield Ok(anthropic_error_sse(&message, &error_type));
+                                    yield Ok(anthropic_sse::error(error_type, &message));
                                     terminated = true;
                                     continue;
                                 }
@@ -1175,18 +897,10 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     {
                                         current_model = Some(model.to_string());
                                     }
-                                    yield Ok(anthropic_sse(
-                                        "message_start",
-                                        &json!({
-                                            "type":"message_start",
-                                            "message":{
-                                                "id":message_id.clone().unwrap_or_default(),
-                                                "type":"message",
-                                                "role":"assistant",
-                                                "model":current_model.clone().unwrap_or_default(),
-                                                "usage":{"input_tokens":0,"output_tokens":0}
-                                            }
-                                        }),
+                                    yield Ok(anthropic_sse::message_start(
+                                        message_id.as_deref().unwrap_or_default(),
+                                        current_model.as_deref().unwrap_or_default(),
+                                        json!({"input_tokens": 0, "output_tokens": 0}),
                                     ));
                                     has_sent_message_start = true;
                                 }
@@ -1211,13 +925,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     let mut remaining: Vec<u32> = open_indices.iter().copied().collect();
                                     remaining.sort_unstable();
                                     for index in remaining {
-                                        let stop_event = json!({
-                                            "type": "content_block_stop",
-                                            "index": index
-                                        });
-                                        let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                            serde_json::to_string(&stop_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(stop_sse));
+                                        yield Ok(anthropic_sse::content_block_stop(index));
                                         open_indices.remove(&index);
                                     }
                                 }
@@ -1231,25 +939,12 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                 );
 
                                 // Emit message_delta (with usage + stop_reason)
-                                let delta_event = json!({
-                                    "type": "message_delta",
-                                    "delta": {
-                                        "stop_reason": stop_reason,
-                                        "stop_sequence": null
-                                    },
-                                    "usage": usage_json
-                                });
-                                let sse = format!("event: message_delta\ndata: {}\n\n",
-                                    serde_json::to_string(&delta_event).unwrap_or_default());
                                 log::debug!("[Claude/Responses] >>> Anthropic SSE: message_delta");
-                                yield Ok(Bytes::from(sse));
+                                yield Ok(anthropic_sse::message_delta(stop_reason, usage_json));
 
                                 // Emit message_stop
-                                let stop_event = json!({"type": "message_stop"});
-                                let stop_sse = format!("event: message_stop\ndata: {}\n\n",
-                                    serde_json::to_string(&stop_event).unwrap_or_default());
                                 log::debug!("[Claude/Responses] >>> Anthropic SSE: message_stop");
-                                yield Ok(Bytes::from(stop_sse));
+                                yield Ok(anthropic_sse::message_stop());
                                 terminated = true;
                             }
 
@@ -1266,7 +961,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         "Responses upstream emitted an error event"
                                     },
                                 );
-                                yield Ok(anthropic_error_sse(&message, &error_type));
+                                yield Ok(anthropic_sse::error(error_type, &message));
                                 terminated = true;
                             }
 
@@ -1275,13 +970,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             "response.output_text.done" => {
                                 if let Some(index) = current_text_index.take() {
                                     if open_indices.remove(&index) {
-                                        let stop_event = json!({
-                                            "type": "content_block_stop",
-                                            "index": index
-                                        });
-                                        let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                            serde_json::to_string(&stop_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(stop_sse));
+                                        yield Ok(anthropic_sse::content_block_stop(index));
                                     }
                                     if fallback_open_index == Some(index) {
                                         fallback_open_index = None;
@@ -1329,24 +1018,11 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                                     raw
                                                 };
                                                 if !arguments.is_empty() {
-                                                    let event = json!({
-                                                        "type": "content_block_delta",
-                                                        "index": index,
-                                                        "delta": {
-                                                            "type": "input_json_delta",
-                                                            "partial_json": arguments
-                                                        }
-                                                    });
-                                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                        serde_json::to_string(&event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(sse));
+                                                    yield Ok(anthropic_sse::input_json_delta(index, &arguments));
                                                 }
                                             }
                                             open_indices.remove(&index);
-                                            let event = json!({"type": "content_block_stop", "index": index});
-                                            let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
+                                            yield Ok(anthropic_sse::content_block_stop(index));
                                             if let Some(id) = item_id {
                                                 tool_index_by_item_id.remove(id);
                                             }
@@ -1383,23 +1059,9 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                             .cloned()
                                             .unwrap_or_default();
                                         if emitted_text.is_empty() && !full_text.is_empty() {
-                                            let start_event = json!({
-                                                "type": "content_block_start",
-                                                "index": index,
-                                                "content_block": {"type": "thinking", "thinking": ""}
-                                            });
-                                            let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                                serde_json::to_string(&start_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(start_sse));
+                                            yield Ok(anthropic_sse::thinking_block_start(index));
                                             open_indices.insert(index);
-                                            let delta_event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {"type": "thinking_delta", "thinking": full_text}
-                                            });
-                                            let delta_sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&delta_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(delta_sse));
+                                            yield Ok(anthropic_sse::thinking_delta(index, &full_text));
                                         }
 
                                         let encrypted = final_item
@@ -1409,38 +1071,15 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         if encrypted {
                                             if let Some(envelope) = encode_openai_reasoning_item(&final_item) {
                                                 if open_indices.contains(&index) {
-                                                    let signature_event = json!({
-                                                        "type": "content_block_delta",
-                                                        "index": index,
-                                                        "delta": {
-                                                            "type": "signature_delta",
-                                                            "signature": envelope
-                                                        }
-                                                    });
-                                                    let signature_sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                        serde_json::to_string(&signature_event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(signature_sse));
+                                                    yield Ok(anthropic_sse::signature_delta(index, &envelope));
                                                 } else {
-                                                    let start_event = json!({
-                                                        "type": "content_block_start",
-                                                        "index": index,
-                                                        "content_block": {
-                                                            "type": "redacted_thinking",
-                                                            "data": envelope
-                                                        }
-                                                    });
-                                                    let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                                        serde_json::to_string(&start_event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(start_sse));
+                                                    yield Ok(anthropic_sse::content_block_start(index, &json!({"type": "redacted_thinking", "data": envelope})));
                                                     open_indices.insert(index);
                                                 }
                                             }
                                         }
                                         if open_indices.remove(&index) {
-                                            let stop_event = json!({"type": "content_block_stop", "index": index});
-                                            let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                serde_json::to_string(&stop_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(stop_sse));
+                                            yield Ok(anthropic_sse::content_block_stop(index));
                                         }
                                         if let Some(id) = item_id {
                                             reasoning_index_by_item_id.remove(id);
@@ -1462,16 +1101,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                 }
                 Err(e) => {
                     log::error!("Responses stream error: {e}");
-                    let error_event = json!({
-                        "type": "error",
-                        "error": {
-                            "type": "stream_error",
-                            "message": format!("Stream error: {e}")
-                        }
-                    });
-                    let sse = format!("event: error\ndata: {}\n\n",
-                        serde_json::to_string(&error_event).unwrap_or_default());
-                    yield Ok(Bytes::from(sse));
+                    yield Ok(anthropic_sse::error("api_error", &format!("Stream error: {e}")));
                     terminated = true;
                     break;
                 }
@@ -1494,41 +1124,26 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                 let mut remaining: Vec<u32> = open_indices.iter().copied().collect();
                 remaining.sort_unstable();
                 for index in remaining {
-                    yield Ok(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
+                    yield Ok(anthropic_sse::content_block_stop(index));
                 }
                 if !has_sent_message_start {
-                    yield Ok(anthropic_sse(
-                        "message_start",
-                        &json!({
-                            "type":"message_start",
-                            "message":{
-                                "id":message_id.clone().unwrap_or_default(),
-                                "type":"message",
-                                "role":"assistant",
-                                "model":current_model.clone().unwrap_or_default(),
-                                "usage":{"input_tokens":0,"output_tokens":0}
-                            }
-                        }),
+                    yield Ok(anthropic_sse::message_start(
+                        message_id.as_deref().unwrap_or_default(),
+                        current_model.as_deref().unwrap_or_default(),
+                        json!({"input_tokens": 0, "output_tokens": 0}),
                     ));
                 }
-                yield Ok(anthropic_sse(
-                    "message_delta",
-                    &json!({
-                        "type":"message_delta",
-                        "delta":{"stop_reason":"max_tokens","stop_sequence":null},
-                        "usage":{"input_tokens":0,"output_tokens":0}
-                    }),
+                yield Ok(anthropic_sse::message_delta(
+                    Some("max_tokens"),
+                    json!({"input_tokens": 0, "output_tokens": 0}),
                 ));
-                yield Ok(anthropic_sse("message_stop", &json!({"type":"message_stop"})));
+                yield Ok(anthropic_sse::message_stop());
             } else {
                 // A truncated tool/reasoning block cannot be safely finalized: tool
                 // JSON may be partial and thinking may be missing its signature.
-                yield Ok(anthropic_error_sse(
+                yield Ok(anthropic_sse::error(
+                    "api_error",
                     "Responses upstream stream ended before a terminal event",
-                    "stream_truncated",
                 ));
             }
         }
@@ -1599,6 +1214,124 @@ mod tests {
         assert!(merged.contains("event: error"));
         assert!(merged.contains("backend exploded"));
         assert!(!merged.contains("event: message_stop"));
+        assert_eq!(
+            single_error(&merged),
+            ("api_error".into(), "backend exploded".into())
+        );
+    }
+
+    /// The `(error.type, error.message)` of the only event of `merged`, which
+    /// must be an Anthropic `error` event after an optional `message_start`.
+    fn single_error(merged: &str) -> (String, String) {
+        let events = merged
+            .split("\n\n")
+            .filter_map(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .filter(|event| event["type"] != "message_start")
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1, "{merged}");
+        assert_eq!(events[0]["type"], "error", "{merged}");
+        (
+            events[0]["error"]["type"].as_str().unwrap().to_string(),
+            events[0]["error"]["message"].as_str().unwrap().to_string(),
+        )
+    }
+
+    async fn response_failed_error_type(error: Value) -> String {
+        let event = json!({
+            "type": "response.failed",
+            "response": {"status": "failed", "error": error}
+        });
+        let input = ["event: response.failed\ndata: ", &event.to_string(), "\n\n"].concat();
+        let merged = convert_stream_text(input).await;
+        single_error(&merged).0
+    }
+
+    #[tokio::test]
+    async fn response_failed_rate_limit_code_maps_to_rate_limit_error() {
+        let error_type = response_failed_error_type(
+            json!({"code": "rate_limit_exceeded", "message": "slow down"}),
+        )
+        .await;
+        assert_eq!(error_type, "rate_limit_error");
+    }
+
+    #[tokio::test]
+    async fn response_failed_numeric_code_429_maps_to_rate_limit_error() {
+        let error_type =
+            response_failed_error_type(json!({"code": 429, "message": "slow down"})).await;
+        assert_eq!(error_type, "rate_limit_error");
+    }
+
+    #[tokio::test]
+    async fn response_failed_overloaded_maps_to_overloaded_error() {
+        let error_type =
+            response_failed_error_type(json!({"code": "server_is_overloaded", "message": "busy"}))
+                .await;
+        assert_eq!(error_type, "overloaded_error");
+    }
+
+    #[tokio::test]
+    async fn response_failed_error_types_stay_documented() {
+        for (error, expected) in [
+            (json!({"code": "server_error", "message": "x"}), "api_error"),
+            (json!({"message": "x"}), "api_error"),
+            (
+                json!({"type": "invalid_request_error", "message": "x"}),
+                "invalid_request_error",
+            ),
+            (
+                json!({"type": "upstream_error", "message": "x"}),
+                "api_error",
+            ),
+        ] {
+            assert_eq!(
+                response_failed_error_type(error.clone()).await,
+                expected,
+                "{error}"
+            );
+        }
+
+        // A bare `error` event carries its event name in `type`.
+        let merged = convert_stream_text(
+            "event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}\n\n",
+        )
+        .await;
+        assert_eq!(
+            single_error(&merged),
+            ("rate_limit_error".into(), "slow down".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_and_parse_failures_use_api_error() {
+        let upstream = stream::iter(vec![
+            Ok(Bytes::from_static(
+                b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+            )),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let merged = create_anthropic_sse_stream_from_responses(upstream)
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect::<String>()
+            .await;
+        let error = merged
+            .split("\n\n")
+            .find(|block| block.starts_with("event: error"))
+            .and_then(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .expect("error event");
+        assert_eq!(error["error"]["type"], "api_error");
+        assert_eq!(error["error"]["message"], "Stream error: connection reset");
+        assert!(!merged.contains("event: message_stop"));
+
+        let merged = convert_stream_text("{\"id\":\"resp_json\",").await;
+        let (error_type, message) = single_error(&merged);
+        assert_eq!(error_type, "api_error");
+        assert!(
+            message.starts_with("Invalid JSON response from Responses upstream: "),
+            "{message}"
+        );
     }
 
     #[tokio::test]
@@ -1668,7 +1401,7 @@ mod tests {
         let merged = convert_stream_text(input).await;
         assert!(merged.contains("\"stop_reason\":\"end_turn\""));
         assert_eq!(merged.matches("event: message_stop").count(), 1);
-        assert!(!merged.contains("stream_truncated"));
+        assert!(!merged.contains("event: error"));
     }
 
     #[tokio::test]
@@ -1697,7 +1430,11 @@ mod tests {
 
         let merged = convert_stream_text(input).await;
         assert!(merged.contains("event: error"));
-        assert!(merged.contains("stream_truncated"));
+        assert!(merged.contains("\"type\":\"api_error\""), "{merged}");
+        assert!(
+            merged.contains("Responses upstream stream ended before a terminal event"),
+            "{merged}"
+        );
         assert!(!merged.contains("event: message_stop"));
     }
 

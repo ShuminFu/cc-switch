@@ -3,6 +3,7 @@
 //! Converts Gemini `streamGenerateContent?alt=sse` chunks into Anthropic-style
 //! SSE events for Claude-compatible clients.
 
+use super::anthropic_sse;
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
     build_anthropic_usage, gemini_stop_reason, is_synthesized_tool_call_id,
@@ -43,14 +44,10 @@ fn extract_visible_text(parts: &[Value]) -> String {
         .collect::<String>()
 }
 
-fn extract_tool_calls(
-    parts: &[Value],
-    tool_schema_hints: Option<&AnthropicToolSchemaHints>,
-) -> Vec<GeminiToolCallMeta> {
-    let mut rectified_parts = parts.to_vec();
-    rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints);
-
-    rectified_parts
+/// Collects the `functionCall` parts of one chunk. `parts` must already have
+/// been passed through `rectify_tool_call_parts`.
+fn extract_tool_calls(parts: &[Value]) -> Vec<GeminiToolCallMeta> {
+    parts
         .iter()
         .filter_map(|part| {
             let function_call = part.get("functionCall")?;
@@ -96,22 +93,73 @@ fn extract_text_thought_signature(parts: &[Value]) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Whether `incoming` arguments can be a later snapshot of the call whose
+/// arguments were `previous`: nothing recorded yet, every recorded key kept
+/// with an equal value (new keys may appear), or an identical value.
+fn tool_call_args_extend(previous: &Value, incoming: &Value) -> bool {
+    match (previous, incoming) {
+        (Value::Null, _) => true,
+        (Value::Object(previous), _) if previous.is_empty() => true,
+        (Value::Object(previous), Value::Object(incoming)) => previous
+            .iter()
+            .all(|(key, value)| incoming.get(key) == Some(value)),
+        _ => previous == incoming,
+    }
+}
+
+/// The snapshot at `position` when `incoming` can be a later snapshot of the
+/// same call: it existed before this chunk, has no genuine Gemini id, calls
+/// the same function and its arguments are extended by `incoming`'s.
+fn positional_snapshot_match(
+    tool_call_snapshots: &[GeminiToolCallMeta],
+    snapshots_before_chunk: usize,
+    position: usize,
+    incoming: &GeminiToolCallMeta,
+) -> Option<usize> {
+    if position >= snapshots_before_chunk {
+        return None;
+    }
+    let existing = tool_call_snapshots.get(position)?;
+    let id_is_ours = existing
+        .id
+        .as_deref()
+        .is_none_or(is_synthesized_tool_call_id);
+    (id_is_ours
+        && existing.name == incoming.name
+        && tool_call_args_extend(&existing.args, &incoming.args))
+    .then_some(position)
+}
+
+/// Folds the function calls of one chunk into the snapshots of the whole
+/// stream.
+///
+/// Gemini (and the relays in front of it) may send each chunk either as the
+/// cumulative snapshot of `content.parts` or as an increment holding only the
+/// new parts. An incoming call is therefore mapped back onto an existing
+/// snapshot as follows:
+///
+/// 1. If both sides carry a genuine Gemini id, match by id.
+/// 2. Otherwise match by position among the chunk's `functionCall` parts
+///    (text and thought parts do not count), but only when the snapshot at
+///    that position has no genuine id, calls the same function and the
+///    incoming arguments extend its arguments (see
+///    `tool_call_args_extend`). This keeps a cumulative snapshot (including
+///    one that upgrades a synthesized id to a genuine one) on its call, while
+///    a different call arriving at the same position in a later incremental
+///    chunk becomes a new call instead of overwriting the earlier one.
+/// 3. Anything else is a new call with a freshly synthesized id. A positional
+///    match never targets a snapshot pushed by an earlier part of the same
+///    chunk, so two id-less parts of one chunk stay two calls.
+///
+/// Two identical id-less calls (same name and arguments) sent in separate
+/// incremental chunks still collapse into one: they are indistinguishable from
+/// a repeated cumulative snapshot without ids. Matching by `name` alone is
+/// deliberately not done: it merged parallel calls to the same function.
 fn merge_tool_call_snapshots(
     tool_call_snapshots: &mut Vec<GeminiToolCallMeta>,
     incoming: Vec<GeminiToolCallMeta>,
 ) {
-    // Gemini's `streamGenerateContent?alt=sse` delivers each chunk as the
-    // cumulative snapshot of `content.parts`. For the same tool call across
-    // chunks we therefore need to map an incoming entry back to whichever
-    // snapshot entry it describes:
-    //
-    // 1. If both sides carry a genuine Gemini id, match by id.
-    // 2. Otherwise match by position in the cumulative `parts` array — this
-    //    is how parallel no-id calls stay distinguishable.
-    //
-    // A previous implementation fell back to matching by `name`, which silently
-    // merged two parallel calls to the same function into one entry (losing
-    // the first call's args). That fallback is removed here.
+    let snapshots_before_chunk = tool_call_snapshots.len();
     for (position, mut tool_call) in incoming.into_iter().enumerate() {
         // Treat an empty-string id as "missing" throughout this function.
         // `extract_tool_calls` already filters `""` at the source, but upstream
@@ -122,44 +170,27 @@ fn merge_tool_call_snapshots(
             tool_call.id = None;
         }
 
-        let existing_index = match tool_call.id.as_deref() {
-            Some(incoming_id) => tool_call_snapshots
-                .iter()
-                .position(|existing| existing.id.as_deref() == Some(incoming_id))
-                .or_else(|| {
-                    // Fallback for the "synth -> real id upgrade" case:
-                    // Gemini's cumulative stream may deliver the first chunk
-                    // of a tool call without an id (we synthesize one) and
-                    // then upgrade it to a genuine id on a later chunk. A
-                    // pure id-match would miss the existing synthesized
-                    // snapshot and push a second entry, yielding duplicate
-                    // `tool_use` content blocks at stream end. If the
-                    // same-position slot currently holds a synthesized id,
-                    // merge into it — `or(preserved_id)` below will keep
-                    // the real id, dropping the synthesized one.
-                    tool_call_snapshots
-                        .get(position)
-                        .filter(|existing| {
-                            matches!(
-                                existing.id.as_deref(),
-                                Some(id) if is_synthesized_tool_call_id(id)
-                            )
-                        })
-                        .map(|_| position)
-                }),
-            None => tool_call_snapshots
-                .get(position)
-                .filter(|existing| match existing.id.as_deref() {
-                    // Only merge into a positional match when the prior
-                    // snapshot was itself id-less (or we synthesized one).
-                    // A snapshot with a genuine Gemini id at this index is
-                    // treated as a different call — the incoming entry gets
-                    // its own synthesized id below.
-                    Some(id) => is_synthesized_tool_call_id(id),
-                    None => true,
-                })
-                .map(|_| position),
-        };
+        let existing_index = tool_call
+            .id
+            .as_deref()
+            .and_then(|incoming_id| {
+                tool_call_snapshots
+                    .iter()
+                    .position(|existing| existing.id.as_deref() == Some(incoming_id))
+            })
+            // With a genuine incoming id this is the "synthesized -> real id
+            // upgrade" case: the first chunk of a call arrived without an id
+            // (we synthesized one) and a later cumulative chunk carries the
+            // genuine id. A pure id match would push a duplicate `tool_use`;
+            // merging keeps the real id via `or(preserved_id)` below.
+            .or_else(|| {
+                positional_snapshot_match(
+                    tool_call_snapshots,
+                    snapshots_before_chunk,
+                    position,
+                    &tool_call,
+                )
+            });
 
         if let Some(index) = existing_index {
             // Preserve any synthesized id assigned on a previous chunk so the
@@ -228,26 +259,6 @@ fn build_shadow_assistant_parts(
     }
 
     parts
-}
-
-fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(payload).unwrap_or_default()
-    ))
-}
-
-fn encode_error(error_type: &str, message: &str) -> Bytes {
-    encode_sse(
-        "error",
-        &json!({
-            "type": "error",
-            "error": {
-                "type": error_type,
-                "message": message
-            }
-        }),
-    )
 }
 
 pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
@@ -325,7 +336,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         if let Some(error) = chunk_json.get("error").filter(|error| !error.is_null()) {
                             let (error_type, message) = gemini_inband_error(error);
                             log::warn!("[Claude/Gemini] Upstream stream error ({error_type}): {message}");
-                            yield Ok(encode_error(error_type, &message));
+                            yield Ok(anthropic_sse::error(error_type, &message));
                             return;
                         }
 
@@ -346,17 +357,11 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         }
 
                         if !has_sent_message_start {
-                            let event = json!({
-                                "type": "message_start",
-                                "message": {
-                                    "id": message_id.clone().unwrap_or_default(),
-                                    "type": "message",
-                                    "role": "assistant",
-                                    "model": current_model.clone().unwrap_or_default(),
-                                    "usage": build_anthropic_usage(chunk_json.get("usageMetadata"))
-                                }
-                            });
-                            yield Ok(encode_sse("message_start", &event));
+                            yield Ok(anthropic_sse::message_start(
+                                message_id.as_deref().unwrap_or_default(),
+                                current_model.as_deref().unwrap_or_default(),
+                                build_anthropic_usage(chunk_json.get("usageMetadata")),
+                            ));
                             has_sent_message_start = true;
                         }
 
@@ -381,16 +386,18 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                                 .and_then(|value| value.get("parts"))
                                 .and_then(|value| value.as_array())
                             {
-                                let mut rectified_parts = parts.clone();
-                                rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints.as_ref());
                                 if let Some(signature) = extract_text_thought_signature(parts) {
                                     text_thought_signature = Some(signature);
                                 }
-                                merge_tool_call_snapshots(
-                                    &mut tool_call_snapshots,
-                                    extract_tool_calls(&rectified_parts, tool_schema_hints.as_ref()),
-                                );
-                                let visible_text = extract_visible_text(&rectified_parts);
+                                if parts.iter().any(|part| part.get("functionCall").is_some()) {
+                                    let mut rectified_parts = parts.clone();
+                                    rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints.as_ref());
+                                    merge_tool_call_snapshots(
+                                        &mut tool_call_snapshots,
+                                        extract_tool_calls(&rectified_parts),
+                                    );
+                                }
+                                let visible_text = extract_visible_text(parts);
                                 if !visible_text.is_empty() {
                                     let is_cumulative = visible_text.starts_with(&accumulated_text);
                                     let delta = if is_cumulative {
@@ -407,27 +414,11 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                                         });
 
                                         if !open_indices.contains(&index) {
-                                            let start_event = json!({
-                                                "type": "content_block_start",
-                                                "index": index,
-                                                "content_block": {
-                                                    "type": "text",
-                                                    "text": ""
-                                                }
-                                            });
-                                            yield Ok(encode_sse("content_block_start", &start_event));
+                                            yield Ok(anthropic_sse::text_block_start(index));
                                             open_indices.insert(index);
                                         }
 
-                                        let delta_event = json!({
-                                            "type": "content_block_delta",
-                                            "index": index,
-                                            "delta": {
-                                                "type": "text_delta",
-                                                "text": delta
-                                            }
-                                        });
-                                        yield Ok(encode_sse("content_block_delta", &delta_event));
+                                        yield Ok(anthropic_sse::text_delta(index, &delta));
                                         if is_cumulative {
                                             accumulated_text = visible_text;
                                         } else {
@@ -445,7 +436,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                 }
                 Err(error) => {
                     log::error!("[Claude/Gemini] Stream error: {error}");
-                    yield Ok(encode_error("stream_error", &format!("Stream error: {error}")));
+                    yield Ok(anthropic_sse::error("api_error", &format!("Stream error: {error}")));
                     return;
                 }
             }
@@ -469,7 +460,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                     "no output was produced"
                 };
                 Err((
-                    "stream_truncated",
+                    "api_error",
                     format!("Gemini stream ended before a finishReason; {detail}"),
                 ))
             }
@@ -488,23 +479,17 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             Ok(reason) => reason,
             Err((error_type, message)) => {
                 log::warn!("[Claude/Gemini] Stream failed ({error_type}): {message}");
-                yield Ok(encode_error(error_type, &message));
+                yield Ok(anthropic_sse::error(error_type, &message));
                 return;
             }
         };
 
         if !has_sent_message_start {
-            let event = json!({
-                "type": "message_start",
-                "message": {
-                    "id": message_id.clone().unwrap_or_default(),
-                    "type": "message",
-                    "role": "assistant",
-                    "model": current_model.clone().unwrap_or_default(),
-                    "usage": build_anthropic_usage(latest_usage.as_ref())
-                }
-            });
-            yield Ok(encode_sse("message_start", &event));
+            yield Ok(anthropic_sse::message_start(
+                message_id.as_deref().unwrap_or_default(),
+                current_model.as_deref().unwrap_or_default(),
+                build_anthropic_usage(latest_usage.as_ref()),
+            ));
         }
 
         if accumulated_text.is_empty() {
@@ -516,37 +501,17 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                 });
 
                 if !open_indices.contains(&index) {
-                    let start_event = json!({
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": {
-                            "type": "text",
-                            "text": ""
-                        }
-                    });
-                    yield Ok(encode_sse("content_block_start", &start_event));
+                    yield Ok(anthropic_sse::text_block_start(index));
                     open_indices.insert(index);
                 }
 
-                let delta_event = json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": {
-                        "type": "text_delta",
-                        "text": blocked_text
-                    }
-                });
-                yield Ok(encode_sse("content_block_delta", &delta_event));
+                yield Ok(anthropic_sse::text_delta(index, &blocked_text));
             }
         }
 
         if let Some(index) = text_block_index {
             if open_indices.remove(&index) {
-                let stop_event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                yield Ok(encode_sse("content_block_stop", &stop_event));
+                yield Ok(anthropic_sse::content_block_stop(index));
             }
         }
 
@@ -608,47 +573,22 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             let index = next_content_index;
             next_content_index += 1;
 
-            let start_event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": tool_call.id.clone().unwrap_or_default(),
-                    "name": tool_call.name
-                }
-            });
-            yield Ok(encode_sse("content_block_start", &start_event));
-
-            let delta_event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string())
-                }
-            });
-            yield Ok(encode_sse("content_block_delta", &delta_event));
-
-            let stop_event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            yield Ok(encode_sse("content_block_stop", &stop_event));
+            yield Ok(anthropic_sse::tool_use_block_start(
+                index,
+                tool_call.id.as_deref().unwrap_or_default(),
+                &tool_call.name,
+            ));
+            let partial_json =
+                serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string());
+            yield Ok(anthropic_sse::input_json_delta(index, &partial_json));
+            yield Ok(anthropic_sse::content_block_stop(index));
         }
 
-        let usage = build_anthropic_usage(latest_usage.as_ref());
-        let message_delta = json!({
-            "type": "message_delta",
-            "delta": {
-                "stop_reason": stop_reason,
-                "stop_sequence": Value::Null
-            },
-            "usage": usage
-        });
-        yield Ok(encode_sse("message_delta", &message_delta));
-
-        let message_stop = json!({ "type": "message_stop" });
-        yield Ok(encode_sse("message_stop", &message_stop));
+        yield Ok(anthropic_sse::message_delta(
+            Some(stop_reason),
+            build_anthropic_usage(latest_usage.as_ref()),
+        ));
+        yield Ok(anthropic_sse::message_stop());
     }
 }
 
@@ -709,7 +649,7 @@ mod tests {
     }
 
     fn event_payloads(output: &str, event_name: &str) -> Vec<Value> {
-        let header = format!("event: {event_name}");
+        let header = ["event: ", event_name].concat();
         output
             .split("\n\n")
             .filter(|block| block.lines().next() == Some(header.as_str()))
@@ -763,7 +703,7 @@ mod tests {
 
         let errors = event_payloads(&output, "error");
         assert_eq!(errors.len(), 1, "{output}");
-        assert_eq!(errors[0]["error"]["type"], "stream_truncated");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
         assert!(!output.contains("event: message_delta"));
         assert!(!output.contains("event: message_stop"));
 
@@ -786,7 +726,7 @@ mod tests {
 
         let errors = event_payloads(&output, "error");
         assert_eq!(errors.len(), 1, "{output}");
-        assert_eq!(errors[0]["error"]["type"], "stream_truncated");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
         assert!(!output.contains("\"type\":\"tool_use\""));
         assert!(!output.contains("event: message_stop"));
         assert!(store
@@ -875,7 +815,7 @@ mod tests {
             .collect::<String>();
         let errors = event_payloads(&output, "error");
         assert_eq!(errors.len(), 1, "{output}");
-        assert_eq!(errors[0]["error"]["type"], "stream_error");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
         assert!(errors[0]["error"]["message"]
             .as_str()
             .unwrap()
@@ -1366,6 +1306,216 @@ mod tests {
         assert_eq!(
             shadow["parts"][0]["thoughtSignature"], "sig-keep",
             "prior thoughtSignature must survive a later chunk that omits it: {shadow}"
+        );
+    }
+
+    fn call(id: Option<&str>, name: &str, args: Value) -> GeminiToolCallMeta {
+        GeminiToolCallMeta::new(id, name, args, None::<String>)
+    }
+
+    fn merged(chunks: Vec<Vec<GeminiToolCallMeta>>) -> Vec<GeminiToolCallMeta> {
+        let mut snapshots = Vec::new();
+        for chunk in chunks {
+            merge_tool_call_snapshots(&mut snapshots, chunk);
+        }
+        snapshots
+    }
+
+    #[test]
+    fn tool_call_args_extend_table() {
+        let cases = [
+            (Value::Null, json!({"q": "a"}), true),
+            (json!({}), json!({"q": "a"}), true),
+            (json!({}), json!({}), true),
+            (json!({"q": "a"}), json!({"q": "a"}), true),
+            (json!({"q": "a"}), json!({"q": "a", "page": 2}), true),
+            (
+                json!({"q": "a", "page": 2}),
+                json!({"page": 2, "q": "a"}),
+                true,
+            ),
+            (json!({"q": "a"}), json!({"q": "b"}), false),
+            (json!({"q": "a"}), json!({"page": 2}), false),
+            (json!({"q": "a", "page": 2}), json!({"q": "a"}), false),
+            (json!({"q": "a"}), json!({}), false),
+            (json!({"q": "a"}), Value::Null, false),
+            (
+                json!({"q": {"x": 1}}),
+                json!({"q": {"x": 1, "y": 2}}),
+                false,
+            ),
+            (json!("text"), json!("text"), true),
+            (json!("text"), json!("other"), false),
+            (json!([1]), json!([1, 2]), false),
+        ];
+        for (previous, incoming, expected) in cases {
+            assert_eq!(
+                tool_call_args_extend(&previous, &incoming),
+                expected,
+                "previous={previous} incoming={incoming}"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_calls_in_separate_delta_chunks_are_preserved() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_stream_output_with_shadow(
+            vec![
+                "data: {\"responseId\":\"rdelta\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"a\"}}}]}}]}\n\n",
+                "data: {\"responseId\":\"rdelta\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"b\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":5,\"totalTokenCount\":9}}\n\n",
+            ],
+            store.clone(),
+            "provider-delta",
+            "session-delta",
+        );
+
+        let ids = event_payloads(&output, "content_block_start")
+            .into_iter()
+            .filter(|event| event["content_block"]["type"] == "tool_use")
+            .map(|event| event["content_block"]["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2, "{output}");
+        assert_ne!(ids[0], ids[1], "{output}");
+        assert!(ids.iter().all(|id| is_synthesized_tool_call_id(id)));
+        let inputs = event_payloads(&output, "content_block_delta")
+            .into_iter()
+            .filter(|event| event["delta"]["type"] == "input_json_delta")
+            .map(|event| {
+                serde_json::from_str::<Value>(event["delta"]["partial_json"].as_str().unwrap())
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(inputs, vec![json!({"q": "a"}), json!({"q": "b"})]);
+        assert!(output.contains("\"stop_reason\":\"tool_use\""), "{output}");
+
+        let recorded = store
+            .latest_tool_calls("provider-delta", "session-delta")
+            .expect("shadow turn must be recorded");
+        assert_eq!(
+            recorded
+                .iter()
+                .map(|call| (call.id.clone().unwrap(), call.args.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (ids[0].clone(), json!({"q": "a"})),
+                (ids[1].clone(), json!({"q": "b"})),
+            ]
+        );
+        let shadow = store
+            .latest_assistant_content("provider-delta", "session-delta")
+            .unwrap();
+        assert_eq!(shadow["parts"].as_array().unwrap().len(), 2, "{shadow}");
+    }
+
+    #[test]
+    fn different_name_same_position_is_new_call() {
+        let snapshots = merged(vec![
+            vec![call(None, "lookup", json!({"q": "a"}))],
+            vec![call(None, "fetch", json!({"q": "a"}))],
+        ]);
+
+        assert_eq!(
+            snapshots
+                .iter()
+                .map(|call| call.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["lookup", "fetch"]
+        );
+        assert_ne!(snapshots[0].id, snapshots[1].id);
+        assert!(snapshots
+            .iter()
+            .all(|call| is_synthesized_tool_call_id(call.id.as_deref().unwrap())));
+
+        // A genuine id upgrade only merges into a snapshot of the same function.
+        let snapshots = merged(vec![
+            vec![call(None, "lookup", json!({"q": "a"}))],
+            vec![call(Some("real_1"), "fetch", json!({"q": "a"}))],
+        ]);
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[1].id.as_deref(), Some("real_1"));
+    }
+
+    #[test]
+    fn cumulative_args_extension_still_merges() {
+        let snapshots = merged(vec![
+            vec![call(None, "get_weather", json!({"city": "Tokyo"}))],
+            vec![call(
+                None,
+                "get_weather",
+                json!({"city": "Tokyo", "units": "c"}),
+            )],
+        ]);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].args, json!({"city": "Tokyo", "units": "c"}));
+        assert!(is_synthesized_tool_call_id(
+            snapshots[0].id.as_deref().unwrap()
+        ));
+
+        // Cumulative chunks that grow a second parallel call keep both slots.
+        let snapshots = merged(vec![
+            vec![call(None, "lookup", json!({"q": "a"}))],
+            vec![
+                call(None, "lookup", json!({"q": "a"})),
+                call(None, "lookup", json!({"q": "b"})),
+            ],
+        ]);
+        assert_eq!(
+            snapshots
+                .iter()
+                .map(|call| call.args.clone())
+                .collect::<Vec<_>>(),
+            vec![json!({"q": "a"}), json!({"q": "b"})]
+        );
+
+        // The synthesized -> real id upgrade still merges when args extend.
+        let snapshots = merged(vec![
+            vec![call(None, "get_weather", json!({"city": "Tokyo"}))],
+            vec![call(
+                Some("real_1"),
+                "get_weather",
+                json!({"city": "Tokyo", "units": "c"}),
+            )],
+        ]);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].id.as_deref(), Some("real_1"));
+    }
+
+    #[test]
+    fn identical_repeated_snapshot_merges() {
+        let first = merged(vec![vec![call(None, "lookup", json!({"q": "a"}))]]);
+        let synthesized_id = first[0].id.clone();
+        let mut snapshots = first;
+        merge_tool_call_snapshots(
+            &mut snapshots,
+            vec![call(None, "lookup", json!({"q": "a"}))],
+        );
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].id, synthesized_id);
+        assert_eq!(snapshots[0].args, json!({"q": "a"}));
+    }
+
+    #[test]
+    fn two_parts_of_one_chunk_never_merge() {
+        // The second part extends the first one's args, but both arrived in
+        // the same chunk, so they are distinct calls.
+        let snapshots = merged(vec![
+            vec![call(None, "lookup", json!({"q": "a"}))],
+            vec![
+                call(None, "lookup", json!({"q": "b"})),
+                call(None, "lookup", json!({"q": "b", "page": 2})),
+            ],
+        ]);
+        assert_eq!(
+            snapshots
+                .iter()
+                .map(|call| call.args.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                json!({"q": "a"}),
+                json!({"q": "b"}),
+                json!({"q": "b", "page": 2})
+            ]
         );
     }
 }

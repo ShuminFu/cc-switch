@@ -2,6 +2,7 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
+use super::anthropic_sse::anthropic_error_type;
 use super::codex_chat_common::{
     chat_sse_payload_error, chat_tool_arguments_text, extract_reasoning_from_fields,
     resolve_chat_tool_slot, truncate_chars, ERROR_EXCERPT_MAX_CHARS,
@@ -318,34 +319,6 @@ fn anthropic_error_bytes(error_type: &str, message: &str) -> Bytes {
             "error": {"type": error_type, "message": message}
         }),
     )
-}
-
-/// Maps an upstream Chat error `type`/`code` onto an Anthropic error type.
-fn anthropic_error_type(upstream: Option<&str>) -> &'static str {
-    const ANTHROPIC_ERROR_TYPES: [&str; 7] = [
-        "invalid_request_error",
-        "authentication_error",
-        "permission_error",
-        "not_found_error",
-        "rate_limit_error",
-        "api_error",
-        "overloaded_error",
-    ];
-
-    let upstream = upstream.unwrap_or_default().trim().to_ascii_lowercase();
-    if let Some(known) = ANTHROPIC_ERROR_TYPES
-        .into_iter()
-        .find(|known| *known == upstream)
-    {
-        return known;
-    }
-    if upstream.contains("rate_limit") || upstream == "429" {
-        "rate_limit_error"
-    } else if upstream.contains("overloaded") || matches!(upstream.as_str(), "503" | "529") {
-        "overloaded_error"
-    } else {
-        "api_error"
-    }
 }
 
 /// Closes the open text/thinking block, late-starts tool blocks that buffered
@@ -905,7 +878,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                     let error_event = json!({
                         "type": "error",
                         "error": {
-                            "type": "stream_error",
+                            "type": "api_error",
                             "message": format!("Stream error: {e}")
                         }
                     });
@@ -1556,28 +1529,31 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn test_anthropic_error_type_mapping() {
-        for (upstream, expected) in [
-            (None, "api_error"),
-            (Some(""), "api_error"),
-            (Some("server_error"), "api_error"),
-            (Some("invalid_request_error"), "invalid_request_error"),
-            (Some("authentication_error"), "authentication_error"),
-            (Some("permission_error"), "permission_error"),
-            (Some("not_found_error"), "not_found_error"),
-            (Some("rate_limit_error"), "rate_limit_error"),
-            (Some("api_error"), "api_error"),
-            (Some("overloaded_error"), "overloaded_error"),
-            (Some("rate_limit_exceeded"), "rate_limit_error"),
-            (Some("429"), "rate_limit_error"),
-            (Some("model_overloaded"), "overloaded_error"),
-            (Some("503"), "overloaded_error"),
-            (Some("529"), "overloaded_error"),
-            (Some("500"), "api_error"),
-        ] {
-            assert_eq!(anthropic_error_type(upstream), expected, "{upstream:?}");
-        }
+    #[tokio::test]
+    async fn test_transport_error_uses_api_error() {
+        let upstream = stream::iter(vec![
+            Ok(Bytes::from_static(
+                b"data: {\"id\":\"chatcmpl_t\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            )),
+            Err(std::io::Error::other("upstream disconnected")),
+        ]);
+        let merged = create_anthropic_sse_stream(upstream)
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect::<String>()
+            .await;
+        let events: Vec<Value> = merged
+            .split("\n\n")
+            .filter_map(|block| {
+                let data = block
+                    .lines()
+                    .find_map(|line| strip_sse_field(line, "data"))?;
+                serde_json::from_str::<Value>(data).ok()
+            })
+            .collect();
+
+        let (error_type, message) = assert_single_error_terminal(&events);
+        assert_eq!(error_type, "api_error");
+        assert_eq!(message, "Stream error: upstream disconnected");
     }
 
     #[tokio::test]
