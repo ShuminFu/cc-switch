@@ -1053,7 +1053,7 @@ fn reapply_codex_official_live_projects_mcp_despite_broken_claude_json() {
         .expect("switch to official provider");
 
     // 破坏 ~/.claude.json：坏 JSON 能通过 should_sync_claude_mcp 门控
-    // （文件存在即过），但 read_mcp_servers_map 解析必然报错。
+    // （文件存在即过），但 claude_mcp::apply_mcp_changes 读取时解析必然报错。
     // 注意 codex-only 的服务器也会触发 claude 的 remove 分支读该文件。
     let claude_json = cc_switch_lib::get_claude_mcp_path();
     std::fs::write(&claude_json, "{ not valid json").expect("seed broken claude json");
@@ -1141,7 +1141,7 @@ fn switch_codex_projects_mcp_despite_broken_claude_json() {
     let state = create_test_state_with_config(&config).expect("create test state");
 
     // 坏 JSON 能通过 should_sync_claude_mcp 门控（文件存在即过），
-    // 但 read_mcp_servers_map 解析必然报错；codex-only 服务器也会
+    // 但 claude_mcp::apply_mcp_changes 读取时解析必然报错；codex-only 服务器也会
     // 触发 claude 的 remove 分支去读这个文件。
     let claude_json = cc_switch_lib::get_claude_mcp_path();
     std::fs::write(&claude_json, "{ not valid json").expect("seed broken claude json");

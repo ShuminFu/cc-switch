@@ -738,4 +738,28 @@ mod tests {
         McpService::sync_enabled_for_app(&state, &AppType::Gemini).expect("re-project");
         assert_eq!(crate::gemini_mcp::writes_for_test(), writes);
     }
+
+    #[test]
+    #[serial]
+    fn project_no_servers_does_not_read_live_files() {
+        // Like the per-server projection before batching: without any MCP
+        // server there is nothing to project, so a live file that does not
+        // parse is not read and does not fail the projection.
+        let home = TestHome::new();
+        let claude_json = home.dir.path().join(".claude.json");
+        let settings = home.dir.path().join(".gemini").join("settings.json");
+        fs::write(&claude_json, "{ not valid json").unwrap();
+        fs::write(&settings, "{ not valid json").unwrap();
+
+        let state = AppState::new(Arc::new(Database::memory().expect("memory db")));
+        McpService::sync_enabled_for_app(&state, &AppType::Claude)
+            .expect("no servers: nothing to project for Claude");
+        McpService::sync_enabled_for_app(&state, &AppType::Gemini)
+            .expect("no servers: nothing to project for Gemini");
+        assert_eq!(
+            fs::read_to_string(&claude_json).unwrap(),
+            "{ not valid json"
+        );
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "{ not valid json");
+    }
 }

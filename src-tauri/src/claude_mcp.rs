@@ -415,11 +415,15 @@ pub(crate) fn writes_for_test() -> usize {
 /// - `removals`：仅移除文件中实际存在的 id（保持其余键的顺序）。
 ///
 /// 未被管理的条目既不会被读取转换，也不会被改写（包括非对象条目）。
-/// 仅在确有变化时写文件；返回是否写入。
+/// 仅在确有变化时写文件；返回是否写入。空批次不读取文件（与逐条投影时一致：
+/// 没有 MCP 服务器时，损坏的 ~/.claude.json 不会让投影失败）。
 pub fn apply_mcp_changes(
     upserts: &[(String, Value)],
     removals: &[String],
 ) -> Result<bool, AppError> {
+    if upserts.is_empty() && removals.is_empty() {
+        return Ok(false);
+    }
     let path = user_config_path();
     let mut root = read_json_value(&path)?;
     let is_wsl_target = is_wsl_path(&path);
