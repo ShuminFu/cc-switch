@@ -104,7 +104,8 @@ async fn read_body_bounded(
 /// 把（可能已解压的）上游错误响应体转成保存用的文本。
 ///
 /// 结果最多 `UPSTREAM_ERROR_BODY_MAX_BYTES` 字节外加截断标记；被截断时会丢弃
-/// 末尾不完整的 UTF-8 序列并追加 `TRUNCATED_BODY_MARKER`。非 UTF-8 内容返回 `None`。
+/// 末尾不完整的 UTF-8 序列并追加 `TRUNCATED_BODY_MARKER`。非 UTF-8 内容，以及空的或
+/// 只有空白的内容（无论是否截断）返回 `None`。
 fn bounded_error_body_text(mut decoded: Vec<u8>, mut truncated: bool) -> Option<String> {
     if decoded.len() > UPSTREAM_ERROR_BODY_MAX_BYTES {
         decoded.truncate(UPSTREAM_ERROR_BODY_MAX_BYTES);
@@ -122,6 +123,13 @@ fn bounded_error_body_text(mut decoded: Vec<u8>, mut truncated: bool) -> Option<
         }
         Err(_) => return None,
     };
+
+    // 没有任何可展示的详情（例如上游发完错误响应头后一个字节都没发就卡住或断开）：
+    // 返回 None，让客户端响应、状态摘要与请求日志回退到"仅状态码"的描述，
+    // 而不是只剩一个截断标记或空消息。
+    if text.trim().is_empty() {
+        return None;
+    }
 
     if truncated {
         text.push_str(TRUNCATED_BODY_MARKER);
@@ -4126,11 +4134,49 @@ mod tests {
         match err {
             ProxyError::UpstreamError { status, body } => {
                 assert_eq!(status, 500);
-                assert!(body.unwrap_or_default().ends_with(TRUNCATED_BODY_MARKER));
+                // 一个字节都没读到：没有可保留的错误详情，不能只剩截断标记
+                assert_eq!(body, None);
             }
             other => panic!("expected UpstreamError, got {other:?}"),
         }
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// 上游发完错误响应头后一个字节都没发就卡住：客户端、状态摘要与请求日志都应
+    /// 回退到"仅状态码"的描述，而不是只有截断标记的空消息。
+    #[tokio::test]
+    async fn zero_byte_error_body_stall_reports_status_only() {
+        let url = spawn_stalling_upstream(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 100\r\n\r\n".to_vec(),
+        )
+        .await;
+        let fwd = test_forwarder(Duration::from_millis(300), Duration::from_secs(30));
+
+        let err = forward_single_claude(&fwd, &url, false, Extensions::new()).await;
+
+        match &err {
+            ProxyError::UpstreamError { status, body } => {
+                assert_eq!(*status, 503);
+                assert_eq!(body, &None);
+            }
+            other => panic!("expected UpstreamError, got {other:?}"),
+        }
+        assert_eq!(summarize_proxy_error(&err), "上游 HTTP 503");
+        assert_eq!(
+            crate::proxy::error_mapper::get_error_message(&err),
+            "上游错误 (503)"
+        );
+
+        let response = axum::response::IntoResponse::into_response(err);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let client_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            client_json["error"]["message"],
+            "Upstream error (status 503)"
+        );
     }
 
     /// reqwest 分支（非 Claude 原生 provider）：非流式请求的整请求超时会在 body 阶段
@@ -4290,6 +4336,15 @@ mod tests {
             Some(format!("ok{TRUNCATED_BODY_MARKER}"))
         );
         assert_eq!(bounded_error_body_text(vec![0xFF, 0xFE], false), None);
+
+        // 空的或只有空白的错误体没有可展示的详情：无论是否截断都返回 None，
+        // 由调用方回退到"仅状态码"的描述
+        assert_eq!(bounded_error_body_text(Vec::new(), true), None);
+        assert_eq!(bounded_error_body_text(Vec::new(), false), None);
+        assert_eq!(bounded_error_body_text(b" \r\n\t".to_vec(), false), None);
+        assert_eq!(bounded_error_body_text(b"  ".to_vec(), true), None);
+        // 截断点之前只有半个多字节字符：去掉残片后为空，同样返回 None
+        assert_eq!(bounded_error_body_text(vec![0xE9, 0x94], true), None);
 
         let oversized = vec![b'y'; UPSTREAM_ERROR_BODY_MAX_BYTES + 10];
         let text = bounded_error_body_text(oversized, false).unwrap();

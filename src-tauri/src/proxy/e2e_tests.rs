@@ -32,13 +32,17 @@ async fn e2e_non_streaming_passthrough_preserves_header_case() {
     let upstream = MockUpstream::respond(MockResponse::json(200, &upstream_body)).await;
     let proxy = start_proxy_with_claude_providers(&[&upstream]).await;
 
-    // 裸 TCP：reqwest/hyper 会把请求头名规范化成小写
+    // 裸 TCP：reqwest/hyper 会把请求头名规范化成小写。
+    // 头名必须选不等于其 Title-Case 形式的写法：hyper-util 回退客户端开启了
+    // title-case 编码，`X-Custom-Case` 这种名字即使丢了原始大小写也会原样出现，
+    // 测不出回归。这里用混合大小写名和 Claude Code 实际发送的全小写名。
     let request_body = claude_messages_body(false).to_string();
     let request = format!(
         "POST /v1/messages HTTP/1.1\r\n\
          Host: 127.0.0.1:{port}\r\n\
          Content-Type: application/json\r\n\
-         X-Custom-Case: 1\r\n\
+         x-cUSTOM-Case: 1\r\n\
+         anthropic-beta: test-beta\r\n\
          Content-Length: {len}\r\n\
          Connection: close\r\n\
          \r\n\
@@ -56,12 +60,29 @@ async fn e2e_non_streaming_passthrough_preserves_header_case() {
     assert_eq!(requests.len(), 1);
     let forwarded = &requests[0];
     assert_eq!(forwarded.request_line(), "POST /v1/messages HTTP/1.1");
+    let names = forwarded.header_names();
     assert!(
-        forwarded.header_names().contains(&"X-Custom-Case"),
-        "header case must be preserved verbatim, upstream saw: {:?}",
-        forwarded.header_names()
+        names.contains(&"x-cUSTOM-Case"),
+        "mixed-case header name must be forwarded verbatim, upstream saw: {names:?}"
     );
+    assert!(
+        names.contains(&"anthropic-beta"),
+        "lowercase header name must stay lowercase, upstream saw: {names:?}"
+    );
+    for title_cased in ["X-Custom-Case", "Anthropic-Beta"] {
+        assert!(
+            !names.contains(&title_cased),
+            "header name must not be title-cased to {title_cased}, upstream saw: {names:?}"
+        );
+    }
     assert_eq!(forwarded.header("x-custom-case"), Some("1"));
+    assert!(
+        forwarded
+            .header("anthropic-beta")
+            .is_some_and(|value| value.contains("test-beta")),
+        "client anthropic-beta value must be kept, upstream saw: {:?}",
+        forwarded.header("anthropic-beta")
+    );
 
     let sent: Value = serde_json::from_str(&request_body).expect("request JSON");
     let received = forwarded.body_json();

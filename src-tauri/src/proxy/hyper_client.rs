@@ -906,6 +906,36 @@ mod tests {
         assert!(!raw_error_allows_fallback(RawStage::AfterWrite, true));
     }
 
+    /// 原始写出路径必须使用客户端的原始头名写法；这里刻意选不等于 Title-Case 的
+    /// 名字，以免与 hyper-util 回退客户端的 title-case 编码混淆。
+    #[test]
+    fn build_raw_request_writes_non_title_case_names_verbatim() {
+        let cases = OriginalHeaderCases::from_raw_bytes(
+            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nx-cUSTOM-Case: 1\r\n\
+              anthropic-beta: b\r\n\r\n",
+        );
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::HOST, "upstream".parse().unwrap());
+        headers.insert("x-custom-case", "1".parse().unwrap());
+        headers.insert("anthropic-beta", "rewritten".parse().unwrap());
+        headers.insert("x-proxy-added", "yes".parse().unwrap());
+
+        let raw = build_raw_request(&http::Method::POST, "/v1/messages", &headers, &cases, b"{}");
+        let raw = String::from_utf8(raw).unwrap();
+
+        assert!(
+            raw.starts_with(
+                "POST /v1/messages HTTP/1.1\r\nHost: upstream\r\nx-cUSTOM-Case: 1\r\n\
+                 anthropic-beta: rewritten\r\n"
+            ),
+            "{raw}"
+        );
+        assert!(raw.contains("\r\nx-proxy-added: yes\r\n"), "{raw}");
+        assert!(!raw.contains("X-Custom-Case"), "{raw}");
+        assert!(!raw.contains("Anthropic-Beta"), "{raw}");
+        assert!(raw.ends_with("\r\nContent-Length: 2\r\n\r\n{}"), "{raw}");
+    }
+
     // ---- End-to-end tests against a local mock upstream ----
 
     use std::sync::atomic::{AtomicUsize, Ordering};
