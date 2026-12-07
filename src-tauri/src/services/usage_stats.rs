@@ -345,6 +345,14 @@ fn push_provider_model_filters(
 }
 
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
+    usage_log_dedup_filter(log_alias, "")
+}
+
+/// [`effective_usage_log_filter`] with an extra condition on the matching proxy
+/// row (`proxy_dedup` alias, e.g. `AND proxy_dedup.session_id IN (...)`): a
+/// session-log row is dropped only when a proxy row passing that condition
+/// duplicates it.
+fn usage_log_dedup_filter(log_alias: &str, proxy_condition: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
     format!(
@@ -354,6 +362,7 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
                 SELECT 1
                 FROM proxy_request_logs proxy_dedup
                 WHERE {proxy_data_source} = 'proxy'
+                  {proxy_condition}
                   AND proxy_dedup.app_type = {log_alias}.app_type
                   AND proxy_dedup.status_code >= 200
                   AND proxy_dedup.status_code < 300
@@ -2343,7 +2352,7 @@ pub struct SessionUsageSummary {
     pub first_at: Option<i64>,
     pub last_at: Option<i64>,
     /// 有成功且有用量、倍率非 0、回填后成本仍为 0 的请求（与前端
-    /// `isUnpricedUsage` 同口径）：总成本因此偏低。
+    /// `isUnpricedUsage` 同口径），且按当前定价仍查不到价：总成本因此偏低。
     pub has_unpriced: bool,
 }
 
@@ -2379,9 +2388,12 @@ impl Database {
     /// 汇总一个会话的用量与估算成本；该会话没有任何用量行时返回 `None`。
     ///
     /// Codex 代理行的会话 ID 带 `codex_` 前缀（见 `proxy::session`），会话日志行
-    /// 是原始 thread id，两者合并；与 proxy 行重复的会话日志行只计一次。零成本行
-    /// 先按当前定价补算（与请求日志列表相同，会写回数据库）。超出明细保留期的
-    /// 请求已汇总进日表、不带会话 ID，不计入。
+    /// 是原始 thread id，两者合并；与本会话 proxy 行重复的会话日志行只计一次。
+    /// 去重只认本会话的 proxy 行：客户端没带会话 ID 时（如 Gemini CLI 的代理请求）
+    /// proxy 行的会话 ID 是随机生成的，若按全局口径去重，会话日志行会被这些不属于
+    /// 本会话的 proxy 行吃掉，本会话就少计。零成本行先按当前定价补算（与请求日志
+    /// 列表相同，会写回数据库）。超出明细保留期的请求已汇总进日表、不带会话 ID，
+    /// 不计入。
     pub fn get_session_usage(
         &self,
         app_type: &str,
@@ -2404,7 +2416,7 @@ impl Database {
         };
 
         let conn = lock_conn!(self.conn);
-        let effective = effective_usage_log_filter("l");
+        let effective = usage_log_dedup_filter("l", "AND proxy_dedup.session_id IN (?2, ?3)");
         let mut logs = {
             let mut stmt = conn.prepare(&format!(
                 "SELECT l.request_id, l.provider_id, NULL AS provider_name, l.app_type, l.model,
@@ -2434,8 +2446,21 @@ impl Database {
             .unchecked_transaction()
             .map_err(|e| AppError::Database(format!("启动会话用量补算事务失败: {e}")))?;
         let mut pricing_cache = PricingCache::new();
+        let mut has_unpriced = false;
         for log in &mut logs {
             Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)?;
+            // 单价全为 0 的模型（如 `:free`）已有定价，只是免费：不算缺价，与
+            // `get_unpriced_models` 一致。查价结果已在缓存里，不会再查库。
+            if !has_unpriced && is_unpriced_usage(log) {
+                has_unpriced = Self::resolve_log_pricing(
+                    &tx,
+                    &mut pricing_cache,
+                    log.pricing_model.as_deref(),
+                    &log.model,
+                    log.request_model.as_deref(),
+                )?
+                .is_none();
+            }
         }
         tx.commit()
             .map_err(|e| AppError::Database(format!("提交会话用量补算事务失败: {e}")))?;
@@ -2447,7 +2472,7 @@ impl Database {
             request_count: logs.len() as u64,
             first_at: logs.iter().map(|log| log.created_at).min(),
             last_at: logs.iter().map(|log| log.created_at).max(),
-            has_unpriced: logs.iter().any(is_unpriced_usage),
+            has_unpriced,
             ..Default::default()
         };
         for log in &logs {

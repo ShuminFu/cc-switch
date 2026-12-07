@@ -228,6 +228,71 @@ fn flags_unpriced_requests_until_their_model_gets_a_price() -> Result<(), AppErr
 }
 
 #[test]
+fn keeps_transcript_rows_duplicated_only_by_another_sessions_proxy_row() -> Result<(), AppError> {
+    let db = seed()?;
+    {
+        let conn = lock_conn!(db.conn);
+        // Gemini CLI sends no session id, so its proxy rows get a generated one.
+        // The transcript rows of session g2 still belong to g2 alone.
+        for (request_id, session_id, data_source, created_at) in [
+            ("g2-proxy", "generated-uuid", "proxy", 60_000),
+            ("g2-log", "g2", "gemini_session", 60_010),
+            ("g2-log-2", "g2", "gemini_session", 60_500),
+        ] {
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, session_id, input_tokens,
+                    output_tokens, total_cost_usd, latency_ms, status_code, created_at,
+                    data_source
+                ) VALUES (?1, 'p1', 'gemini', 'gemini-2.5-pro', ?2, 700, 70, '0.004', 100,
+                          200, ?3, ?4)",
+                params![request_id, session_id, created_at, data_source],
+            )?;
+        }
+    }
+
+    let summary = usage(&db, "gemini", "g2");
+    assert_eq!(summary.request_count, 2);
+    assert_eq!(summary.output_tokens, 140);
+    assert_eq!(summary.total_cost_usd, "0.008");
+
+    // The global view still counts the request once, through the proxy row.
+    let conn = lock_conn!(db.conn);
+    let counted: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM proxy_request_logs l
+             WHERE l.request_id IN ('g2-proxy', 'g2-log') AND {}",
+            effective_usage_log_filter("l")
+        ),
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(counted, 1);
+
+    Ok(())
+}
+
+#[test]
+fn a_free_price_is_not_reported_as_unpriced() -> Result<(), AppError> {
+    let db = seed()?;
+    {
+        let conn = lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                                        output_cost_per_million)
+             VALUES ('mystery-model', 'Mystery (free)', '0', '0')",
+            [],
+        )?;
+    }
+
+    let summary = usage(&db, "claude", "u1");
+    assert!(!summary.has_unpriced);
+    assert_eq!(summary.total_cost_usd, "0.001");
+
+    Ok(())
+}
+
+#[test]
 fn lists_at_most_five_models_by_tokens() -> Result<(), AppError> {
     let db = Database::memory()?;
     {
