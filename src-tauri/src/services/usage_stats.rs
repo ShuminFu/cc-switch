@@ -2223,12 +2223,12 @@ impl Database {
                                  + l.cache_read_tokens + l.cache_creation_tokens), 0),
                     MAX(l.created_at)
              FROM proxy_request_logs l
-             WHERE {effective}
-               AND l.status_code >= 200 AND l.status_code < 300
+             WHERE l.status_code >= 200 AND l.status_code < 300
                AND CAST(l.total_cost_usd AS REAL) <= 0
                AND CAST(l.cost_multiplier AS REAL) != 0
                AND (l.input_tokens > 0 OR l.output_tokens > 0
                     OR l.cache_read_tokens > 0 OR l.cache_creation_tokens > 0)
+               AND {effective}
              GROUP BY l.pricing_model, l.model, l.request_model, l.app_type"
         );
         type GroupRow = (
