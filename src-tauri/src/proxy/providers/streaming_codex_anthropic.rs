@@ -21,7 +21,7 @@ use super::transform_codex_chat::{
 };
 use super::transform_responses::sanitize_anthropic_tool_use_input_json;
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{json_document_candidate, strip_sse_field, take_sse_block};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Map, Value};
@@ -574,11 +574,6 @@ fn process_anthropic_sse_block(
         _ => Vec::new(),
     };
     (events, false)
-}
-
-fn json_document_candidate(input: &str) -> Option<&str> {
-    let trimmed = input.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
-    matches!(trimmed.as_bytes().first(), Some(b'{') | Some(b'[')).then_some(trimmed)
 }
 
 /// Convert a complete non-streaming Anthropic message (or error envelope) into

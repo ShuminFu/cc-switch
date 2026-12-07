@@ -64,16 +64,23 @@ fn anthropic_error_sse(message: &str, error_type: &str) -> Bytes {
 /// Anthropic SSE lifecycle. This is used when the client requested streaming but
 /// the upstream ignored `stream:true` and returned `application/json`.
 fn responses_json_to_anthropic_sse(body: Value) -> Vec<Bytes> {
-    let message = match responses_to_anthropic(body) {
-        Ok(message) => message,
-        Err(error) => {
-            return vec![anthropic_error_sse(
-                &error.to_string(),
-                "response_transform_error",
-            )]
-        }
-    };
+    match responses_to_anthropic(body) {
+        Ok(message) => message_json_to_events(&message),
+        Err(error) => vec![anthropic_error_sse(
+            &error.to_string(),
+            "response_transform_error",
+        )],
+    }
+}
 
+/// Replay a complete (non-streaming) Anthropic message as the full Anthropic
+/// SSE lifecycle: `message_start`, one start/delta/stop group per text,
+/// tool_use, thinking or redacted_thinking block, `message_delta` (carrying
+/// `stop_reason` and usage) and `message_stop`.
+///
+/// Shared by every converter that has to answer a streaming request whose
+/// upstream ignored `stream:true` and returned a single JSON body.
+pub(crate) fn message_json_to_events(message: &Value) -> Vec<Bytes> {
     let usage = message.get("usage").cloned().unwrap_or_else(|| json!({}));
     let mut start_usage = usage.clone();
     start_usage["output_tokens"] = json!(0);
@@ -396,18 +403,11 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                     // A few compatible gateways ignore stream:true and return one
                     // JSON document. Hold it intact until EOF, including any pretty-
                     // printed blank lines that would otherwise look like SSE separators.
-                    let looks_like_json = matches!(
-                        buffer
-                            .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
-                            .as_bytes()
-                            .first(),
-                        Some(b'{') | Some(b'[')
-                    );
-                    if looks_like_json && !is_eof {
-                        continue;
-                    }
-                    if looks_like_json && is_eof {
-                        match serde_json::from_str::<Value>(buffer.trim()) {
+                    if let Some(candidate) = crate::proxy::sse::json_document_candidate(&buffer) {
+                        if !is_eof {
+                            continue;
+                        }
+                        match serde_json::from_str::<Value>(candidate) {
                             Ok(body) => {
                                 for event in responses_json_to_anthropic_sse(body) {
                                     yield Ok(event);

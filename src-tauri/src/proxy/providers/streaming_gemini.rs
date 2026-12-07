@@ -313,6 +313,29 @@ fn encode_anthropic_error(error_type: &str, message: &str) -> Bytes {
     )
 }
 
+/// Re-frame a JSON body (one `GenerateContentResponse`, or a JSON array of
+/// them as `streamGenerateContent` returns without `alt=sse`) as SSE `data:`
+/// blocks in order, so it runs through the same block loop as a real stream:
+/// error chunks, shadow recording and tool-schema hints stay identical.
+fn gemini_json_body_as_sse(body: &str) -> Result<String, String> {
+    let candidate = crate::proxy::sse::json_document_candidate(body).unwrap_or(body);
+    let value: Value = serde_json::from_str(candidate)
+        .map_err(|error| format!("Invalid JSON response from Gemini upstream: {error}"))?;
+    let chunks = match value {
+        Value::Array(chunks) => chunks,
+        chunk => vec![chunk],
+    };
+    Ok(chunks
+        .iter()
+        .map(|chunk| {
+            format!(
+                "data: {}\n\n",
+                serde_json::to_string(chunk).unwrap_or_default()
+            )
+        })
+        .collect())
+}
+
 pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     shadow_store: Option<Arc<GeminiShadowStore>>,
@@ -336,6 +359,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut latest_finish_reason: Option<String> = None;
         let mut blocked_text: Option<String> = None;
         let mut saw_done = false;
+        let mut body_mode = crate::proxy::sse::BodyMode::Undecided;
 
         // Append an EOF sentinel so a final SSE event without its trailing blank
         // line is still parsed before the EOF finishReason / truncation decision
@@ -352,6 +376,28 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             match chunk {
                 Ok(bytes) => {
                     append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+
+                    // A relay that drops `alt=sse` (or ignores streaming)
+                    // answers with one JSON body. The first significant byte
+                    // decides once; a JSON body is buffered until EOF and then
+                    // re-framed as SSE blocks for the loop below.
+                    {
+                        use crate::proxy::sse::BodyMode;
+                        match body_mode.decide(&buffer) {
+                            BodyMode::Json if !is_eof => continue,
+                            BodyMode::Json => match gemini_json_body_as_sse(&buffer) {
+                                Ok(framed) => buffer = framed,
+                                Err(message) => {
+                                    log::warn!("[Gemini] {message}");
+                                    yield Ok(encode_anthropic_error("api_error", &message));
+                                    return;
+                                }
+                            },
+                            BodyMode::Undecided if !is_eof => continue,
+                            BodyMode::Undecided | BodyMode::Sse => {}
+                        }
+                    }
+
                     if is_eof && !buffer.trim().is_empty() {
                         buffer.push_str("\n\n");
                     }
@@ -1223,6 +1269,129 @@ mod tests {
         assert_eq!(
             shadow["parts"][0]["thoughtSignature"], "sig-keep",
             "prior thoughtSignature must survive a later chunk that omits it: {shadow}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // FU-06: a JSON body (relay dropped `alt=sse`) is re-framed as SSE.
+    // ------------------------------------------------------------------
+
+    fn gemini_json_chunk(text: &str, finish: Option<&str>, total_tokens: u64) -> Value {
+        let mut candidate = json!({ "content": { "parts": [{ "text": text }] } });
+        if let Some(finish) = finish {
+            candidate["finishReason"] = json!(finish);
+        }
+        json!({
+            "responseId": "resp_json",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [candidate],
+            "usageMetadata": { "promptTokenCount": 5, "totalTokenCount": total_tokens }
+        })
+    }
+
+    fn as_sse(chunks: &[Value]) -> String {
+        chunks
+            .iter()
+            .map(|chunk| format!("data: {}\n\n", serde_json::to_string(chunk).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn json_object_body_matches_sse_output() {
+        let chunk = json!({
+            "responseId": "resp_json",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": { "parts": [
+                    { "text": "Checking the weather." },
+                    {
+                        "functionCall": { "id": "call_1", "name": "get_weather", "args": { "city": "Tokyo" } },
+                        "thoughtSignature": "sig-1"
+                    }
+                ] }
+            }],
+            "usageMetadata": { "promptTokenCount": 5, "totalTokenCount": 9 }
+        });
+        let expected =
+            collect_items_all_ok(ok_chunks(&[&as_sse(std::slice::from_ref(&chunk))]), None);
+        assert!(expected.contains("\"type\":\"tool_use\""));
+        assert!(expected.contains("\"stop_reason\":\"tool_use\""));
+
+        let compact = serde_json::to_string(&chunk).unwrap();
+        assert_eq!(collect_items_all_ok(ok_chunks(&[&compact]), None), expected);
+
+        // Pretty-printed (with blank lines that look like SSE separators),
+        // split across chunks and preceded by a whitespace-only chunk.
+        let pretty = serde_json::to_string_pretty(&chunk)
+            .unwrap()
+            .replace(",\n", ",\n\n");
+        assert!(pretty.contains("\n\n"));
+        let (head, tail) = pretty.split_at(pretty.len() / 2);
+        assert_eq!(
+            collect_items_all_ok(ok_chunks(&["\u{feff}\n", " \n\n", head, tail]), None),
+            expected
+        );
+
+        // An error envelope still maps like an SSE error chunk.
+        let output = collect_items_all_ok(
+            ok_chunks(&[
+                "{\"error\":{\"code\":429,\"message\":\"x\",\"status\":\"RESOURCE_EXHAUSTED\"}}",
+            ]),
+            None,
+        );
+        let events = parse_events(&output);
+        assert_eq!(event_names(&events), vec!["error"]);
+        assert_eq!(events[0].1["error"]["type"], "rate_limit_error");
+
+        // Unparseable JSON is one api_error; an empty body stays stream_truncated.
+        let output = collect_items_all_ok(ok_chunks(&["{\"candidates\": ["]), None);
+        let events = parse_events(&output);
+        assert_eq!(event_names(&events), vec!["error"]);
+        assert_eq!(events[0].1["error"]["type"], "api_error");
+        let output = collect_items_all_ok(ok_chunks(&["", " \n"]), None);
+        let events = parse_events(&output);
+        assert_eq!(event_names(&events), vec!["error"]);
+        assert_eq!(events[0].1["error"]["type"], "stream_truncated");
+    }
+
+    #[test]
+    fn json_array_body_records_one_shadow_turn() {
+        let chunks = [
+            gemini_json_chunk("Hel", None, 6),
+            gemini_json_chunk("lo", Some("STOP"), 8),
+        ];
+
+        let sse_store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let expected = collect_items_all_ok(
+            ok_chunks(&[&as_sse(&chunks)]),
+            Some((sse_store.clone(), "provider-json", "session-sse")),
+        );
+        assert!(expected.contains("\"text\":\"Hel\""));
+        assert!(expected.contains("\"text\":\"lo\""));
+
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let body = serde_json::to_string_pretty(&json!(chunks)).unwrap();
+        let (head, tail) = body.split_at(body.len() / 3);
+        let output = collect_items_all_ok(
+            ok_chunks(&[head, tail]),
+            Some((store.clone(), "provider-json", "session-json")),
+        );
+        assert_eq!(output, expected);
+
+        let session = store
+            .get_session("provider-json", "session-json")
+            .expect("shadow turn must be recorded");
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(
+            session.turns[0].assistant_content["parts"][0]["text"],
+            "Hello"
+        );
+        assert_eq!(
+            session.turns[0].assistant_content,
+            sse_store
+                .latest_assistant_content("provider-json", "session-sse")
+                .unwrap()
         );
     }
 
