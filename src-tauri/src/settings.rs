@@ -347,6 +347,9 @@ pub struct AppSettings {
     pub show_in_tray: bool,
     #[serde(default = "default_minimize_to_tray_on_close")]
     pub minimize_to_tray_on_close: bool,
+    /// 关闭到托盘（及静默启动）时进入轻量模式：销毁主窗口 WebView 以释放内存（默认关闭）
+    #[serde(default)]
+    pub lightweight_on_close: bool,
     #[serde(default)]
     pub use_app_window_controls: bool,
     /// 是否启用 Claude 插件联动
@@ -512,6 +515,7 @@ impl Default for AppSettings {
         Self {
             show_in_tray: true,
             minimize_to_tray_on_close: true,
+            lightweight_on_close: false,
             use_app_window_controls: false,
             enable_claude_plugin_integration: false,
             skip_claude_onboarding: false,
@@ -1742,5 +1746,32 @@ mod tests {
         let legacy: AppSettings =
             serde_json::from_value(serde_json::json!({})).expect("deserialize legacy settings");
         assert_eq!(legacy.usage_log_retain_days, None);
+    }
+
+    #[test]
+    fn lightweight_on_close_defaults_false_when_missing() {
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "showInTray": true,
+            "minimizeToTrayOnClose": true,
+            "silentStartup": true
+        }))
+        .expect("legacy settings");
+
+        assert!(!settings.lightweight_on_close);
+        assert!(!AppSettings::default().lightweight_on_close);
+    }
+
+    #[test]
+    fn lightweight_on_close_round_trips() {
+        let settings = AppSettings {
+            lightweight_on_close: true,
+            ..AppSettings::default()
+        };
+
+        let value = serde_json::to_value(&settings).expect("serialize settings");
+        assert_eq!(value["lightweightOnClose"], serde_json::json!(true));
+
+        let restored: AppSettings = serde_json::from_value(value).expect("deserialize settings");
+        assert!(restored.lightweight_on_close);
     }
 }

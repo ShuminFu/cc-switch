@@ -2,6 +2,7 @@
 //!
 //! 负责系统托盘图标和菜单的创建、更新和事件处理。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{CheckMenuItem, Menu, MenuBuilder, MenuItem, Submenu, SubmenuBuilder};
 use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -632,19 +633,25 @@ fn handle_provider_click(
     Ok(())
 }
 
+/// 按设置中的语言选择托盘文本。
+///
+/// 用户未显式设置语言（首次安装）时，按系统区域回退而非硬编码简体，
+/// 否则繁中系统的托盘会固定显示简体直到用户手动切换一次。
+fn tray_texts_for(app_settings: &crate::settings::AppSettings) -> TrayTexts {
+    let language: &str = match app_settings.language.as_deref() {
+        Some(lang) => lang,
+        None => detect_system_tray_language(),
+    };
+    TrayTexts::from_language(language)
+}
+
 /// 创建动态托盘菜单
 pub fn create_tray_menu(
     app: &tauri::AppHandle,
     app_state: &AppState,
 ) -> Result<Menu<tauri::Wry>, AppError> {
     let app_settings = crate::settings::get_settings();
-    // 用户未显式设置语言（首次安装）时，按系统区域回退而非硬编码简体，
-    // 否则繁中系统的托盘会固定显示简体直到用户手动切换一次。
-    let language: &str = match app_settings.language.as_deref() {
-        Some(lang) => lang,
-        None => detect_system_tray_language(),
-    };
-    let tray_texts = TrayTexts::from_language(language);
+    let tray_texts = tray_texts_for(&app_settings);
 
     // Get visible apps setting, default to all visible
     let visible_apps = app_settings.visible_apps.unwrap_or_default();
@@ -866,6 +873,37 @@ pub fn create_tray_menu(
         .unwrap_or_else(|p| p.into_inner()) = section_handles;
 
     Ok(menu)
+}
+
+/// 完整托盘菜单构建失败时的兜底菜单：只保留“打开主界面”和“退出”，
+/// 菜单项 id 与完整菜单一致，由 `handle_tray_menu_event` 统一处理。
+pub fn create_minimal_tray_menu(app: &tauri::AppHandle) -> Result<Menu<tauri::Wry>, AppError> {
+    let tray_texts = tray_texts_for(&crate::settings::get_settings());
+
+    let show_main_item =
+        MenuItem::with_id(app, "show_main", tray_texts.show_main, true, None::<&str>)
+            .map_err(|e| AppError::Message(format!("创建打开主界面菜单失败: {e}")))?;
+    let quit_item = MenuItem::with_id(app, "quit", tray_texts.quit, true, None::<&str>)
+        .map_err(|e| AppError::Message(format!("创建退出菜单失败: {e}")))?;
+
+    MenuBuilder::new(app)
+        .item(&show_main_item)
+        .separator()
+        .item(&quit_item)
+        .build()
+        .map_err(|e| AppError::Message(format!("构建最小托盘菜单失败: {e}")))
+}
+
+/// 托盘图标是否已成功创建。托盘不可用时关闭主窗口不能隐藏，否则无从唤回。
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// 在托盘图标创建成功后调用。
+pub fn mark_tray_available() {
+    TRAY_AVAILABLE.store(true, Ordering::Release);
+}
+
+pub fn is_tray_available() -> bool {
+    TRAY_AVAILABLE.load(Ordering::Acquire)
 }
 
 /// 就地更新各 app 分区子菜单的标题（usage 后缀变化时走这条），

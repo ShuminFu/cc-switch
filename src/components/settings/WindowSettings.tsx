@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
-import { AppWindow, MonitorUp, Power, EyeOff } from "lucide-react";
+import { AppWindow, MonitorUp, Power, EyeOff, Feather } from "lucide-react";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { AnimatePresence, motion } from "framer-motion";
 import { isLinux } from "@/lib/platform";
@@ -76,6 +76,28 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
             onChange({ minimizeToTrayOnClose: value })
           }
         />
+
+        <AnimatePresence initial={false}>
+          {settings.minimizeToTrayOnClose && (
+            <motion.div
+              key="lightweight-on-close"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              transition={{ duration: 0.3 }}
+            >
+              <ToggleRow
+                icon={<Feather className="h-4 w-4 text-teal-500" />}
+                title={t("settings.lightweightOnClose")}
+                description={t("settings.lightweightOnCloseDescription")}
+                checked={!!settings.lightweightOnClose}
+                onCheckedChange={(value) =>
+                  onChange({ lightweightOnClose: value })
+                }
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {isLinux() && (
           <ToggleRow
