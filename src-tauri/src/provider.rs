@@ -907,7 +907,7 @@ pub struct OpenCodeProviderConfig {
 
     /// 模型定义映射
     #[serde(default)]
-    pub models: HashMap<String, OpenCodeModel>,
+    pub models: IndexMap<String, OpenCodeModel>,
 }
 
 impl Default for OpenCodeProviderConfig {
@@ -916,7 +916,7 @@ impl Default for OpenCodeProviderConfig {
             npm: "@ai-sdk/openai-compatible".to_string(),
             name: None,
             options: OpenCodeProviderOptions::default(),
-            models: HashMap::new(),
+            models: IndexMap::new(),
         }
     }
 }
@@ -934,12 +934,12 @@ pub struct OpenCodeProviderOptions {
 
     /// 自定义请求头
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub headers: Option<HashMap<String, String>>,
+    pub headers: Option<IndexMap<String, String>>,
 
     /// 额外选项（timeout, setCacheKey 等）
     /// 使用 flatten 捕获所有未明确定义的字段
-    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
-    pub extra: HashMap<String, Value>,
+    #[serde(flatten, default, skip_serializing_if = "IndexMap::is_empty")]
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenCode 模型定义
@@ -954,12 +954,12 @@ pub struct OpenCodeModel {
 
     /// 模型额外选项（provider 路由等）
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<HashMap<String, Value>>,
+    pub options: Option<IndexMap<String, Value>>,
 
     /// 额外字段（cost、modalities、thinking、variants 等）
     /// 使用 flatten 捕获所有未明确定义的字段
-    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
-    pub extra: HashMap<String, Value>,
+    #[serde(flatten, default, skip_serializing_if = "IndexMap::is_empty")]
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenCode 模型限制

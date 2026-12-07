@@ -750,11 +750,12 @@ fn sync_claude_enabled_mcp_projects_to_user_config() {
     // 模拟 Claude 已安装/已初始化：存在 ~/.claude 目录
     fs::create_dir_all(home.join(".claude")).expect("create claude dir");
 
-    let mut config = MultiAppConfig::default();
+    let config = MultiAppConfig::default();
 
-    config.mcp.claude.servers.insert(
-        "stdio-enabled".into(),
-        json!({
+    cc_switch_lib::sync_single_server_to_claude(
+        &config,
+        "stdio-enabled",
+        &json!({
             "id": "stdio-enabled",
             "enabled": true,
             "server": {
@@ -763,20 +764,10 @@ fn sync_claude_enabled_mcp_projects_to_user_config() {
                 "args": ["hi"],
             }
         }),
-    );
-    config.mcp.claude.servers.insert(
-        "http-disabled".into(),
-        json!({
-            "id": "http-disabled",
-            "enabled": false,
-            "server": {
-                "type": "http",
-                "url": "https://example.com",
-            }
-        }),
-    );
-
-    cc_switch_lib::sync_enabled_to_claude(&config).expect("sync Claude MCP");
+    )
+    .expect("sync Claude MCP");
+    cc_switch_lib::remove_server_from_claude("http-disabled")
+        .expect("removing an absent server is a no-op");
 
     let claude_path = cc_switch_lib::get_claude_mcp_path();
     assert!(claude_path.exists(), "claude config should exist");
@@ -786,14 +777,12 @@ fn sync_claude_enabled_mcp_projects_to_user_config() {
         .get("mcpServers")
         .and_then(|v| v.as_object())
         .expect("mcpServers map");
-    assert_eq!(servers.len(), 1, "only enabled entries should be written");
+    assert_eq!(servers.len(), 1, "only the synced entry should be written");
     let enabled = servers.get("stdio-enabled").expect("enabled entry");
     assert_eq!(
-        enabled
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default(),
-        "echo"
+        enabled,
+        &json!({ "type": "stdio", "command": "echo", "args": ["hi"] }),
+        "the server wrapper and UI helper fields are stripped"
     );
     assert!(servers.get("http-disabled").is_none());
 }
