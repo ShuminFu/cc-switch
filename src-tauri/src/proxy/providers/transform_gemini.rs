@@ -415,16 +415,19 @@ fn convert_messages_to_contents(
     shadow_turns: &[GeminiAssistantTurn],
 ) -> Result<Vec<Value>, ProxyError> {
     let mut contents = Vec::new();
+    // Indices into the full `shadow_turns` slice; a turn replays at most once.
     let mut used_shadow_indices = HashSet::new();
     let total_assistant_messages = messages
         .iter()
         .filter(|message| message.get("role").and_then(|value| value.as_str()) == Some("assistant"))
         .count();
-    let effective_shadow_turns = if shadow_turns.len() > total_assistant_messages {
-        &shadow_turns[shadow_turns.len() - total_assistant_messages..]
-    } else {
-        shadow_turns
-    };
+    // Positional candidates come from the tail window: the last K shadow
+    // turns line up with the last K assistant messages of the request. A
+    // candidate is only used after `shadow_turn_matches_message` accepts it.
+    let window_len = shadow_turns.len().min(total_assistant_messages);
+    let window_start = shadow_turns.len() - window_len;
+    let shadow_turn_keys: Vec<ShadowTurnKeys> =
+        shadow_turns.iter().map(ShadowTurnKeys::from_turn).collect();
 
     // Build tool name and thought_signature maps from shadow store.
     // These are used to resolve tool_result→functionResponse names and to
@@ -458,7 +461,7 @@ fn convert_messages_to_contents(
         }
     }
 
-    let shadow_start_index = total_assistant_messages.saturating_sub(effective_shadow_turns.len());
+    let shadow_start_index = total_assistant_messages - window_len;
     let mut assistant_seen_index = 0usize;
 
     for message in messages {
@@ -478,19 +481,19 @@ fn convert_messages_to_contents(
         } = if role == "assistant" {
             let positional_shadow_index = assistant_seen_index
                 .checked_sub(shadow_start_index)
-                .filter(|index| *index < effective_shadow_turns.len())
-                .filter(|index| !used_shadow_indices.contains(index));
-            let tool_use_match_index = find_matching_shadow_turn_for_assistant_message(
-                message.get("content"),
-                effective_shadow_turns,
-            )
-            .filter(|index| !used_shadow_indices.contains(index));
+                .map(|offset| window_start + offset)
+                .filter(|index| *index < shadow_turns.len());
             assistant_seen_index += 1;
-            let shadow_index = tool_use_match_index.or(positional_shadow_index);
+            let shadow_index = select_shadow_turn_for_assistant_message(
+                &AssistantMessageKeys::from_content(message.get("content")),
+                &shadow_turn_keys,
+                positional_shadow_index,
+                &used_shadow_indices,
+            );
 
             if let Some(index) = shadow_index {
                 used_shadow_indices.insert(index);
-                let shadow_turn = &effective_shadow_turns[index];
+                let shadow_turn = &shadow_turns[index];
                 merge_tool_names_from_shadow(shadow_turn, &mut tool_name_by_id);
                 merge_thought_signatures_from_shadow(shadow_turn, &mut thought_signature_by_id);
                 if let Some(parts) = shadow_parts(&shadow_turn.assistant_content) {
@@ -556,44 +559,214 @@ fn push_content_with_tool_result_media(
     }));
 }
 
-fn find_matching_shadow_turn_for_assistant_message(
-    content: Option<&Value>,
-    shadow_turns: &[GeminiAssistantTurn],
+/// Matching keys of one assistant message of the request.
+struct AssistantMessageKeys {
+    /// Non-empty `tool_use` ids.
+    tool_use_ids: HashSet<String>,
+    /// `tool_use` names, raw and suffix-normalized.
+    tool_use_names: HashSet<String>,
+    /// Whether the message has any `tool_use` block (with or without an id).
+    has_tool_use: bool,
+    /// See [`message_visible_text`].
+    visible_text: String,
+}
+
+impl AssistantMessageKeys {
+    fn from_content(content: Option<&Value>) -> Self {
+        let (tool_use_ids, tool_use_names) = extract_assistant_tool_use_keys(content);
+        let has_tool_use = content.and_then(Value::as_array).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        });
+        Self {
+            tool_use_ids,
+            tool_use_names,
+            has_tool_use,
+            visible_text: message_visible_text(content),
+        }
+    }
+}
+
+/// Matching keys of one shadow turn, computed once per request.
+struct ShadowTurnKeys<'a> {
+    tool_ids: HashSet<&'a str>,
+    tool_names: HashSet<&'a str>,
+    has_tool_calls: bool,
+    visible_text: String,
+}
+
+impl<'a> ShadowTurnKeys<'a> {
+    fn from_turn(turn: &'a GeminiAssistantTurn) -> Self {
+        Self {
+            tool_ids: shadow_turn_tool_ids(turn),
+            tool_names: shadow_turn_tool_names(turn),
+            has_tool_calls: !turn.tool_calls.is_empty()
+                || shadow_turn_parts(turn)
+                    .iter()
+                    .any(|part| part.get("functionCall").is_some()),
+            visible_text: shadow_turn_visible_text(turn),
+        }
+    }
+}
+
+/// The recorded Gemini parts of a shadow turn (`{"parts": [...]}` or a bare
+/// array).
+fn shadow_turn_parts(turn: &GeminiAssistantTurn) -> &[Value] {
+    turn.assistant_content
+        .get("parts")
+        .and_then(Value::as_array)
+        .or_else(|| turn.assistant_content.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// Tool-call ids of a shadow turn, from its tool-call metadata and from its
+/// `functionCall` parts (older records and tests store no metadata).
+fn shadow_turn_tool_ids(turn: &GeminiAssistantTurn) -> HashSet<&str> {
+    let from_meta = turn
+        .tool_calls
+        .iter()
+        .filter_map(|tool_call| tool_call.id.as_deref());
+    let from_parts = shadow_turn_parts(turn)
+        .iter()
+        .filter_map(|part| part.get("functionCall")?.get("id")?.as_str());
+    from_meta
+        .chain(from_parts)
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// Tool names of a shadow turn, from metadata and `functionCall` parts.
+fn shadow_turn_tool_names(turn: &GeminiAssistantTurn) -> HashSet<&str> {
+    let from_meta = turn
+        .tool_calls
+        .iter()
+        .map(|tool_call| tool_call.name.as_str());
+    let from_parts = shadow_turn_parts(turn)
+        .iter()
+        .filter_map(|part| part.get("functionCall")?.get("name")?.as_str());
+    from_meta
+        .chain(from_parts)
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// Text the client saw for a shadow turn: the `text` of parts that are not
+/// thoughts and carry no `functionCall`.
+fn shadow_turn_visible_text(turn: &GeminiAssistantTurn) -> String {
+    shadow_turn_parts(turn)
+        .iter()
+        .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
+        .filter(|part| part.get("functionCall").is_none())
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect()
+}
+
+/// Visible text of an Anthropic assistant message: a string `content`, or the
+/// concatenated `text` blocks (thinking, redacted_thinking and tool_use
+/// blocks are ignored).
+fn message_visible_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+/// Whether a shadow turn is the recorded Gemini response for an assistant
+/// message, so its parts may replace the message content:
+/// - a message with tool_use ids matches when every id is in the turn (text is
+///   not compared);
+/// - a message whose tool_use blocks carry no ids matches when a tool name
+///   matches and the trimmed visible texts are equal;
+/// - a text-only message matches a turn without tool calls whose trimmed
+///   visible text is equal and non-empty;
+/// - a message with neither text nor tool_use (thinking-only) never matches.
+fn shadow_turn_matches_message(turn: &ShadowTurnKeys, message: &AssistantMessageKeys) -> bool {
+    if !message.tool_use_ids.is_empty() {
+        return message
+            .tool_use_ids
+            .iter()
+            .all(|id| turn.tool_ids.contains(id.as_str()));
+    }
+
+    let message_text = message.visible_text.trim();
+    if message.has_tool_use {
+        let name_matches = turn.tool_names.iter().any(|name| {
+            message.tool_use_names.contains(*name)
+                || message.tool_use_names.contains(normalize_tool_name(name))
+        });
+        return name_matches && turn.visible_text.trim() == message_text;
+    }
+
+    !message_text.is_empty() && !turn.has_tool_calls && turn.visible_text.trim() == message_text
+}
+
+/// Pick the shadow turn whose recorded parts replay an assistant message, or
+/// `None` to convert the client's own content. In order:
+/// 1. a tool-call id match (tool name when the message has no ids) over all
+///    unused turns, see [`find_matching_shadow_turn_for_assistant_message`];
+/// 2. the positional candidate from the tail window, if it matches;
+/// 3. the newest unused turn that matches.
+///
+/// Every candidate must pass [`shadow_turn_matches_message`], so a rewound
+/// tail turn, an interleaved side-request turn or a same-name call with
+/// another id is never substituted for the client's message.
+fn select_shadow_turn_for_assistant_message(
+    message: &AssistantMessageKeys,
+    shadow_turns: &[ShadowTurnKeys],
+    positional_index: Option<usize>,
+    used_indices: &HashSet<usize>,
 ) -> Option<usize> {
-    let (tool_use_ids, tool_use_names) = extract_assistant_tool_use_keys(content);
-    if tool_use_ids.is_empty() && tool_use_names.is_empty() {
+    if let Some(index) =
+        find_matching_shadow_turn_for_assistant_message(message, shadow_turns, used_indices)
+    {
+        return Some(index);
+    }
+
+    if let Some(index) = positional_index.filter(|index| !used_indices.contains(index)) {
+        if shadow_turn_matches_message(&shadow_turns[index], message) {
+            return Some(index);
+        }
+        log::debug!(
+            "[Claude/Gemini] Positional shadow turn {index} does not match the assistant message; searching other turns"
+        );
+    }
+
+    (0..shadow_turns.len())
+        .rev()
+        .filter(|index| !used_indices.contains(index))
+        .find(|index| shadow_turn_matches_message(&shadow_turns[*index], message))
+}
+
+/// Match a tool-call message to an unused shadow turn, oldest first.
+///
+/// Exact tool-call ids win: with identical tool suffixes across servers (e.g.
+/// `server_a:search` and `server_b:search`) a name match could pick a turn
+/// whose id is wrong for this message and mis-route replay state
+/// (functionCall id / thoughtSignature). Name matching is therefore used only
+/// when the message carries no ids at all; a message whose ids match no turn
+/// gets no name-based substitute.
+fn find_matching_shadow_turn_for_assistant_message(
+    message: &AssistantMessageKeys,
+    shadow_turns: &[ShadowTurnKeys],
+    used_indices: &HashSet<usize>,
+) -> Option<usize> {
+    if !message.has_tool_use {
         return None;
     }
 
-    // Prefer exact tool-call id match. With identical tool suffixes across
-    // servers (e.g. `server_a:search` and `server_b:search`) the
-    // normalized-name clause below would otherwise match an earlier shadow
-    // turn whose id is actually wrong for this message, mis-routing replay
-    // state (functionCall id / thoughtSignature) for later tool_result
-    // resolution. Only fall back to name matching when id-based lookup fails
-    // or when the incoming message carries no ids at all.
-    if !tool_use_ids.is_empty() {
-        if let Some(index) = shadow_turns.iter().position(|turn| {
-            turn.tool_calls.iter().any(|tool_call| {
-                tool_call
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| tool_use_ids.contains(id))
-            })
-        }) {
-            return Some(index);
-        }
-    }
-
-    shadow_turns.iter().enumerate().find_map(|(index, turn)| {
-        turn.tool_calls
-            .iter()
-            .any(|tool_call| {
-                tool_use_names.contains(tool_call.name.as_str())
-                    || tool_use_names.contains(normalize_tool_name(&tool_call.name))
-            })
-            .then_some(index)
-    })
+    shadow_turns
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !used_indices.contains(index))
+        .find(|(_, turn)| shadow_turn_matches_message(turn, message))
+        .map(|(index, _)| index)
 }
 
 fn extract_assistant_tool_use_keys(content: Option<&Value>) -> (HashSet<String>, HashSet<String>) {
@@ -2220,7 +2393,10 @@ mod tests {
     #[test]
     fn shadow_replay_aligns_to_latest_turns_after_client_truncation() {
         let store = GeminiShadowStore::with_limits(8, 4);
-        // Record 3 shadow turns (assistant messages 0, 1, 2)
+        // Record 3 shadow turns (assistant messages 0, 1, 2). The signature
+        // lives only in the recorded parts (no tool-call metadata), so it can
+        // only reach the request through shadow replay, not through the
+        // client-content fallback.
         for i in 0..3 {
             store.record_assistant_turn(
                 "prov",
@@ -2231,7 +2407,8 @@ mod tests {
                             "id": format!("call_{i}"),
                             "name": format!("tool_{i}"),
                             "args": {}
-                        }
+                        },
+                        "thoughtSignature": format!("sig-{i}")
                     }]
                 }),
                 vec![],
@@ -2279,8 +2456,16 @@ mod tests {
             "tool_1"
         );
         assert_eq!(
+            result["contents"][0]["parts"][0]["thoughtSignature"],
+            "sig-1"
+        );
+        assert_eq!(
             result["contents"][2]["parts"][0]["functionCall"]["name"],
             "tool_2"
+        );
+        assert_eq!(
+            result["contents"][2]["parts"][0]["thoughtSignature"],
+            "sig-2"
         );
     }
 
@@ -3255,5 +3440,309 @@ mod tests {
             assert_eq!(result["stop_reason"], "refusal", "{reason}");
             assert_eq!(stream_stop_reason(&response), "refusal", "{reason}");
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Validated shadow-turn matching (PROXYXFORM-21).
+    // ------------------------------------------------------------------
+
+    fn record_text_turn(store: &GeminiShadowStore, text: &str, signature: &str) {
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({ "parts": [{ "text": text, "thoughtSignature": signature }] }),
+            vec![],
+        );
+    }
+
+    fn convert_with_shadow(store: &GeminiShadowStore, messages: Value) -> Value {
+        anthropic_to_gemini_with_shadow(
+            json!({ "messages": messages }),
+            Some(store),
+            Some("prov"),
+            Some("sess"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shadow_replay_ignores_rewound_tail_turns() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "A", "sig-a");
+        record_text_turn(&store, "B", "sig-b");
+        record_text_turn(&store, "C", "sig-c");
+
+        // The user rewound to after turn 1: tail alignment alone would pick C.
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "A" }] },
+                { "role": "user", "content": "q2 (edited)" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "A", "thoughtSignature": "sig-a" }])
+        );
+        let serialized = result.to_string();
+        assert!(!serialized.contains("\"C\""), "{serialized}");
+        assert!(!serialized.contains("sig-c"), "{serialized}");
+    }
+
+    #[test]
+    fn shadow_replay_skips_interleaved_side_request_turn() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "A", "sig-a");
+        record_text_turn(&store, "summary", "sig-x");
+        record_text_turn(&store, "B", "sig-b");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": "A" },
+                { "role": "user", "content": "q2" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "B" }] },
+                { "role": "user", "content": "q3" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "A", "thoughtSignature": "sig-a" }])
+        );
+        assert_eq!(
+            result["contents"][3]["parts"],
+            json!([{ "text": "B", "thoughtSignature": "sig-b" }])
+        );
+        assert!(!result.to_string().contains("summary"));
+    }
+
+    #[test]
+    fn shadow_replay_rejects_name_match_when_ids_differ() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [{
+                    "functionCall": { "id": "call_1", "name": "Bash", "args": { "command": "ls" } },
+                    "thoughtSignature": "sig-1"
+                }]
+            }),
+            vec![GeminiToolCallMeta::new(
+                Some("call_1"),
+                "Bash",
+                json!({ "command": "ls" }),
+                Some("sig-1"),
+            )],
+        );
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "tool_use", "id": "call_9", "name": "Bash", "input": { "command": "pwd" } }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": "call_9", "content": "/" }]
+                }
+            ]),
+        );
+
+        // The client's own call is sent, not the recorded call_1.
+        let function_call = &result["contents"][0]["parts"][0]["functionCall"];
+        assert_eq!(function_call["id"], "call_9");
+        assert_eq!(function_call["args"], json!({ "command": "pwd" }));
+        assert!(!result.to_string().contains("sig-1"));
+    }
+
+    #[test]
+    fn shadow_replay_text_mismatch_uses_client_content() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "Original answer", "sig-orig");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "Edited answer" }] },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "Edited answer" }])
+        );
+        assert!(!result.to_string().contains("sig-orig"));
+    }
+
+    #[test]
+    fn shadow_replay_text_only_message_never_takes_tool_turn() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [
+                    { "text": "Running it" },
+                    { "functionCall": { "id": "call_1", "name": "Bash", "args": {} } }
+                ]
+            }),
+            vec![],
+        );
+
+        // Positionally the tool-call turn lines up with this text-only
+        // message; replaying it would send a functionCall without a response.
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "Running it" }] },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "Running it" }])
+        );
+        assert!(!result.to_string().contains("functionCall"));
+    }
+
+    #[test]
+    fn shadow_replay_matches_after_trailing_whitespace_difference() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [
+                    { "text": "thinking...", "thought": true },
+                    { "text": "Done.\n", "thoughtSignature": "sig-done" }
+                ]
+            }),
+            vec![],
+        );
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": "client-side thinking", "signature": "x" },
+                        { "type": "text", "text": "Done." }
+                    ]
+                },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"][1]["thoughtSignature"],
+            "sig-done"
+        );
+    }
+
+    #[test]
+    fn shadow_ids_read_from_function_call_parts() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        // No tool-call metadata: the id is only in the functionCall part.
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [{
+                    "functionCall": { "id": "call_p", "name": "Read", "args": { "path": "a" } },
+                    "thoughtSignature": "sig-p"
+                }]
+            }),
+            vec![],
+        );
+        // A newer side-request turn takes the positional slot.
+        record_text_turn(&store, "side request", "sig-side");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "tool_use", "id": "call_p", "name": "Read", "input": { "path": "a" } }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": "call_p", "content": "ok" }]
+                }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][0]["parts"][0]["thoughtSignature"],
+            "sig-p"
+        );
+        assert!(!result.to_string().contains("side request"));
+    }
+
+    #[test]
+    fn shadow_replay_thinking_only_message_never_matches() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "", "sig-empty");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                {
+                    "role": "assistant",
+                    "content": [{ "type": "thinking", "thinking": "hmm", "signature": "x" }]
+                },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(result["contents"][1]["parts"], json!([]));
+        assert!(!result.to_string().contains("sig-empty"));
+    }
+
+    #[test]
+    fn shadow_replay_matches_recorded_notice_turn() {
+        // A MALFORMED_FUNCTION_CALL turn is recorded with its notice text, so
+        // the client's copy of the notice replays the recorded turn.
+        let store = GeminiShadowStore::with_limits(8, 8);
+        let response = json!({
+            "candidates": [{ "finishReason": "MALFORMED_FUNCTION_CALL" }]
+        });
+        let anthropic =
+            gemini_to_anthropic_with_shadow(response, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+        record_text_turn(&store, "later side request", "sig-later");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": anthropic["content"].clone() },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1],
+            json!({
+                "role": "model",
+                "parts": [{ "text": "[Gemini stopped: MALFORMED_FUNCTION_CALL]" }]
+            })
+        );
     }
 }
