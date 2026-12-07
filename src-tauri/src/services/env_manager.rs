@@ -70,13 +70,16 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
     #[cfg(not(target_os = "windows"))]
     let backup_info = create_backup(&plan.backup)?;
     #[cfg(target_os = "windows")]
-    let backup_info = create_backup(
-        &conflicts
-            .iter()
-            .cloned()
-            .map(BackupEntry::from)
-            .collect::<Vec<_>>(),
-    )?;
+    let backup_info = {
+        check_registry_values(&conflicts)?;
+        create_backup(
+            &conflicts
+                .iter()
+                .cloned()
+                .map(BackupEntry::from)
+                .collect::<Vec<_>>(),
+        )?
+    };
 
     #[cfg(not(target_os = "windows"))]
     let result = write_rc_files(&plan.edits);
@@ -158,6 +161,33 @@ fn get_backup_dir() -> PathBuf {
     get_app_config_dir().join("backups")
 }
 
+/// Refuses the request when a registry variable no longer holds the value it was reported
+/// with, so the backup never records a value other than the one deleted.
+#[cfg(target_os = "windows")]
+fn check_registry_values(conflicts: &[EnvConflict]) -> Result<(), String> {
+    for conflict in conflicts.iter().filter(|c| c.source_type == "system") {
+        let key = if conflict.source_path.contains("HKEY_CURRENT_USER") {
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment")
+        } else if conflict.source_path.contains("HKEY_LOCAL_MACHINE") {
+            RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment")
+        } else {
+            continue;
+        };
+        // Formatted like the checker reports registry values.
+        let current = key
+            .and_then(|key| key.get_raw_value(&conflict.var_name))
+            .map(|value| value.to_string());
+        if current.ok().as_deref() != Some(conflict.var_value.as_str()) {
+            return Err(format!(
+                "{} 的值已改变或已被删除，请重新检测",
+                conflict.var_name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Delete a single environment variable
 #[cfg(target_os = "windows")]
 fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
@@ -230,10 +260,13 @@ struct LineRemoval {
 /// Removals are grouped per file (by canonical path, so a symlinked rc file is read and
 /// written once) and per line, since one line may assign several variables
 /// (`export A=1 B=2`). Lines are edited in descending order so earlier line numbers stay
-/// valid when a line is removed.
+/// valid when a line is removed. Each variable must still have the value it was reported
+/// with: a value changed since the scan is refused as stale, so the backup holds what is
+/// actually deleted.
 #[cfg(not(target_os = "windows"))]
 fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<RemovalPlan, String> {
-    type Removals<'a> = BTreeMap<usize, BTreeSet<&'a str>>;
+    // Per line: the requested (name, reported value) pairs.
+    type Removals<'a> = BTreeMap<usize, BTreeSet<(&'a str, &'a str)>>;
     let mut per_file: BTreeMap<PathBuf, (PathBuf, Removals)> = BTreeMap::new();
     // Per conflict: the canonical rc file and line of a file entry, `None` for the others.
     let mut locations = Vec::with_capacity(conflicts.len());
@@ -250,7 +283,7 @@ fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<RemovalPlan, Strin
                     .1
                     .entry(line_no)
                     .or_default()
-                    .insert(conflict.var_name.as_str());
+                    .insert((conflict.var_name.as_str(), conflict.var_value.as_str()));
                 Some((key, line_no))
             }
             // On Unix, we can't directly delete process environment variables
@@ -265,10 +298,19 @@ fn plan_rc_file_removals(conflicts: &[EnvConflict]) -> Result<RemovalPlan, Strin
     for (key, (path, removals)) in per_file {
         let mut content = fs::read_to_string(&path)
             .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
-        for (line_no, names) in removals.into_iter().rev() {
-            let names: Vec<&str> = names.into_iter().collect();
+        for (line_no, requested) in removals.into_iter().rev() {
+            let mut names: Vec<&str> = requested.iter().map(|(name, _)| *name).collect();
+            names.dedup();
             let removal = remove_assignments(&content, line_no, &names)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
+            for (name, value) in requested {
+                if removal.removed.get(name).map(|a| a.value.as_str()) != Some(value) {
+                    return Err(format!(
+                        "{}: 第 {line_no} 行的 {name} 的值已改变，文件可能已被修改，请重新检测",
+                        path.display()
+                    ));
+                }
+            }
             for (name, assignment) in removal.removed {
                 removed.insert((key.clone(), line_no, name), assignment);
             }
@@ -1214,6 +1256,51 @@ mod tests {
             assert!(err.contains("请重新检测"), "{err}");
             assert_eq!(fs::read_to_string(&bashrc).unwrap(), original);
             assert!(backup_files().is_empty());
+        }
+
+        #[test]
+        #[serial]
+        fn delete_env_vars_rejects_a_value_changed_since_the_scan() {
+            let home = TestHome::new();
+            let original = "export KEEP=1\nexport ANTHROPIC_API_KEY=sk-new\n";
+            let zshrc = home.write(".zshrc", original);
+
+            let err = delete_env_vars(vec![file_conflict(
+                "ANTHROPIC_API_KEY",
+                "sk-old",
+                &zshrc,
+                2,
+            )])
+            .unwrap_err();
+            assert!(err.contains("请重新检测"), "{err}");
+            assert_eq!(fs::read_to_string(&zshrc).unwrap(), original);
+            assert!(backup_files().is_empty());
+
+            // A name assigned twice on one line is reported with its last value.
+            let original = "export A=x A=y\nexport KEEP=1\n";
+            fs::write(&zshrc, original).unwrap();
+            let stale = [
+                vec![file_conflict("A", "x", &zshrc, 1)],
+                vec![
+                    file_conflict("A", "y", &zshrc, 1),
+                    file_conflict("A", "x", &zshrc, 1),
+                ],
+            ];
+            for conflicts in stale {
+                let err = delete_env_vars(conflicts).unwrap_err();
+                assert!(err.contains("请重新检测"), "{err}");
+                assert_eq!(fs::read_to_string(&zshrc).unwrap(), original);
+                assert!(backup_files().is_empty());
+            }
+
+            let info = delete_env_vars(vec![file_conflict("A", "y", &zshrc, 1)]).expect("delete");
+            assert_eq!(fs::read_to_string(&zshrc).unwrap(), "export KEEP=1\n");
+            assert_eq!(info.conflicts[0].conflict.var_value, "y");
+            restore_from_backup(info.backup_path).expect("restore");
+            assert_eq!(
+                fs::read_to_string(&zshrc).unwrap(),
+                "export KEEP=1\nexport A=y\n"
+            );
         }
 
         /// File conflicts the checker reports for `app` in the test home's rc files.
