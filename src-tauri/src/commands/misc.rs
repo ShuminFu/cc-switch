@@ -2557,7 +2557,7 @@ fn wsl_distro_from_path(path: &Path) -> Option<String> {
 }
 
 #[cfg_attr(windows, allow(dead_code))]
-fn shell_single_quote(value: &str) -> String {
+pub(crate) fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 

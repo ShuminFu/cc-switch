@@ -48,7 +48,7 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 
 /// 获取用户默认 shell 的完整路径；异常或被污染的 SHELL 回退到平台默认值。
 #[cfg_attr(windows, allow(dead_code))]
-fn get_user_shell() -> String {
+pub(crate) fn get_user_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|shell| valid_user_shell_path(shell))
@@ -89,11 +89,18 @@ fn build_provider_command_line(shell: &str, config_path: &str, cwd: Option<&Path
         })
         .unwrap_or(claude_command);
 
+    build_user_shell_command_line(shell, &command)
+}
+
+/// 构建 `'<shell>' <flag> '<inner>'`：通过用户 shell 的交互模式（zsh 为 `-lic`，其余 `-ic`，
+/// sh/dash 为 `-c`）执行 `inner`，让 GUI 拉起的终端也加载用户 PATH（nvm、volta、`~/.local/bin`）。
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn build_user_shell_command_line(shell: &str, inner: &str) -> String {
     format!(
         "{} {} {}",
         shell_single_quote(shell),
         provider_command_flag_for_shell(shell),
-        shell_single_quote(&command)
+        shell_single_quote(inner)
     )
 }
 
@@ -1127,6 +1134,71 @@ mod tests {
             ),
             r#"'/bin/sh' -c 'cd '"'"'/tmp/project O'"'"'"'"'"'"'"'"'Brien'"'"' && claude --settings '"'"'/tmp/claude config.json'"'"''"#
         );
+    }
+
+    #[test]
+    fn user_shell_command_line_uses_interactive_flag() {
+        assert_eq!(
+            build_user_shell_command_line("/bin/bash", "claude --resume abc"),
+            "'/bin/bash' -ic 'claude --resume abc'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/usr/bin/zsh", "claude --resume abc"),
+            "'/usr/bin/zsh' -lic 'claude --resume abc'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/bin/sh", "claude --resume abc"),
+            "'/bin/sh' -c 'claude --resume abc'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/bin/dash", "x"),
+            "'/bin/dash' -c 'x'"
+        );
+        assert_eq!(
+            build_user_shell_command_line("/usr/bin/fish", "x"),
+            "'/usr/bin/fish' -ic 'x'"
+        );
+    }
+
+    #[test]
+    fn user_shell_command_line_quotes_inner_cd_and_command() {
+        let inner = crate::session_manager::terminal::build_shell_command(
+            "codex resume 0193b1e2-7c4d-7a8b-9c0d-1e2f3a4b5c6d",
+            Some("/tmp/my project's dir"),
+        )
+        .expect("quotable cwd");
+
+        assert_eq!(
+            build_user_shell_command_line("/bin/bash", &inner),
+            r#"'/bin/bash' -ic 'cd '"'"'/tmp/my project'"'"'\'"'"''"'"'s dir'"'"' && codex resume 0193b1e2-7c4d-7a8b-9c0d-1e2f3a4b5c6d'"#
+        );
+    }
+
+    /// The outer line is run by `sh` (the launcher script); the inner `cd` and command must
+    /// reach the user's shell verbatim, without expanding anything in the directory name.
+    #[cfg(unix)]
+    #[test]
+    fn user_shell_command_line_round_trips_through_sh() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path().canonicalize().expect("canonical tempdir");
+        let dir = root.join("it's a $(touch pwned) `touch pwned2` dir");
+        std::fs::create_dir(&dir).expect("create hostile dir");
+        let dir_str = dir.to_str().expect("utf-8 path");
+
+        let inner = crate::session_manager::terminal::build_shell_command("pwd -P", Some(dir_str))
+            .expect("quotable cwd");
+        let line = build_user_shell_command_line("/bin/sh", &inner);
+
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&line)
+            .current_dir(&root)
+            .output()
+            .expect("run /bin/sh");
+        assert!(output.status.success(), "sh failed: {line}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), dir_str);
+        assert!(!root.join("pwned").exists());
+        assert!(!root.join("pwned2").exists());
     }
 
     #[test]

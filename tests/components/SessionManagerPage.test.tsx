@@ -9,14 +9,27 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import { sessionsApi } from "@/lib/api/sessions";
 import type { SessionMessage, SessionMeta } from "@/types";
+import { server } from "../msw/server";
 import { setSessionFixtures } from "../msw/state";
 
+const TAURI_ENDPOINT = "http://tauri.local";
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
+const platformMock = vi.hoisted(() => ({ isMac: false, isLinux: false }));
+
+vi.mock("@/lib/platform", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/platform")>();
+  return {
+    ...actual,
+    isMac: () => platformMock.isMac,
+    isLinux: () => platformMock.isLinux,
+  };
+});
 const GROUP_EXPANSION_STORAGE_KEY =
   "cc-switch.sessionManager.groupExpansionState";
 
@@ -186,10 +199,49 @@ const getFindInput = () =>
 
 const getFindCount = () => screen.getByTestId("session-find-count");
 
+/** Install a `navigator.clipboard.writeText` mock; returns it and a restore function. */
+const mockClipboard = () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  });
+  const restore = () => {
+    if (original) {
+      Object.defineProperty(navigator, "clipboard", original);
+    } else {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  };
+  return { writeText, restore };
+};
+
+/** Answer `launch_session_terminal` and record each request's payload. */
+type LaunchSessionTerminalPayload = { command: string; cwd?: string | null };
+
+const mockLaunchSessionTerminal = (error?: string) => {
+  const calls: LaunchSessionTerminalPayload[] = [];
+  server.use(
+    http.post(
+      `${TAURI_ENDPOINT}/launch_session_terminal`,
+      async ({ request }) => {
+        calls.push((await request.json()) as LaunchSessionTerminalPayload);
+        return error
+          ? HttpResponse.text(error, { status: 500 })
+          : HttpResponse.json(true);
+      },
+    ),
+  );
+  return calls;
+};
+
 describe("SessionManagerPage", () => {
   beforeEach(() => {
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();
+    platformMock.isMac = false;
+    platformMock.isLinux = false;
     Element.prototype.scrollIntoView = vi.fn();
     window.localStorage.removeItem("cc-switch.sessionManager.listViewMode");
     window.localStorage.removeItem(GROUP_EXPANSION_STORAGE_KEY);
@@ -655,6 +707,91 @@ describe("SessionManagerPage", () => {
     expect(
       screen.getByRole("button", { name: "common.clear" }),
     ).toBeInTheDocument();
+  });
+
+  it("resumes the session in a terminal on Linux", async () => {
+    platformMock.isLinux = true;
+    const calls = mockLaunchSessionTerminal();
+    const clipboard = mockClipboard();
+
+    try {
+      renderPage();
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("heading", { name: "Alpha Session" }),
+        ).toBeInTheDocument(),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "恢复会话" }));
+
+      await waitFor(() =>
+        expect(toastSuccessMock).toHaveBeenCalledWith(
+          "sessionManager.terminalLaunched",
+        ),
+      );
+      expect(calls).toEqual([
+        { command: "codex resume codex-session-1", cwd: "/mock/codex" },
+      ]);
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+      expect(toastErrorMock).not.toHaveBeenCalled();
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("copies the resume command and shows the error when the Linux launch is rejected", async () => {
+    platformMock.isLinux = true;
+    const calls = mockLaunchSessionTerminal("未找到可用的终端");
+    const clipboard = mockClipboard();
+
+    try {
+      renderPage();
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("heading", { name: "Alpha Session" }),
+        ).toBeInTheDocument(),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "恢复会话" }));
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
+      expect(String(toastErrorMock.mock.calls[0][0])).toContain(
+        "未找到可用的终端",
+      );
+      expect(calls).toHaveLength(1);
+      expect(clipboard.writeText).toHaveBeenCalledWith(
+        "codex resume codex-session-1",
+      );
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "sessionManager.resumeFallbackCopied",
+      );
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("hides the Resume button where no terminal can be launched", async () => {
+    const calls = mockLaunchSessionTerminal();
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Alpha Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "恢复会话" }),
+    ).not.toBeInTheDocument();
+    // The resume command can still be copied.
+    expect(
+      screen.getByRole("button", {
+        name: "sessionManager.copyResumeCommand",
+      }),
+    ).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
   });
 
   it("virtualizes long flat lists", async () => {
