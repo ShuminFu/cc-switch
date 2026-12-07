@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { createElement } from "react";
 import { SessionMeta } from "@/types";
+import { getAppLabel } from "@/utils/appLabel";
 
 const CODEX_IDE_CONTEXT_PREFIX = "# Context from my IDE setup:";
 const CODEX_REQUEST_MARKER = "my request for codex";
@@ -109,14 +110,7 @@ export const formatRelativeTime = (
   return new Date(value).toLocaleDateString();
 };
 
-export const getProviderLabel = (
-  providerId: string,
-  t: (key: string) => string,
-) => {
-  const key = `apps.${providerId}`;
-  const translated = t(key);
-  return translated === key ? providerId : translated;
-};
+export const getProviderLabel = getAppLabel;
 
 // 根据 providerId 获取对应的图标名称
 export const getProviderIconName = (providerId: string) => {

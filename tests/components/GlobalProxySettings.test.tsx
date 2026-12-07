@@ -11,7 +11,10 @@ const testMutateAsyncMock = vi.fn();
 const scanMutateAsyncMock = vi.fn();
 
 vi.mock("@/hooks/useGlobalProxy", () => ({
-  useGlobalProxyUrl: () => ({ data: "http://127.0.0.1:7890", isLoading: false }),
+  useGlobalProxyUrl: () => ({
+    data: "http://127.0.0.1:7890",
+    isLoading: false,
+  }),
   useSetGlobalProxyUrl: () => ({
     mutateAsync: mutateAsyncMock,
     isPending: false,
@@ -40,9 +43,7 @@ describe("GlobalProxySettings", () => {
       "http://127.0.0.1:7890 / socks5://127.0.0.1:1080",
     );
     // URL 对象会在末尾添加斜杠
-    await waitFor(() =>
-      expect(urlInput).toHaveValue("http://127.0.0.1:7890/"),
-    );
+    await waitFor(() => expect(urlInput).toHaveValue("http://127.0.0.1:7890/"));
   });
 
   it("saves proxy URL when save button is clicked", async () => {
@@ -70,14 +71,64 @@ describe("GlobalProxySettings", () => {
     );
 
     // Wait for initial value to load
-    await waitFor(() =>
-      expect(urlInput).toHaveValue("http://127.0.0.1:7890/"),
-    );
+    await waitFor(() => expect(urlInput).toHaveValue("http://127.0.0.1:7890/"));
 
     // Click clear button
     const clearButton = screen.getByTitle("settings.globalProxy.clear");
     fireEvent.click(clearButton);
 
     expect(urlInput).toHaveValue("");
+  });
+
+  // The hooks toast failures themselves; the click handlers must swallow the
+  // rejection (vitest fails the run on an unhandled rejection).
+  it("keeps the form dirty when saving fails", async () => {
+    mutateAsyncMock.mockRejectedValue("x");
+    render(<GlobalProxySettings />);
+
+    const urlInput = screen.getByPlaceholderText(
+      "http://127.0.0.1:7890 / socks5://127.0.0.1:1080",
+    );
+    await waitFor(() => expect(urlInput).toHaveValue("http://127.0.0.1:7890/"));
+    fireEvent.change(urlInput, { target: { value: "http://localhost:8080" } });
+
+    const saveButton = screen.getByRole("button", { name: "common.save" });
+    fireEvent.click(saveButton);
+
+    await waitFor(() => expect(mutateAsyncMock).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(saveButton).toBeEnabled();
+  });
+
+  it("swallows a failed proxy test", async () => {
+    testMutateAsyncMock.mockRejectedValue("x");
+    render(<GlobalProxySettings />);
+
+    const urlInput = screen.getByPlaceholderText(
+      "http://127.0.0.1:7890 / socks5://127.0.0.1:1080",
+    );
+    await waitFor(() => expect(urlInput).toHaveValue("http://127.0.0.1:7890/"));
+
+    fireEvent.click(screen.getByTitle("settings.globalProxy.test"));
+
+    await waitFor(() =>
+      expect(testMutateAsyncMock).toHaveBeenCalledWith(
+        "http://127.0.0.1:7890/",
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("swallows a failed scan and shows no detected proxies", async () => {
+    scanMutateAsyncMock.mockRejectedValue("x");
+    render(<GlobalProxySettings />);
+
+    fireEvent.click(screen.getByTitle("settings.globalProxy.scan"));
+
+    await waitFor(() => expect(scanMutateAsyncMock).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      screen.queryByRole("button", { name: "http://127.0.0.1:7890" }),
+    ).toBeNull();
   });
 });

@@ -1,7 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
-import { toast } from "sonner";
-import { useTranslation } from "react-i18next";
 import type { GlobalProxyConfig, AppProxyConfig } from "@/types/proxy";
 
 // ========== 代理接管 Hooks ==========
@@ -38,23 +36,18 @@ export function useGlobalProxyConfig() {
 
 /**
  * 更新全局代理配置
+ *
+ * 不弹出提示：成功/失败提示由调用方负责，避免重复 toast。
  */
 export function useUpdateGlobalProxyConfig() {
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: (config: GlobalProxyConfig) =>
       proxyApi.updateGlobalProxyConfig(config),
     onSuccess: () => {
-      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       queryClient.invalidateQueries({ queryKey: ["globalProxyConfig"] });
       queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-    },
-    onError: (error: Error) => {
-      toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
-      );
     },
   });
 }
@@ -72,16 +65,16 @@ export function useAppProxyConfig(appType: string) {
 
 /**
  * 更新指定应用的代理配置
+ *
+ * 不弹出提示：成功/失败提示由调用方负责，避免重复 toast。
  */
 export function useUpdateAppProxyConfig() {
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: (config: AppProxyConfig) =>
       proxyApi.updateProxyConfigForApp(config),
     onSuccess: (_, variables) => {
-      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       queryClient.invalidateQueries({
         queryKey: ["appProxyConfig", variables.appType],
       });
@@ -89,11 +82,6 @@ export function useUpdateAppProxyConfig() {
         queryKey: ["autoFailoverEnabled", variables.appType],
       });
       queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-    },
-    onError: (error: Error) => {
-      toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
-      );
     },
   });
 }

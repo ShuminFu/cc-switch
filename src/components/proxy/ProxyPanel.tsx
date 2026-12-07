@@ -29,6 +29,7 @@ import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { getAppLabel } from "@/utils/appLabel";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -73,15 +74,16 @@ export function ProxyPanel({
   const handleTakeoverChange = async (appType: string, enabled: boolean) => {
     try {
       await setTakeoverForApp.mutateAsync({ appType, enabled });
+      const appLabel = getAppLabel(appType, t);
       toast.success(
         enabled
           ? t("proxy.takeover.enabled", {
-              app: appType,
-              defaultValue: `${appType} 接管已启用`,
+              app: appLabel,
+              defaultValue: `${appLabel} 接管已启用`,
             })
           : t("proxy.takeover.disabled", {
-              app: appType,
-              defaultValue: `${appType} 接管已关闭`,
+              app: appLabel,
+              defaultValue: `${appLabel} 接管已关闭`,
             }),
         { closeButton: true },
       );
@@ -114,6 +116,11 @@ export function ProxyPanel({
     } catch (error) {
       toast.error(
         t("proxy.logging.failed", { defaultValue: "切换日志状态失败" }),
+        {
+          description:
+            extractErrorMessage(error) ||
+            t("common.unknown", { defaultValue: "未知错误" }),
+        },
       );
     }
   };
@@ -190,6 +197,11 @@ export function ProxyPanel({
     } catch (error) {
       toast.error(
         t("proxy.settings.configSaveFailed", { defaultValue: "保存配置失败" }),
+        {
+          description:
+            extractErrorMessage(error) ||
+            t("common.unknown", { defaultValue: "未知错误" }),
+        },
       );
     }
   };
@@ -281,8 +293,8 @@ export function ProxyPanel({
                           key={appType}
                           className="flex items-center justify-between rounded-md border border-primary/20 bg-background/60 px-3 py-2"
                         >
-                          <span className="text-sm font-medium capitalize">
-                            {appType === "grokbuild" ? "Grok Build" : appType}
+                          <span className="text-sm font-medium">
+                            {getAppLabel(appType, t)}
                           </span>
                           <Switch
                             checked={isEnabled}

@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Save, Loader2, Info } from "lucide-react";
 import { toast } from "sonner";
 import { useAppProxyConfig, useUpdateAppProxyConfig } from "@/lib/query/proxy";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 export interface AutoFailoverConfigPanelProps {
   appType: string;
@@ -178,9 +179,9 @@ export function AutoFailoverConfigPanel({
         { closeButton: true },
       );
     } catch (e) {
-      toast.error(
-        t("proxy.autoFailover.configSaveFailed", "保存失败") + ": " + String(e),
-      );
+      toast.error(t("proxy.autoFailover.configSaveFailed", "保存失败"), {
+        description: extractErrorMessage(e) || t("common.unknown", "未知错误"),
+      });
     }
   };
 
