@@ -103,6 +103,13 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "session_log_sync",
 ];
 
+#[cfg(test)]
+thread_local! {
+    /// `snapshot_to_memory` calls made on this thread; per-thread so parallel tests cannot
+    /// disturb each other's counts.
+    static SNAPSHOT_TO_MEMORY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,10 +126,16 @@ impl Database {
         Self::dump_sql(&snapshot, &[])
     }
 
-    /// Export SQL for sync (WebDAV), skipping local-only tables' data
+    /// Export SQL for sync (WebDAV/S3), skipping local-only tables' data.
+    ///
+    /// Dumps straight from the live connection under its lock instead of taking a memory
+    /// snapshot: the skipped tables (request logs, rollups, ...) are the bulk of the
+    /// database, so copying every page first would cost far more RAM and lock time than
+    /// dumping the remaining config tables. Writers go through the same mutex, so the dump
+    /// is consistent without an explicit transaction.
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
-        let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+        let conn = lock_conn!(self.conn);
+        Self::dump_sql(&conn, SYNC_SKIP_TABLES)
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -219,6 +232,9 @@ impl Database {
 
     /// 创建内存快照以避免长时间持有数据库锁
     pub(crate) fn snapshot_to_memory(&self) -> Result<Connection, AppError> {
+        #[cfg(test)]
+        SNAPSHOT_TO_MEMORY_CALLS.with(|calls| calls.set(calls.get() + 1));
+
         let conn = lock_conn!(self.conn);
         let mut snapshot =
             Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
@@ -559,7 +575,11 @@ impl Database {
         Ok(())
     }
 
-    /// 导出数据库为 SQL 文本
+    /// 导出数据库为 SQL 文本（`skip_tables` 只导出表结构，不导出数据）
+    ///
+    /// Must stay read-only on `conn`: `export_sql_string_for_sync` passes the live, shared
+    /// connection rather than a snapshot, so any write, pragma change or open transaction
+    /// here would leak into the running app.
     fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
         let mut output = String::new();
         let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -868,7 +888,7 @@ impl Database {
 mod tests {
     use super::{
         sql_import_authorization, Database, CC_SWITCH_SQL_EXPORT_HEADER, SCHEMA_VERSION,
-        SYNC_PRESERVE_TABLES,
+        SNAPSHOT_TO_MEMORY_CALLS, SYNC_PRESERVE_TABLES, SYNC_SKIP_TABLES,
     };
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
@@ -1055,6 +1075,81 @@ mod tests {
             .query_map([], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         Ok(ids)
+    }
+
+    /// The sync export as it was built before it dumped the live connection: copy every
+    /// page into memory, then dump the copy.
+    fn snapshot_sync_export(db: &Database) -> Result<String, AppError> {
+        let snapshot = db.snapshot_to_memory()?;
+        Database::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+    }
+
+    fn without_generated_at(dump: &str) -> String {
+        dump.lines()
+            .filter(|line| !line.starts_with("-- 生成时间:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn snapshot_calls() -> usize {
+        SNAPSHOT_TO_MEMORY_CALLS.with(|calls| calls.get())
+    }
+
+    #[test]
+    fn sync_export_matches_snapshot_export() -> Result<(), AppError> {
+        let db = db_with_providers(&["provider-a", "provider-b"])?;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute_batch(
+                "INSERT INTO mcp_servers (id, name, server_config, enabled_claude)
+                 VALUES ('mcp-fs', 'filesystem', '{\"command\":\"npx\"}', 1);
+                 INSERT INTO prompts (id, app_type, name, content)
+                 VALUES ('prompt-1', 'claude', 'Reviewer', 'Be terse.');
+                 INSERT INTO settings (key, value) VALUES ('sync_probe', 'on');
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+                 INSERT INTO proxy_request_logs (
+                     request_id, provider_id, app_type, model, input_tokens, output_tokens,
+                     total_cost_usd, latency_ms, status_code, created_at
+                 )
+                 SELECT 'req-' || i, 'provider-a', 'claude', 'claude-3', i, i, '0.01', 100, 200,
+                        1000 + i
+                 FROM n;",
+            )?;
+            let logs: i64 =
+                conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(logs, 10_000);
+        }
+
+        let live = db.export_sql_string_for_sync()?;
+        let snapshot = snapshot_sync_export(&db)?;
+        assert_eq!(without_generated_at(&live), without_generated_at(&snapshot));
+
+        assert!(live.contains("INSERT INTO \"mcp_servers\""));
+        assert!(live.contains("INSERT INTO \"prompts\""));
+        assert!(live.contains("'sync_probe'"));
+        assert!(live.contains("CREATE TABLE proxy_request_logs"));
+        assert!(!live.contains("INSERT INTO \"proxy_request_logs\""));
+        Ok(())
+    }
+
+    #[test]
+    fn sync_export_does_not_snapshot() -> Result<(), AppError> {
+        let db = db_with_providers(&["provider-a"])?;
+
+        let before = snapshot_calls();
+        db.export_sql_string_for_sync()?;
+        assert_eq!(
+            snapshot_calls(),
+            before,
+            "sync export must not copy the database"
+        );
+
+        // The full export still snapshots, which shows the counter observes the calls.
+        db.export_sql_string()?;
+        assert_eq!(snapshot_calls(), before + 1);
+        Ok(())
     }
 
     #[test]
