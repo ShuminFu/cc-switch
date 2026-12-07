@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::{tempdir, TempDir};
 use zip::write::SimpleFileOptions;
@@ -20,6 +21,7 @@ const MAX_EXTRACT_ENTRIES: usize = 10_000;
 pub(crate) struct SkillsBackup {
     _tmp: TempDir,
     backup_dir: PathBuf,
+    /// The SSOT directory; for a symlinked SSOT, the link's target.
     ssot_path: PathBuf,
     existed: bool,
 }
@@ -68,6 +70,7 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
 /// Replaces the skills SSOT with the archive's content. Top-level local entries
 /// whose lowercase name is in `keep_local` and that the archive does not
 /// contain are carried over into the restored SSOT instead of being deleted.
+/// A symlinked SSOT keeps its link: the directory it points to is replaced.
 pub(crate) fn restore_skills_zip(raw: &[u8], keep_local: &HashSet<String>) -> Result<(), AppError> {
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
@@ -143,32 +146,103 @@ pub(crate) fn restore_skills_zip(raw: &[u8], keep_local: &HashSet<String>) -> Re
             format!("Failed to resolve Skills SSOT directory: {e}"),
         )
     })?;
-    let bak = ssot.with_extension("bak");
+    let root = resolve_ssot_root(&ssot)?;
+    replace_ssot_root(&extracted, &root, keep_local)
+}
 
-    let had_local = ssot.exists();
-    if had_local {
-        if bak.exists() {
-            let _ = fs::remove_dir_all(&bak);
+/// The directory a download rewrites: the SSOT itself, or the directory it
+/// links to when the SSOT is a symlink (e.g. `~/.agents/skills` pointing into
+/// a dotfiles repo), so the link and its target stay in place. A missing SSOT
+/// is returned unchanged; a dangling link is an error rather than replaced.
+fn resolve_ssot_root(ssot: &Path) -> Result<PathBuf, AppError> {
+    match fs::symlink_metadata(ssot) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(ssot).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => localized(
+                    "webdav.sync.skills_ssot_dangling_link",
+                    format!("Skills SSOT {} 是指向不存在位置的符号链接", ssot.display()),
+                    format!(
+                        "Skills SSOT {} is a symlink to a missing location",
+                        ssot.display()
+                    ),
+                ),
+                _ => AppError::io(ssot, e),
+            })
         }
-        fs::rename(&ssot, &bak).map_err(|e| AppError::io(&ssot, e))?;
+        _ => Ok(ssot.to_path_buf()),
     }
+}
 
-    let restored = copy_dir_recursive(&extracted, &ssot).and_then(|()| {
-        if had_local {
-            preserve_local_entries(&bak, &ssot, keep_local)
-        } else {
-            Ok(())
-        }
+/// A hidden, unused sibling of `root` that holds the previous SSOT while a
+/// download replaces it. It never names an existing path, so nothing of the
+/// user's is overwritten, and a crash leaves it behind instead of losing it.
+fn private_backup_path(root: &Path) -> Result<PathBuf, AppError> {
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
+        return Err(AppError::InvalidInput(format!(
+            "Skills SSOT has no parent directory: {}",
+            root.display()
+        )));
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let base = format!(
+        ".{}.sync-bak-{}-{nanos}",
+        name.to_string_lossy(),
+        std::process::id()
+    );
+    let mut candidate = parent.join(&base);
+    let mut attempt = 0u32;
+    while fs::symlink_metadata(&candidate).is_ok() {
+        attempt += 1;
+        candidate = parent.join(format!("{base}-{attempt}"));
+    }
+    Ok(candidate)
+}
+
+/// Swaps the extracted archive in as `root`, carrying over the previous
+/// entries named in `keep_local`. Moving the previous `root` aside is the
+/// first change on disk, so when that fails (e.g. `root` is a mount point)
+/// nothing has been touched; any later failure puts the previous `root` back.
+fn replace_ssot_root(
+    extracted: &Path,
+    root: &Path,
+    keep_local: &HashSet<String>,
+) -> Result<(), AppError> {
+    let bak = if root.exists() {
+        let bak = private_backup_path(root)?;
+        fs::rename(root, &bak).map_err(|e| AppError::io(root, e))?;
+        Some(bak)
+    } else {
+        None
+    };
+
+    let restored = copy_dir_recursive(extracted, root).and_then(|()| match &bak {
+        Some(bak) => preserve_local_entries(bak, root, keep_local),
+        None => Ok(()),
     });
     if let Err(e) = restored {
-        if bak.exists() {
-            let _ = fs::remove_dir_all(&ssot);
-            let _ = fs::rename(&bak, &ssot);
+        if let Some(bak) = &bak {
+            let _ = fs::remove_dir_all(root);
+            if let Err(rollback_err) = fs::rename(bak, root) {
+                log::error!(
+                    "[WebDAV] Restoring the previous skills SSOT failed, it is kept at {}: {rollback_err}",
+                    bak.display()
+                );
+            }
         }
         return Err(e);
     }
 
-    let _ = fs::remove_dir_all(&bak);
+    if let Some(bak) = &bak {
+        if let Err(e) = fs::remove_dir_all(bak) {
+            log::warn!(
+                "[WebDAV] Removing the previous skills SSOT {} failed: {e}",
+                bak.display()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -269,6 +343,8 @@ pub(crate) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
             format!("Failed to resolve Skills SSOT directory: {e}"),
         )
     })?;
+    // A rollback clears and refills the link target, never the link itself.
+    let ssot = resolve_ssot_root(&ssot)?;
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_backup_tmpdir_failed",
@@ -505,6 +581,8 @@ mod tests {
     use super::{
         copy_entry_with_total_limit, mark_visited_dir, restore_skills_zip, ssot_top_level_names,
     };
+    #[cfg(unix)]
+    use super::{replace_ssot_root, resolve_ssot_root};
     use crate::app_config::{InstalledSkill, SkillApps};
     use crate::database::Database;
     use crate::error::AppError;
@@ -658,6 +736,25 @@ mod tests {
             path.display()
         );
         assert_eq!(fs::read_link(path).expect("read link"), target);
+    }
+
+    /// Replaces the test SSOT directory by a symlink to a new directory inside
+    /// `outer`, as a dotfiles setup does, and returns the link target.
+    #[cfg(unix)]
+    fn link_ssot_to_dir(ssot: &Path, outer: &Path) -> PathBuf {
+        let target = outer.join("dotfiles-skills");
+        fs::create_dir_all(&target).expect("create link target");
+        fs::remove_dir_all(ssot).expect("remove ssot dir");
+        std::os::unix::fs::symlink(&target, ssot).expect("link ssot");
+        target
+    }
+
+    /// Names of the hidden backups a download keeps of the previous SSOT in `dir`.
+    fn private_backups(dir: &Path) -> Vec<String> {
+        top_level_names(dir)
+            .into_iter()
+            .filter(|name| name.contains(".sync-bak-"))
+            .collect()
     }
 
     #[test]
@@ -836,6 +933,151 @@ mod tests {
         assert_eq!(read_file(&ssot.join("linked-skill/SKILL.md")), "linked");
         assert_symlink_to(&ssot.join("skill-a/dangling.md"), Path::new("missing.md"));
         assert_eq!(read_file(&ssot.join("skill-a/SKILL.md")), "a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn restore_skills_zip_through_symlinked_ssot_keeps_link_and_unmanaged_entries() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        let outer = tempdir().expect("dotfiles dir");
+        let target = link_ssot_to_dir(&ssot, outer.path());
+        write_file(&target.join("managed-a/SKILL.md"), "managed a");
+        write_file(&target.join("foreign-x/SKILL.md"), "foreign x");
+        let keep = keep_unmanaged(&["managed-a"]);
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        restore_skills_zip(&archive, &keep).expect("restore skills zip");
+
+        assert_symlink_to(&ssot, &target);
+        assert_eq!(
+            top_level_names(&target),
+            string_set(&["foreign-x", "managed-b"])
+        );
+        assert_eq!(read_file(&target.join("managed-b/SKILL.md")), "managed b");
+        assert_eq!(read_file(&target.join("foreign-x/SKILL.md")), "foreign x");
+        assert_eq!(
+            top_level_names(outer.path()),
+            string_set(&["dotfiles-skills"]),
+            "no backup of the link target may remain"
+        );
+        assert!(private_backups(ssot.parent().expect("ssot parent")).is_empty());
+    }
+
+    #[test]
+    #[serial]
+    fn restore_skills_zip_leaves_existing_bak_dir_alone() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        write_file(&ssot.join("managed-a/SKILL.md"), "managed a");
+        let user_bak = ssot.with_extension("bak");
+        write_file(&user_bak.join("marker"), "user data");
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        restore_skills_zip(&archive, &keep_unmanaged(&["managed-a"])).expect("restore skills zip");
+
+        assert_eq!(top_level_names(&ssot), string_set(&["managed-b"]));
+        assert_eq!(
+            read_file(&user_bak.join("marker")),
+            "user data",
+            "a directory the user named skills.bak must survive a download"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn restore_skills_zip_leaves_no_private_backup() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        let parent = ssot.parent().expect("ssot parent").to_path_buf();
+        write_file(&ssot.join("foreign-x/SKILL.md"), "foreign x");
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        restore_skills_zip(&archive, &keep_unmanaged(&[])).expect("restore skills zip");
+        assert!(private_backups(&parent).is_empty());
+
+        restore_skills_zip(b"not a zip archive", &keep_unmanaged(&[]))
+            .expect_err("a corrupt archive must fail the restore");
+        assert!(private_backups(&parent).is_empty());
+        assert_eq!(
+            top_level_names(&ssot),
+            string_set(&["foreign-x", "managed-b"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_ssot_root_failure_restores_previous_root_without_backup() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("skills");
+        write_file(&root.join("skill-a/SKILL.md"), "a");
+        let extracted = temp.path().join("extracted");
+        write_file(&extracted.join("skill-b/SKILL.md"), "b");
+        // Opening a socket fails (ENXIO) even as root, so copying the tree fails midway.
+        let _socket = std::os::unix::net::UnixListener::bind(extracted.join("skill-b/socket"))
+            .expect("bind socket");
+
+        replace_ssot_root(&extracted, &root, &HashSet::new())
+            .expect_err("copying a socket must fail the restore");
+
+        assert_eq!(top_level_names(&root), string_set(&["skill-a"]));
+        assert_eq!(read_file(&root.join("skill-a/SKILL.md")), "a");
+        assert_eq!(
+            top_level_names(temp.path()),
+            string_set(&["extracted", "skills"]),
+            "the previous root must be moved back, leaving no backup"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_ssot_root_rejects_dangling_link_without_touching_it() {
+        let temp = tempdir().expect("tempdir");
+        let link = temp.path().join("skills");
+        std::os::unix::fs::symlink(temp.path().join("missing"), &link).expect("dangling link");
+
+        let err = resolve_ssot_root(&link).expect_err("a dangling SSOT link must be rejected");
+        assert!(
+            matches!(&err, AppError::Localized { key, .. } if *key == "webdav.sync.skills_ssot_dangling_link"),
+            "unexpected error: {err:?}"
+        );
+        assert_symlink_to(&link, &temp.path().join("missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn apply_snapshot_db_failure_keeps_symlinked_ssot() {
+        let home = TestHome::new();
+        let ssot = home.ssot();
+        let outer = tempdir().expect("dotfiles dir");
+        let target = link_ssot_to_dir(&ssot, outer.path());
+        write_file(&target.join("managed-a/SKILL.md"), "managed a");
+        write_file(&target.join("foreign-x/SKILL.md"), "foreign x");
+        let db = Database::memory().expect("db");
+        db.save_skill(&installed_skill("managed-a"))
+            .expect("save local skill");
+
+        let archive = zip_from_entries(&[("managed-b/SKILL.md", "managed b")]);
+        let err = apply_snapshot(&db, b"-- not a CC Switch export", &archive)
+            .expect_err("an invalid database dump must fail the import");
+        assert!(
+            matches!(&err, AppError::Localized { key, .. } if *key == "backup.sql.invalid_format"),
+            "the import, not the skills swap, must fail: {err:?}"
+        );
+
+        assert_symlink_to(&ssot, &target);
+        assert_eq!(
+            top_level_names(&target),
+            string_set(&["foreign-x", "managed-a"])
+        );
+        assert_eq!(read_file(&target.join("managed-a/SKILL.md")), "managed a");
+        assert_eq!(read_file(&target.join("foreign-x/SKILL.md")), "foreign x");
+        assert_eq!(
+            top_level_names(outer.path()),
+            string_set(&["dotfiles-skills"])
+        );
     }
 
     #[cfg(unix)]
