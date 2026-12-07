@@ -27,6 +27,8 @@ pub mod providers;
 pub mod response_handler;
 pub mod response_processor;
 pub(crate) mod server;
+#[cfg(test)]
+mod server_e2e_tests;
 pub mod session;
 pub(crate) mod sse;
 pub(crate) mod switch_lock;

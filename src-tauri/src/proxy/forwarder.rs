@@ -3359,7 +3359,7 @@ fn value_for_log(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::database::Database;
     use crate::provider::LocalProxyRequestOverrides;
@@ -5609,7 +5609,7 @@ mod tests {
     /// 上游由本地 axum 服务模拟；只使用原生 Claude provider，请求经 hyper-util 直连
     /// （无 TLS、不读取系统代理），从而把真实状态码分类、错误体解码、provider 顺序
     /// 与熔断器记账放在一起验证。
-    mod loopback_tests {
+    pub(crate) mod loopback_tests {
         use super::*;
         use crate::proxy::circuit_breaker::CircuitBreakerStats;
         use axum::body::Body;
@@ -5620,20 +5620,20 @@ mod tests {
         use std::sync::Mutex;
 
         /// (状态码, 响应头, 响应体)
-        pub(super) type MockResponse = (StatusCode, Vec<(&'static str, &'static str)>, Vec<u8>);
+        pub(crate) type MockResponse = (StatusCode, Vec<(&'static str, &'static str)>, Vec<u8>);
 
         /// 按路径前缀匹配的模拟上游路由：第 N 次命中返回 `responses[N]`，超出后重复最后一个。
-        pub(super) struct MockRoute {
+        pub(crate) struct MockRoute {
             pub(super) prefix: &'static str,
             pub(super) responses: Vec<MockResponse>,
         }
 
         /// 按到达顺序记录的上游命中（路由前缀 + 请求体 JSON）。
         #[derive(Clone, Default)]
-        pub(super) struct MockHits(Arc<Mutex<Vec<(&'static str, Value)>>>);
+        pub(crate) struct MockHits(Arc<Mutex<Vec<(&'static str, Value)>>>);
 
         impl MockHits {
-            pub(super) fn count(&self, prefix: &str) -> usize {
+            pub(crate) fn count(&self, prefix: &str) -> usize {
                 self.0
                     .lock()
                     .unwrap()
@@ -5697,7 +5697,7 @@ mod tests {
             builder.body(Body::from(body.clone())).unwrap()
         }
 
-        pub(super) async fn spawn_mock_upstream(routes: Vec<MockRoute>) -> (SocketAddr, MockHits) {
+        pub(crate) async fn spawn_mock_upstream(routes: Vec<MockRoute>) -> (SocketAddr, MockHits) {
             assert!(
                 routes.iter().all(|route| !route.responses.is_empty()),
                 "every mock route needs at least one response"
@@ -5720,11 +5720,11 @@ mod tests {
             (addr, hits)
         }
 
-        pub(super) fn route(prefix: &'static str, responses: Vec<MockResponse>) -> MockRoute {
+        pub(crate) fn route(prefix: &'static str, responses: Vec<MockResponse>) -> MockRoute {
             MockRoute { prefix, responses }
         }
 
-        pub(super) fn json_response(status: StatusCode, body: &str) -> MockResponse {
+        pub(crate) fn json_response(status: StatusCode, body: &str) -> MockResponse {
             (
                 status,
                 vec![("content-type", "application/json")],
