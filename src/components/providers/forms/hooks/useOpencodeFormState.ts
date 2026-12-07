@@ -9,6 +9,7 @@ import {
   isKnownOpencodeOptionKey,
   parseOpencodeConfig,
   toOpencodeExtraOptions,
+  toOpencodeModels,
 } from "../helpers/opencodeFormUtils";
 import { useSettingsConfigSync } from "./useSettingsConfigSync";
 
@@ -145,7 +146,7 @@ export function useOpencodeFormState({
             }
           : headers,
       );
-      setOpencodeModels(isPlainObject(config?.models) ? config.models : {});
+      setOpencodeModels(toOpencodeModels(config?.models));
       setOpencodeExtraOptions((prev) =>
         keepDrafts
           ? {

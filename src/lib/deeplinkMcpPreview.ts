@@ -1,3 +1,5 @@
+import { tryDecodeBase64Utf8 } from "@/lib/utils/base64";
+
 /**
  * Read-only summary of an MCP server definition taken from a deep link, for
  * the import confirmation dialog. Env and header values may hold secrets, so
@@ -135,4 +137,39 @@ export function describeMcpServerSpec(spec: unknown): McpServerPreview {
   if (cwd !== undefined && cwd !== "") preview.cwd = revealInvisible(cwd);
   if (url !== undefined) preview.url = revealInvisible(url);
   return preview;
+}
+
+export type McpDeeplinkPreview =
+  | { ok: true; servers: Array<{ id: string; preview: McpServerPreview }> }
+  | { ok: false };
+
+/**
+ * Decodes and parses the `config` of an MCP deep link the way the backend
+ * import does. Anything the backend would reject, or that cannot be shown in
+ * full (no servers), is not ok, so the dialog can refuse to import it.
+ */
+export function parseMcpDeeplinkPreview(config?: string): McpDeeplinkPreview {
+  if (!config) return { ok: false };
+  const decoded = tryDecodeBase64Utf8(config);
+  if (decoded === null) return { ok: false };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decoded);
+  } catch {
+    return { ok: false };
+  }
+
+  const mcpServers = isRecord(parsed) ? parsed.mcpServers : undefined;
+  if (!isRecord(mcpServers)) return { ok: false };
+  const entries = Object.entries(mcpServers);
+  if (entries.length === 0) return { ok: false };
+
+  return {
+    ok: true,
+    servers: entries.map(([id, spec]) => ({
+      id,
+      preview: describeMcpServerSpec(spec),
+    })),
+  };
 }

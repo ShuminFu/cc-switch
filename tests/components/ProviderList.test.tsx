@@ -526,6 +526,40 @@ describe("ProviderList Component", () => {
       expect(screen.getByTestId("provider-card-plain")).toBeInTheDocument();
     });
 
+    it("keeps the match-count live region mounted while the search is open", () => {
+      renderList([
+        createProvider({
+          id: "zhipu",
+          name: "Zhipu Relay",
+          settingsConfig: {
+            env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "GLM-4.6" },
+          },
+        }),
+        createProvider({ id: "plain", name: "Plain" }),
+      ]);
+
+      const searchInput = openSearch();
+      // dnd-kit renders its own status region, so find ours via the input.
+      const countRegion = () =>
+        document.getElementById(
+          searchInput.getAttribute("aria-describedby") ?? "",
+        );
+      const liveRegion = countRegion();
+      expect(liveRegion).not.toBeNull();
+      expect(liveRegion).toHaveAttribute("role", "status");
+      expect(liveRegion).toHaveAttribute("aria-live", "polite");
+      expect(liveRegion).toHaveTextContent("");
+
+      fireEvent.change(searchInput, { target: { value: "glm-4.6" } });
+      expect(countRegion()).toBe(liveRegion);
+      expect(liveRegion).toHaveTextContent("1 of 2");
+
+      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+      expect(liveRegion).toBeInTheDocument();
+      expect(countRegion()).toBe(liveRegion);
+      expect(liveRegion).toHaveTextContent("");
+    });
+
     it("matches a Codex provider by the model in its TOML config", () => {
       renderList(
         [

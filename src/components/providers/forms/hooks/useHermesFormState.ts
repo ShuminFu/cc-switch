@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo } from "react";
 import type { AppId } from "@/lib/api";
+import { isPlainObject } from "@/lib/requestOverrides";
 import { useProvidersQuery } from "@/lib/query/queries";
 import { useSettingsConfigSync } from "./useSettingsConfigSync";
 import {
@@ -71,6 +72,17 @@ function parseHermesField<T>(
   }
 }
 
+/**
+ * The models a settingsConfig value can show in the model editor. Entries
+ * that are not objects (e.g. `null` typed in the JSON editor) would crash the
+ * editor, so they are left out.
+ */
+function toHermesModels(value: unknown): HermesModel[] {
+  return Array.isArray(value)
+    ? (value.filter(isPlainObject) as unknown as HermesModel[])
+    : [];
+}
+
 function parseRateLimitDelay(raw: unknown): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= 0
     ? raw
@@ -120,7 +132,7 @@ export function useHermesFormState({
 
   const [hermesModels, setHermesModels] = useState<HermesModel[]>(() => {
     if (appId !== "hermes") return [];
-    return parseHermesField<HermesModel[]>(initialData, "models", []);
+    return toHermesModels(initialData?.settingsConfig?.models);
   });
 
   const [hermesRateLimitDelay, setHermesRateLimitDelay] = useState<
@@ -141,7 +153,7 @@ export function useHermesFormState({
         (stringField(config?.api_mode) as HermesApiMode) ||
           HERMES_DEFAULT_API_MODE,
       );
-      setHermesModels(Array.isArray(config?.models) ? config.models : []);
+      setHermesModels(toHermesModels(config?.models));
       setHermesRateLimitDelay(parseRateLimitDelay(config?.rate_limit_delay));
     },
     [],

@@ -159,6 +159,25 @@ describe("useHermesFormState settingsConfig sync", () => {
     },
   );
 
+  it("leaves out model entries the editors cannot render", () => {
+    const { result, editJson } = renderHermesFormState(base);
+
+    expect(() =>
+      editJson({ ...base, models: [null, 7, "x", [], { id: "model-b" }] }),
+    ).not.toThrow();
+
+    expect(result.current.hermesModels).toEqual([{ id: "model-b" }]);
+  });
+
+  it("leaves out unusable model entries of a saved config on load", () => {
+    const { result } = renderHermesFormState({
+      ...base,
+      models: [null, { id: "saved" }],
+    });
+
+    expect(result.current.hermesModels).toEqual([{ id: "saved" }]);
+  });
+
   it("does not parse settingsConfig for other apps", () => {
     const parse = vi.spyOn(JSON, "parse");
     const marker = JSON.stringify({ base_url: "https://marker.example.com" });

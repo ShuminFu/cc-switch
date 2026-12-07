@@ -19,6 +19,7 @@ import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
+import { parseMcpDeeplinkPreview } from "@/lib/deeplinkMcpPreview";
 
 interface DeeplinkError {
   url: string;
@@ -135,7 +136,13 @@ export function DeepLinkImportDialog() {
     (request.resource === "provider" || !request.resource) &&
     !request.apiKey?.trim();
   const typedApiKey = enteredApiKey.trim();
-  const canImport = !needsApiKey || typedApiKey !== "";
+  // An MCP link is imported only if its servers could be shown in full first.
+  const mcpPreviewOk = useMemo(
+    () =>
+      request?.resource !== "mcp" || parseMcpDeeplinkPreview(request.config).ok,
+    [request],
+  );
+  const canImport = (!needsApiKey || typedApiKey !== "") && mcpPreviewOk;
 
   useEffect(() => {
     setEnteredApiKey("");

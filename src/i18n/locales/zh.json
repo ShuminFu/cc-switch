@@ -2551,6 +2551,7 @@
       "headers": "HTTP 请求头（值已隐藏）",
       "otherFields": "其他设置（疑似密钥的值已隐藏）",
       "localCommandNotice": "将在本机运行本地命令，请仅在信任来源时导入。",
+      "previewError": "无法预览此 MCP 定义，因此不能导入。链接可能已损坏，或不包含有效的 MCP 服务器配置。",
       "enabledWarning": "导入后将立即写入所有指定应用的配置文件"
     },
     "prompt": {
@@ -2721,10 +2722,6 @@
       },
       "actions": {
         "save": "保存配置"
-      },
-      "toast": {
-        "saved": "路由配置已保存",
-        "saveFailed": "保存失败: {{error}}"
       },
       "invalidPort": "端口无效，请输入 1024-65535 之间的数字",
       "invalidAddress": "地址无效，请输入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",

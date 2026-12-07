@@ -7,6 +7,7 @@ import {
 } from "@dnd-kit/sortable";
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -218,6 +219,7 @@ export function ProviderList({
   const [searchTerm, setSearchTerm] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchCountId = useId();
   const { data: claudeDesktopStatus } = useQuery({
     queryKey: ["claudeDesktopStatus"],
     queryFn: () => providersApi.getClaudeDesktopStatus(),
@@ -524,6 +526,7 @@ export function ProviderList({
                   aria-label={t("provider.searchAriaLabel", {
                     defaultValue: "Search providers",
                   })}
+                  aria-describedby={searchCountId}
                   className="pr-16 pl-9"
                 />
                 {searchTerm && (
@@ -559,18 +562,22 @@ export function ProviderList({
                         "Matches provider name, notes, URL, and model IDs.",
                     })}
                   </span>
-                  {isFiltering && (
-                    <span
-                      className="font-medium text-foreground"
-                      aria-live="polite"
-                    >
-                      {t("provider.searchResultCount", {
-                        count: filteredProviders.length,
-                        total: sortedProviders.length,
-                        defaultValue: "{{count}} of {{total}}",
-                      })}
-                    </span>
-                  )}
+                  {/* Mounted with the panel so screen readers announce the first count too. */}
+                  <span
+                    id={searchCountId}
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className="font-medium text-foreground"
+                  >
+                    {isFiltering
+                      ? t("provider.searchResultCount", {
+                          count: filteredProviders.length,
+                          total: sortedProviders.length,
+                          defaultValue: "{{count}} of {{total}}",
+                        })
+                      : null}
+                  </span>
                 </span>
                 <span>
                   {t("provider.searchCloseHint", {

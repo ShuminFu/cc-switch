@@ -2551,6 +2551,7 @@
       "headers": "HTTP headers (values hidden)",
       "otherFields": "Other settings (secret-looking values hidden)",
       "localCommandNotice": "Runs a local command on this computer. Only import it if you trust the source.",
+      "previewError": "This MCP definition cannot be previewed, so it cannot be imported. The link may be damaged or not contain a valid MCP server config.",
       "enabledWarning": "After import, configurations will be written to all specified apps immediately"
     },
     "prompt": {
@@ -2721,10 +2722,6 @@
       },
       "actions": {
         "save": "Save Configuration"
-      },
-      "toast": {
-        "saved": "Routing configuration saved",
-        "saveFailed": "Save failed: {{error}}"
       },
       "invalidPort": "Invalid port, please enter a number between 1024-65535",
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",

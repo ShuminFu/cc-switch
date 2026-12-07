@@ -163,6 +163,42 @@ describe("useOpenclawFormState", () => {
       expect(result.current.openclawModels).toEqual([]);
     });
 
+    it("leaves out model entries the editors cannot render", () => {
+      const { result, editJson } = renderOpenclawFormState(base);
+
+      expect(() =>
+        editJson({ ...base, models: [null, 7, "x", [], model("model-b")] }),
+      ).not.toThrow();
+
+      expect(result.current.openclawModels).toEqual([model("model-b")]);
+    });
+
+    it("drops a model input that is not an array", () => {
+      const { result, editJson } = renderOpenclawFormState(base);
+
+      editJson({
+        ...base,
+        models: [
+          { ...model("half-typed"), input: {} },
+          { ...model("with-input"), input: ["text", "image"] },
+        ],
+      });
+
+      expect(result.current.openclawModels).toEqual([
+        model("half-typed"),
+        { ...model("with-input"), input: ["text", "image"] },
+      ]);
+    });
+
+    it("leaves out unusable model entries of a saved config on load", () => {
+      const { result } = renderOpenclawFormState({
+        ...base,
+        models: [null, { ...model("saved"), input: "text" }],
+      });
+
+      expect(result.current.openclawModels).toEqual([model("saved")]);
+    });
+
     it("does not parse settingsConfig for other apps", () => {
       const parse = vi.spyOn(JSON, "parse");
       const marker = JSON.stringify({ baseUrl: "https://marker.example.com" });
