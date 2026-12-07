@@ -346,26 +346,105 @@ pub async fn set_app_config_dir_override(
     Ok(true)
 }
 
+/// 按 `enabled` 启用或禁用开机自启（阻塞操作：macOS 上调用 osascript，可能停在自动化权限弹窗上）
+fn apply_auto_launch(enabled: bool) -> Result<(), crate::error::AppError> {
+    if enabled {
+        crate::auto_launch::enable_auto_launch()
+    } else {
+        crate::auto_launch::disable_auto_launch()
+    }
+}
+
+/// 处理开机自启系统调用的结果。
+///
+/// 失败时经 `restore_flag` 把 `launch_on_startup` 恢复为请求前的值（`!enabled`），
+/// 再返回与以往格式相同的错误字符串。失败后不回读系统状态：auto-launch 在 macOS 上的
+/// `is_enabled()` 会再次调用 osascript，且在 osascript 失败时返回 `Ok(false)`；
+/// Linux 上部分写入的 `.desktop` 文件也会被读成已启用。
+fn settle_auto_launch(
+    enabled: bool,
+    outcome: Result<(), String>,
+    restore_flag: impl FnOnce(bool),
+) -> Result<(), String> {
+    outcome.map_err(|e| {
+        restore_flag(!enabled);
+        if enabled {
+            format!("启用开机自启失败: {e}")
+        } else {
+            format!("禁用开机自启失败: {e}")
+        }
+    })
+}
+
+/// 把设置中的 `launch_on_startup` 写回为 `value`（失败只记录日志）
+fn restore_launch_on_startup(value: bool) {
+    if let Err(e) = crate::settings::update_settings_with(|cur| crate::settings::AppSettings {
+        launch_on_startup: value,
+        ..cur.clone()
+    }) {
+        log::warn!("开机自启设置失败后恢复 launchOnStartup={value} 失败: {e}");
+    }
+}
+
 /// 设置开机自启
+///
+/// 系统调用在阻塞线程池中执行，不占用与本地代理共享的异步工作线程。
+/// 失败时设置文件中的 `launch_on_startup` 恢复为请求前的值，前端随后重新读取设置。
 #[tauri::command]
 pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
-    if enabled {
-        crate::auto_launch::enable_auto_launch().map_err(|e| format!("启用开机自启失败: {e}"))?;
-    } else {
-        crate::auto_launch::disable_auto_launch().map_err(|e| format!("禁用开机自启失败: {e}"))?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let outcome = apply_auto_launch(enabled).map_err(|e| e.to_string());
+        settle_auto_launch(enabled, outcome, restore_launch_on_startup)
+    })
+    .await;
+    match outcome {
+        Ok(result) => result?,
+        Err(join_err) => settle_auto_launch(
+            enabled,
+            Err(join_err.to_string()),
+            restore_launch_on_startup,
+        )?,
     }
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_settings_for_save, preserve_backend_owned_fields};
+    use super::{merge_settings_for_save, preserve_backend_owned_fields, settle_auto_launch};
     use crate::app_config::AppType;
     use crate::settings::{
         AppSettings, CodexOfficialHistoryUnifyMigration, CodexProviderTemplateMigration,
         CodexThirdPartyHistoryProviderBucketMigration, LocalMigrations, S3SyncSettings,
         WebDavSyncSettings,
     };
+
+    #[test]
+    fn settle_auto_launch_restores_previous_value_on_failure() {
+        for enabled in [true, false] {
+            let mut restored = None;
+            let err = settle_auto_launch(enabled, Err("denied".to_string()), |value| {
+                restored = Some(value)
+            })
+            .expect_err("a failed OS call must be reported");
+            assert_eq!(restored, Some(!enabled), "the previous value is persisted");
+            let expected = if enabled {
+                "启用开机自启失败: denied"
+            } else {
+                "禁用开机自启失败: denied"
+            };
+            assert_eq!(err, expected, "the error format is unchanged");
+        }
+    }
+
+    #[test]
+    fn settle_auto_launch_leaves_settings_alone_on_success() {
+        for enabled in [true, false] {
+            let mut restored = None;
+            settle_auto_launch(enabled, Ok(()), |value| restored = Some(value))
+                .expect("success passes through");
+            assert_eq!(restored, None, "a successful call must not touch settings");
+        }
+    }
 
     #[test]
     fn save_settings_should_preserve_existing_webdav_when_payload_omits_it() {

@@ -546,6 +546,60 @@ impl DownloadedRepo {
     }
 }
 
+/// 在阻塞线程池中执行 skill 的文件系统重活（解压、复制、扫描、哈希），避免占用 tokio 工作线程或主线程。
+///
+/// 闭包返回的错误原样透传（`downcast_ref` 仍然有效）；闭包 panic 时映射为错误。
+/// 外层 future 被丢弃时闭包不会被取消，而是在后台跑完，其输出随后由运行时丢弃。
+pub(crate) async fn run_skill_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match tauri::async_runtime::spawn_blocking(f).await {
+        Ok(result) => result,
+        Err(err) => Err(anyhow!("Skill background task failed: {err}")),
+    }
+}
+
+/// 在阻塞线程池中以 `tmp` 为工作目录执行 `work`，并把临时目录 guard 连同结果一起交回。
+///
+/// guard 被移入闭包而不是留在调用方：外层 future 在闭包运行期间被丢弃（例如 `download_repo`
+/// 外层的 60 秒超时在解压途中触发，调用方返回 `DOWNLOAD_TIMEOUT`）时，闭包仍会在后台跑完，
+/// 随后运行时丢弃它的输出（含 guard），临时目录随之删除。若 guard 留在调用方，超时会先删除目录，
+/// 而仍在写入的解压器又会用 `create_dir_all` 把目录重建出来，留下无人清理的残留。
+async fn run_in_temp_dir_blocking<T, F>(
+    tmp: tempfile::TempDir,
+    work: F,
+) -> Result<(tempfile::TempDir, Result<T>)>
+where
+    T: Send + 'static,
+    F: FnOnce(&Path) -> Result<T> + Send + 'static,
+{
+    run_skill_blocking(move || {
+        let result = work(tmp.path());
+        Ok((tmp, result))
+    })
+    .await
+}
+
+/// `install` 第一阶段（阻塞线程）的结论
+enum InstallPlan {
+    /// 同一仓库的同名 skill 已安装：已为当前应用启用并写库，直接返回
+    AlreadyInstalled(InstalledSkill),
+    /// 新安装：目标位置（及是否需要下载）
+    Fresh(InstallTarget),
+}
+
+/// 新安装的目标位置
+struct InstallTarget {
+    /// SSOT 中的安装目录名（来源路径的最后一段）
+    install_name: String,
+    /// 仓库内的来源相对路径（已校验）
+    source_rel: PathBuf,
+    /// SSOT 中的目标目录
+    dest: PathBuf,
+    /// 目标目录尚不存在，需要下载仓库
+    needs_download: bool,
+}
+
 /// 复制模式下写入应用目录副本中的隐藏标记文件，内容为副本写入时的 `compute_dir_hash`。
 ///
 /// 以 `.` 开头：`compute_dir_hash`、目录扫描与 skills.zip 打包都会忽略它。
@@ -968,12 +1022,71 @@ impl SkillService {
     /// 1. 下载到 SSOT 目录
     /// 2. 保存到数据库
     /// 3. 同步到启用的应用目录
+    ///
+    /// 只有网络下载在异步上下文中进行；校验、复制、哈希、写库与应用目录同步都在阻塞线程池中执行。
     pub async fn install(
         &self,
         db: &Arc<Database>,
         skill: &DiscoverableSkill,
         current_app: &AppType,
     ) -> Result<InstalledSkill> {
+        let plan = {
+            let db = Arc::clone(db);
+            let skill = skill.clone();
+            let current_app = current_app.clone();
+            run_skill_blocking(move || Self::prepare_install(&db, &skill, &current_app)).await?
+        };
+        let target = match plan {
+            InstallPlan::AlreadyInstalled(updated) => return Ok(updated),
+            InstallPlan::Fresh(target) => target,
+        };
+
+        // 如果已存在则跳过下载
+        let downloaded = if target.needs_download {
+            let repo = SkillRepo {
+                owner: skill.repo_owner.clone(),
+                name: skill.repo_name.clone(),
+                branch: skill.repo_branch.clone(),
+                enabled: true,
+            };
+
+            // 下载仓库（临时目录由 `downloaded` 持有，任何返回路径都会删除它）
+            let downloaded = timeout(
+                std::time::Duration::from_secs(60),
+                self.download_repo(&repo),
+            )
+            .await
+            .map_err(|_| {
+                anyhow!(format_skill_error(
+                    "DOWNLOAD_TIMEOUT",
+                    &[
+                        ("owner", &repo.owner),
+                        ("name", &repo.name),
+                        ("timeout", "60")
+                    ],
+                    Some("checkNetwork"),
+                ))
+            })??;
+            Some(downloaded)
+        } else {
+            None
+        };
+
+        let db = Arc::clone(db);
+        let skill = skill.clone();
+        let current_app = current_app.clone();
+        run_skill_blocking(move || {
+            Self::finish_install(&db, &skill, &current_app, target, downloaded)
+        })
+        .await
+    }
+
+    /// `install` 第一阶段：校验目录名，处理同名的已安装记录，确定 SSOT 目标位置。
+    fn prepare_install(
+        db: &Arc<Database>,
+        skill: &DiscoverableSkill,
+        current_app: &AppType,
+    ) -> Result<InstallPlan> {
         let ssot_dir = Self::get_ssot_dir()?;
 
         // 允许多级目录（如 a/b/c），但必须是安全的相对路径。
@@ -1016,7 +1129,7 @@ impl SkillService {
                         updated.name,
                         current_app
                     );
-                    return Ok(updated);
+                    return Ok(InstallPlan::AlreadyInstalled(updated));
                 } else {
                     // 不同仓库的同名 skill，报错
                     return Err(anyhow!(format_skill_error(
@@ -1043,35 +1156,34 @@ impl SkillService {
         }
 
         let dest = ssot_dir.join(&install_name);
+        let needs_download = !dest.exists();
+        Ok(InstallPlan::Fresh(InstallTarget {
+            install_name,
+            source_rel,
+            dest,
+            needs_download,
+        }))
+    }
 
+    /// `install` 下载之后的阶段：复制到 SSOT、计算哈希、写库并同步到当前应用目录。
+    ///
+    /// `downloaded` 在此处（阻塞线程中）用完即丢弃，删除临时目录的开销也不落在异步工作线程上。
+    fn finish_install(
+        db: &Arc<Database>,
+        skill: &DiscoverableSkill,
+        current_app: &AppType,
+        target: InstallTarget,
+        downloaded: Option<DownloadedRepo>,
+    ) -> Result<InstalledSkill> {
+        let InstallTarget {
+            install_name,
+            source_rel,
+            dest,
+            ..
+        } = target;
         let mut repo_branch = skill.repo_branch.clone();
 
-        // 如果已存在则跳过下载
-        if !dest.exists() {
-            let repo = SkillRepo {
-                owner: skill.repo_owner.clone(),
-                name: skill.repo_name.clone(),
-                branch: skill.repo_branch.clone(),
-                enabled: true,
-            };
-
-            // 下载仓库（临时目录由 `downloaded` 持有，本分支任何返回路径都会删除它）
-            let downloaded = timeout(
-                std::time::Duration::from_secs(60),
-                self.download_repo(&repo),
-            )
-            .await
-            .map_err(|_| {
-                anyhow!(format_skill_error(
-                    "DOWNLOAD_TIMEOUT",
-                    &[
-                        ("owner", &repo.owner),
-                        ("name", &repo.name),
-                        ("timeout", "60")
-                    ],
-                    Some("checkNetwork"),
-                ))
-            })??;
+        if let Some(downloaded) = downloaded {
             repo_branch = downloaded.branch.clone();
             let temp_dir = downloaded.root();
 
@@ -1283,6 +1395,7 @@ impl SkillService {
     ///
     /// 仅检查有 repo_owner 的 Skill（本地 Skill 跳过），
     /// 按仓库分组下载，避免重复下载同一仓库。
+    /// 每组的扫描与哈希计算在阻塞线程池中进行。
     pub async fn check_updates(&self, db: &Arc<Database>) -> Result<Vec<SkillUpdateInfo>> {
         let skills = db.get_all_installed_skills()?;
         let mut updates = Vec::new();
@@ -1304,17 +1417,17 @@ impl SkillService {
                 .push(skill);
         }
 
-        let ssot_dir = Self::get_ssot_dir()?;
+        let ssot_dir = run_skill_blocking(Self::get_ssot_dir).await?;
 
-        for ((owner, name, branch), group_skills) in &repo_groups {
+        for ((owner, name, branch), group_skills) in repo_groups {
             let repo = SkillRepo {
-                owner: owner.clone(),
-                name: name.clone(),
-                branch: branch.clone(),
+                owner,
+                name,
+                branch,
                 enabled: true,
             };
 
-            // 下载仓库 ZIP（临时目录随 `downloaded` 在本轮循环结束时删除）
+            // 下载仓库 ZIP（临时目录随 `downloaded` 在本组检查结束时删除）
             let downloaded = match timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
@@ -1323,80 +1436,111 @@ impl SkillService {
             {
                 Ok(Ok(result)) => result,
                 Ok(Err(e)) => {
-                    log::warn!("检查更新时下载 {}/{} 失败: {e}", owner, name);
+                    log::warn!("检查更新时下载 {}/{} 失败: {e}", repo.owner, repo.name);
                     continue;
                 }
                 Err(_) => {
-                    log::warn!("检查更新时下载 {}/{} 超时", owner, name);
+                    log::warn!("检查更新时下载 {}/{} 超时", repo.owner, repo.name);
                     continue;
                 }
             };
 
-            let temp_dir = downloaded.root();
-
-            // 扫描仓库中的所有 Skill 目录
-            let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-            let _ = self.scan_dir_recursive(temp_dir, temp_dir, &repo, &mut remote_skills);
-
-            for skill in group_skills {
-                // 在远程仓库中找到匹配的 Skill 目录
-                let remote_match = remote_skills.iter().find(|rs| {
-                    // 匹配方式：安装名称的最后一段
-                    let remote_install_name =
-                        rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
-                    remote_install_name.eq_ignore_ascii_case(&skill.directory)
-                });
-
-                let remote_skill_dir = match remote_match {
-                    Some(rs) => match Self::resolve_skill_source_dir(temp_dir, &rs.directory) {
-                        Some(path) => path,
-                        None => continue,
-                    },
-                    None => continue,
-                };
-
-                let remote_hash = match Self::compute_dir_hash(&remote_skill_dir) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        log::warn!("计算远程哈希失败 {}: {e}", skill.id);
-                        continue;
-                    }
-                };
-
-                // 本地哈希：优先数据库，否则实时计算
-                let local_hash = match &skill.content_hash {
-                    Some(h) => Some(h.clone()),
-                    None => {
-                        let local_dir = ssot_dir.join(&skill.directory);
-                        if local_dir.exists() {
-                            match Self::compute_dir_hash(&local_dir) {
-                                Ok(h) => {
-                                    let _ = db.update_skill_hash(&skill.id, &h, 0);
-                                    Some(h)
-                                }
-                                Err(_) => None,
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                };
-
-                if local_hash.as_deref() != Some(&remote_hash) {
-                    updates.push(SkillUpdateInfo {
-                        id: skill.id.clone(),
-                        name: skill.name.clone(),
-                        current_hash: local_hash,
-                        remote_hash,
-                    });
-                }
+            let label = format!("{}/{}", repo.owner, repo.name);
+            let db = Arc::clone(db);
+            let ssot_dir = ssot_dir.clone();
+            match run_skill_blocking(move || {
+                Ok(Self::check_group_updates(
+                    &db,
+                    &ssot_dir,
+                    &repo,
+                    &group_skills,
+                    downloaded,
+                ))
+            })
+            .await
+            {
+                Ok(group_updates) => updates.extend(group_updates),
+                Err(e) => log::warn!("检查更新时处理 {label} 失败: {e}"),
             }
         }
 
         Ok(updates)
     }
 
+    /// 对比一个仓库分组中各 Skill 的本地与远程哈希（阻塞操作：扫描仓库并逐个计算目录哈希）。
+    fn check_group_updates(
+        db: &Arc<Database>,
+        ssot_dir: &Path,
+        repo: &SkillRepo,
+        group_skills: &[InstalledSkill],
+        downloaded: DownloadedRepo,
+    ) -> Vec<SkillUpdateInfo> {
+        let mut updates = Vec::new();
+        let temp_dir = downloaded.root();
+
+        // 扫描仓库中的所有 Skill 目录
+        let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
+        let _ = Self::scan_dir_recursive(temp_dir, temp_dir, repo, &mut remote_skills);
+
+        for skill in group_skills {
+            // 在远程仓库中找到匹配的 Skill 目录
+            let remote_match = remote_skills.iter().find(|rs| {
+                // 匹配方式：安装名称的最后一段
+                let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
+                remote_install_name.eq_ignore_ascii_case(&skill.directory)
+            });
+
+            let remote_skill_dir = match remote_match {
+                Some(rs) => match Self::resolve_skill_source_dir(temp_dir, &rs.directory) {
+                    Some(path) => path,
+                    None => continue,
+                },
+                None => continue,
+            };
+
+            let remote_hash = match Self::compute_dir_hash(&remote_skill_dir) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!("计算远程哈希失败 {}: {e}", skill.id);
+                    continue;
+                }
+            };
+
+            // 本地哈希：优先数据库，否则实时计算
+            let local_hash = match &skill.content_hash {
+                Some(h) => Some(h.clone()),
+                None => {
+                    let local_dir = ssot_dir.join(&skill.directory);
+                    if local_dir.exists() {
+                        match Self::compute_dir_hash(&local_dir) {
+                            Ok(h) => {
+                                let _ = db.update_skill_hash(&skill.id, &h, 0);
+                                Some(h)
+                            }
+                            Err(_) => None,
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+
+            if local_hash.as_deref() != Some(&remote_hash) {
+                updates.push(SkillUpdateInfo {
+                    id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    current_hash: local_hash,
+                    remote_hash,
+                });
+            }
+        }
+
+        updates
+    }
+
     /// 更新单个 Skill（重新下载并替换本地文件）
+    ///
+    /// 下载之后的扫描、备份、换入、哈希、写库与应用目录同步都在阻塞线程池中执行。
     pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
         let skill = db
             .get_installed_skill(skill_id)?
@@ -1416,13 +1560,11 @@ impl SkillService {
         };
 
         let repo = SkillRepo {
-            owner: owner.clone(),
-            name: name.clone(),
-            branch: branch.clone(),
+            owner,
+            name,
+            branch,
             enabled: true,
         };
-
-        let ssot_dir = Self::get_ssot_dir()?;
 
         // 下载仓库（临时目录由 `downloaded` 持有，任何返回路径都会删除它）
         let downloaded = timeout(
@@ -1433,16 +1575,34 @@ impl SkillService {
         .map_err(|_| {
             anyhow!(format_skill_error(
                 "DOWNLOAD_TIMEOUT",
-                &[("owner", &owner), ("name", &name), ("timeout", "60")],
+                &[
+                    ("owner", &repo.owner),
+                    ("name", &repo.name),
+                    ("timeout", "60")
+                ],
                 Some("checkNetwork"),
             ))
         })??;
+
+        let db = Arc::clone(db);
+        run_skill_blocking(move || Self::apply_downloaded_update(&db, &skill, &repo, downloaded))
+            .await
+    }
+
+    /// `update_skill` 下载之后的阶段：在仓库中定位 Skill，备份并换入 SSOT，更新记录并同步到已启用的应用。
+    fn apply_downloaded_update(
+        db: &Arc<Database>,
+        skill: &InstalledSkill,
+        repo: &SkillRepo,
+        downloaded: DownloadedRepo,
+    ) -> Result<InstalledSkill> {
+        let ssot_dir = Self::get_ssot_dir()?;
         let used_branch = downloaded.branch.clone();
         let temp_dir = downloaded.root();
 
         // 在解压的仓库中查找 Skill 源目录
         let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-        let _ = self.scan_dir_recursive(temp_dir, temp_dir, &repo, &mut remote_skills);
+        let _ = Self::scan_dir_recursive(temp_dir, temp_dir, repo, &mut remote_skills);
 
         let remote_match = remote_skills
             .iter()
@@ -1470,7 +1630,7 @@ impl SkillService {
 
         // 备份旧文件后换入新文件；备份失败时中止，SSOT 保持原样
         let dest = ssot_dir.join(&skill.directory);
-        Self::replace_installed_skill_dir(&skill, &source, &dest)?;
+        Self::replace_installed_skill_dir(skill, &source, &dest)?;
         drop(downloaded);
 
         // 计算新哈希 + 解析新元数据
@@ -1485,8 +1645,8 @@ impl SkillService {
             .and_then(Self::extract_doc_path_from_url)
             .unwrap_or_else(|| format!("{}/SKILL.md", skill.directory.trim_end_matches('/')));
         let readme_url = Some(Self::build_skill_doc_url(
-            &owner,
-            &name,
+            &repo.owner,
+            &repo.name,
             &used_branch,
             &doc_path,
         ));
@@ -2540,7 +2700,7 @@ impl SkillService {
         Ok(skills)
     }
 
-    /// 从仓库获取技能列表
+    /// 从仓库获取技能列表（下载后在阻塞线程池中扫描）
     async fn fetch_repo_skills(&self, repo: &SkillRepo) -> Result<Vec<DiscoverableSkill>> {
         let downloaded = timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
             .await
@@ -2556,19 +2716,20 @@ impl SkillService {
                 ))
             })??;
 
-        // 扫描失败经 `?` 返回时，临时目录同样随 `downloaded` 删除
-        let mut skills = Vec::new();
-        let scan_dir = downloaded.root();
         let mut resolved_repo = repo.clone();
         resolved_repo.branch = downloaded.branch.clone();
-        self.scan_dir_recursive(scan_dir, scan_dir, &resolved_repo, &mut skills)?;
-
-        Ok(skills)
+        // `downloaded` 移入闭包：扫描结束（或经 `?` 失败返回）时在阻塞线程中删除临时目录
+        run_skill_blocking(move || {
+            let mut skills = Vec::new();
+            let scan_dir = downloaded.root();
+            Self::scan_dir_recursive(scan_dir, scan_dir, &resolved_repo, &mut skills)?;
+            Ok(skills)
+        })
+        .await
     }
 
     /// 递归扫描目录查找 SKILL.md
     fn scan_dir_recursive(
-        &self,
         current_dir: &Path,
         base_dir: &Path,
         repo: &SkillRepo,
@@ -2594,7 +2755,7 @@ impl SkillService {
                 .replace('\\', "/");
 
             if let Ok(skill) =
-                self.build_skill_from_metadata(&skill_md, &directory, &doc_path, repo)
+                Self::build_skill_from_metadata(&skill_md, &directory, &doc_path, repo)
             {
                 skills.push(skill);
             }
@@ -2607,7 +2768,7 @@ impl SkillService {
             let path = entry.path();
 
             if path.is_dir() {
-                self.scan_dir_recursive(&path, base_dir, repo, skills)?;
+                Self::scan_dir_recursive(&path, base_dir, repo, skills)?;
             }
         }
 
@@ -2616,13 +2777,12 @@ impl SkillService {
 
     /// 从 SKILL.md 构建技能对象
     fn build_skill_from_metadata(
-        &self,
         skill_md: &Path,
         directory: &str,
         doc_path: &str,
         repo: &SkillRepo,
     ) -> Result<DiscoverableSkill> {
-        let meta = self.parse_skill_metadata(skill_md)?;
+        let meta = Self::parse_skill_metadata_static(skill_md)?;
 
         Ok(DiscoverableSkill {
             key: format!("{}/{}:{}", repo.owner, repo.name, directory),
@@ -2639,11 +2799,6 @@ impl SkillService {
             repo_name: repo.name.clone(),
             repo_branch: repo.branch.clone(),
         })
-    }
-
-    /// 解析技能元数据
-    fn parse_skill_metadata(&self, path: &Path) -> Result<SkillMetadata> {
-        Self::parse_skill_metadata_static(path)
     }
 
     /// 静态方法：解析技能元数据
@@ -2827,8 +2982,9 @@ impl SkillService {
     ///
     /// 返回的 [`DownloadedRepo`] 持有临时目录：调用方用完后丢弃即可删除，
     /// 超时丢弃整个 future、`?` 提前返回等任何路径都不会留下临时目录。
+    /// 解压在阻塞线程池中进行，期间临时目录 guard 由解压闭包持有（见 [`run_in_temp_dir_blocking`]）。
     async fn download_repo(&self, repo: &SkillRepo) -> Result<DownloadedRepo> {
-        let tmp = tempfile::tempdir()?;
+        let mut tmp = tempfile::tempdir()?;
 
         let mut branches = Vec::new();
         if !repo.branch.is_empty() && !repo.branch.eq_ignore_ascii_case("HEAD") {
@@ -2848,7 +3004,15 @@ impl SkillService {
                 repo.owner, repo.name, branch
             );
 
-            let result = self.download_and_extract(&url, tmp.path()).await;
+            let result = match self.download_archive(&url).await {
+                Ok(body) => {
+                    // guard 随闭包移入阻塞线程并随结果交回；闭包 panic 时 guard 在其中被丢弃
+                    let (returned, result) = Self::extract_repo_archive_blocking(body, tmp).await?;
+                    tmp = returned;
+                    result
+                }
+                Err(e) => Err(e),
+            };
             match result {
                 Ok(()) => {
                     return Ok(DownloadedRepo {
@@ -2862,10 +3026,7 @@ impl SkillService {
                     if e.downcast_ref::<ArchiveTooLarge>().is_some() {
                         return Err(e);
                     }
-                    // 清掉失败分支可能留下的部分解压内容，避免与下一个分支混在一起。
-                    // 只清空内容、保留 tempfile 以私有权限创建的目录本身：删除后再按同名重建
-                    // 会在共享临时目录中留下可被他人抢先创建（例如换成符号链接）的窗口。
-                    clear_dir_contents(tmp.path());
+                    // 失败分支可能留下的部分解压内容已在解压闭包中清空，下一个分支复用同一私有目录
                     last_error = Some(e);
                     continue;
                 }
@@ -2875,8 +3036,8 @@ impl SkillService {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 
-    /// 下载并解压 ZIP
-    async fn download_and_extract(&self, url: &str, dest: &Path) -> Result<()> {
+    /// 下载仓库 ZIP 到内存（受 `MAX_SKILL_ARCHIVE_BYTES` 限制）
+    async fn download_archive(&self, url: &str) -> Result<Vec<u8>> {
         let client = crate::proxy::http_client::get();
         let mut response = client.get(url).send().await?;
         if !response.status().is_success() {
@@ -2893,7 +3054,7 @@ impl SkillService {
             )));
         }
 
-        let mut budget = ExtractBudget::for_repo_archive();
+        let budget = ExtractBudget::for_repo_archive();
 
         // 限制下载体积：先看 Content-Length，再在流式读取时累计校验（Content-Length 可能缺失或不实）
         if response
@@ -2910,6 +3071,31 @@ impl SkillService {
             body.extend_from_slice(&chunk);
         }
 
+        Ok(body)
+    }
+
+    /// 在阻塞线程池中把仓库 ZIP 解压到 `tmp`，并把临时目录 guard 连同解压结果交回。
+    ///
+    /// 解压失败时在阻塞线程中清空部分解压内容（保留目录本身，供下一个分支复用）。
+    /// 只清空内容、保留 tempfile 以私有权限创建的目录：删除后再按同名重建
+    /// 会在共享临时目录中留下可被他人抢先创建（例如换成符号链接）的窗口。
+    async fn extract_repo_archive_blocking(
+        body: Vec<u8>,
+        tmp: tempfile::TempDir,
+    ) -> Result<(tempfile::TempDir, Result<()>)> {
+        run_in_temp_dir_blocking(tmp, move |dest| {
+            let result = Self::extract_repo_archive(body, dest);
+            if result.is_err() {
+                clear_dir_contents(dest);
+            }
+            result
+        })
+        .await
+    }
+
+    /// 解压 GitHub 仓库归档（阻塞操作）
+    fn extract_repo_archive(body: Vec<u8>, dest: &Path) -> Result<()> {
+        let mut budget = ExtractBudget::for_repo_archive();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(body))?;
         if archive.is_empty() {
             return Err(anyhow::anyhow!(format_skill_error(
@@ -4106,6 +4292,10 @@ mod tests {
     }
 
     fn build_zip(entries: &[ZipEntry<'_>]) -> zip::ZipArchive<std::io::Cursor<Vec<u8>>> {
+        zip::ZipArchive::new(std::io::Cursor::new(build_zip_bytes(entries))).expect("read zip")
+    }
+
+    fn build_zip_bytes(entries: &[ZipEntry<'_>]) -> Vec<u8> {
         use std::io::Write;
         use zip::write::SimpleFileOptions;
 
@@ -4123,8 +4313,7 @@ mod tests {
                     .expect("add symlink"),
             }
         }
-        let cursor = writer.finish().expect("finish zip");
-        zip::ZipArchive::new(std::io::Cursor::new(cursor.into_inner())).expect("read zip")
+        writer.finish().expect("finish zip").into_inner()
     }
 
     fn assert_archive_too_large(result: Result<()>) {
@@ -4690,6 +4879,172 @@ mod tests {
         drop(extracted);
 
         assert!(!root.exists(), "the extraction dir must be removed on drop");
+    }
+
+    // ---------- 阻塞线程池 ----------
+
+    #[tokio::test]
+    async fn run_skill_blocking_uses_another_thread() {
+        let caller = std::thread::current().id();
+        let inner = run_skill_blocking(|| Ok(std::thread::current().id()))
+            .await
+            .expect("blocking task should succeed");
+        assert_ne!(caller, inner, "closure must not run on the caller thread");
+    }
+
+    #[tokio::test]
+    async fn run_skill_blocking_passes_errors_through_and_maps_panics() {
+        // 闭包的错误原样透传：调用方仍可 downcast 出具体错误类型
+        let err = run_skill_blocking(|| {
+            Err::<(), _>(anyhow::Error::new(AppEntryBackupFailed {
+                path: "/x".to_string(),
+                reason: "boom".to_string(),
+            }))
+        })
+        .await
+        .expect_err("closure error should propagate");
+        assert!(
+            err.downcast_ref::<AppEntryBackupFailed>().is_some(),
+            "unexpected error: {err:#}"
+        );
+
+        let err = run_skill_blocking(|| -> Result<()> { panic!("extraction exploded") })
+            .await
+            .expect_err("a panic should be mapped to an error");
+        assert!(
+            err.to_string().contains("Skill background task failed"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// GitHub 风格的仓库归档：所有条目位于 `<repo>-<branch>/` 根目录下
+    fn github_style_repo_zip() -> Vec<u8> {
+        build_zip_bytes(&[
+            ZipEntry::Dir("repo-main/"),
+            ZipEntry::File("repo-main/README.md", b"readme"),
+            ZipEntry::Dir("repo-main/skills/"),
+            ZipEntry::Dir("repo-main/skills/demo/"),
+            ZipEntry::File(
+                "repo-main/skills/demo/SKILL.md",
+                b"---\nname: Demo\ndescription: Demo skill\n---\n",
+            ),
+            ZipEntry::File("repo-main/skills/demo/prompt.md", b"hello"),
+            ZipEntry::Symlink("repo-main/skills/demo/alias.md", "prompt.md"),
+        ])
+    }
+
+    #[tokio::test]
+    async fn extract_repo_archive_on_blocking_pool_produces_tree() {
+        let tmp = tempdir().expect("tempdir");
+        let root = tmp.path().to_path_buf();
+
+        let (tmp, result) =
+            SkillService::extract_repo_archive_blocking(github_style_repo_zip(), tmp)
+                .await
+                .expect("blocking task should not fail");
+        result.expect("extraction should succeed");
+        assert_eq!(tmp.path(), root, "the same temp dir guard is handed back");
+
+        assert!(
+            !root.join("repo-main").exists(),
+            "the archive root must be stripped"
+        );
+        assert_eq!(fs::read(root.join("README.md")).expect("readme"), b"readme");
+        let demo = root.join("skills").join("demo");
+        assert!(demo.join("SKILL.md").is_file());
+        assert_eq!(fs::read(demo.join("prompt.md")).expect("prompt"), b"hello");
+        // symlink 条目被物化为普通文件
+        let alias = demo.join("alias.md");
+        assert!(!alias.symlink_metadata().expect("alias").is_symlink());
+        assert_eq!(fs::read(&alias).expect("alias"), b"hello");
+
+        // 解压结果可被扫描出 skill
+        let repo = SkillRepo {
+            owner: "owner".to_string(),
+            name: "repo".to_string(),
+            branch: "main".to_string(),
+            enabled: true,
+        };
+        let mut skills = Vec::new();
+        SkillService::scan_dir_recursive(&root, &root, &repo, &mut skills).expect("scan");
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].directory, "skills/demo");
+        assert_eq!(skills[0].name, "Demo");
+
+        drop(tmp);
+        assert!(!root.exists(), "the temp dir must be removed on drop");
+    }
+
+    #[tokio::test]
+    async fn extract_repo_archive_failure_clears_partial_output_but_keeps_dir() {
+        // `a` 先作为文件写出，随后 `a/b` 需要把它当作目录：第二个条目必然失败
+        let body = build_zip_bytes(&[
+            ZipEntry::Dir("repo-main/"),
+            ZipEntry::File("repo-main/a", b"file"),
+            ZipEntry::File("repo-main/a/b", b"nested"),
+        ]);
+        let tmp = tempdir().expect("tempdir");
+        let root = tmp.path().to_path_buf();
+
+        let (tmp, result) = SkillService::extract_repo_archive_blocking(body, tmp)
+            .await
+            .expect("blocking task should not fail");
+        assert!(result.is_err(), "a conflicting entry must fail extraction");
+        assert!(root.is_dir(), "the private temp dir itself is kept");
+        assert_eq!(
+            fs::read_dir(&root).expect("read dir").count(),
+            0,
+            "partial output must be cleared for the next branch"
+        );
+        drop(tmp);
+    }
+
+    #[tokio::test]
+    async fn dropped_extraction_future_still_cleans_temp_dir() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let tmp = tempdir().expect("tempdir");
+        let root = tmp.path().to_path_buf();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        let work = run_in_temp_dir_blocking(tmp, move |dest| {
+            fs::write(dest.join("partial.txt"), b"partial")?;
+            started_tx.send(()).expect("signal start");
+            release_rx.recv().expect("wait for release");
+            // 模拟外层放弃后解压器继续写入（`extract_zip_archive` 中的 create_dir_all）
+            let late = dest.join("late").join("nested");
+            fs::create_dir_all(&late)?;
+            fs::write(late.join("file.txt"), b"late")?;
+            Ok(())
+        });
+
+        // 与 `download_repo` 外层的超时相同：闭包仍阻塞时外层 future 被丢弃
+        let outcome = tokio::time::timeout(Duration::from_millis(100), work).await;
+        assert!(
+            outcome.is_err(),
+            "the outer future must time out while the closure is blocked"
+        );
+
+        started_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the closure must be running");
+        assert!(
+            root.join("partial.txt").is_file(),
+            "the closure still owns the temp dir after the outer future is dropped"
+        );
+
+        release_tx.send(()).expect("release the closure");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while root.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !root.exists(),
+            "the temp dir must be removed once the abandoned closure finishes"
+        );
     }
 
     /// 用普通文件占住 `skill-backups`：创建备份目录必然失败（不依赖 chmod，root 下同样有效）。
