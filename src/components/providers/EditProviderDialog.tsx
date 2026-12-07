@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Save } from "lucide-react";
+import { Loader2, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { Provider } from "@/types";
@@ -8,8 +8,16 @@ import {
   ProviderForm,
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
+import { requestProviderFormSubmit } from "@/components/providers/forms/helpers/requestProviderFormSubmit";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
 import { isAdditiveProviderApp } from "@/utils/providerCapabilities";
+import { useLastValidValue } from "@/hooks/useLastValidValue";
+
+/** Live settings must be a JSON object; anything else means "use the DB copy". */
+const asSettingsObject = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -33,6 +41,13 @@ export function EditProviderDialog({
 }: EditProviderDialogProps) {
   const { t } = useTranslation();
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  // Unsaved edits in the provider form (Back/Escape ask before discarding).
+  // Not tracked for Claude Desktop / Grok Build yet.
+  const [isFormDirty, setIsFormDirty] = useState(false);
+
+  useEffect(() => {
+    setIsFormDirty(false);
+  }, [open]);
 
   // 默认使用传入的 provider.settingsConfig，若当前编辑对象是"当前生效供应商"，则尝试读取实时配置替换初始值
   const [liveSettings, setLiveSettings] = useState<Record<
@@ -42,6 +57,18 @@ export function EditProviderDialog({
 
   // 使用 ref 标记是否已经加载过，防止重复读取覆盖用户编辑
   const [hasLoadedLive, setHasLoadedLive] = useState(false);
+
+  // Proxy takeover and OpenCode edit the DB copy; every other app reads live
+  // config first. Derived synchronously so those two paths render the form on
+  // the first frame.
+  const needsLiveRead = !isProxyTakeover && appId !== "opencode";
+
+  // Mount ProviderForm once, with the final initialData (live or DB). While
+  // the panel closes (exit animation) it keeps what it showed when it was
+  // last open: a panel closed after loading never flips back to the spinner,
+  // and one closed during the load never mounts the form with DB data.
+  const isWaitingForLive =
+    useLastValidValue(open ? needsLiveRead && !hasLoadedLive : null) ?? false;
 
   useEffect(() => {
     let cancelled = false;
@@ -78,52 +105,29 @@ export function EditProviderDialog({
         return;
       }
 
-      if (appId === "openclaw") {
-        try {
-          const live = await openclawApi.getLiveProvider(provider.id);
-          if (!cancelled && live && typeof live === "object") {
-            setLiveSettings(live);
-          } else if (!cancelled) {
-            setLiveSettings(null);
-          }
-        } catch {
-          if (!cancelled) {
-            setLiveSettings(null);
-          }
-        } finally {
-          if (!cancelled) {
-            setHasLoadedLive(true);
-          }
-        }
-        return;
-      }
-
+      // Every branch below ends with hasLoadedLive = true; any failure or a
+      // non-object live value falls back to the DB (SSOT) settings.
+      let live: Record<string, unknown> | null = null;
       try {
-        const currentId = await providersApi.getCurrent(appId);
-        if (currentId && provider.id === currentId) {
-          try {
-            const live = (await vscodeApi.getLiveProviderSettings(
-              appId,
-            )) as Record<string, unknown>;
-            if (!cancelled && live && typeof live === "object") {
-              setLiveSettings(live);
-              setHasLoadedLive(true);
-            }
-          } catch {
-            // 读取实时配置失败则回退到 SSOT（不打断编辑流程）
-            if (!cancelled) {
-              setLiveSettings(null);
-              setHasLoadedLive(true);
-            }
-          }
+        if (appId === "openclaw") {
+          live = asSettingsObject(
+            await openclawApi.getLiveProvider(provider.id),
+          );
         } else {
-          if (!cancelled) {
-            setLiveSettings(null);
-            setHasLoadedLive(true);
+          const currentId = await providersApi.getCurrent(appId);
+          if (currentId && provider.id === currentId) {
+            live = asSettingsObject(
+              await vscodeApi.getLiveProviderSettings(appId),
+            );
           }
         }
-      } finally {
-        // no-op
+      } catch {
+        // 读取实时配置失败则回退到 SSOT（不打断编辑流程）
+        live = null;
+      }
+      if (!cancelled) {
+        setLiveSettings(live);
+        setHasLoadedLive(true);
       }
     };
     void load();
@@ -228,11 +232,14 @@ export function EditProviderDialog({
       isOpen={open}
       title={t("provider.editProvider")}
       onClose={() => onOpenChange(false)}
+      isDirty={isFormDirty}
+      onSave={requestProviderFormSubmit}
+      saveDisabled={isFormSubmitting || isWaitingForLive}
       footer={
         <Button
           type="submit"
           form="provider-form"
-          disabled={isFormSubmitting}
+          disabled={isFormSubmitting || isWaitingForLive}
           className="bg-primary text-primary-foreground hover:bg-primary/90"
         >
           <Save className="h-4 w-4 mr-2" />
@@ -240,17 +247,30 @@ export function EditProviderDialog({
         </Button>
       }
     >
-      <ProviderForm
-        appId={appId}
-        providerId={provider.id}
-        submitLabel={t("common.save")}
-        onSubmit={handleSubmit}
-        onCancel={() => onOpenChange(false)}
-        onSubmittingChange={setIsFormSubmitting}
-        initialData={initialData}
-        showButtons={false}
-        isProxyTakeover={isProxyTakeover}
-      />
+      {isWaitingForLive ? (
+        <div
+          role="status"
+          aria-label={t("common.loading")}
+          // Fades in, so the usual few-ms local read shows no flash (the
+          // fade sits on the wrapper: both are `animation` utilities)
+          className="flex items-center justify-center py-16 animate-fade-in"
+        >
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      ) : (
+        <ProviderForm
+          appId={appId}
+          providerId={provider.id}
+          submitLabel={t("common.save")}
+          onSubmit={handleSubmit}
+          onCancel={() => onOpenChange(false)}
+          onSubmittingChange={setIsFormSubmitting}
+          onDirtyChange={setIsFormDirty}
+          initialData={initialData}
+          showButtons={false}
+          isProxyTakeover={isProxyTakeover}
+        />
+      )}
     </FullScreenPanel>
   );
 }

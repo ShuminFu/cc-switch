@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -6,7 +6,6 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Form, FormField, FormItem, FormMessage } from "@/components/ui/form";
-import { Input } from "@/components/ui/input";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
 import {
   buildLocalProxyRequestOverrides,
@@ -52,6 +51,15 @@ import {
 import { OpenCodeFormFields } from "./OpenCodeFormFields";
 import { OpenClawFormFields } from "./OpenClawFormFields";
 import { HermesFormFields } from "./HermesFormFields";
+import {
+  ProviderKeyField,
+  type ProviderKeyFieldI18n,
+} from "./ProviderKeyField";
+import {
+  validateProviderKey,
+  type ProviderKeyValidationCode,
+} from "./helpers/validateProviderKey";
+import { suggestProviderKey } from "./helpers/suggestProviderKey";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import {
   applyTemplateValues,
@@ -105,6 +113,7 @@ import {
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
+import { useFormDirtyReporter } from "./hooks/useFormDirtyReporter";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import {
@@ -189,6 +198,13 @@ export interface ProviderFormProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
+  /**
+   * Unsaved-changes state for the panel's discard guard. Reported by the
+   * Claude/Codex/Gemini/OpenCode/OpenClaw/Hermes form only; the Claude Desktop
+   * and Grok Build forms keep their routes/mode/format in component state and
+   * do not report yet (their panels still get Mod+S).
+   */
+  onDirtyChange?: (dirty: boolean) => void;
   initialData?: {
     name?: string;
     websiteUrl?: string;
@@ -223,6 +239,7 @@ function ProviderFormFull({
   onUniversalPresetSelect,
   onManageUniversalProviders,
   onSubmittingChange,
+  onDirtyChange,
   initialData,
   showButtons = true,
   isProxyTakeover = false,
@@ -883,8 +900,11 @@ function ProviderFormFull({
     isLoading: isHermesLiveProviderIdsLoading,
   } = useHermesLiveProviderIds(appId === "hermes");
 
+  // Keys used by the app's other providers. For OpenCode this is also
+  // computed while an OMO preset is active (OMO keys are generated), so a key
+  // suggested when switching back to a regular preset is still deduplicated.
   const additiveExistingProviderKeys = useMemo(() => {
-    if (appId === "opencode" && !isAnyOmoCategory) {
+    if (appId === "opencode") {
       return Array.from(
         new Set(
           [...existingOpencodeKeys, ...opencodeLiveProviderIds].filter(
@@ -921,7 +941,6 @@ function ProviderFormFull({
     existingOpencodeKeys,
     hermesForm.existingHermesKeys,
     hermesLiveProviderIds,
-    isAnyOmoCategory,
     openclawForm.existingOpenclawKeys,
     openclawLiveProviderIds,
     opencodeLiveProviderIds,
@@ -970,6 +989,87 @@ function ProviderFormFull({
     opencodeLiveProviderIds,
     providerId,
   ]);
+
+  // Provider-key field + submit messages of the additive apps (null otherwise).
+  const providerKeyConfig: {
+    id: string;
+    value: string;
+    onChange: (value: string) => void;
+    field: ProviderKeyFieldI18n;
+    submitErrors: Record<Exclude<ProviderKeyValidationCode, "loading">, string>;
+  } | null =
+    appId === "opencode" && !isAnyOmoCategory
+      ? {
+          id: "opencode-key",
+          value: opencodeForm.opencodeProviderKey,
+          onChange: opencodeForm.setOpencodeProviderKey,
+          field: {
+            label: t("opencode.providerKey"),
+            placeholder: t("opencode.providerKeyPlaceholder"),
+            hint: t("opencode.providerKeyHint"),
+            lockedHint: t("opencode.providerKeyLockedHint", {
+              defaultValue: "该供应商已添加到应用配置中，供应商标识不可修改",
+            }),
+            invalid: t("opencode.providerKeyInvalid"),
+            duplicate: t("opencode.providerKeyDuplicate"),
+          },
+          submitErrors: {
+            required: t("opencode.providerKeyRequired"),
+            invalid: t("opencode.providerKeyInvalid"),
+            duplicate: t("opencode.providerKeyDuplicate"),
+          },
+        }
+      : appId === "openclaw"
+        ? {
+            id: "openclaw-key",
+            value: openclawForm.openclawProviderKey,
+            onChange: openclawForm.setOpenclawProviderKey,
+            field: {
+              label: t("openclaw.providerKey"),
+              placeholder: t("openclaw.providerKeyPlaceholder"),
+              hint: t("openclaw.providerKeyHint"),
+              lockedHint: t("openclaw.providerKeyLockedHint", {
+                defaultValue: "该供应商已添加到应用配置中，供应商标识不可修改",
+              }),
+              invalid: t("openclaw.providerKeyInvalid"),
+              duplicate: t("openclaw.providerKeyDuplicate"),
+            },
+            submitErrors: {
+              required: t("openclaw.providerKeyRequired"),
+              invalid: t("openclaw.providerKeyInvalid"),
+              duplicate: t("openclaw.providerKeyDuplicate"),
+            },
+          }
+        : appId === "hermes"
+          ? {
+              id: "hermes-key",
+              value: hermesForm.hermesProviderKey,
+              onChange: hermesForm.setHermesProviderKey,
+              field: {
+                label: t("hermes.form.providerKey", {
+                  defaultValue: "Provider Key",
+                }),
+                placeholder: t("hermes.form.providerKeyPlaceholder", {
+                  defaultValue: "my-provider",
+                }),
+                hint: t("hermes.form.providerKeyHint", {
+                  defaultValue:
+                    "Lowercase letters, numbers, and hyphens only. Used as the provider name in config.yaml.",
+                }),
+                lockedHint: t("hermes.form.providerKeyLockedHint", {
+                  defaultValue:
+                    "This provider is in Hermes config; key is locked.",
+                }),
+                invalid: t("hermes.form.providerKeyInvalid"),
+                duplicate: t("hermes.form.providerKeyDuplicate"),
+              },
+              submitErrors: {
+                required: t("hermes.form.providerKeyRequired"),
+                invalid: t("hermes.form.providerKeyInvalid"),
+                duplicate: t("hermes.form.providerKeyDuplicate"),
+              },
+            }
+          : null;
 
   const [isCommonConfigModalOpen, setIsCommonConfigModalOpen] = useState(false);
 
@@ -1069,21 +1169,15 @@ function ProviderFormFull({
     }
 
     // opencode / openclaw / hermes: providerKey 相关
-    // A 类（空）归到 issues；B 类（正则不合法 / 重复 / 状态加载中）仍硬拒绝
-    const keyPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      // providerKey 是 opencode / openclaw / hermes 的主键 ID，空或格式不合法
-      // 都属于完整性约束，保留硬拒绝（mutations 层也会 throw，软化只会让错误更晦涩）
-      if (!opencodeForm.opencodeProviderKey.trim()) {
-        toast.error(t("opencode.providerKeyRequired"));
-        return;
-      }
-      if (!keyPattern.test(opencodeForm.opencodeProviderKey)) {
-        toast.error(t("opencode.providerKeyInvalid"));
-        return;
-      }
-      if (isProviderKeyLockStateLoading) {
+    // providerKey 是 opencode / openclaw / hermes 的主键 ID，空或格式不合法
+    // 都属于完整性约束，保留硬拒绝（mutations 层也会 throw，软化只会让错误更晦涩）
+    if (providerKeyConfig) {
+      const keyError = validateProviderKey(providerKeyConfig.value, {
+        existingKeys: additiveExistingProviderKeys,
+        locked: isProviderKeyLocked,
+        lockLoading: isProviderKeyLockStateLoading,
+      });
+      if (keyError === "loading") {
         toast.error(
           t("providerForm.providerKeyStatusLoading", {
             defaultValue: "正在加载供应商标识状态，请稍后再试",
@@ -1091,68 +1185,18 @@ function ProviderFormFull({
         );
         return;
       }
-      if (
-        !isProviderKeyLocked &&
-        additiveExistingProviderKeys.includes(opencodeForm.opencodeProviderKey)
-      ) {
-        toast.error(t("opencode.providerKeyDuplicate"));
-        return;
-      }
-      if (Object.keys(opencodeForm.opencodeModels).length === 0) {
-        issues.push(t("opencode.modelsRequired"));
-      }
-    }
-
-    if (appId === "openclaw") {
-      if (!openclawForm.openclawProviderKey.trim()) {
-        toast.error(t("openclaw.providerKeyRequired"));
-        return;
-      }
-      if (!keyPattern.test(openclawForm.openclawProviderKey)) {
-        toast.error(t("openclaw.providerKeyInvalid"));
-        return;
-      }
-      if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
-        return;
-      }
-      if (
-        !isProviderKeyLocked &&
-        additiveExistingProviderKeys.includes(openclawForm.openclawProviderKey)
-      ) {
-        toast.error(t("openclaw.providerKeyDuplicate"));
+      if (keyError) {
+        toast.error(providerKeyConfig.submitErrors[keyError]);
         return;
       }
     }
 
-    if (appId === "hermes") {
-      if (!hermesForm.hermesProviderKey.trim()) {
-        toast.error(t("hermes.form.providerKeyRequired"));
-        return;
-      }
-      if (!keyPattern.test(hermesForm.hermesProviderKey)) {
-        toast.error(t("hermes.form.providerKeyInvalid"));
-        return;
-      }
-      if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
-        return;
-      }
-      if (
-        !isProviderKeyLocked &&
-        additiveExistingProviderKeys.includes(hermesForm.hermesProviderKey)
-      ) {
-        toast.error(t("hermes.form.providerKeyDuplicate"));
-        return;
-      }
+    if (
+      appId === "opencode" &&
+      !isAnyOmoCategory &&
+      Object.keys(opencodeForm.opencodeModels).length === 0
+    ) {
+      issues.push(t("opencode.modelsRequired"));
     }
 
     // OAuth 未登录：B 类（token 根本不存在，保存了也没法建立）
@@ -1639,7 +1683,74 @@ function ProviderFormFull({
     initialData,
   });
 
+  // Unsaved-changes guard: everything the user edits, serialized. Codex and
+  // Gemini keep their editors in hook state (not synced into settingsConfig),
+  // OMO keeps its draft separately and the additive apps their provider key;
+  // the other fields sync into settingsConfig.
+  // Meta-only state built at submit (pricing, request overrides, custom
+  // User-Agent, prompt-cache routing, ...) is not covered yet.
+  const dirtyFormValues = useWatch({
+    control: form.control,
+    name: [
+      "name",
+      "notes",
+      "websiteUrl",
+      "settingsConfig",
+      "icon",
+      "iconColor",
+    ],
+  });
+  const dirtySnapshot = JSON.stringify({
+    form: dirtyFormValues,
+    providerKey: providerKeyConfig?.value,
+    editors:
+      appId === "codex"
+        ? { codexAuth, codexConfig, codexCatalogModels }
+        : appId === "gemini"
+          ? { geminiEnv, geminiConfig }
+          : isAnyOmoCategory
+            ? { omo: omoDraft.mergedOmoJsonPreview }
+            : null,
+  });
+  const { onInteractCapture, resetBaseline } = useFormDirtyReporter(
+    dirtySnapshot,
+    onDirtyChange,
+  );
+
+  // Add mode (OpenCode / OpenClaw / Hermes): the provider key last filled in
+  // by a preset suggestion, so a later preset may replace it.
+  const lastSuggestedKeyRef = useRef("");
+
+  // Runs after a preset reset cleared the provider key: a key the user typed
+  // is restored unchanged; otherwise the key is suggested from the untranslated
+  // preset name, or left empty for "custom" / custom-template presets.
+  const applyPresetProviderKey = (
+    previousKey: string,
+    setKey: (key: string) => void,
+    presetName?: string,
+  ) => {
+    if (isEditMode) return;
+    if (previousKey !== "" && previousKey !== lastSuggestedKeyRef.current) {
+      lastSuggestedKeyRef.current = "";
+      setKey(previousKey);
+      return;
+    }
+    if (!presetName) {
+      lastSuggestedKeyRef.current = "";
+      return;
+    }
+    const suggestion = suggestProviderKey(
+      presetName,
+      additiveExistingProviderKeys,
+    );
+    lastSuggestedKeyRef.current = suggestion;
+    setKey(suggestion);
+  };
+
   const handlePresetChange = (value: string) => {
+    // Picking a preset is not an edit: the form is clean until the next
+    // interaction (the preset click itself already captured a baseline).
+    if (!isEditMode) resetBaseline();
     setSelectedPresetId(value);
     if (value === "custom") {
       setActivePreset(null);
@@ -1659,15 +1770,27 @@ function ProviderFormFull({
         resetGeminiConfig({}, {});
       }
       if (appId === "opencode") {
+        const previousKey = opencodeForm.opencodeProviderKey;
         opencodeForm.resetOpencodeState();
         omoDraft.resetOmoDraftState();
+        applyPresetProviderKey(
+          previousKey,
+          opencodeForm.setOpencodeProviderKey,
+        );
       }
       // OpenClaw 自定义模式：重置为空配置
       if (appId === "openclaw") {
+        const previousKey = openclawForm.openclawProviderKey;
         openclawForm.resetOpenclawState();
+        applyPresetProviderKey(
+          previousKey,
+          openclawForm.setOpenclawProviderKey,
+        );
       }
       if (appId === "hermes") {
+        const previousKey = hermesForm.hermesProviderKey;
         hermesForm.resetHermesState();
+        applyPresetProviderKey(previousKey, hermesForm.setHermesProviderKey);
       }
       return;
     }
@@ -1741,7 +1864,13 @@ function ProviderFormFull({
         return;
       }
 
+      const previousKey = opencodeForm.opencodeProviderKey;
       opencodeForm.resetOpencodeState(config);
+      applyPresetProviderKey(
+        previousKey,
+        opencodeForm.setOpencodeProviderKey,
+        preset.isCustomTemplate ? undefined : preset.name,
+      );
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -1767,7 +1896,13 @@ function ProviderFormFull({
         suggestedDefaults: preset.suggestedDefaults,
       });
 
+      const previousKey = openclawForm.openclawProviderKey;
       openclawForm.resetOpenclawState(config);
+      applyPresetProviderKey(
+        previousKey,
+        openclawForm.setOpenclawProviderKey,
+        preset.isCustomTemplate ? undefined : preset.name,
+      );
 
       // Update form fields
       form.reset({
@@ -1785,7 +1920,13 @@ function ProviderFormFull({
       const preset = entry.preset as HermesProviderPreset;
       const config = preset.settingsConfig;
 
+      const previousKey = hermesForm.hermesProviderKey;
       hermesForm.resetHermesState(config);
+      applyPresetProviderKey(
+        previousKey,
+        hermesForm.setHermesProviderKey,
+        preset.isCustomTemplate ? undefined : preset.name,
+      );
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -1839,6 +1980,8 @@ function ProviderFormFull({
         <form
           id="provider-form"
           onSubmit={form.handleSubmit(handleSubmit)}
+          onPointerDownCapture={onInteractCapture}
+          onKeyDownCapture={onInteractCapture}
           className="space-y-6 glass rounded-xl p-6 border border-white/10"
         >
           {!initialData && (
@@ -1856,211 +1999,16 @@ function ProviderFormFull({
           <BasicFormFields
             form={form}
             beforeNameSlot={
-              appId === "opencode" && !isAnyOmoCategory ? (
-                <div className="space-y-2">
-                  <Label htmlFor="opencode-key">
-                    {t("opencode.providerKey")}
-                    <span className="text-destructive ml-1">*</span>
-                  </Label>
-                  <Input
-                    id="opencode-key"
-                    value={opencodeForm.opencodeProviderKey}
-                    onChange={(e) =>
-                      opencodeForm.setOpencodeProviderKey(
-                        e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""),
-                      )
-                    }
-                    placeholder={t("opencode.providerKeyPlaceholder")}
-                    disabled={
-                      isProviderKeyLocked || isProviderKeyLockStateLoading
-                    }
-                    className={
-                      (additiveExistingProviderKeys.includes(
-                        opencodeForm.opencodeProviderKey,
-                      ) &&
-                        !isProviderKeyLocked) ||
-                      (opencodeForm.opencodeProviderKey.trim() !== "" &&
-                        !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                          opencodeForm.opencodeProviderKey,
-                        ))
-                        ? "border-destructive"
-                        : ""
-                    }
-                  />
-                  {additiveExistingProviderKeys.includes(
-                    opencodeForm.opencodeProviderKey,
-                  ) &&
-                    !isProviderKeyLocked && (
-                      <p className="text-xs text-destructive">
-                        {t("opencode.providerKeyDuplicate")}
-                      </p>
-                    )}
-                  {opencodeForm.opencodeProviderKey.trim() !== "" &&
-                    !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                      opencodeForm.opencodeProviderKey,
-                    ) && (
-                      <p className="text-xs text-destructive">
-                        {t("opencode.providerKeyInvalid")}
-                      </p>
-                    )}
-                  {!(
-                    additiveExistingProviderKeys.includes(
-                      opencodeForm.opencodeProviderKey,
-                    ) && !isProviderKeyLocked
-                  ) &&
-                    (opencodeForm.opencodeProviderKey.trim() === "" ||
-                      /^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                        opencodeForm.opencodeProviderKey,
-                      )) && (
-                      <p className="text-xs text-muted-foreground">
-                        {isProviderKeyLocked
-                          ? t("opencode.providerKeyLockedHint", {
-                              defaultValue:
-                                "该供应商已添加到应用配置中，供应商标识不可修改",
-                            })
-                          : t("opencode.providerKeyHint")}
-                      </p>
-                    )}
-                </div>
-              ) : appId === "openclaw" ? (
-                <div className="space-y-2">
-                  <Label htmlFor="openclaw-key">
-                    {t("openclaw.providerKey")}
-                    <span className="text-destructive ml-1">*</span>
-                  </Label>
-                  <Input
-                    id="openclaw-key"
-                    value={openclawForm.openclawProviderKey}
-                    onChange={(e) =>
-                      openclawForm.setOpenclawProviderKey(
-                        e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""),
-                      )
-                    }
-                    placeholder={t("openclaw.providerKeyPlaceholder")}
-                    disabled={
-                      isProviderKeyLocked || isProviderKeyLockStateLoading
-                    }
-                    className={
-                      (additiveExistingProviderKeys.includes(
-                        openclawForm.openclawProviderKey,
-                      ) &&
-                        !isProviderKeyLocked) ||
-                      (openclawForm.openclawProviderKey.trim() !== "" &&
-                        !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                          openclawForm.openclawProviderKey,
-                        ))
-                        ? "border-destructive"
-                        : ""
-                    }
-                  />
-                  {additiveExistingProviderKeys.includes(
-                    openclawForm.openclawProviderKey,
-                  ) &&
-                    !isProviderKeyLocked && (
-                      <p className="text-xs text-destructive">
-                        {t("openclaw.providerKeyDuplicate")}
-                      </p>
-                    )}
-                  {openclawForm.openclawProviderKey.trim() !== "" &&
-                    !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                      openclawForm.openclawProviderKey,
-                    ) && (
-                      <p className="text-xs text-destructive">
-                        {t("openclaw.providerKeyInvalid")}
-                      </p>
-                    )}
-                  {!(
-                    additiveExistingProviderKeys.includes(
-                      openclawForm.openclawProviderKey,
-                    ) && !isProviderKeyLocked
-                  ) &&
-                    (openclawForm.openclawProviderKey.trim() === "" ||
-                      /^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                        openclawForm.openclawProviderKey,
-                      )) && (
-                      <p className="text-xs text-muted-foreground">
-                        {isProviderKeyLocked
-                          ? t("openclaw.providerKeyLockedHint", {
-                              defaultValue:
-                                "该供应商已添加到应用配置中，供应商标识不可修改",
-                            })
-                          : t("openclaw.providerKeyHint")}
-                      </p>
-                    )}
-                </div>
-              ) : appId === "hermes" ? (
-                <div className="space-y-2">
-                  <Label htmlFor="hermes-key">
-                    {t("hermes.form.providerKey", {
-                      defaultValue: "Provider Key",
-                    })}
-                    <span className="text-destructive ml-1">*</span>
-                  </Label>
-                  <Input
-                    id="hermes-key"
-                    value={hermesForm.hermesProviderKey}
-                    onChange={(e) =>
-                      hermesForm.setHermesProviderKey(
-                        e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""),
-                      )
-                    }
-                    placeholder={t("hermes.form.providerKeyPlaceholder", {
-                      defaultValue: "my-provider",
-                    })}
-                    disabled={
-                      isProviderKeyLocked || isProviderKeyLockStateLoading
-                    }
-                    className={
-                      (additiveExistingProviderKeys.includes(
-                        hermesForm.hermesProviderKey,
-                      ) &&
-                        !isProviderKeyLocked) ||
-                      (hermesForm.hermesProviderKey.trim() !== "" &&
-                        !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                          hermesForm.hermesProviderKey,
-                        ))
-                        ? "border-destructive"
-                        : ""
-                    }
-                  />
-                  {additiveExistingProviderKeys.includes(
-                    hermesForm.hermesProviderKey,
-                  ) &&
-                    !isProviderKeyLocked && (
-                      <p className="text-xs text-destructive">
-                        {t("hermes.form.providerKeyDuplicate")}
-                      </p>
-                    )}
-                  {hermesForm.hermesProviderKey.trim() !== "" &&
-                    !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                      hermesForm.hermesProviderKey,
-                    ) && (
-                      <p className="text-xs text-destructive">
-                        {t("hermes.form.providerKeyInvalid")}
-                      </p>
-                    )}
-                  {!(
-                    additiveExistingProviderKeys.includes(
-                      hermesForm.hermesProviderKey,
-                    ) && !isProviderKeyLocked
-                  ) &&
-                    (hermesForm.hermesProviderKey.trim() === "" ||
-                      /^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                        hermesForm.hermesProviderKey,
-                      )) && (
-                      <p className="text-xs text-muted-foreground">
-                        {isProviderKeyLocked
-                          ? t("hermes.form.providerKeyLockedHint", {
-                              defaultValue:
-                                "This provider is in Hermes config; key is locked.",
-                            })
-                          : t("hermes.form.providerKeyHint", {
-                              defaultValue:
-                                "Lowercase letters, numbers, and hyphens only. Used as the provider name in config.yaml.",
-                            })}
-                      </p>
-                    )}
-                </div>
+              providerKeyConfig ? (
+                <ProviderKeyField
+                  id={providerKeyConfig.id}
+                  value={providerKeyConfig.value}
+                  onChange={providerKeyConfig.onChange}
+                  i18n={providerKeyConfig.field}
+                  existingKeys={additiveExistingProviderKeys}
+                  locked={isProviderKeyLocked}
+                  lockLoading={isProviderKeyLockStateLoading}
+                />
               ) : undefined
             }
           />
