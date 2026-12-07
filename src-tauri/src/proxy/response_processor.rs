@@ -8,8 +8,10 @@ use super::{
     handler_config::{StreamUsageEventFilter, UsageParserConfig},
     handler_context::{RequestContext, StreamingTimeoutConfig},
     hyper_client::ProxyResponse,
+    provider_router::ProviderRouter,
     server::ProxyState,
     sse::{strip_sse_field, take_sse_block},
+    types::AppProxyConfig,
     usage::parser::TokenUsage,
     ProxyError,
 };
@@ -77,6 +79,17 @@ pub(crate) fn strip_entity_headers_for_rebuilt_body(headers: &mut HeaderMap) {
 /// 非流式上游响应体解压后的大小上限：压缩炸弹（几 KB 的 gzip/zstd 膨胀成数 GB）
 /// 不能在内存里无界展开。
 pub(crate) const MAX_UPSTREAM_DECODED_BYTES: usize = 256 * 1024 * 1024;
+
+/// 非流式响应体的整包读取超时（传给 [`read_decoded_body`]）。
+///
+/// 仅在故障转移开启且配置值非零时生效；否则返回 `Duration::ZERO`（不限时）。
+pub(crate) fn non_streaming_body_timeout(cfg: &AppProxyConfig) -> Duration {
+    if cfg.auto_failover_enabled && cfg.non_streaming_timeout > 0 {
+        Duration::from_secs(cfg.non_streaming_timeout as u64)
+    } else {
+        Duration::ZERO
+    }
+}
 
 /// 读取响应体并在需要时解压，确保 headers 与返回 body 一致。
 ///
@@ -169,6 +182,7 @@ pub async fn handle_streaming(
     state: &ProxyState,
     parser_config: &UsageParserConfig,
     connection_guard: Option<ActiveConnectionGuard>,
+    stream_health: Option<StreamHealthReporter>,
 ) -> Response {
     let status = response.status();
     log::debug!(
@@ -212,6 +226,7 @@ pub async fn handle_streaming(
         usage_collector,
         timeout_config,
         connection_guard,
+        stream_health,
     );
 
     let body = axum::body::Body::from_stream(logged_stream);
@@ -233,13 +248,7 @@ pub async fn handle_non_streaming(
     // guard 在函数 scope 内持有，整包响应读取完成后随函数返回一并 drop
     _connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
-    // 整包超时：仅在故障转移开启且配置值非零时生效
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            Duration::ZERO
-        };
+    let body_timeout = non_streaming_body_timeout(&ctx.app_config);
     let (mut response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     strip_hop_by_hop_response_headers(&mut response_headers);
@@ -344,9 +353,18 @@ pub async fn process_response(
     state: &ProxyState,
     parser_config: &UsageParserConfig,
     connection_guard: Option<ActiveConnectionGuard>,
+    stream_health: Option<StreamHealthReporter>,
 ) -> Result<Response, ProxyError> {
     if is_sse_response(&response) {
-        Ok(handle_streaming(response, ctx, state, parser_config, connection_guard).await)
+        Ok(handle_streaming(
+            response,
+            ctx,
+            state,
+            parser_config,
+            connection_guard,
+            stream_health,
+        )
+        .await)
     } else {
         handle_non_streaming(response, ctx, state, parser_config, connection_guard).await
     }
@@ -468,6 +486,149 @@ impl Drop for SseUsageFinishGuard {
                 log::warn!("SSE 用量收尾保护触发时 Tokio runtime 不可用，跳过异步 finish");
             }
         }
+    }
+}
+
+// ============================================================================
+// 流式响应的熔断器 / 健康度记账
+// ============================================================================
+
+/// 流式（SSE）响应的熔断器与 Provider 健康度记账。
+///
+/// SSE 响应要到流结束才知道成败，所以 forwarder 在响应头阶段不为 SSE 记成功，
+/// 而是把 reporter 随 `ForwardResult` 交给 [`create_logged_passthrough_stream`]，
+/// 由流的结局记一次结果：
+/// - 流正常结束 → 成功；首字节/静默期超时或上游流错误 → 失败。
+/// - 已交给透传流（attached）却在出结果前被 drop（客户端中途断开）→ 结果未知，
+///   不计入健康度，只释放占用的 HalfOpen 探测名额。
+/// - 从未交给透传流（SSE 被聚合成 JSON 等非流式路径消费）→ drop 时记成功，
+///   与响应头阶段记账的旧语义一致。
+///
+/// 格式转换器会把上游传输错误改写成带内 error 事件后正常结束，透传流看不到错误，
+/// 所以转换路径还要用 [`observe_upstream_errors`] 包住转换前的上游字节流。
+/// 上游自己发出带内 `error` 事件、随后正常 EOF 的流仍记为成功：带内错误的形状
+/// 因协议而异，这里不解析事件内容。
+pub(crate) struct StreamHealthReporter {
+    shared: Arc<StreamHealthState>,
+}
+
+struct StreamHealthState {
+    router: Arc<ProviderRouter>,
+    provider_id: String,
+    app_type: String,
+    used_half_open_permit: bool,
+    reported: AtomicBool,
+    attached: AtomicBool,
+}
+
+impl StreamHealthReporter {
+    pub(crate) fn new(
+        router: Arc<ProviderRouter>,
+        provider_id: String,
+        app_type: String,
+        used_half_open_permit: bool,
+    ) -> Self {
+        Self {
+            shared: Arc::new(StreamHealthState {
+                router,
+                provider_id,
+                app_type,
+                used_half_open_permit,
+                reported: AtomicBool::new(false),
+                attached: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// 标记已交给透传流：此后未出结果就被 drop 视为客户端中途断开。
+    pub(crate) fn attach(&self) {
+        self.shared.attached.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn report_success(&self) {
+        self.shared.report(true, None);
+    }
+
+    pub(crate) fn report_failure(&self, msg: String) {
+        self.shared.report(false, Some(msg));
+    }
+}
+
+impl StreamHealthState {
+    /// 每个 reporter 至多记一次结果。
+    fn report(&self, success: bool, error_msg: Option<String>) {
+        if self.reported.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let router = self.router.clone();
+        let provider_id = self.provider_id.clone();
+        let app_type = self.app_type.clone();
+        let used_half_open_permit = self.used_half_open_permit;
+        spawn_on_current_runtime(async move {
+            if let Err(e) = router
+                .record_result(
+                    &provider_id,
+                    &app_type,
+                    used_half_open_permit,
+                    success,
+                    error_msg,
+                )
+                .await
+            {
+                log::warn!(
+                    "[{app_type}] 记录流式响应结果失败: provider_id={provider_id}, success={success}, error={e}"
+                );
+            }
+        });
+    }
+}
+
+impl Drop for StreamHealthReporter {
+    fn drop(&mut self) {
+        let state = &self.shared;
+        if state.reported.load(Ordering::SeqCst) {
+            return;
+        }
+        if !state.attached.load(Ordering::SeqCst) {
+            state.report(true, None);
+            return;
+        }
+        if !state.used_half_open_permit {
+            return;
+        }
+        let router = state.router.clone();
+        let provider_id = state.provider_id.clone();
+        let app_type = state.app_type.clone();
+        spawn_on_current_runtime(async move {
+            router
+                .release_permit_neutral(&provider_id, &app_type, true)
+                .await;
+        });
+    }
+}
+
+/// 包住格式转换之前的上游字节流：上游传输错误直接记为该流的失败。
+///
+/// 转换器会把这类错误改写成带内 error 事件并正常结束，之后透传流再记的成功
+/// 会因"至多一次"被忽略。
+pub(crate) fn observe_upstream_errors(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send,
+    reporter: Option<&StreamHealthReporter>,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    let state = reporter.map(|reporter| reporter.shared.clone());
+    stream.inspect(move |item| {
+        if let (Err(e), Some(state)) = (item, &state) {
+            state.report(false, Some(format!("流式响应中断: {e}")));
+        }
+    })
+}
+
+fn spawn_on_current_runtime(task: impl std::future::Future<Output = ()> + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn(task);
+        }
+        Err(_) => log::warn!("Tokio runtime 不可用，跳过流式响应的熔断器记账"),
     }
 }
 
@@ -694,15 +855,23 @@ async fn log_usage_internal(
 }
 
 /// 创建带日志记录和超时控制的透传流
+///
+/// `stream_health` 存在时，由流的结局向熔断器记账（见 [`StreamHealthReporter`]）。
 pub fn create_logged_passthrough_stream(
     stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
     tag: &'static str,
     usage_collector: Option<SseUsageCollector>,
     timeout_config: StreamingTimeoutConfig,
     connection_guard: Option<ActiveConnectionGuard>,
+    stream_health: Option<StreamHealthReporter>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    if let Some(reporter) = &stream_health {
+        reporter.attach();
+    }
     async_stream::stream! {
         let _conn_guard = connection_guard;
+        // 结果必须在 yield 错误之前记：下游收到错误后可能直接 drop 本流。
+        let stream_health = stream_health;
         let mut buffer = String::new();
         let mut utf8_remainder: Vec<u8> = Vec::new();
         let mut collector = usage_collector;
@@ -742,6 +911,12 @@ pub fn create_logged_passthrough_stream(
                             // 超时
                             let timeout_type = if is_first_chunk { "首字节" } else { "静默期" };
                             log::error!("[{tag}] 流式响应{}超时 ({}秒)", timeout_type, duration.as_secs());
+                            if let Some(reporter) = &stream_health {
+                                reporter.report_failure(format!(
+                                    "流式响应{timeout_type}超时 ({}秒)",
+                                    duration.as_secs()
+                                ));
+                            }
                             yield Err(std::io::Error::other(format!("流式响应{timeout_type}超时")));
                             break;
                         }
@@ -799,11 +974,17 @@ pub fn create_logged_passthrough_stream(
                 }
                 Some(Err(e)) => {
                     log::error!("[{tag}] 流错误: {e}");
+                    if let Some(reporter) = &stream_health {
+                        reporter.report_failure(format!("流式响应中断: {e}"));
+                    }
                     yield Err(std::io::Error::other(e.to_string()));
                     break;
                 }
                 None => {
                     // 流正常结束
+                    if let Some(reporter) = &stream_health {
+                        reporter.report_success();
+                    }
                     break;
                 }
             }
@@ -865,6 +1046,32 @@ mod tests {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(payload).unwrap();
         Bytes::from(encoder.finish().unwrap())
+    }
+
+    #[test]
+    fn non_streaming_body_timeout_requires_failover_and_a_positive_timeout() {
+        let cfg = |auto_failover_enabled, non_streaming_timeout| AppProxyConfig {
+            app_type: "codex".to_string(),
+            enabled: true,
+            auto_failover_enabled,
+            max_retries: 0,
+            streaming_first_byte_timeout: 0,
+            streaming_idle_timeout: 0,
+            non_streaming_timeout,
+            circuit_failure_threshold: 4,
+            circuit_success_threshold: 2,
+            circuit_timeout_seconds: 60,
+            circuit_error_rate_threshold: 0.6,
+            circuit_min_requests: 10,
+        };
+
+        assert_eq!(
+            non_streaming_body_timeout(&cfg(true, 30)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(non_streaming_body_timeout(&cfg(true, 0)), Duration::ZERO);
+        assert_eq!(non_streaming_body_timeout(&cfg(false, 30)), Duration::ZERO);
+        assert_eq!(non_streaming_body_timeout(&cfg(false, 0)), Duration::ZERO);
     }
 
     #[test]
@@ -1014,6 +1221,250 @@ mod tests {
             headers.get(axum::http::header::CONTENT_TYPE),
             Some(&axum::http::HeaderValue::from_static("text/event-stream"))
         );
+    }
+
+    // ===== StreamHealthReporter =====
+
+    const STREAM_PROVIDER: &str = "stream-provider";
+    const STREAM_APP: &str = "claude";
+
+    async fn stream_test_router(failure_threshold: u32) -> Arc<ProviderRouter> {
+        let db = Arc::new(Database::memory().unwrap());
+        // provider_health 有外键约束：记账前 provider 行必须存在。
+        insert_provider(&db, STREAM_PROVIDER, STREAM_APP, ProviderMeta::default()).unwrap();
+        db.update_circuit_breaker_config(&crate::proxy::circuit_breaker::CircuitBreakerConfig {
+            failure_threshold,
+            timeout_seconds: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        Arc::new(ProviderRouter::new(db))
+    }
+
+    fn stream_reporter(
+        router: &Arc<ProviderRouter>,
+        used_half_open_permit: bool,
+    ) -> StreamHealthReporter {
+        StreamHealthReporter::new(
+            router.clone(),
+            STREAM_PROVIDER.to_string(),
+            STREAM_APP.to_string(),
+            used_half_open_permit,
+        )
+    }
+
+    /// 结果记账是 spawn 出去的：最多等 2 秒，直到 total_requests 达到 `min_total`。
+    async fn settled_stream_stats(
+        router: &ProviderRouter,
+        min_total: u32,
+    ) -> crate::proxy::circuit_breaker::CircuitBreakerStats {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let stats = router
+                .get_circuit_breaker_stats(STREAM_PROVIDER, STREAM_APP)
+                .await;
+            match stats {
+                Some(stats)
+                    if stats.total_requests >= min_total
+                        || tokio::time::Instant::now() >= deadline =>
+                {
+                    return stats
+                }
+                None if tokio::time::Instant::now() >= deadline => {
+                    panic!("breaker never recorded a result")
+                }
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    }
+
+    /// 把熔断器推到 HalfOpen 并占住唯一的探测名额。
+    async fn hold_half_open_permit(router: &ProviderRouter) {
+        router
+            .record_result(STREAM_PROVIDER, STREAM_APP, false, false, Some("x".into()))
+            .await
+            .unwrap();
+        let permit = router
+            .allow_provider_request(STREAM_PROVIDER, STREAM_APP)
+            .await;
+        assert!(permit.allowed && permit.used_half_open_permit);
+        assert!(
+            !router
+                .allow_provider_request(STREAM_PROVIDER, STREAM_APP)
+                .await
+                .allowed
+        );
+    }
+
+    /// 名额被释放后，下一次 allow 会放行新的探测（释放是 spawn 出去的，最多等 2 秒）。
+    async fn wait_for_probe_admitted(router: &ProviderRouter) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let permit = router
+                .allow_provider_request(STREAM_PROVIDER, STREAM_APP)
+                .await;
+            if permit.allowed {
+                assert!(permit.used_half_open_permit);
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "half-open permit was never released"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// HalfOpen 探测既没记成功也没记失败：计数仍只有把熔断器打开的那次失败。
+    async fn assert_only_the_initial_failure(router: &ProviderRouter) {
+        let stats = settled_stream_stats(router, 1).await;
+        assert_eq!(stats.total_requests, 1);
+        assert_eq!(stats.failed_requests, 1);
+        assert_eq!(stats.consecutive_successes, 0);
+        assert_eq!(
+            stats.state,
+            crate::proxy::circuit_breaker::CircuitState::HalfOpen
+        );
+    }
+
+    fn no_timeouts() -> StreamingTimeoutConfig {
+        StreamingTimeoutConfig {
+            first_byte_timeout: 0,
+            idle_timeout: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_health_reports_only_the_first_outcome() {
+        let router = stream_test_router(5).await;
+        let reporter = stream_reporter(&router, false);
+        reporter.attach();
+        reporter.report_failure("boom".to_string());
+        reporter.report_success();
+        drop(reporter);
+
+        let stats = settled_stream_stats(&router, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let later = settled_stream_stats(&router, 1).await;
+        assert_eq!(stats.failed_requests, 1);
+        assert_eq!(later.total_requests, 1);
+        assert_eq!(later.failed_requests, 1);
+        assert_eq!(later.consecutive_failures, 1);
+    }
+
+    #[tokio::test]
+    async fn unattached_stream_health_records_success_on_drop() {
+        let router = stream_test_router(5).await;
+        drop(stream_reporter(&router, false));
+
+        let stats = settled_stream_stats(&router, 1).await;
+        assert_eq!(stats.total_requests, 1);
+        assert_eq!(stats.failed_requests, 0);
+    }
+
+    #[tokio::test]
+    async fn attached_stream_health_dropped_unreported_only_releases_the_permit() {
+        let router = stream_test_router(1).await;
+        hold_half_open_permit(&router).await;
+
+        let reporter = stream_reporter(&router, true);
+        reporter.attach();
+        drop(reporter);
+
+        wait_for_probe_admitted(&router).await;
+        assert_only_the_initial_failure(&router).await;
+    }
+
+    #[tokio::test]
+    async fn passthrough_records_success_on_clean_end_and_failure_on_stream_error() {
+        let router = stream_test_router(5).await;
+        let chunk = || Ok(Bytes::from_static(b"data: {}\n\n"));
+
+        let clean: Vec<_> = create_logged_passthrough_stream(
+            futures::stream::iter([chunk()]),
+            "Test",
+            None,
+            no_timeouts(),
+            None,
+            Some(stream_reporter(&router, false)),
+        )
+        .collect()
+        .await;
+        assert!(clean.iter().all(Result::is_ok));
+        let stats = settled_stream_stats(&router, 1).await;
+        assert_eq!((stats.total_requests, stats.failed_requests), (1, 0));
+
+        let broken: Vec<_> = create_logged_passthrough_stream(
+            futures::stream::iter([chunk(), Err(std::io::Error::other("reset"))]),
+            "Test",
+            None,
+            no_timeouts(),
+            None,
+            Some(stream_reporter(&router, false)),
+        )
+        .collect()
+        .await;
+        assert!(broken.last().is_some_and(Result::is_err));
+        let stats = settled_stream_stats(&router, 2).await;
+        assert_eq!((stats.total_requests, stats.failed_requests), (2, 1));
+        assert_eq!(stats.consecutive_failures, 1);
+    }
+
+    #[tokio::test]
+    async fn upstream_error_swallowed_by_a_converter_still_records_a_failure() {
+        let router = stream_test_router(5).await;
+        let reporter = stream_reporter(&router, false);
+        let upstream = futures::stream::iter([
+            Ok(Bytes::from_static(
+                b"data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            )),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        // 转换器把上游错误改写成带内 error 事件后正常结束
+        let converted = crate::proxy::providers::streaming::create_anthropic_sse_stream(
+            observe_upstream_errors(upstream, Some(&reporter)),
+        );
+
+        let items: Vec<_> = create_logged_passthrough_stream(
+            converted,
+            "Test",
+            None,
+            no_timeouts(),
+            None,
+            Some(reporter),
+        )
+        .collect()
+        .await;
+        assert!(items.iter().all(Result::is_ok));
+
+        let stats = settled_stream_stats(&router, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(stats.failed_requests, 1);
+        let later = settled_stream_stats(&router, 1).await;
+        assert_eq!((later.total_requests, later.failed_requests), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn client_dropping_the_stream_mid_way_records_nothing_and_releases_the_permit() {
+        let router = stream_test_router(1).await;
+        hold_half_open_permit(&router).await;
+
+        let upstream = futures::stream::iter([Ok(Bytes::from_static(b"data: {}\n\n"))])
+            .chain(futures::stream::pending());
+        let mut stream = Box::pin(create_logged_passthrough_stream(
+            upstream,
+            "Test",
+            None,
+            no_timeouts(),
+            None,
+            Some(stream_reporter(&router, true)),
+        ));
+        assert!(stream.next().await.is_some_and(|item| item.is_ok()));
+        drop(stream);
+
+        wait_for_probe_admitted(&router).await;
+        assert_only_the_initial_failure(&router).await;
     }
 
     fn build_state(db: Arc<Database>) -> ProxyState {
