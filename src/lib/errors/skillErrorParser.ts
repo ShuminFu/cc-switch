@@ -40,6 +40,7 @@ function getErrorI18nKey(code: string): string {
     ARCHIVE_TOO_LARGE: "skills.error.archiveTooLarge",
     GET_HOME_DIR_FAILED: "skills.error.getHomeDirFailed",
     NO_SKILLS_IN_ZIP: "skills.error.noSkillsInZip",
+    APP_ENTRY_BACKUP_FAILED: "skills.error.appEntryBackupFailed",
   };
 
   return mapping[code] || "skills.error.unknownError";

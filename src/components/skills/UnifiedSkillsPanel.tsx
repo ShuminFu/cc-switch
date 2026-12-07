@@ -144,7 +144,9 @@ const UnifiedSkillsPanel = React.forwardRef<
     try {
       await toggleAppMutation.mutateAsync({ id, app, enabled });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: describeSkillError(error),
+      });
     }
   };
 
@@ -313,7 +315,7 @@ const UnifiedSkillsPanel = React.forwardRef<
       );
     } catch (error) {
       toast.error(t("skills.restoreFromBackup.failed"), {
-        description: String(error),
+        description: describeSkillError(error),
       });
     }
   };

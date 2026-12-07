@@ -24,27 +24,37 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
             format!("Failed to resolve Skills SSOT directory: {e}"),
         )
     })?;
-    if let Some(parent) = dest_path.parent() {
+    zip_dir_to(&source, dest_path)
+}
+
+/// 把 `source` 目录树打包为 `dest_zip`。
+///
+/// - 条目名取自遍历时的**逻辑**路径（链接按链接名存放），按文件名排序，时间戳固定，
+///   同一棵树两次打包得到相同字节；
+/// - 以 `.` 开头的条目、指向根目录之外的链接与悬空链接被跳过（记录警告）；
+/// - 指向当前递归路径上祖先目录的链接（环）被跳过；指向兄弟目录的链接会被跟随，
+///   兄弟目录本身仍以自己的名称完整打包。
+pub(crate) fn zip_dir_to(source: &Path, dest_zip: &Path) -> Result<(), AppError> {
+    if let Some(parent) = dest_zip.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
-    let file = fs::File::create(dest_path).map_err(|e| AppError::io(dest_path, e))?;
+    let file = fs::File::create(dest_zip).map_err(|e| AppError::io(dest_zip, e))?;
     let mut writer = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .last_modified_time(DateTime::default());
 
     if source.exists() {
-        let canonical_root = fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
-        let mut visited = HashSet::new();
-        mark_visited_dir(&canonical_root, &mut visited)?;
-        zip_dir_recursive(
-            &canonical_root,
-            &canonical_root,
-            &mut writer,
+        let canonical_root = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        let mut walk = ZipWalk {
+            root: canonical_root.clone(),
+            writer: &mut writer,
             options,
-            &mut visited,
-        )?;
+            ancestors: vec![canonical_root.clone()],
+            emitted: HashSet::new(),
+        };
+        walk.zip_dir(&canonical_root, "")?;
     }
 
     writer.finish().map_err(|e| {
@@ -351,97 +361,122 @@ fn extract_skills_zip(raw: &[u8], dest: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn zip_dir_recursive(
-    root: &Path,
-    current: &Path,
-    writer: &mut zip::ZipWriter<fs::File>,
+/// `zip_dir_to` 的遍历状态
+struct ZipWalk<'a, W: Write + std::io::Seek> {
+    /// 规范化后的根目录：链接目标必须位于其中
+    root: PathBuf,
+    writer: &'a mut zip::ZipWriter<W>,
     options: SimpleFileOptions,
-    visited: &mut HashSet<PathBuf>,
-) -> Result<(), AppError> {
-    let mut entries: Vec<_> = fs::read_dir(current)
-        .map_err(|e| AppError::io(current, e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| AppError::io(current, e))?;
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-
-        if name_str.starts_with('.') {
-            continue;
-        }
-
-        let real_path = match fs::canonicalize(&path) {
-            Ok(p) if p.starts_with(root) => p,
-            Ok(_) => {
-                log::warn!(
-                    "[WebDAV] Skipping symlink outside skills root: {}",
-                    path.display()
-                );
-                continue;
-            }
-            Err(_) => path.clone(),
-        };
-
-        let rel = real_path
-            .strip_prefix(root)
-            .or_else(|_| path.strip_prefix(root))
-            .map_err(|e| {
-                localized(
-                    "webdav.sync.zip_relative_path_failed",
-                    format!("生成 ZIP 相对路径失败: {e}"),
-                    format!("Failed to build relative ZIP path: {e}"),
-                )
-            })?;
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-
-        if real_path.is_dir() {
-            if !mark_visited_dir(&real_path, visited)? {
-                log::warn!(
-                    "[WebDAV] Skipping already visited directory: {}",
-                    real_path.display()
-                );
-                continue;
-            }
-            writer
-                .add_directory(format!("{rel_str}/"), options)
-                .map_err(|e| {
-                    localized(
-                        "webdav.sync.zip_add_directory_failed",
-                        format!("写入 ZIP 目录失败: {e}"),
-                        format!("Failed to write ZIP directory entry: {e}"),
-                    )
-                })?;
-            zip_dir_recursive(root, &real_path, writer, options, visited)?;
-        } else {
-            writer.start_file(&rel_str, options).map_err(|e| {
-                localized(
-                    "webdav.sync.zip_start_file_failed",
-                    format!("写入 ZIP 文件头失败: {e}"),
-                    format!("Failed to start ZIP file entry: {e}"),
-                )
-            })?;
-            let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
-                .map_err(|e| AppError::io(&real_path, e))?;
-            writer.write_all(&buf).map_err(|e| {
-                localized(
-                    "webdav.sync.zip_write_file_failed",
-                    format!("写入 ZIP 文件内容失败: {e}"),
-                    format!("Failed to write ZIP file content: {e}"),
-                )
-            })?;
-        }
-    }
-    Ok(())
+    /// 当前递归路径上各目录的规范化路径（含根目录），用于识别指向祖先的链接环
+    ancestors: Vec<PathBuf>,
+    /// 已写入的条目名：只用于跳过有损文件名转换造成的重名
+    emitted: HashSet<String>,
 }
 
-fn mark_visited_dir(path: &Path, visited: &mut HashSet<PathBuf>) -> Result<bool, AppError> {
-    let canonical = fs::canonicalize(path).map_err(|e| AppError::io(path, e))?;
-    Ok(visited.insert(canonical))
+impl<W: Write + std::io::Seek> ZipWalk<'_, W> {
+    /// 打包 `current`（规范化路径）下的条目，条目名以逻辑前缀 `prefix` 开头
+    fn zip_dir(&mut self, current: &Path, prefix: &str) -> Result<(), AppError> {
+        let mut entries: Vec<_> = fs::read_dir(current)
+            .map_err(|e| AppError::io(current, e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::io(current, e))?;
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+
+            if name_str.starts_with('.') {
+                continue;
+            }
+
+            // 比较与读取都用规范化路径，条目名只由逻辑前缀构造
+            let real_path = match fs::canonicalize(&path) {
+                Ok(p) if p.starts_with(&self.root) => p,
+                Ok(_) => {
+                    log::warn!(
+                        "[WebDAV] Skipping symlink outside skills root: {}",
+                        path.display()
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    log::warn!(
+                        "[WebDAV] Skipping unresolvable entry (dangling symlink?): {}: {e}",
+                        path.display()
+                    );
+                    continue;
+                }
+            };
+
+            let rel = if prefix.is_empty() {
+                name_str.to_string()
+            } else {
+                format!("{prefix}/{name_str}")
+            };
+
+            if real_path.is_dir() {
+                if self.ancestors.contains(&real_path) {
+                    log::warn!(
+                        "[WebDAV] Skipping symlink cycle: {} -> {}",
+                        path.display(),
+                        real_path.display()
+                    );
+                    continue;
+                }
+                let dir_name = format!("{rel}/");
+                if !self.emitted.insert(dir_name.clone()) {
+                    log::warn!("[WebDAV] Skipping duplicate ZIP entry name: {dir_name}");
+                    continue;
+                }
+                self.writer
+                    .add_directory(dir_name, self.options)
+                    .map_err(|e| {
+                        localized(
+                            "webdav.sync.zip_add_directory_failed",
+                            format!("写入 ZIP 目录失败: {e}"),
+                            format!("Failed to write ZIP directory entry: {e}"),
+                        )
+                    })?;
+                self.ancestors.push(real_path.clone());
+                let result = self.zip_dir(&real_path, &rel);
+                self.ancestors.pop();
+                result?;
+            } else if real_path.is_file() {
+                if !self.emitted.insert(rel.clone()) {
+                    log::warn!("[WebDAV] Skipping duplicate ZIP entry name: {rel}");
+                    continue;
+                }
+                let mut file =
+                    fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
+                self.writer.start_file(&rel, self.options).map_err(|e| {
+                    localized(
+                        "webdav.sync.zip_start_file_failed",
+                        format!("写入 ZIP 文件头失败: {e}"),
+                        format!("Failed to start ZIP file entry: {e}"),
+                    )
+                })?;
+                std::io::copy(&mut file, self.writer).map_err(|e| {
+                    localized(
+                        "webdav.sync.zip_write_file_failed",
+                        format!("写入 ZIP 文件内容失败 ({}): {e}", real_path.display()),
+                        format!(
+                            "Failed to write ZIP file content ({}): {e}",
+                            real_path.display()
+                        ),
+                    )
+                })?;
+            } else {
+                // FIFO、套接字等特殊文件：打开可能阻塞，且无法在其他设备上还原
+                log::warn!(
+                    "[WebDAV] Skipping non-regular file: {}",
+                    real_path.display()
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 fn copy_entry_with_total_limit<R: Read, W: Write>(
@@ -481,23 +516,12 @@ fn copy_entry_with_total_limit<R: Read, W: Write>(
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_entry_with_total_limit, mark_visited_dir, restore_skills_zip_into};
+    use super::{copy_entry_with_total_limit, restore_skills_zip_into, zip_dir_to};
     use std::collections::{BTreeMap, HashSet};
     use std::fs;
     use std::io::{Cursor, Write};
     use std::path::Path;
     use tempfile::tempdir;
-
-    #[test]
-    fn mark_visited_dir_tracks_canonical_duplicates() {
-        let temp = tempdir().expect("tempdir");
-        let dir = temp.path().join("skills");
-        std::fs::create_dir_all(&dir).expect("create dir");
-
-        let mut visited = HashSet::new();
-        assert!(mark_visited_dir(&dir, &mut visited).expect("first visit"));
-        assert!(!mark_visited_dir(&dir, &mut visited).expect("second visit"));
-    }
 
     #[test]
     fn copy_entry_with_total_limit_rejects_oversized_stream_before_write() {
@@ -756,5 +780,196 @@ mod tests {
 
         assert_eq!(tree(&ssot), before);
         assert!(swap_leftovers(temp.path()).is_empty());
+    }
+
+    // ---------- zip_dir_to ----------
+
+    /// 读取 ZIP：条目名 → 文件内容（目录条目为 None）
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn zip_entries(zip_path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+        use std::io::Read;
+        let file = fs::File::open(zip_path).expect("open zip");
+        let mut archive = zip::ZipArchive::new(file).expect("read zip");
+        let mut out = BTreeMap::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).expect("entry");
+            let name = entry.name().to_string();
+            if entry.is_dir() {
+                out.insert(name, None);
+            } else {
+                let mut body = Vec::new();
+                entry.read_to_end(&mut body).expect("read entry");
+                out.insert(name, Some(body));
+            }
+        }
+        out
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn zip_tree(source: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+        let out = source.parent().expect("parent").join("out.zip");
+        zip_dir_to(source, &out).expect("zip succeeds");
+        zip_entries(&out)
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn file_entry(body: &str) -> Option<Vec<u8>> {
+        Some(body.as_bytes().to_vec())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn zip_handles_file_symlink_without_duplicate_error() {
+        use std::os::unix::fs::symlink;
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("skills");
+        write_file(&root.join("a").join("SKILL.md"), "skill a");
+        write_file(&root.join("b").join("LICENSE"), "MIT");
+        symlink("../b/LICENSE", root.join("a").join("LICENSE")).expect("file symlink");
+
+        let entries = zip_tree(&root);
+
+        assert_eq!(entries.get("a/LICENSE"), Some(&file_entry("MIT")));
+        assert_eq!(entries.get("b/LICENSE"), Some(&file_entry("MIT")));
+        assert_eq!(entries.get("a/SKILL.md"), Some(&file_entry("skill a")));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn zip_skips_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("skills");
+        write_file(&root.join("a").join("SKILL.md"), "skill a");
+        symlink("../missing", root.join("a").join("broken")).expect("dangling symlink");
+
+        let entries = zip_tree(&root);
+
+        assert_eq!(
+            entries.keys().cloned().collect::<Vec<_>>(),
+            vec!["a/".to_string(), "a/SKILL.md".to_string()]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn zip_keeps_real_dir_when_dir_symlink_sorts_first() {
+        use std::os::unix::fs::symlink;
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("skills");
+        write_file(&root.join("b").join("SKILL.md"), "skill b");
+        write_file(&root.join("b").join("sub").join("x.txt"), "x");
+        fs::create_dir_all(root.join("a")).expect("create a");
+        // `a/link` 先于 `b` 被遍历：不能因此把真实的 `b/` 当成已访问而漏掉
+        symlink("../b", root.join("a").join("link")).expect("dir symlink");
+
+        let entries = zip_tree(&root);
+
+        let expected: BTreeMap<String, Option<Vec<u8>>> = [
+            ("a/", None),
+            ("a/link/", None),
+            ("a/link/SKILL.md", file_entry("skill b")),
+            ("a/link/sub/", None),
+            ("a/link/sub/x.txt", file_entry("x")),
+            ("b/", None),
+            ("b/SKILL.md", file_entry("skill b")),
+            ("b/sub/", None),
+            ("b/sub/x.txt", file_entry("x")),
+        ]
+        .into_iter()
+        .map(|(name, body)| (name.to_string(), body))
+        .collect();
+        assert_eq!(entries, expected);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn zip_skips_symlink_cycle() {
+        use std::os::unix::fs::symlink;
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("skills");
+        write_file(&root.join("b").join("SKILL.md"), "skill b");
+        symlink("..", root.join("b").join("loop")).expect("cycle symlink");
+        symlink(".", root.join("b").join("self")).expect("self symlink");
+
+        let entries = zip_tree(&root);
+
+        assert_eq!(
+            entries.keys().cloned().collect::<Vec<_>>(),
+            vec!["b/".to_string(), "b/SKILL.md".to_string()]
+        );
+    }
+
+    /// 包含所有链接形态的树：兄弟文件链接、悬空链接、先于目标排序的目录链接、环、根外链接
+    #[cfg(unix)]
+    fn seed_linked_tree(root: &Path, outside: &Path) {
+        use std::os::unix::fs::symlink;
+        write_file(&root.join("b").join("SKILL.md"), "skill b");
+        write_file(&root.join("b").join("LICENSE"), "MIT");
+        write_file(&root.join("b").join("sub").join("x.txt"), "x");
+        write_file(&root.join("a").join("SKILL.md"), "skill a");
+        write_file(&root.join(".hidden").join("state.json"), "{}");
+        write_file(&outside.join("secret.txt"), "outside");
+        symlink("../b/LICENSE", root.join("a").join("LICENSE")).expect("file link");
+        symlink("../missing", root.join("a").join("broken")).expect("dangling link");
+        symlink("../b", root.join("a").join("link")).expect("dir link");
+        symlink("..", root.join("b").join("loop")).expect("cycle link");
+        symlink(outside, root.join("a").join("outside")).expect("outside link");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn zip_output_is_deterministic() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("skills");
+        seed_linked_tree(&root, &temp.path().join("outside"));
+
+        let first = temp.path().join("first.zip");
+        let second = temp.path().join("second.zip");
+        zip_dir_to(&root, &first).expect("first zip");
+        zip_dir_to(&root, &second).expect("second zip");
+        assert_eq!(
+            fs::read(&first).expect("read first"),
+            fs::read(&second).expect("read second"),
+            "zipping the same tree twice must give identical bytes"
+        );
+
+        let entries = zip_entries(&first);
+        let names: Vec<&str> = entries.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            vec![
+                "a/",
+                "a/LICENSE",
+                "a/SKILL.md",
+                "a/link/",
+                "a/link/LICENSE",
+                "a/link/SKILL.md",
+                "a/link/sub/",
+                "a/link/sub/x.txt",
+                "b/",
+                "b/LICENSE",
+                "b/SKILL.md",
+                "b/sub/",
+                "b/sub/x.txt",
+            ],
+            "logical names only; no loop/, broken, outside or hidden entries"
+        );
+
+        // 打包结果可以被同步恢复逻辑原样还原（链接内容以普通文件形式落盘）
+        let ssot = temp.path().join("restored");
+        let raw = fs::read(&first).expect("read zip");
+        restore_skills_zip_into(&ssot, &raw, &HashSet::new())
+            .expect("restore")
+            .commit();
+        assert_eq!(
+            fs::read_to_string(ssot.join("a").join("link").join("sub").join("x.txt"))
+                .expect("read restored"),
+            "x"
+        );
+        assert_eq!(
+            fs::read_to_string(ssot.join("b").join("SKILL.md")).expect("read restored"),
+            "skill b"
+        );
     }
 }
