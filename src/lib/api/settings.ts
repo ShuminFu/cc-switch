@@ -69,6 +69,11 @@ export const settingsApi = {
     return await invoke("is_portable_mode");
   },
 
+  /** Redacted plain-text environment report for bug reports ("Copy diagnostics"). */
+  async getDiagnosticsReport(): Promise<string> {
+    return await invoke("get_diagnostics_report");
+  },
+
   async getConfigDir(appId: AppId): Promise<string> {
     return await invoke("get_config_dir", { app: appId });
   },

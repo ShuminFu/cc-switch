@@ -1310,6 +1310,7 @@ pub fn run() {
             commands::check_app_update_available,
             commands::check_for_updates,
             commands::is_portable_mode,
+            commands::get_diagnostics_report,
             commands::copy_text_to_clipboard,
             commands::get_claude_plugin_status,
             commands::read_claude_plugin_config,

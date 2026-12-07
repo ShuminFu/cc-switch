@@ -197,6 +197,12 @@ impl Database {
         Ok((version > SCHEMA_VERSION).then_some(version))
     }
 
+    /// 读取当前连接数据库的 `PRAGMA user_version`（已应用的 schema 版本）。
+    pub fn user_version(&self) -> Result<i32, AppError> {
+        let conn = lock_conn!(self.conn);
+        Self::get_user_version(&conn)
+    }
+
     /// 创建内存数据库（用于测试）
     pub fn memory() -> Result<Self, AppError> {
         let conn = Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;

@@ -87,6 +87,16 @@ pub(crate) fn rotate_if_oversized(path: &Path, max_bytes: u64) {
     let _ = std::fs::rename(path, path.with_file_name(old_name));
 }
 
+/// 操作系统与 CPU 架构（如 `linux (unix) / x86_64`），供诊断报告使用。
+pub(crate) fn os_arch() -> String {
+    format!(
+        "{} ({}) / {}",
+        std::env::consts::OS,
+        std::env::consts::FAMILY,
+        std::env::consts::ARCH
+    )
+}
+
 /// 安全获取环境信息（不会 panic）
 fn get_system_info() -> String {
     let os = std::env::consts::OS;

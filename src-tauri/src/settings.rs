@@ -1273,7 +1273,7 @@ pub fn get_effective_current_provider(
 /// Validate `local_id` against the database (a cheap `EXISTS` query, no JSON
 /// parsing), clearing it through `clear_local` when it is stale, and fall back
 /// to the database `is_current` flag.
-fn resolve_effective_current_provider(
+pub(crate) fn resolve_effective_current_provider(
     db: &crate::database::Database,
     app_type: &AppType,
     local_id: Option<String>,

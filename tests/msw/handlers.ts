@@ -274,6 +274,12 @@ export const handlers = [
 
   http.post(`${TAURI_ENDPOINT}/is_portable_mode`, () => success(false)),
 
+  http.post(`${TAURI_ENDPOINT}/get_diagnostics_report`, () =>
+    success(
+      "```text\nCC Switch diagnostics\napp_version: 0.0.0-test\nportable: no\n```",
+    ),
+  ),
+
   http.post(
     `${TAURI_ENDPOINT}/select_config_directory`,
     async ({ request }) => {

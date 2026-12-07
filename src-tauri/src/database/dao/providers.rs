@@ -549,6 +549,38 @@ impl Database {
         Ok(exists)
     }
 
+    /// 统计指定 app 下的 provider 数量（只读计数，不解析任何 JSON 列）。
+    pub fn count_providers(&self, app_type: &str) -> Result<usize, AppError> {
+        let conn = lock_conn!(self.conn);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM providers WHERE app_type = ?1",
+                params![app_type],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// 只读取指定 provider 的 `category` 列（不存在或为空时返回 `None`）。
+    pub fn get_provider_category(
+        &self,
+        id: &str,
+        app_type: &str,
+    ) -> Result<Option<String>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let result = conn.query_row(
+            "SELECT category FROM providers WHERE id = ?1 AND app_type = ?2",
+            params![id, app_type],
+            |row| row.get::<_, Option<String>>(0),
+        );
+        match result {
+            Ok(category) => Ok(category),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(AppError::Database(e.to_string())),
+        }
+    }
+
     /// 判断指定 app 下是否已存在任意 provider。
     ///
     /// 启动阶段的 live import 需要使用这个更严格的判断：
