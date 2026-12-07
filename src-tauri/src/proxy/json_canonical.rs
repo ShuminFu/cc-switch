@@ -3,21 +3,12 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub(crate) fn canonicalize_value(value: Value) -> Value {
-    match value {
-        Value::Array(values) => Value::Array(values.into_iter().map(canonicalize_value).collect()),
-        Value::Object(map) => {
-            let mut entries = map.into_iter().collect::<Vec<_>>();
-            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-
-            let mut sorted = serde_json::Map::new();
-            for (key, value) in entries {
-                sorted.insert(key, canonicalize_value(value));
-            }
-            Value::Object(sorted)
-        }
-        other => other,
-    }
+/// Sort the keys of every object in `value` (recursively) without rebuilding the tree.
+///
+/// Relies on serde_json's `preserve_order` feature, under which map storage
+/// order is the serialization order.
+pub(crate) fn canonicalize_in_place(value: &mut Value) {
+    value.sort_all_objects();
 }
 
 pub(crate) fn canonical_json_string(value: &Value) -> String {
@@ -133,10 +124,29 @@ mod tests {
     }
 
     #[test]
-    fn canonicalize_value_sorts_map_storage_order() {
-        let value = canonicalize_value(json!({"b": 2, "a": 1}));
+    fn canonicalize_in_place_sorts_map_storage_order() {
+        let mut value = json!({"b": 2, "a": 1});
+        canonicalize_in_place(&mut value);
 
         assert_eq!(serde_json::to_string(&value).unwrap(), r#"{"a":1,"b":2}"#);
+    }
+
+    #[test]
+    fn canonicalize_in_place_sorts_nested_objects_inside_arrays() {
+        let mut value = json!({
+            "z": [{"d": 1, "c": {"y": true, "x": null}}, 3],
+            "a": {"_b": 1, "B": 2, "a": 3}
+        });
+        canonicalize_in_place(&mut value);
+
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            r#"{"a":{"B":2,"_b":1,"a":3},"z":[{"c":{"x":null,"y":true},"d":1},3]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            canonical_json_string(&value)
+        );
     }
 
     #[test]

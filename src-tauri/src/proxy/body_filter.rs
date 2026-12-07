@@ -3,11 +3,13 @@
 //! 过滤不应透传到上游的私有参数，防止内部信息泄露。
 //!
 //! ## 过滤规则
-//! - 以 `_` 开头的字段被视为私有参数，会被递归过滤
-//! - 支持白名单机制，允许透传特定的 `_` 前缀字段
-//! - 支持嵌套对象和数组的深度过滤
+//! - 以 `_` 开头的字段被视为私有参数，会在嵌套对象和数组中递归过滤
 //! - JSON Schema 的 properties / patternProperties / definitions / $defs 名称
 //!   是用户定义的字段名，不按私有参数过滤
+//! - 以下位置承载用户 / 工具数据，其内部任何字段都原样保留：
+//!   - `type` 为 `tool_use` / `server_tool_use` / `mcp_tool_use` 的块的 `input`
+//!   - Gemini `functionCall.args` 与 `functionResponse.response`
+//!   - JSON Schema 关键字 `default` / `examples` / `const` / `enum` 的值
 //!
 //! ## 使用场景
 //! - `_internal_id`: 内部追踪 ID
@@ -15,112 +17,120 @@
 //! - `_session_token`: 会话令牌
 //! - `_client_version`: 客户端版本
 
-use serde_json::Value;
-use std::collections::HashSet;
+use serde_json::{Map, Value};
 
-/// 过滤私有参数（以 `_` 开头的字段）
+/// 当前对象所处的过滤上下文
+#[derive(Clone, Copy)]
+enum Ctx {
+    /// 普通对象：移除 `_` 前缀字段
+    Normal,
+    /// 普通对象，但指定键的值是不透明的用户数据（如 `functionCall.args`）
+    NormalWithOpaque(&'static str),
+    /// JSON Schema 名称映射：键是用户定义的字段名，全部保留
+    SchemaNameMap,
+    /// 用户 / 工具数据：整棵子树原样保留
+    Opaque,
+}
+
+/// 原地过滤私有参数（以 `_` 开头的字段）
 ///
-/// 递归遍历 JSON 结构，移除所有以下划线开头的字段。
-///
-/// # Arguments
-/// * `body` - 原始请求体
-///
-/// # Returns
-/// 过滤后的请求体
+/// 单次遍历完成，工具调用参数、Schema 取值等用户数据保持原样。
 ///
 /// # Example
 /// ```ignore
-/// let input = json!({
+/// let mut body = json!({
 ///     "model": "claude-3",
 ///     "_internal_id": "abc123",
 ///     "messages": [{"role": "user", "content": "hello", "_token": "secret"}]
 /// });
-/// let output = filter_private_params(input);
-/// // output 中不包含 _internal_id 和 _token
+/// strip_private_keys(&mut body);
+/// // body 中不包含 _internal_id 和 _token
 /// ```
-#[cfg(test)]
-pub fn filter_private_params(body: Value) -> Value {
-    filter_private_params_with_whitelist(body, &[])
-}
-
-/// 过滤私有参数（支持白名单）
-///
-/// 递归遍历 JSON 结构，移除所有以下划线开头的字段，
-/// 但保留白名单中指定的字段。
-///
-/// # Arguments
-/// * `body` - 原始请求体
-/// * `whitelist` - 白名单字段列表（不过滤这些字段）
-///
-/// # Returns
-/// 过滤后的请求体
-///
-/// # Example
-/// ```ignore
-/// let input = json!({
-///     "model": "claude-3",
-///     "_metadata": {"key": "value"},  // 白名单中，保留
-///     "_internal_id": "abc123"        // 不在白名单中，过滤
-/// });
-/// let output = filter_private_params_with_whitelist(input, &["_metadata"]);
-/// // output 包含 _metadata，不包含 _internal_id
-/// ```
-pub fn filter_private_params_with_whitelist(body: Value, whitelist: &[String]) -> Value {
-    let whitelist_set: HashSet<&str> = whitelist.iter().map(|s| s.as_str()).collect();
-    filter_recursive_with_whitelist(body, &mut Vec::new(), &mut Vec::new(), &whitelist_set)
-}
-
-/// 递归过滤实现（支持白名单）
-fn filter_recursive_with_whitelist(
-    value: Value,
-    path: &mut Vec<String>,
-    removed_keys: &mut Vec<String>,
-    whitelist: &HashSet<&str>,
-) -> Value {
-    match value {
-        Value::Object(map) => {
-            let is_schema_name_map = path.last().is_some_and(|key| matches_schema_name_map(key));
-            let filtered: serde_json::Map<String, Value> = map
-                .into_iter()
-                .filter_map(|(key, val)| {
-                    // 以 _ 开头且不在白名单中的字段被过滤
-                    if key.starts_with('_')
-                        && !whitelist.contains(key.as_str())
-                        && !is_schema_name_map
-                    {
-                        removed_keys.push(key);
-                        None
-                    } else {
-                        path.push(key.clone());
-                        let filtered_value =
-                            filter_recursive_with_whitelist(val, path, removed_keys, whitelist);
-                        path.pop();
-                        Some((key, filtered_value))
-                    }
-                })
-                .collect();
-
-            // 仅在有过滤时记录日志（避免每次请求都打印）
-            if !removed_keys.is_empty() {
-                log::debug!("[BodyFilter] 过滤私有参数: {removed_keys:?}");
-                removed_keys.clear();
-            }
-
-            Value::Object(filtered)
-        }
-        Value::Array(arr) => Value::Array(
-            arr.into_iter()
-                .map(|v| filter_recursive_with_whitelist(v, path, removed_keys, whitelist))
-                .collect(),
-        ),
-        other => other,
+pub fn strip_private_keys(value: &mut Value) {
+    // 仅在 debug 日志开启时收集被移除的键名，避免热路径上的额外分配
+    let mut removed = log::log_enabled!(log::Level::Debug).then(Vec::new);
+    strip_value(value, Ctx::Normal, &mut removed);
+    if let Some(removed) = removed.filter(|keys| !keys.is_empty()) {
+        log::debug!("[BodyFilter] 过滤私有参数: {removed:?}");
     }
 }
 
-fn matches_schema_name_map(key: &str) -> bool {
+#[cfg(test)]
+pub fn filter_private_params(mut body: Value) -> Value {
+    strip_private_keys(&mut body);
+    body
+}
+
+fn strip_value(value: &mut Value, ctx: Ctx, removed: &mut Option<Vec<String>>) {
+    if matches!(ctx, Ctx::Opaque) {
+        return;
+    }
+    match value {
+        Value::Object(map) => strip_object(map, ctx, removed),
+        // 数组元素沿用数组所在位置的上下文
+        Value::Array(items) => {
+            for item in items {
+                strip_value(item, ctx, removed);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_object(map: &mut Map<String, Value>, ctx: Ctx, removed: &mut Option<Vec<String>>) {
+    let opaque_key = match ctx {
+        Ctx::Opaque => return,
+        Ctx::SchemaNameMap => {
+            // 键是字段名而非关键字，因此不按关键字推导子上下文
+            for (key, child) in map.iter_mut() {
+                let child_ctx = if is_schema_name_map_key(key) {
+                    Ctx::SchemaNameMap
+                } else {
+                    Ctx::Normal
+                };
+                strip_value(child, child_ctx, removed);
+            }
+            return;
+        }
+        Ctx::NormalWithOpaque(key) => Some(key),
+        Ctx::Normal => is_tool_use_block(map).then_some("input"),
+    };
+
+    map.retain(|key, child| {
+        if key.starts_with('_') {
+            if let Some(removed) = removed.as_mut() {
+                removed.push(key.clone());
+            }
+            return false;
+        }
+        let child_ctx = if opaque_key == Some(key.as_str()) {
+            Ctx::Opaque
+        } else {
+            child_ctx_for_key(key)
+        };
+        strip_value(child, child_ctx, removed);
+        true
+    });
+}
+
+fn child_ctx_for_key(key: &str) -> Ctx {
+    match key {
+        "properties" | "patternProperties" | "definitions" | "$defs" => Ctx::SchemaNameMap,
+        "default" | "examples" | "const" | "enum" => Ctx::Opaque,
+        "functionCall" | "function_call" => Ctx::NormalWithOpaque("args"),
+        "functionResponse" | "function_response" => Ctx::NormalWithOpaque("response"),
+        _ => Ctx::Normal,
+    }
+}
+
+fn is_schema_name_map_key(key: &str) -> bool {
+    matches!(child_ctx_for_key(key), Ctx::SchemaNameMap)
+}
+
+fn is_tool_use_block(map: &Map<String, Value>) -> bool {
     matches!(
-        key,
-        "properties" | "patternProperties" | "definitions" | "$defs"
+        map.get("type").and_then(Value::as_str),
+        Some("tool_use" | "server_tool_use" | "mcp_tool_use")
     )
 }
 
@@ -258,43 +268,155 @@ mod tests {
     }
 
     #[test]
-    fn test_whitelist_preserves_private_params() {
+    fn test_preserves_tool_use_input() {
         let input = json!({
-            "model": "claude-3",
-            "_metadata": {"key": "value"},
-            "_internal_id": "abc123",
-            "_stream_options": {"include_usage": true}
+            "_metadata": {"trace": "drop"},
+            "messages": [
+                {
+                    "role": "assistant",
+                    "_ts": 1,
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "mongo_find",
+                            "_cache_hint": "drop",
+                            "input": {"_id": "65f0", "filter": {"_links": [{"_rel": "self"}]}}
+                        },
+                        {
+                            "type": "server_tool_use",
+                            "id": "srvtoolu_1",
+                            "name": "web_search",
+                            "input": {"_query": "rust"}
+                        },
+                        {
+                            "type": "mcp_tool_use",
+                            "id": "mcptoolu_1",
+                            "name": "lookup",
+                            "server_name": "db",
+                            "input": {"_id": "a1"}
+                        }
+                    ]
+                }
+            ]
         });
 
-        let whitelist = vec!["_metadata".to_string(), "_stream_options".to_string()];
-        let output = filter_private_params_with_whitelist(input, &whitelist);
+        let output = filter_private_params(input);
+        let message = &output["messages"][0];
+        let blocks = message["content"].as_array().unwrap();
 
-        // 白名单中的字段保留
-        assert!(output.get("_metadata").is_some());
-        assert!(output.get("_stream_options").is_some());
-        // 不在白名单中的私有字段被过滤
-        assert!(output.get("_internal_id").is_none());
-        // 普通字段保留
-        assert!(output.get("model").is_some());
+        assert!(output.get("_metadata").is_none());
+        assert!(message.get("_ts").is_none());
+        assert!(blocks[0].get("_cache_hint").is_none());
+        assert_eq!(
+            blocks[0]["input"],
+            json!({"_id": "65f0", "filter": {"_links": [{"_rel": "self"}]}})
+        );
+        assert_eq!(blocks[1]["input"], json!({"_query": "rust"}));
+        assert_eq!(blocks[2]["input"], json!({"_id": "a1"}));
     }
 
     #[test]
-    fn test_whitelist_nested() {
+    fn test_input_outside_tool_use_is_still_filtered() {
         let input = json!({
-            "data": {
-                "_allowed": "keep",
-                "_forbidden": "remove",
-                "normal": "value"
-            }
+            "content": [
+                {"type": "text", "text": "hi", "input": {"_secret": "drop", "keep": 1}},
+                {"input": {"_secret": "drop"}}
+            ]
         });
 
-        let whitelist = vec!["_allowed".to_string()];
-        let output = filter_private_params_with_whitelist(input, &whitelist);
+        let output = filter_private_params(input);
 
-        let data = output.get("data").unwrap();
-        assert!(data.get("_allowed").is_some());
-        assert!(data.get("_forbidden").is_none());
-        assert!(data.get("normal").is_some());
+        assert_eq!(output["content"][0]["input"], json!({"keep": 1}));
+        assert_eq!(output["content"][1]["input"], json!({}));
+    }
+
+    #[test]
+    fn test_preserves_gemini_function_call_args_and_response() {
+        let input = json!({
+            "contents": [
+                {
+                    "role": "model",
+                    "_ts": 1,
+                    "parts": [
+                        {
+                            "_thought_hint": "drop",
+                            "functionCall": {
+                                "name": "mongo_find",
+                                "_private": "drop",
+                                "args": {"_id": "65f0", "nested": {"_x": 1}}
+                            }
+                        }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "functionResponse": {
+                                "name": "mongo_find",
+                                "response": {"_links": {"self": "/a"}, "items": [{"_id": 1}]}
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let output = filter_private_params(input);
+        let call_part = &output["contents"][0]["parts"][0];
+        let response_part = &output["contents"][1]["parts"][0];
+
+        assert!(output["contents"][0].get("_ts").is_none());
+        assert!(call_part.get("_thought_hint").is_none());
+        assert!(call_part["functionCall"].get("_private").is_none());
+        assert_eq!(
+            call_part["functionCall"]["args"],
+            json!({"_id": "65f0", "nested": {"_x": 1}})
+        );
+        assert_eq!(
+            response_part["functionResponse"]["response"],
+            json!({"_links": {"self": "/a"}, "items": [{"_id": 1}]})
+        );
+    }
+
+    #[test]
+    fn test_preserves_json_schema_keyword_values() {
+        let input = json!({
+            "tools": [
+                {
+                    "name": "lookup",
+                    "input_schema": {
+                        "type": "object",
+                        "_private_schema_note": "drop",
+                        "default": {"_id": "x"},
+                        "examples": [{"_id": "y"}],
+                        "properties": {
+                            "filter": {
+                                "type": "object",
+                                "_note": "drop",
+                                "const": {"_links": []},
+                                "enum": [{"_id": 1}, {"_id": 2}]
+                            },
+                            "default": {"type": "string", "_note": "drop"}
+                        }
+                    }
+                }
+            ]
+        });
+
+        let output = filter_private_params(input);
+        let schema = &output["tools"][0]["input_schema"];
+        let filter = &schema["properties"]["filter"];
+
+        assert!(schema.get("_private_schema_note").is_none());
+        assert_eq!(schema["default"], json!({"_id": "x"}));
+        assert_eq!(schema["examples"], json!([{"_id": "y"}]));
+        assert!(filter.get("_note").is_none());
+        assert_eq!(filter["const"], json!({"_links": []}));
+        assert_eq!(filter["enum"], json!([{"_id": 1}, {"_id": 2}]));
+        // 名为 default 的属性是字段名而非关键字，其 Schema 仍按普通对象过滤
+        assert_eq!(schema["properties"]["default"], json!({"type": "string"}));
     }
 
     #[test]
@@ -325,15 +447,18 @@ mod tests {
     }
 
     #[test]
-    fn test_empty_whitelist_same_as_default() {
-        let input = json!({
+    fn test_strip_private_keys_in_place() {
+        let mut body = json!({
             "model": "claude-3",
-            "_internal_id": "abc123"
+            "_internal_id": "abc123",
+            "metadata": {"user_id": "u", "_tracking_id": "t"}
         });
 
-        let output1 = filter_private_params(input.clone());
-        let output2 = filter_private_params_with_whitelist(input, &[]);
+        strip_private_keys(&mut body);
 
-        assert_eq!(output1, output2);
+        assert_eq!(
+            body,
+            json!({"model": "claude-3", "metadata": {"user_id": "u"}})
+        );
     }
 }

@@ -4,11 +4,11 @@
 
 use super::hyper_client::ProxyResponse;
 use super::{
-    body_filter::filter_private_params_with_whitelist,
+    body_filter::strip_private_keys,
     content_encoding::{decompress_body, decompress_body_prefix, get_content_encoding},
     error::*,
     failover_switch::FailoverSwitchManager,
-    json_canonical::{canonicalize_value, short_value_hash},
+    json_canonical::{canonicalize_in_place, short_value_hash},
     log_codes::fwd as log_fwd,
     provider_router::ProviderRouter,
     providers::{
@@ -1240,7 +1240,7 @@ impl RequestForwarder {
         }
 
         // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
-        // 默认使用空白名单，过滤所有 _ 前缀字段
+        // 工具调用参数、Schema 取值等用户数据原样保留（见 body_filter）
         let mut filtered_body = prepare_upstream_request_body(request_body);
         if !is_copilot {
             if let Some(overrides) = provider
@@ -3255,8 +3255,10 @@ fn is_protected_local_proxy_override_header(name: &http::HeaderName) -> bool {
     )
 }
 
-fn prepare_upstream_request_body(request_body: Value) -> Value {
-    canonicalize_value(filter_private_params_with_whitelist(request_body, &[]))
+fn prepare_upstream_request_body(mut body: Value) -> Value {
+    strip_private_keys(&mut body);
+    canonicalize_in_place(&mut body);
+    body
 }
 
 fn log_prompt_cache_trace(
@@ -3557,6 +3559,185 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&prepared).unwrap(),
             r#"{"a":2,"tools":[{"name":"lookup","parameters":{"properties":{"_id":{"type":"string"},"a":{"type":"string"},"b":{"type":"number"}},"type":"object"}}],"z":1}"#
+        );
+    }
+
+    /// Verbatim copy of the previous two-step implementation (rebuild-filter,
+    /// then rebuild-sort), kept as a byte-compatibility oracle.
+    fn legacy_prepare(body: Value) -> Value {
+        fn filter(value: Value, path: &mut Vec<String>) -> Value {
+            match value {
+                Value::Object(map) => {
+                    let is_schema_name_map = path.last().is_some_and(|key| {
+                        matches!(
+                            key.as_str(),
+                            "properties" | "patternProperties" | "definitions" | "$defs"
+                        )
+                    });
+                    let filtered: serde_json::Map<String, Value> = map
+                        .into_iter()
+                        .filter_map(|(key, val)| {
+                            if key.starts_with('_') && !is_schema_name_map {
+                                None
+                            } else {
+                                path.push(key.clone());
+                                let filtered_value = filter(val, path);
+                                path.pop();
+                                Some((key, filtered_value))
+                            }
+                        })
+                        .collect();
+                    Value::Object(filtered)
+                }
+                Value::Array(arr) => {
+                    Value::Array(arr.into_iter().map(|v| filter(v, path)).collect())
+                }
+                other => other,
+            }
+        }
+
+        fn canonicalize(value: Value) -> Value {
+            match value {
+                Value::Array(values) => {
+                    Value::Array(values.into_iter().map(canonicalize).collect())
+                }
+                Value::Object(map) => {
+                    let mut entries = map.into_iter().collect::<Vec<_>>();
+                    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+                    let mut sorted = serde_json::Map::new();
+                    for (key, value) in entries {
+                        sorted.insert(key, canonicalize(value));
+                    }
+                    Value::Object(sorted)
+                }
+                other => other,
+            }
+        }
+
+        canonicalize(filter(body, &mut Vec::new()))
+    }
+
+    #[test]
+    fn prepare_upstream_request_body_is_byte_identical_to_legacy_without_opaque_sections() {
+        let fixtures = [
+            // Claude messages with tools, system blocks and private keys at several depths.
+            json!({
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 1024,
+                "_metadata": {"trace": "drop"},
+                "stream": true,
+                "system": [
+                    {"type": "text", "text": "You are helpful", "cache_control": {"type": "ephemeral"}, "_src": "x"}
+                ],
+                "tools": [
+                    {
+                        "name": "lookup",
+                        "description": "Find a record",
+                        "input_schema": {
+                            "type": "object",
+                            "$defs": {"_Ref": {"type": "object", "properties": {"_id": {"type": "string", "_n": 1}}}},
+                            "properties": {
+                                "_id": {"type": "string", "_private_note": "drop"},
+                                "properties": {"type": "object", "_kept_by_legacy_rule": true},
+                                "zeta": {"type": "array", "items": {"type": "string", "_drop": 1}}
+                            },
+                            "patternProperties": {"^_x": {"type": "number"}},
+                            "required": ["_id"],
+                            "_schema_note": "drop"
+                        }
+                    }
+                ],
+                "messages": [
+                    {"role": "user", "_ts": 1, "content": [{"type": "text", "text": "hello", "_hint": 2}]},
+                    {"role": "assistant", "content": "plain text answer"},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok", "_x": null}]}
+                ],
+                "metadata": {"user_id": "u-1", "_tracking_id": "drop"}
+            }),
+            // Codex Responses body.
+            json!({
+                "model": "gpt-5-codex",
+                "instructions": "Be terse",
+                "_client_version": "1.2.3",
+                "input": [
+                    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi", "_t": 0}]},
+                    {"type": "function_call", "call_id": "c1", "name": "shell", "arguments": "{\"cmd\":\"ls\"}"},
+                    {"type": "function_call_output", "call_id": "c1", "output": "a\nb", "_debug": true}
+                ],
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "shell",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"cmd": {"type": "string"}, "_flag": {"type": "boolean"}},
+                            "definitions": {"_Opt": {"type": "string"}}
+                        },
+                        "strict": false
+                    }
+                ],
+                "reasoning": {"effort": "medium", "_raw": 1},
+                "store": false,
+                "include": ["reasoning.encrypted_content"],
+                "stream": true
+            }),
+            // Gemini contents without function call / response parts.
+            json!({
+                "contents": [
+                    {"role": "user", "parts": [{"text": "hello", "_cache": 1}], "_ts": 1},
+                    {"role": "model", "parts": [{"text": "hi"}, {"thought": true, "text": "..."}]}
+                ],
+                "systemInstruction": {"parts": [{"text": "be nice"}]},
+                "generationConfig": {"temperature": 0.2, "topK": 40, "_seed_hint": 7, "responseMimeType": "application/json"},
+                "safetySettings": [{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}],
+                "_internal_id": "drop"
+            }),
+        ];
+
+        for fixture in fixtures {
+            let expected = serde_json::to_vec(&legacy_prepare(fixture.clone())).unwrap();
+            let actual = serde_json::to_vec(&prepare_upstream_request_body(fixture)).unwrap();
+            assert_eq!(
+                String::from_utf8(actual).unwrap(),
+                String::from_utf8(expected).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_upstream_request_body_keeps_private_keys_inside_tool_payloads() {
+        let body = json!({
+            "_metadata": {"drop": true},
+            "messages": [
+                {
+                    "role": "assistant",
+                    "_ts": 1,
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "find", "input": {"_id": "65f0", "q": {"b": 1, "a": 2}}}
+                    ]
+                }
+            ],
+            "contents": [
+                {"role": "model", "parts": [{"functionCall": {"name": "find", "args": {"_id": "65f0"}}}]},
+                {"role": "user", "parts": [{"functionResponse": {"name": "find", "response": {"_links": {"self": "/x"}}}}]}
+            ]
+        });
+
+        let prepared = prepare_upstream_request_body(body);
+
+        assert!(prepared.get("_metadata").is_none());
+        assert!(prepared["messages"][0].get("_ts").is_none());
+        assert_eq!(
+            serde_json::to_string(&prepared["messages"][0]["content"][0]["input"]).unwrap(),
+            r#"{"_id":"65f0","q":{"a":2,"b":1}}"#
+        );
+        assert_eq!(
+            prepared["contents"][0]["parts"][0]["functionCall"]["args"]["_id"],
+            "65f0"
+        );
+        assert_eq!(
+            prepared["contents"][1]["parts"][0]["functionResponse"]["response"]["_links"],
+            json!({"self": "/x"})
         );
     }
 
