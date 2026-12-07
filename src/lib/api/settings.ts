@@ -28,6 +28,10 @@ export interface CodexUnifyHistoryRestoreResult {
 
 export interface WebDavSyncResult {
   status: string;
+  /** Set when a download was restored but applying it to the live app configs failed. */
+  warning?: string;
+  sourceLayout?: string;
+  sourcePath?: string;
 }
 
 export const settingsApi = {

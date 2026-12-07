@@ -33,6 +33,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api";
+import { describeDownloadResult, type SyncResultToast } from "@/lib/syncResult";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
@@ -227,6 +228,14 @@ function ActionButton({
       </span>
     </Button>
   );
+}
+
+function showDownloadResultToast({ level, message }: SyncResultToast) {
+  if (level === "warning") {
+    toast.warning(message, { closeButton: true });
+  } else {
+    toast.success(message);
+  }
 }
 
 // ─── Main component ─────────────────────────────────────────
@@ -635,8 +644,8 @@ export function WebdavSyncSection({
     closeDialog();
     setActionState("downloading");
     try {
-      await settingsApi.webdavSyncDownload();
-      toast.success(t("settings.webdavSync.downloadSuccess"));
+      const result = await settingsApi.webdavSyncDownload();
+      showDownloadResultToast(describeDownloadResult(result, "webdavSync", t));
       await queryClient.invalidateQueries();
     } catch (error) {
       toast.error(
@@ -846,8 +855,8 @@ export function WebdavSyncSection({
     closeS3Dialog();
     setS3ActionState("downloading");
     try {
-      await settingsApi.s3SyncDownload();
-      toast.success(t("settings.s3Sync.downloadSuccess"));
+      const result = await settingsApi.s3SyncDownload();
+      showDownloadResultToast(describeDownloadResult(result, "s3Sync", t));
       await queryClient.invalidateQueries();
     } catch (error) {
       toast.error(
