@@ -199,8 +199,17 @@ pub(crate) fn carry_over_live_mcp_servers(new_text: &str, live_path: &Path) -> S
     if doc.contains_key("mcp_servers") {
         return new_text.to_string();
     }
-    let Ok(live_text) = fs::read_to_string(live_path) else {
-        return new_text.to_string();
+    let live_text = match fs::read_to_string(live_path) {
+        Ok(live_text) => live_text,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                log::warn!(
+                    "Cannot read live {}; its MCP servers are not carried over: {err}",
+                    live_path.display()
+                );
+            }
+            return new_text.to_string();
+        }
     };
     let live_doc = match live_text.parse::<DocumentMut>() {
         Ok(live_doc) => live_doc,
@@ -3691,6 +3700,30 @@ web = true
             NEW_PROVIDER_CONFIG,
             "the legacy [mcp.servers] form is not carried"
         );
+    }
+
+    #[test]
+    fn carry_over_keeps_dotted_and_inline_live_forms_valid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let new_text = "model = \"new\"\n\n[model_providers.newp]\nbase_url = \"https://new\"";
+
+        for live in [
+            "model = \"old\"\nmcp_servers.dotted.command = \"d\"\n\n[profiles.p]\nmodel = \"x\"\n",
+            "mcp_servers = { inline = { command = \"i\" } }\n\n[profiles.p]\nmodel = \"x\"\n",
+        ] {
+            let live_path = write_live(&dir, live);
+            let result = carry_over_live_mcp_servers(new_text, &live_path);
+
+            let parsed: toml::Table = toml::from_str(&result)
+                .unwrap_or_else(|e| panic!("invalid TOML for live {live:?}: {e}\n{result}"));
+            let live_parsed: toml::Table = toml::from_str(live).expect("live TOML");
+            assert_eq!(parsed.get("mcp_servers"), live_parsed.get("mcp_servers"));
+            assert_eq!(parsed["model"].as_str(), Some("new"));
+            assert!(
+                parsed.get("profiles").is_none(),
+                "only mcp_servers is carried, got: {result}"
+            );
+        }
     }
 
     #[test]
