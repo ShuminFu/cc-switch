@@ -459,13 +459,6 @@ impl CopilotAuthManager {
 
     // ==================== 多账号管理方法 ====================
 
-    /// 列出所有已认证的账号
-    pub async fn list_accounts(&self) -> Vec<GitHubAccount> {
-        let accounts = self.accounts.read().await.clone();
-        let default_account_id = self.resolve_default_account_id().await;
-        Self::sorted_accounts(&accounts, default_account_id.as_deref())
-    }
-
     /// 获取指定账号信息
     pub async fn get_account(&self, account_id: &str) -> Option<GitHubAccount> {
         let accounts = self.accounts.read().await;
@@ -1114,12 +1107,6 @@ impl CopilotAuthManager {
             username,
             expires_at,
         }
-    }
-
-    /// 检查是否已认证（有任意账号）
-    pub async fn is_authenticated(&self) -> bool {
-        let accounts = self.accounts.read().await;
-        !accounts.is_empty()
     }
 
     /// 清除所有认证（登出所有账号）

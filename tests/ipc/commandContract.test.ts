@@ -426,12 +426,15 @@ const mswHandlers = parseMswHandlers();
 
 describe("frontend <-> backend IPC command contract", () => {
   it("parses the registered commands, their signatures and the invoke() calls", () => {
-    expect(registered.size).toBeGreaterThanOrEqual(270);
+    // Parser sanity floors: they only catch a parser that silently matches
+    // (almost) nothing. They are not a command count, so deleting or adding
+    // commands must not require touching them.
+    expect(registered.size).toBeGreaterThanOrEqual(200);
     const resolved = [...registered.keys()].filter((name) =>
       signatures.has(name),
     );
-    expect(resolved.length).toBeGreaterThanOrEqual(270);
-    expect(calls.length).toBeGreaterThanOrEqual(200);
+    expect(resolved.length).toBeGreaterThanOrEqual(200);
+    expect(calls.length).toBeGreaterThanOrEqual(150);
 
     // Parser blind spots are reported for a manual look, not failed.
     const blindSpots = [
