@@ -1945,6 +1945,8 @@
     "disableFailed": "無効化に失敗しました",
     "importSuccess": "インポートしました",
     "importFailed": "インポートに失敗しました",
+    "importNoFile": "インポートできる {{filename}} が見つかりません",
+    "importAlreadyExists": "「{{name}}」としてインポート済みです",
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"

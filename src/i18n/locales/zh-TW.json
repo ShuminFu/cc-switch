@@ -1946,6 +1946,8 @@
     "disableFailed": "停用失敗",
     "importSuccess": "匯入成功",
     "importFailed": "匯入失敗",
+    "importNoFile": "找不到可匯入的 {{filename}}",
+    "importAlreadyExists": "已匯入為「{{name}}」",
     "confirm": {
       "deleteTitle": "確認刪除",
       "deleteMessage": "確定要刪除提示詞 \"{{name}}\" 嗎？"

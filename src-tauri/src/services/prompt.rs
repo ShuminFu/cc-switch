@@ -7,7 +7,9 @@ use crate::config::write_text_file;
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::prompt_files::prompt_file_path;
+use crate::settings;
 use crate::store::AppState;
+use crate::ui_language;
 
 /// 读取 live 提示词文件。文件缺失时视为空（`Some("")`）；文件存在但无法读取
 /// （权限、非 UTF-8 编码等）时返回 `None`——其内容无法回填，调用方不得清空它。
@@ -28,6 +30,72 @@ fn get_unix_timestamp() -> Result<i64, AppError> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .map_err(|e| AppError::Message(format!("Failed to get system time: {e}")))
+}
+
+/// 后端自动创建的提示词（手动导入 / 自动备份）的名称与描述。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PromptLabels {
+    imported_name: &'static str,
+    imported_description: &'static str,
+    backup_name: &'static str,
+    backup_description: &'static str,
+}
+
+/// 按界面语言取提示词标签；未知语言使用英文。
+fn prompt_labels(language: &str) -> PromptLabels {
+    match language {
+        "zh" => PromptLabels {
+            imported_name: "导入的提示词",
+            imported_description: "从现有配置文件导入",
+            backup_name: "原始提示词",
+            backup_description: "自动备份的原始提示词",
+        },
+        "zh-TW" => PromptLabels {
+            imported_name: "匯入的提示詞",
+            imported_description: "從現有設定檔匯入",
+            backup_name: "原始提示詞",
+            backup_description: "自動備份的原始提示詞",
+        },
+        "ja" => PromptLabels {
+            imported_name: "インポートしたプロンプト",
+            imported_description: "既存の設定ファイルからインポート",
+            backup_name: "元のプロンプト",
+            backup_description: "自動バックアップされた元のプロンプト",
+        },
+        _ => PromptLabels {
+            imported_name: "Imported Prompt",
+            imported_description: "Imported from the existing config file",
+            backup_name: "Original Prompt",
+            backup_description: "Automatic backup of the original prompt",
+        },
+    }
+}
+
+/// 当前界面语言的提示词标签：`settings.language` 优先，未设置时按系统区域，
+/// 未知区域回退 `zh`（与前端默认一致）。
+fn current_prompt_labels() -> PromptLabels {
+    let language = ui_language::resolve_ui_language(
+        settings::get_settings().language.as_deref(),
+        sys_locale::get_locale().as_deref(),
+        "zh",
+    );
+    prompt_labels(language)
+}
+
+/// `"<label> YYYY-MM-DD HH:MM"` 形式的提示词名称
+fn timestamped_prompt_name(label: &str) -> String {
+    format!("{label} {}", chrono::Local::now().format("%Y-%m-%d %H:%M"))
+}
+
+/// 以 `{prefix}-{timestamp}` 为基础生成不与现有提示词冲突的 id（冲突时追加 `-N`）。
+fn unique_prompt_id(prompts: &IndexMap<String, Prompt>, prefix: &str, timestamp: i64) -> String {
+    let mut id = format!("{prefix}-{timestamp}");
+    let mut suffix = 1;
+    while prompts.contains_key(&id) {
+        id = format!("{prefix}-{timestamp}-{suffix}");
+        suffix += 1;
+    }
+    id
 }
 
 pub struct PromptService;
@@ -121,20 +189,13 @@ impl PromptService {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        let mut backup_id = format!("backup-{timestamp}");
-        let mut suffix = 1;
-        while prompts.contains_key(&backup_id) {
-            backup_id = format!("backup-{timestamp}-{suffix}");
-            suffix += 1;
-        }
+        let backup_id = unique_prompt_id(&prompts, "backup", timestamp);
+        let labels = current_prompt_labels();
         let backup_prompt = Prompt {
             id: backup_id.clone(),
-            name: format!(
-                "原始提示词 {}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M")
-            ),
+            name: timestamped_prompt_name(labels.backup_name),
             content: live_content,
-            description: Some("自动备份的原始提示词".to_string()),
+            description: Some(labels.backup_description.to_string()),
             enabled: false,
             created_at: Some(timestamp),
             updated_at: Some(timestamp),
@@ -215,17 +276,23 @@ impl PromptService {
 
         let content =
             std::fs::read_to_string(&file_path).map_err(|e| AppError::io(&file_path, e))?;
+        if content.trim().is_empty() {
+            return Err(AppError::InvalidInput(format!(
+                "提示词文件为空: {}",
+                file_path.display()
+            )));
+        }
         let timestamp = get_unix_timestamp()?;
 
-        let id = format!("imported-{timestamp}");
+        // 同一秒内的两次导入不得互相覆盖
+        let existing = state.db.get_prompts(app.as_str())?;
+        let id = unique_prompt_id(&existing, "imported", timestamp);
+        let labels = current_prompt_labels();
         let prompt = Prompt {
             id: id.clone(),
-            name: format!(
-                "导入的提示词 {}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M")
-            ),
+            name: timestamped_prompt_name(labels.imported_name),
             content,
-            description: Some("从现有配置文件导入".to_string()),
+            description: Some(labels.imported_description.to_string()),
             enabled: false,
             created_at: Some(timestamp),
             updated_at: Some(timestamp),
@@ -301,5 +368,73 @@ impl PromptService {
 
         log::info!("自动导入完成: {}", app.as_str());
         Ok(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prompt_labels, unique_prompt_id};
+    use crate::prompt::Prompt;
+    use indexmap::IndexMap;
+
+    fn has_cjk(text: &str) -> bool {
+        text.chars().any(|c| c >= '\u{3040}')
+    }
+
+    #[test]
+    fn prompt_labels_cover_all_languages_and_default_to_english() {
+        let zh = prompt_labels("zh");
+        let zh_tw = prompt_labels("zh-TW");
+        let ja = prompt_labels("ja");
+        let en = prompt_labels("en");
+
+        for labels in [zh, zh_tw, ja, en] {
+            assert!(!labels.imported_name.is_empty());
+            assert!(!labels.imported_description.is_empty());
+            assert!(!labels.backup_name.is_empty());
+            assert!(!labels.backup_description.is_empty());
+            assert_ne!(labels.imported_name, labels.backup_name);
+        }
+
+        assert_eq!(zh.imported_name, "导入的提示词");
+        assert_eq!(zh.backup_name, "原始提示词");
+        assert_ne!(zh_tw.imported_name, zh.imported_name);
+        assert_ne!(zh_tw.backup_description, zh.backup_description);
+        assert!(ja.imported_name.contains("プロンプト"));
+        for text in [
+            en.imported_name,
+            en.imported_description,
+            en.backup_name,
+            en.backup_description,
+        ] {
+            assert!(!has_cjk(text), "English label contains CJK: {text}");
+        }
+
+        // 未知语言回退英文
+        assert_eq!(prompt_labels("fr"), en);
+        assert_eq!(prompt_labels(""), en);
+    }
+
+    #[test]
+    fn unique_prompt_id_appends_suffix_on_collision() {
+        let mut prompts: IndexMap<String, Prompt> = IndexMap::new();
+        assert_eq!(unique_prompt_id(&prompts, "imported", 42), "imported-42");
+
+        for id in ["imported-42", "imported-42-1"] {
+            prompts.insert(
+                id.to_string(),
+                Prompt {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    content: String::new(),
+                    description: None,
+                    enabled: false,
+                    created_at: None,
+                    updated_at: None,
+                },
+            );
+        }
+        assert_eq!(unique_prompt_id(&prompts, "imported", 42), "imported-42-2");
+        assert_eq!(unique_prompt_id(&prompts, "backup", 42), "backup-42");
     }
 }

@@ -1945,6 +1945,8 @@
     "disableFailed": "Failed to disable",
     "importSuccess": "Imported successfully",
     "importFailed": "Failed to import",
+    "importNoFile": "No {{filename}} found to import",
+    "importAlreadyExists": "Already imported as \"{{name}}\"",
     "confirm": {
       "deleteTitle": "Confirm Delete",
       "deleteMessage": "Are you sure you want to delete prompt \"{{name}}\"?"

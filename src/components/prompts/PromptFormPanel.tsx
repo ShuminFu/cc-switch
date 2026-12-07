@@ -8,6 +8,7 @@ import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { isTextDirty } from "@/utils/textNormalization";
 import type { Prompt, AppId } from "@/lib/api";
+import { promptFileName } from "./promptFiles";
 
 interface PromptFormPanelProps {
   appId: AppId;
@@ -26,17 +27,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
 }) => {
   const { t } = useTranslation();
   const appName = t(`apps.${appId}`);
-  const filenameMap: Record<AppId, string> = {
-    claude: "CLAUDE.md",
-    "claude-desktop": "CLAUDE.md",
-    codex: "AGENTS.md",
-    gemini: "GEMINI.md",
-    grokbuild: "AGENTS.md",
-    opencode: "AGENTS.md",
-    openclaw: "AGENTS.md",
-    hermes: "AGENTS.md",
-  };
-  const filename = filenameMap[appId];
+  const filename = promptFileName(appId);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");

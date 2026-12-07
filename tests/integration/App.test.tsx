@@ -164,6 +164,22 @@ vi.mock("@/components/mcp/McpPanel", () => ({
     ),
 }));
 
+const promptPanelOpenImportMock = vi.fn();
+const promptPanelOpenAddMock = vi.fn();
+
+vi.mock("@/components/prompts/PromptPanel", async () => {
+  const React = await import("react");
+  return {
+    default: React.forwardRef((_props: unknown, ref) => {
+      React.useImperativeHandle(ref, () => ({
+        openAdd: promptPanelOpenAddMock,
+        openImport: promptPanelOpenImportMock,
+      }));
+      return <div data-testid="prompt-panel" />;
+    }),
+  };
+});
+
 const renderApp = (AppComponent: ComponentType) => {
   const client = createTestQueryClient();
   return render(
@@ -244,6 +260,32 @@ describe("App integration with MSW", () => {
 
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalled();
+  });
+
+  it("prompts header Import Existing button calls openImport", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.click(screen.getByTitle("prompts.manage"));
+    await screen.findByTestId("prompt-panel");
+
+    try {
+      fireEvent.click(screen.getByText("prompts.import"));
+      expect(promptPanelOpenImportMock).toHaveBeenCalledTimes(1);
+      expect(promptPanelOpenAddMock).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByText("prompts.add"));
+      expect(promptPanelOpenAddMock).toHaveBeenCalledTimes(1);
+    } finally {
+      // App persists the last view; later tests expect the providers view.
+      localStorage.removeItem("cc-switch-last-view");
+    }
   });
 
   it("shows toast when auto sync fails in background", async () => {
