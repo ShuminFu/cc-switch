@@ -4,7 +4,7 @@ import "@testing-library/jest-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
-import type { WebDavSyncSettings } from "@/types";
+import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -79,6 +79,9 @@ const { settingsApiMock } = vi.hoisted(() => ({
     webdavSyncFetchRemoteInfo: vi.fn(),
     webdavSyncUpload: vi.fn(),
     webdavSyncDownload: vi.fn(),
+    s3SyncFetchRemoteInfo: vi.fn(),
+    s3SyncUpload: vi.fn(),
+    s3SyncDownload: vi.fn(),
   },
 }));
 
@@ -97,7 +100,19 @@ const baseConfig: WebDavSyncSettings = {
   status: {},
 };
 
-function renderSection(config?: WebDavSyncSettings) {
+const s3Config: S3SyncSettings = {
+  enabled: true,
+  autoSync: false,
+  region: "us-east-1",
+  bucket: "my-bucket",
+  accessKeyId: "AKIA123",
+  secretAccessKey: "secret",
+  remoteRoot: "cc-switch-sync",
+  profile: "default",
+  status: {},
+};
+
+function renderSection(config?: WebDavSyncSettings, s3?: S3SyncSettings) {
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -106,7 +121,7 @@ function renderSection(config?: WebDavSyncSettings) {
   });
   const view = render(
     <QueryClientProvider client={client}>
-      <WebdavSyncSection config={config} />
+      <WebdavSyncSection config={config} s3Config={s3} />
     </QueryClientProvider>,
   );
   return { ...view, client };
@@ -123,6 +138,9 @@ describe("WebdavSyncSection", () => {
     settingsApiMock.webdavSyncFetchRemoteInfo.mockReset();
     settingsApiMock.webdavSyncUpload.mockReset();
     settingsApiMock.webdavSyncDownload.mockReset();
+    settingsApiMock.s3SyncFetchRemoteInfo.mockReset();
+    settingsApiMock.s3SyncUpload.mockReset();
+    settingsApiMock.s3SyncDownload.mockReset();
 
     settingsApiMock.webdavSyncSaveSettings.mockResolvedValue({ success: true });
     settingsApiMock.webdavTestConnection.mockResolvedValue({
@@ -554,5 +572,85 @@ describe("WebdavSyncSection", () => {
         "settings.webdavSync.downloadFailed",
       );
     });
+  });
+
+  it("runs the S3 upload and download flows through the shared hook", async () => {
+    settingsApiMock.s3SyncFetchRemoteInfo.mockResolvedValue({
+      deviceName: "My MacBook",
+      createdAt: "2026-02-01T10:00:00Z",
+      snapshotId: "snapshot-1",
+      version: 2,
+      protocolVersion: 2,
+      dbCompatVersion: 6,
+      compatible: true,
+      artifacts: ["db.sql", "skills.zip"],
+      layout: "current",
+      remotePath: "my-bucket/cc-switch-sync/v2/db-v6/default",
+    });
+    settingsApiMock.s3SyncUpload.mockResolvedValue({ status: "uploaded" });
+    settingsApiMock.s3SyncDownload.mockResolvedValue({ status: "downloaded" });
+    const { client } = renderSection(undefined, s3Config);
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+    fireEvent.click(screen.getByRole("button", { name: "settings.s3Sync.upload" }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "settings.s3Sync.confirmUpload.confirm",
+      }),
+    );
+    await waitFor(() => {
+      expect(toastSuccessMock).toHaveBeenCalledWith("settings.s3Sync.uploadSuccess");
+    });
+    expect(settingsApiMock.s3SyncUpload).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["settings"] });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.s3Sync.download" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "settings.s3Sync.confirmDownload.confirm",
+      }),
+    );
+    await waitFor(() => {
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "settings.s3Sync.downloadSuccess",
+      );
+    });
+    expect(settingsApiMock.s3SyncDownload).toHaveBeenCalledTimes(1);
+    expect(settingsApiMock.s3SyncFetchRemoteInfo).toHaveBeenCalledTimes(2);
+    expect(settingsApiMock.webdavSyncFetchRemoteInfo).not.toHaveBeenCalled();
+  });
+
+  it("asks before switching to S3 while WebDAV is enabled", async () => {
+    renderSection(baseConfig);
+    const [syncTypeSelect] = screen.getAllByTestId("webdav-preset-select");
+
+    fireEvent.change(syncTypeSelect, { target: { value: "s3" } });
+    expect(
+      screen.getByText("settings.s3Sync.mutualExclusionTitle"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(
+      screen.queryByText("settings.s3Sync.mutualExclusionTitle"),
+    ).not.toBeInTheDocument();
+    expect(settingsApiMock.webdavSyncSaveSettings).not.toHaveBeenCalled();
+
+    fireEvent.change(syncTypeSelect, { target: { value: "s3" } });
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+
+    expect(
+      screen.queryByText("settings.s3Sync.mutualExclusionTitle"),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ enabled: false, autoSync: false }),
+        false,
+      );
+    });
+    expect(
+      await screen.findByRole("button", { name: "settings.s3Sync.upload" }),
+    ).toBeInTheDocument();
   });
 });

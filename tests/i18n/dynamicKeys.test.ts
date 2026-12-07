@@ -5,6 +5,10 @@ import { describe, expect, it } from "vitest";
 import type { AppId } from "@/lib/api/types";
 import { KNOWN_APP_TYPES } from "@/types/usage";
 import { PROXY_REASON_MESSAGES } from "@/utils/proxyRequirement";
+import {
+  REMOTE_SYNC_I18N_PREFIXES,
+  REMOTE_SYNC_MESSAGE_KEYS,
+} from "@/hooks/useRemoteSyncActions";
 
 /**
  * Template-literal i18n keys (`t(\`usage.appFilter.${type}\`)`,
@@ -77,6 +81,13 @@ describe("dynamic i18n key families", () => {
   it("every PROXY_REASON_MESSAGES key exists in every locale", () => {
     const keys = Object.values(PROXY_REASON_MESSAGES).map(({ key }) => key);
     expect(keys.length).toBeGreaterThan(0);
+    expect(missingKeys(keys)).toEqual([]);
+  });
+
+  it("useRemoteSyncActions messages exist for every sync transport", () => {
+    const keys = REMOTE_SYNC_I18N_PREFIXES.flatMap((prefix) =>
+      REMOTE_SYNC_MESSAGE_KEYS.map((key) => `${prefix}.${key}`),
+    );
     expect(missingKeys(keys)).toEqual([]);
   });
 });
