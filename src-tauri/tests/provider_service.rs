@@ -3324,3 +3324,237 @@ fn recover_from_crash_without_backup_cleans_placeholder_instead_of_writing_it_ba
         "recovery must drop the local proxy base URL"
     );
 }
+
+// ---------------------------------------------------------------------------
+// update_usage_script: meta-only save of the usage-query settings
+// ---------------------------------------------------------------------------
+
+/// Build a `ProviderMeta` carrying only a usage script (the script type itself
+/// is not re-exported, so tests go through the meta's serde shape).
+fn meta_with_usage_script(script: serde_json::Value) -> ProviderMeta {
+    serde_json::from_value(json!({ "usage_script": script })).expect("parse usage script meta")
+}
+
+fn usage_script_json(api_key: Option<&str>, base_url: Option<&str>) -> serde_json::Value {
+    let mut script = json!({
+        "enabled": true,
+        "language": "javascript",
+        "code": "return { remaining: 1, unit: 'USD' };",
+        "timeout": 10,
+        "autoQueryInterval": 5
+    });
+    if let Some(key) = api_key {
+        script["apiKey"] = json!(key);
+    }
+    if let Some(url) = base_url {
+        script["baseUrl"] = json!(url);
+    }
+    script
+}
+
+fn claude_usage_test_config() -> MultiAppConfig {
+    let mut config = MultiAppConfig::default();
+    let manager = config
+        .get_manager_mut(&AppType::Claude)
+        .expect("claude manager");
+    manager.current = "usage-provider".to_string();
+    manager.providers.insert(
+        "usage-provider".to_string(),
+        Provider::with_id(
+            "usage-provider".to_string(),
+            "Usage Provider".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "sk-own",
+                    "ANTHROPIC_BASE_URL": "https://api.own.example"
+                }
+            }),
+            None,
+        ),
+    );
+    config
+}
+
+#[test]
+fn update_usage_script_does_not_touch_live_config() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state =
+        create_test_state_with_config(&claude_usage_test_config()).expect("create test state");
+    ProviderService::switch(&state, AppType::Claude, "usage-provider")
+        .expect("switch to the usage provider");
+
+    // Keys written to live since the last switch (by the user or the CLI).
+    let settings_path = get_claude_settings_path();
+    let mut live: serde_json::Value = read_json_file(&settings_path).expect("read live settings");
+    live["enabledPlugins"] = json!({ "x": true });
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&live).expect("serialize live"),
+    )
+    .expect("write edited live settings");
+    let live_bytes_before = std::fs::read(&settings_path).expect("read live bytes");
+
+    let script = meta_with_usage_script(usage_script_json(Some("sk-usage"), None))
+        .usage_script
+        .expect("script");
+    ProviderService::update_usage_script(&state, AppType::Claude, "usage-provider", script)
+        .expect("save usage script");
+
+    assert_eq!(
+        std::fs::read(&settings_path).expect("read live bytes after"),
+        live_bytes_before,
+        "saving a usage script must leave the live file byte-identical"
+    );
+
+    let saved = state
+        .db
+        .get_provider_by_id("usage-provider", AppType::Claude.as_str())
+        .expect("query provider")
+        .expect("provider exists");
+    let stored = saved
+        .meta
+        .and_then(|meta| meta.usage_script)
+        .expect("usage script stored in meta");
+    assert!(stored.enabled);
+    assert_eq!(stored.api_key.as_deref(), Some("sk-usage"));
+    assert_eq!(stored.auto_query_interval, Some(5));
+}
+
+#[test]
+fn update_usage_script_clears_api_key_override_equal_to_provider_key() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state =
+        create_test_state_with_config(&claude_usage_test_config()).expect("create test state");
+
+    let script = meta_with_usage_script(usage_script_json(
+        Some(" sk-own "),
+        Some(" https://api.own.example/ "),
+    ))
+    .usage_script
+    .expect("script");
+    ProviderService::update_usage_script(&state, AppType::Claude, "usage-provider", script)
+        .expect("save usage script");
+
+    let stored = state
+        .db
+        .get_provider_by_id("usage-provider", AppType::Claude.as_str())
+        .expect("query provider")
+        .expect("provider exists")
+        .meta
+        .and_then(|meta| meta.usage_script)
+        .expect("usage script stored");
+    assert_eq!(
+        stored.api_key, None,
+        "key equal to the provider's is cleared"
+    );
+    assert_eq!(
+        stored.base_url, None,
+        "base URL equal to the provider's is cleared"
+    );
+
+    // Distinct overrides are kept.
+    let script = meta_with_usage_script(usage_script_json(
+        Some("sk-other"),
+        Some("https://usage.example"),
+    ))
+    .usage_script
+    .expect("script");
+    ProviderService::update_usage_script(&state, AppType::Claude, "usage-provider", script)
+        .expect("save distinct usage script");
+    let stored = state
+        .db
+        .get_provider_by_id("usage-provider", AppType::Claude.as_str())
+        .expect("query provider")
+        .expect("provider exists")
+        .meta
+        .and_then(|meta| meta.usage_script)
+        .expect("usage script stored");
+    assert_eq!(stored.api_key.as_deref(), Some("sk-other"));
+    assert_eq!(stored.base_url.as_deref(), Some("https://usage.example"));
+}
+
+#[test]
+fn update_usage_script_keeps_settings_config_and_endpoints() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state =
+        create_test_state_with_config(&claude_usage_test_config()).expect("create test state");
+    ProviderService::add_custom_endpoint(
+        &state,
+        AppType::Claude,
+        "usage-provider",
+        "https://mirror.own.example".to_string(),
+    )
+    .expect("add custom endpoint");
+
+    let before = state
+        .db
+        .get_all_providers(AppType::Claude.as_str())
+        .expect("list providers")
+        .get("usage-provider")
+        .cloned()
+        .expect("provider exists");
+
+    let script = meta_with_usage_script(usage_script_json(None, None))
+        .usage_script
+        .expect("script");
+    ProviderService::update_usage_script(&state, AppType::Claude, "usage-provider", script)
+        .expect("save usage script");
+
+    let after = state
+        .db
+        .get_all_providers(AppType::Claude.as_str())
+        .expect("list providers")
+        .get("usage-provider")
+        .cloned()
+        .expect("provider exists");
+    assert_eq!(after.settings_config, before.settings_config);
+    assert_eq!(after.name, before.name);
+    let endpoints_before = before
+        .meta
+        .as_ref()
+        .map(|meta| meta.custom_endpoints.keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let endpoints_after = after
+        .meta
+        .as_ref()
+        .map(|meta| meta.custom_endpoints.keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    assert_eq!(
+        endpoints_after,
+        vec!["https://mirror.own.example".to_string()]
+    );
+    assert_eq!(endpoints_after, endpoints_before);
+    assert!(after
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.usage_script.as_ref())
+        .is_some());
+}
+
+#[test]
+fn update_usage_script_missing_provider_errors() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state =
+        create_test_state_with_config(&claude_usage_test_config()).expect("create test state");
+    let script = meta_with_usage_script(usage_script_json(None, None))
+        .usage_script
+        .expect("script");
+    let err = ProviderService::update_usage_script(&state, AppType::Claude, "missing-id", script)
+        .expect_err("unknown provider id must error");
+    assert!(
+        err.to_string().contains("missing-id"),
+        "error should name the id: {err}"
+    );
+}

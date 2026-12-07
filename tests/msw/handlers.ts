@@ -115,6 +115,29 @@ export const handlers = [
     return success(true);
   }),
 
+  http.post(
+    `${TAURI_ENDPOINT}/update_provider_usage_script`,
+    async ({ request }) => {
+      const { providerId, app, usageScript } = await withJson<{
+        providerId: string;
+        app: AppId;
+        usageScript: NonNullable<Provider["meta"]>["usage_script"];
+      }>(request);
+      const existing = listProviders(app)[providerId];
+      if (!existing) {
+        return HttpResponse.json(`Provider '${providerId}' does not exist`, {
+          status: 404,
+        });
+      }
+      // Meta-only: settingsConfig and every other field stay as stored.
+      updateProvider(app, {
+        ...existing,
+        meta: { ...existing.meta, usage_script: usageScript },
+      });
+      return success(null);
+    },
+  ),
+
   http.post(`${TAURI_ENDPOINT}/delete_provider`, async ({ request }) => {
     const { id, app } = await withJson<{ id: string; app: AppId }>(request);
     deleteProvider(app, id);

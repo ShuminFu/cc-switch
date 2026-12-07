@@ -2506,6 +2506,49 @@ impl ProviderService {
         Ok(true)
     }
 
+    /// Save a provider's usage-query script without touching anything else.
+    ///
+    /// Unlike [`Self::update`], this never writes live config files (or the
+    /// takeover backup) and never rewrites `settings_config`: only the `meta`
+    /// column changes. Saving a usage setting must not revert edits made to the
+    /// live file since the last switch. Credential overrides equal to the
+    /// provider's own key / base URL are cleared exactly as `update` clears them.
+    pub fn update_usage_script(
+        state: &AppState,
+        app_type: AppType,
+        provider_id: &str,
+        script: crate::provider::UsageScript,
+    ) -> Result<(), AppError> {
+        validate_usage_script(&script)?;
+
+        let missing = || {
+            AppError::Message(format!(
+                "Provider '{}' does not exist in app '{}'",
+                provider_id,
+                app_type.as_str()
+            ))
+        };
+        let mut provider = state
+            .db
+            .get_provider_by_id(provider_id, app_type.as_str())?
+            .ok_or_else(missing)?;
+
+        provider
+            .meta
+            .get_or_insert_with(Default::default)
+            .usage_script = Some(script);
+        Self::normalize_usage_script_credential_overrides(&app_type, &mut provider);
+
+        let meta = provider.meta.unwrap_or_default();
+        if !state
+            .db
+            .update_provider_meta(app_type.as_str(), provider_id, &meta)?
+        {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
     /// Delete a provider
     ///
     /// 同时检查本地 settings 和数据库的当前供应商，防止删除任一端正在使用的供应商。

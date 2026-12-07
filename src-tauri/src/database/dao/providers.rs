@@ -333,6 +333,34 @@ impl Database {
         Ok(())
     }
 
+    /// Update only the `meta` column of one provider row.
+    ///
+    /// Mirrors `save_provider`'s meta handling (typed fields win over shadowed
+    /// unknown keys; `custom_endpoints` live in `provider_endpoints` and are
+    /// left untouched). Every other column, including `settings_config`, stays
+    /// as stored. Returns whether a row was updated.
+    pub fn update_provider_meta(
+        &self,
+        app_type: &str,
+        id: &str,
+        meta: &ProviderMeta,
+    ) -> Result<bool, AppError> {
+        let mut meta_clone = meta.clone();
+        meta_clone.prune_shadowed_extra();
+        let _endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
+        let meta_json = serde_json::to_string(&meta_clone)
+            .map_err(|e| AppError::Database(format!("Failed to serialize meta: {e}")))?;
+
+        let conn = lock_conn!(self.conn);
+        let changed = conn
+            .execute(
+                "UPDATE providers SET meta = ?1 WHERE id = ?2 AND app_type = ?3",
+                params![meta_json, id, app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(changed > 0)
+    }
+
     pub fn add_custom_endpoint(
         &self,
         app_type: &str,

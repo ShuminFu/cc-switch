@@ -4,6 +4,7 @@ import type {
   Provider,
   UniversalProvider,
   UniversalProvidersMap,
+  UsageScript,
 } from "@/types";
 import type { AppId } from "./types";
 
@@ -72,6 +73,22 @@ export const providersApi = {
       provider,
       app: appId,
       originalId,
+    });
+  },
+
+  /**
+   * Save only the provider's usage-query script (meta column).
+   * Unlike `update`, never rewrites the live config file.
+   */
+  async updateUsageScript(
+    providerId: string,
+    appId: AppId,
+    usageScript: UsageScript,
+  ): Promise<void> {
+    await invoke("update_provider_usage_script", {
+      providerId,
+      app: appId,
+      usageScript,
     });
   },
 

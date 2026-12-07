@@ -1090,6 +1090,122 @@ fn provider_exists_checks_app_scope() {
         .expect("exists despite corrupt json"));
 }
 
+#[test]
+fn update_provider_meta_only_touches_meta_column() {
+    type Row = (String, String, String, Option<String>, bool, bool);
+    fn read_row(db: &Database, app_type: &str) -> Row {
+        let conn = db.conn.lock().expect("lock conn");
+        conn.query_row(
+            "SELECT name, settings_config, meta, notes, is_current, in_failover_queue
+             FROM providers WHERE id = 'p1' AND app_type = ?1",
+            params![app_type],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .expect("read provider row")
+    }
+    fn endpoint_urls(db: &Database, app_type: &str) -> Vec<String> {
+        let conn = db.conn.lock().expect("lock conn");
+        let mut stmt = conn
+            .prepare(
+                "SELECT url FROM provider_endpoints WHERE provider_id = 'p1' AND app_type = ?1 ORDER BY url",
+            )
+            .expect("prepare endpoints query");
+        let urls = stmt
+            .query_map(params![app_type], |row| row.get::<_, String>(0))
+            .expect("query endpoints")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect endpoints");
+        urls
+    }
+
+    let db = Database::memory().expect("create memory db");
+    let mut provider = Provider::with_id(
+        "p1".to_string(),
+        "Claude P1".to_string(),
+        json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "sk-p1" } }),
+        None,
+    );
+    provider.notes = Some("keep me".to_string());
+    db.save_provider("claude", &provider)
+        .expect("save claude provider");
+    db.set_current_provider("claude", "p1")
+        .expect("set current");
+    db.add_custom_endpoint("claude", "p1", "https://mirror.example")
+        .expect("add endpoint");
+    let codex = Provider::with_id(
+        "p1".to_string(),
+        "Codex P1".to_string(),
+        json!({ "auth": {} }),
+        None,
+    );
+    db.save_provider("codex", &codex)
+        .expect("save codex provider");
+
+    let claude_before = read_row(&db, "claude");
+    let codex_before = read_row(&db, "codex");
+
+    let mut meta = db
+        .get_provider_by_id("p1", "claude")
+        .expect("get provider")
+        .expect("provider exists")
+        .meta
+        .expect("meta");
+    meta.cost_multiplier = Some("2".to_string());
+    // A shadowed unknown key is pruned, as save_provider does.
+    meta.extra
+        .insert("costMultiplier".to_string(), json!("stale"));
+    // Endpoints carried in meta are ignored: they live in provider_endpoints.
+    meta.custom_endpoints.insert(
+        "https://ignored.example".to_string(),
+        crate::settings::CustomEndpoint {
+            url: "https://ignored.example".to_string(),
+            added_at: 1,
+            last_used: None,
+        },
+    );
+
+    assert!(db
+        .update_provider_meta("claude", "p1", &meta)
+        .expect("update meta"));
+
+    let claude_after = read_row(&db, "claude");
+    assert_eq!(claude_after.0, claude_before.0, "name unchanged");
+    assert_eq!(claude_after.1, claude_before.1, "settings_config unchanged");
+    assert_eq!(claude_after.3, claude_before.3, "notes unchanged");
+    assert_eq!(claude_after.4, claude_before.4, "is_current unchanged");
+    assert_eq!(claude_after.5, claude_before.5, "failover flag unchanged");
+    let stored = &claude_after.2;
+    assert_eq!(stored.matches("\"costMultiplier\"").count(), 1, "{stored}");
+    let stored_json: serde_json::Value = serde_json::from_str(stored).expect("meta json");
+    assert_eq!(stored_json["costMultiplier"], json!("2"));
+    assert!(
+        stored_json.get("custom_endpoints").is_none(),
+        "endpoints are never stored in meta: {stored}"
+    );
+    assert_eq!(
+        endpoint_urls(&db, "claude"),
+        vec!["https://mirror.example".to_string()]
+    );
+
+    assert_eq!(
+        read_row(&db, "codex"),
+        codex_before,
+        "same id in another app untouched"
+    );
+    assert!(!db
+        .update_provider_meta("claude", "missing", &meta)
+        .expect("update missing row"));
+}
+
 /// Fresh `CC_SWITCH_TEST_HOME` (and optional app-config-dir override) for
 /// `Database::init` tests; both are restored on drop. Use with `#[serial]`.
 #[cfg(unix)]
