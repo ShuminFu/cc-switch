@@ -736,8 +736,11 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         // (non-streaming) preserves the original part order.
         //
         // This is intentional given the current design:
-        //   1. Gemini `streamGenerateContent?alt=sse` delivers each chunk as
-        //      a *cumulative* snapshot of `content.parts`. Emitting a
+        //   1. Gemini chunks may be cumulative snapshots of `content.parts`
+        //      (some relays) or incremental (the official
+        //      `streamGenerateContent?alt=sse`), and a cumulative relay can
+        //      still grow a call's args on a later chunk (see
+        //      `merge_tool_call_snapshots`). Emitting a
         //      `tool_use` content block on first observation would require
         //      closing the still-accumulating text block, then re-opening a
         //      new text block when more text arrives — producing many
