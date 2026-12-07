@@ -241,6 +241,23 @@ pub async fn open_app_config_folder(handle: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 打开日志目录（<app_config_dir>/logs，含 cc-switch.log 与 crash.log 所在位置）
+#[tauri::command]
+pub async fn open_log_folder(handle: AppHandle) -> Result<bool, String> {
+    let log_dir = crate::panic_hook::get_log_dir();
+
+    if !log_dir.exists() {
+        std::fs::create_dir_all(&log_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+
+    handle
+        .opener()
+        .open_path(log_dir.to_string_lossy().to_string(), None::<String>)
+        .map_err(|e| format!("打开文件夹失败: {e}"))?;
+
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn get_claude_common_config_snippet(
     state: tauri::State<'_, crate::store::AppState>,

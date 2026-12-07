@@ -338,6 +338,12 @@
       "copilotDescription": "Manage GitHub Copilot accounts",
       "codexOauthDescription": "Manage ChatGPT accounts"
     },
+    "logs": {
+      "openFolder": "Open log folder",
+      "diagnostics": "Diagnostics…",
+      "diagnosticsHint": "A redacted summary for bug reports: app version, OS, providers (name, category, API format, endpoint host), proxy state and counts. API keys, tokens, full URLs, sync credentials and your home path are never included. Review it before sharing.",
+      "diagnosticsCopied": "Diagnostics copied to clipboard"
+    },
     "advanced": {
       "configDir": {
         "title": "Configuration Directory",

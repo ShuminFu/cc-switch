@@ -358,4 +358,13 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/import_mcp_servers_from_json`, () =>
     success({ importedCount: 0, importedIds: [], failed: [] }),
   ),
+
+  // Logs & diagnostics
+  http.post(`${TAURI_ENDPOINT}/get_log_config`, () =>
+    success({ enabled: true, level: "info" }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/open_log_folder`, () => success(true)),
+  http.post(`${TAURI_ENDPOINT}/get_diagnostics_report`, () =>
+    success("## CC Switch diagnostics\n"),
+  ),
 ];

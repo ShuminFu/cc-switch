@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { ClipboardList, FolderOpen } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import {
@@ -11,6 +13,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { settingsApi, type LogConfig } from "@/lib/api/settings";
+import { extractErrorMessage } from "@/utils/errorUtils";
+import { DiagnosticsDialog } from "./DiagnosticsDialog";
 
 const LOG_LEVELS = ["error", "warn", "info", "debug", "trace"] as const;
 
@@ -21,6 +25,7 @@ export function LogConfigPanel() {
     level: "info",
   });
   const [isLoading, setIsLoading] = useState(true);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
   useEffect(() => {
     settingsApi
@@ -39,6 +44,16 @@ export function LogConfigPanel() {
       console.error("Failed to save log config:", e);
       toast.error(String(e));
       setConfig(config);
+    }
+  };
+
+  const handleOpenFolder = async () => {
+    try {
+      await settingsApi.openLogFolder();
+    } catch (e) {
+      toast.error(t("common.error"), {
+        description: extractErrorMessage(e) || String(e),
+      });
     }
   };
 
@@ -85,6 +100,26 @@ export function LogConfigPanel() {
           </SelectContent>
         </Select>
       </div>
+
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" onClick={handleOpenFolder}>
+          <FolderOpen className="mr-2 h-4 w-4" />
+          {t("settings.logs.openFolder")}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setDiagnosticsOpen(true)}
+        >
+          <ClipboardList className="mr-2 h-4 w-4" />
+          {t("settings.logs.diagnostics")}
+        </Button>
+      </div>
+
+      <DiagnosticsDialog
+        open={diagnosticsOpen}
+        onOpenChange={setDiagnosticsOpen}
+      />
 
       {/* 日志级别说明 */}
       <div className="rounded-lg bg-muted/50 p-4 text-xs space-y-1.5">

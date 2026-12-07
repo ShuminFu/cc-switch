@@ -338,6 +338,12 @@
       "copilotDescription": "管理 GitHub Copilot 帳號",
       "codexOauthDescription": "管理 ChatGPT 帳號"
     },
+    "logs": {
+      "openFolder": "開啟日誌資料夾",
+      "diagnostics": "診斷資訊…",
+      "diagnosticsHint": "用於問題回報的去識別化摘要：應用程式版本、系統、供應商（名稱、分類、API 格式、端點主機）、代理狀態與數量統計。不會包含 API Key、權杖、完整 URL、同步憑證或家目錄路徑。分享前請先檢查內容。",
+      "diagnosticsCopied": "診斷資訊已複製到剪貼簿"
+    },
     "advanced": {
       "configDir": {
         "title": "設定檔目錄",

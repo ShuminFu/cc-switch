@@ -299,6 +299,16 @@ export const settingsApi = {
   async setLogConfig(config: LogConfig): Promise<boolean> {
     return await invoke("set_log_config", { config });
   },
+
+  /** 打开日志目录（<app_config_dir>/logs，不存在时创建） */
+  async openLogFolder(): Promise<void> {
+    await invoke("open_log_folder");
+  },
+
+  /** 生成脱敏的诊断报告（Markdown），用于问题反馈 */
+  async getDiagnosticsReport(): Promise<string> {
+    return await invoke("get_diagnostics_report");
+  },
 };
 
 /** 单处工具安装的诊断信息（多处安装冲突检测）。字段对应后端 ToolInstallation。 */
