@@ -201,12 +201,11 @@ pub fn sync_single_server_to_opencode(
 
     let opencode_spec = convert_to_opencode_format(server_spec)?;
 
-    let merged = match opencode_config::get_mcp_servers()?.get(id) {
+    // Merge with the live entry inside the same locked read-modify-write.
+    opencode_config::update_mcp_server(id, |existing| match existing {
         Some(existing) => merge_opencode_spec(existing, &opencode_spec),
         None => opencode_spec,
-    };
-
-    opencode_config::set_mcp_server(id, merged)
+    })
 }
 
 /// Merge a freshly converted spec into the existing live OpenCode entry.
