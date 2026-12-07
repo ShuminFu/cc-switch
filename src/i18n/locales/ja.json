@@ -987,7 +987,13 @@
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
-    "collapseContent": "折りたたむ"
+    "collapseContent": "折りたたむ",
+    "createdAt": "作成日時",
+    "exportMarkdown": "Markdown をエクスポート",
+    "copyMarkdown": "Markdown としてコピー",
+    "markdownCopied": "セッション記録を Markdown としてコピーしました",
+    "exportSuccess": "セッション記録を {{path}} にエクスポートしました",
+    "exportFailed": "セッション記録のエクスポートに失敗しました: {{error}}"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -1789,6 +1795,8 @@
     "loading": "読み込み中...",
     "empty": "MCP サーバーがありません",
     "emptyDescription": "右上のボタンから最初の MCP サーバーを追加してください",
+    "searchPlaceholder": "名前、説明、タグ、コマンドで検索...",
+    "noSearchResults": "検索に一致する MCP サーバーはありません。",
     "add": "MCP を追加",
     "addServer": "MCP を追加",
     "editServer": "MCP を編集",

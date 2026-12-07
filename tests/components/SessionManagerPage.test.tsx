@@ -8,9 +8,19 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "i18next";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import { sessionsApi } from "@/lib/api/sessions";
+import { usageApi } from "@/lib/api/usage";
 import type { SessionMessage, SessionMeta } from "@/types";
 import { setSessionFixtures } from "../msw/state";
 
@@ -679,5 +689,154 @@ describe("SessionManagerPage", () => {
     ).toBeInTheDocument();
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalled();
+  });
+});
+
+describe("SessionManagerPage Markdown export", () => {
+  const sessions: SessionMeta[] = [
+    {
+      providerId: "codex",
+      sessionId: "codex-export-1",
+      title: "Export Session",
+      projectDir: "/mock/codex",
+      createdAt: Date.UTC(2026, 0, 2),
+      lastActiveAt: Date.UTC(2026, 0, 3),
+      sourcePath: "/mock/codex/export-1.jsonl",
+    },
+  ];
+  const messages: Record<string, SessionMessage[]> = {
+    "codex:/mock/codex/export-1.jsonl": [
+      { role: "user", content: "first question", ts: Date.UTC(2026, 0, 2) },
+      { role: "assistant", content: "first answer" },
+    ],
+  };
+
+  let saveTextExportSpy: MockInstance<typeof usageApi.saveTextExport>;
+
+  beforeEach(() => {
+    toastSuccessMock.mockReset();
+    toastErrorMock.mockReset();
+    Element.prototype.scrollIntoView = vi.fn();
+    setSessionFixtures(sessions, messages);
+    saveTextExportSpy = vi.spyOn(usageApi, "saveTextExport");
+    // Real templates, so the toasts show what is interpolated into them.
+    i18n.addResources("zh", "translation", {
+      "sessionManager.exportSuccess": "已导出到 {{path}}",
+      "sessionManager.exportFailed": "导出会话记录失败：{{error}}",
+    });
+  });
+
+  afterEach(() => {
+    saveTextExportSpy.mockRestore();
+    i18n.removeResourceBundle("zh", "translation");
+    i18n.addResourceBundle("zh", "translation", {});
+  });
+
+  const clickExport = async () => {
+    const button = await screen.findByRole("button", {
+      name: "sessionManager.exportMarkdown",
+    });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    // The mocked save settles at once; flush the whole export inside act.
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    return button;
+  };
+
+  it("saves the transcript as Markdown and reports the saved path", async () => {
+    saveTextExportSpy.mockResolvedValue("/tmp/s.md");
+    renderPage();
+
+    await clickExport();
+
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith("已导出到 /tmp/s.md"),
+    );
+    expect(saveTextExportSpy).toHaveBeenCalledTimes(1);
+    const [defaultName, content, format] = saveTextExportSpy.mock.calls[0];
+    expect(defaultName).toMatch(/^session-codex-Export-Session-\d{8}\.md$/);
+    expect(content).toMatch(/^# Export Session\n/);
+    expect(content).toContain("first question");
+    expect(content.indexOf("first question")).toBeLessThan(
+      content.indexOf("first answer"),
+    );
+    expect(format).toBe("markdown");
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("shows no toast when the save dialog is cancelled", async () => {
+    saveTextExportSpy.mockResolvedValue(null);
+    renderPage();
+
+    const button = await clickExport();
+
+    expect(saveTextExportSpy).toHaveBeenCalledTimes(1);
+    expect(button).not.toBeDisabled();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("reports the backend error when the export fails", async () => {
+    saveTextExportSpy.mockRejectedValue("disk full");
+    renderPage();
+
+    await clickExport();
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
+    expect(toastErrorMock.mock.calls[0][0]).toContain("disk full");
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+  });
+
+  it("copies the transcript as Markdown to the clipboard", async () => {
+    // jsdom has no Clipboard API.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      renderPage();
+
+      const button = await screen.findByRole("button", {
+        name: "sessionManager.copyMarkdown",
+      });
+      await waitFor(() => expect(button).not.toBeDisabled());
+      await act(async () => {
+        fireEvent.click(button);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copied = writeText.mock.calls[0][0] as string;
+      expect(copied).toMatch(/^# Export Session\n/);
+      expect(copied).toContain("first question");
+      expect(copied).toContain("first answer");
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "sessionManager.markdownCopied",
+      );
+      expect(saveTextExportSpy).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("disables the export actions for a session without messages", async () => {
+    setSessionFixtures(sessions, {});
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Export Session" }),
+      ).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("sessionManager.emptySession")).toBeVisible(),
+    );
+    expect(
+      screen.getByRole("button", { name: "sessionManager.exportMarkdown" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "sessionManager.copyMarkdown" }),
+    ).toBeDisabled();
   });
 });

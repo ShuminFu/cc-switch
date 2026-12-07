@@ -987,7 +987,13 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "createdAt": "Created",
+    "exportMarkdown": "Export Markdown",
+    "copyMarkdown": "Copy transcript as Markdown",
+    "markdownCopied": "Transcript copied as Markdown",
+    "exportSuccess": "Transcript exported to {{path}}",
+    "exportFailed": "Failed to export transcript: {{error}}"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -1789,6 +1795,8 @@
     "loading": "Loading...",
     "empty": "No MCP servers",
     "emptyDescription": "Click the button in the top right to add your first MCP server",
+    "searchPlaceholder": "Search name, description, tags or command...",
+    "noSearchResults": "No MCP servers match your search.",
     "add": "Add MCP",
     "addServer": "Add MCP",
     "editServer": "Edit MCP",

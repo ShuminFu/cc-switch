@@ -21,13 +21,14 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  FileDown,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
   useSessionMessagesQuery,
   useSessionsQuery,
 } from "@/lib/query";
-import { sessionsApi } from "@/lib/api";
+import { sessionsApi, usageApi } from "@/lib/api";
 import type { SessionMeta } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -60,6 +61,10 @@ import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
+  buildSessionExportFileName,
+  buildSessionMarkdown,
+} from "./sessionMarkdown";
+import {
   extractCodexPromptPreview,
   formatSessionMessagePreview,
   formatSessionTitle,
@@ -67,6 +72,7 @@ import {
   getBaseName,
   getProviderIconName,
   getProviderLabel,
+  getRoleLabel,
   getSessionDirectoryGroupKey,
   getSessionKey,
   groupSessionsByProviderAndDirectory,
@@ -205,6 +211,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     () => new Set(),
   );
   const [isBatchDeleting, setIsBatchDeleting] = useState(false);
+  const [isExportingMarkdown, setIsExportingMarkdown] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -438,6 +445,51 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       toast.error(extractErrorMessage(error) || t("sessionManager.openFailed"));
     }
   };
+
+  const buildSelectedSessionMarkdown = (session: SessionMeta) =>
+    buildSessionMarkdown(session, messages, {
+      appLabel: getProviderLabel(session.providerId, t),
+      projectDir: t("sessionManager.projectDir"),
+      createdAt: t("sessionManager.createdAt"),
+      lastActive: t("sessionManager.lastActive"),
+      roleLabel: (role) => getRoleLabel(role, t),
+    });
+
+  const handleExportMarkdown = async () => {
+    if (!selectedSession || messages.length === 0 || isExportingMarkdown) {
+      return;
+    }
+
+    setIsExportingMarkdown(true);
+    try {
+      const savedPath = await usageApi.saveTextExport(
+        buildSessionExportFileName(selectedSession, new Date()),
+        buildSelectedSessionMarkdown(selectedSession),
+        "markdown",
+      );
+      if (savedPath) {
+        toast.success(t("sessionManager.exportSuccess", { path: savedPath }));
+      }
+    } catch (error) {
+      toast.error(
+        t("sessionManager.exportFailed", {
+          error: extractErrorMessage(error) || t("common.unknown"),
+        }),
+      );
+    } finally {
+      setIsExportingMarkdown(false);
+    }
+  };
+
+  const handleCopyMarkdown = () => {
+    if (!selectedSession || messages.length === 0) return;
+    void handleCopy(
+      buildSelectedSessionMarkdown(selectedSession),
+      t("sessionManager.markdownCopied"),
+    );
+  };
+
+  const canExportMarkdown = !isLoadingMessages && messages.length > 0;
 
   const handleDeleteConfirm = async () => {
     if (!deleteTargets || deleteTargets.length === 0 || isDeleting) {
@@ -1518,6 +1570,36 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                       {/* 右侧：操作按钮组 */}
                       <div className="flex items-center gap-2 shrink-0">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="size-8"
+                              aria-label={t("sessionManager.copyMarkdown")}
+                              onClick={handleCopyMarkdown}
+                              disabled={!canExportMarkdown}
+                            >
+                              <Copy className="size-3.5" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t("sessionManager.copyMarkdown")}
+                          </TooltipContent>
+                        </Tooltip>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="gap-1.5"
+                          aria-label={t("sessionManager.exportMarkdown")}
+                          onClick={() => void handleExportMarkdown()}
+                          disabled={!canExportMarkdown || isExportingMarkdown}
+                        >
+                          <FileDown className="size-3.5" />
+                          <span className="hidden sm:inline">
+                            {t("sessionManager.exportMarkdown")}
+                          </span>
+                        </Button>
                         {isMac() && (
                           <Tooltip>
                             <TooltipTrigger asChild>

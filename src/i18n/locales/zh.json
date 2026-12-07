@@ -987,7 +987,13 @@
     "messageCopied": "已复制消息内容",
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "createdAt": "创建时间",
+    "exportMarkdown": "导出 Markdown",
+    "copyMarkdown": "复制为 Markdown",
+    "markdownCopied": "已将会话记录复制为 Markdown",
+    "exportSuccess": "会话记录已导出到 {{path}}",
+    "exportFailed": "导出会话记录失败：{{error}}"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -1789,6 +1795,8 @@
     "loading": "加载中...",
     "empty": "暂无 MCP 服务器",
     "emptyDescription": "点击右上角按钮添加第一个 MCP 服务器",
+    "searchPlaceholder": "搜索名称、描述、标签或命令...",
+    "noSearchResults": "没有匹配的 MCP 服务器。",
     "add": "添加 MCP",
     "addServer": "新增 MCP",
     "editServer": "编辑 MCP",

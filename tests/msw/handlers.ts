@@ -167,6 +167,9 @@ export const handlers = [
     );
   }),
 
+  // Native save dialog: behaves as if the user cancelled it.
+  http.post(`${TAURI_ENDPOINT}/save_text_export`, () => success(null)),
+
   http.post(`${TAURI_ENDPOINT}/restart_app`, () => success(true)),
 
   http.post(`${TAURI_ENDPOINT}/get_settings`, () => success(getSettings())),

@@ -21,6 +21,8 @@ import { MCP_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
+import { ListSearchInput } from "@/components/common/ListSearchInput";
+import { LIST_SEARCH_MIN_ITEMS, matchesQuery } from "@/lib/listFilter";
 
 interface UnifiedMcpPanelProps {
   onOpenChange: (open: boolean) => void;
@@ -44,6 +46,7 @@ const UnifiedMcpPanel = React.forwardRef<
     message: string;
     onConfirm: () => void;
   } | null>(null);
+  const [query, setQuery] = useState("");
 
   const { data: serversMap, isLoading } = useAllMcpServers();
   const toggleAppMutation = useToggleMcpApp();
@@ -54,6 +57,31 @@ const UnifiedMcpPanel = React.forwardRef<
     if (!serversMap) return [];
     return Object.entries(serversMap);
   }, [serversMap]);
+
+  const filteredEntries = useMemo(
+    () =>
+      serverEntries.filter(([id, server]) =>
+        matchesQuery(
+          [
+            id,
+            server.name,
+            server.description,
+            (server.tags ?? mcpPresets.find((p) => p.id === id)?.tags)?.join(
+              " ",
+            ),
+            server.server?.command,
+            server.server?.url,
+          ],
+          query,
+        ),
+      ),
+    [serverEntries, query],
+  );
+
+  // Stay visible while a query is active, so a filter that outlives a shrinking
+  // list can still be cleared.
+  const showSearch =
+    serverEntries.length > LIST_SEARCH_MIN_ITEMS || query.length > 0;
 
   const enabledCounts = useMemo(() => {
     const counts = {
@@ -148,6 +176,15 @@ const UnifiedMcpPanel = React.forwardRef<
         appIds={MCP_APP_IDS}
       />
 
+      {showSearch && (
+        <ListSearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder={t("mcp.searchPlaceholder")}
+          className="mb-3 w-full sm:w-80"
+        />
+      )}
+
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {isLoading ? (
           <div className="text-center py-12 text-muted-foreground">
@@ -165,10 +202,22 @@ const UnifiedMcpPanel = React.forwardRef<
               {t("mcp.emptyDescription")}
             </p>
           </div>
+        ) : filteredEntries.length === 0 ? (
+          <div className="text-center py-12 text-muted-foreground">
+            <p className="text-sm">{t("mcp.noSearchResults")}</p>
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              onClick={() => setQuery("")}
+            >
+              {t("common.clear")}
+            </Button>
+          </div>
         ) : (
           <TooltipProvider delayDuration={300}>
             <div className="rounded-xl border border-border-default overflow-hidden">
-              {serverEntries.map(([id, server], index) => (
+              {filteredEntries.map(([id, server], index) => (
                 <UnifiedMcpListItem
                   key={id}
                   id={id}
@@ -176,7 +225,7 @@ const UnifiedMcpPanel = React.forwardRef<
                   onToggleApp={handleToggleApp}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
-                  isLast={index === serverEntries.length - 1}
+                  isLast={index === filteredEntries.length - 1}
                 />
               ))}
             </div>

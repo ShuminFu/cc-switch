@@ -142,12 +142,16 @@ export const usageApi = {
     return invoke("get_request_detail", { requestId });
   },
 
-  /** Opens a native CSV save dialog; resolves to null when cancelled. */
+  /**
+   * Opens a native save dialog filtered to `format` (CSV when omitted) and
+   * writes `content` to the picked file; resolves to null when cancelled.
+   */
   saveTextExport: async (
     defaultName: string,
     content: string,
+    format?: "csv" | "markdown",
   ): Promise<string | null> => {
-    return invoke("save_text_export", { defaultName, content });
+    return invoke("save_text_export", { defaultName, content, format });
   },
 
   getModelPricing: async (): Promise<ModelPricing[]> => {
