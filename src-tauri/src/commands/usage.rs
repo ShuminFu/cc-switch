@@ -285,6 +285,14 @@ pub async fn update_model_pricing(
     .await
 }
 
+/// 列出用过却查不到定价的模型（成本按 0 记录）
+#[tauri::command]
+pub async fn get_unpriced_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<UnpricedModel>, AppError> {
+    run_db(state.db.clone(), |db| db.get_unpriced_models()).await
+}
+
 /// 检查 Provider 使用限额
 #[tauri::command]
 pub async fn check_provider_limits(

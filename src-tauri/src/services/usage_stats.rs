@@ -2144,6 +2144,189 @@ impl Database {
     }
 }
 
+/// 用过却查不到定价的模型：这些请求的成本一直记为 0，Dashboard 合计因此偏低。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnpricedModel {
+    /// 回填查价用的原样模型名（见 [`log_pricing_basis`]）。
+    pub model: String,
+    /// 查价层精确匹配的归一化 ID：按它新增定价即可命中这些行。
+    pub pricing_id: String,
+    pub app_types: Vec<String>,
+    pub request_count: u64,
+    /// 缓存归一化后的 input + output + cache read + cache write。
+    pub total_tokens: u64,
+    pub last_seen: i64,
+}
+
+/// 未定价模型列表的条数上限（按 tokens 降序截断）。
+const UNPRICED_MODELS_LIMIT: usize = 50;
+
+/// 一行日志回填时按哪个模型名查价，与 [`Database::resolve_log_pricing`] 同规则：
+/// 非占位的 pricing_model 优先；否则非占位的 model；model 也是占位符时才用
+/// 与之不同的 request_model。`None` = 这行没有可用的计价基准。
+fn log_pricing_basis<'a>(
+    pricing_model: Option<&'a str>,
+    model: &'a str,
+    request_model: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(pricing_model) = pricing_model.filter(|pm| !is_placeholder_pricing_model(pm)) {
+        return Some(pricing_model);
+    }
+    if !is_placeholder_pricing_model(model) {
+        return Some(model);
+    }
+    request_model.filter(|request_model| *request_model != model)
+}
+
+impl Database {
+    /// 列出成功请求用过、至今仍查不到定价的模型。
+    ///
+    /// 行筛选与回填相同（成本 ≤ 0 且有用量），另外排除失败请求、倍率为 0 的行
+    /// 和被 proxy 行去重的会话行，与前端 `isUnpricedUsage` 同口径。已能查到定价、
+    /// 只是还没回填的模型不算缺价。超出明细保留期的行已汇总进日表，成本在汇总
+    /// 时固定，不在此列。同一归一化 ID 的模型合并为一项（大小写、路由前缀不同
+    /// 的写法补一次价即可全部命中）。
+    pub fn get_unpriced_models(&self) -> Result<Vec<UnpricedModel>, AppError> {
+        #[derive(Default)]
+        struct Usage {
+            app_types: std::collections::BTreeSet<String>,
+            request_count: u64,
+            total_tokens: u64,
+            last_seen: i64,
+        }
+
+        impl Usage {
+            fn add(&mut self, other: Usage) {
+                self.app_types.extend(other.app_types);
+                self.request_count += other.request_count;
+                self.total_tokens += other.total_tokens;
+                self.last_seen = self.last_seen.max(other.last_seen);
+            }
+        }
+
+        let conn = lock_conn!(self.conn);
+        let effective = effective_usage_log_filter("l");
+        let fresh_input = fresh_input_sql("l");
+        let sql = format!(
+            "SELECT l.pricing_model, l.model, l.request_model, l.app_type, COUNT(*),
+                    COALESCE(SUM({fresh_input} + l.output_tokens
+                                 + l.cache_read_tokens + l.cache_creation_tokens), 0),
+                    MAX(l.created_at)
+             FROM proxy_request_logs l
+             WHERE {effective}
+               AND l.status_code >= 200 AND l.status_code < 300
+               AND CAST(l.total_cost_usd AS REAL) <= 0
+               AND CAST(l.cost_multiplier AS REAL) != 0
+               AND (l.input_tokens > 0 OR l.output_tokens > 0
+                    OR l.cache_read_tokens > 0 OR l.cache_creation_tokens > 0)
+             GROUP BY l.pricing_model, l.model, l.request_model, l.app_type"
+        );
+        type GroupRow = (
+            Option<String>,
+            String,
+            Option<String>,
+            String,
+            i64,
+            i64,
+            i64,
+        );
+        let groups: Vec<GroupRow> = {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })?;
+            rows.collect::<Result<_, _>>()?
+        };
+
+        // 计价基准 -> 归一化 ID；None = 已有定价或没有可用的 ID。
+        let mut pricing_ids: HashMap<String, Option<String>> = HashMap::new();
+        let mut by_basis: HashMap<String, (String, Usage)> = HashMap::new();
+        for (pricing_model, model, request_model, app_type, count, tokens, last_seen) in groups {
+            let Some(basis) =
+                log_pricing_basis(pricing_model.as_deref(), &model, request_model.as_deref())
+            else {
+                continue;
+            };
+            let pricing_id = match pricing_ids.get(basis) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let candidates = model_pricing_candidates(basis);
+                    let pricing_id = match candidates.first() {
+                        Some(id) if find_model_pricing_row(&conn, basis)?.is_none() => {
+                            Some(id.clone())
+                        }
+                        _ => None,
+                    };
+                    pricing_ids.insert(basis.to_string(), pricing_id.clone());
+                    pricing_id
+                }
+            };
+            let Some(pricing_id) = pricing_id else {
+                continue;
+            };
+            by_basis
+                .entry(basis.to_string())
+                .or_insert_with(|| (pricing_id, Usage::default()))
+                .1
+                .add(Usage {
+                    app_types: std::iter::once(app_type).collect(),
+                    request_count: count.max(0) as u64,
+                    total_tokens: tokens.max(0) as u64,
+                    last_seen,
+                });
+        }
+        drop(conn);
+
+        // 同一 ID 下 tokens 最多的写法作为展示名。
+        let mut bases: Vec<(String, (String, Usage))> = by_basis.into_iter().collect();
+        bases.sort_by(|(a_basis, (_, a)), (b_basis, (_, b))| {
+            b.total_tokens
+                .cmp(&a.total_tokens)
+                .then_with(|| a_basis.cmp(b_basis))
+        });
+        let mut merged: Vec<(String, String, Usage)> = Vec::new();
+        let mut index_by_id: HashMap<String, usize> = HashMap::new();
+        for (basis, (pricing_id, usage)) in bases {
+            match index_by_id.get(&pricing_id) {
+                Some(&index) => merged[index].2.add(usage),
+                None => {
+                    index_by_id.insert(pricing_id.clone(), merged.len());
+                    merged.push((basis, pricing_id, usage));
+                }
+            }
+        }
+
+        merged.sort_by(|(_, a_id, a), (_, b_id, b)| {
+            b.total_tokens
+                .cmp(&a.total_tokens)
+                .then_with(|| b.last_seen.cmp(&a.last_seen))
+                .then_with(|| a_id.cmp(b_id))
+        });
+        merged.truncate(UNPRICED_MODELS_LIMIT);
+
+        Ok(merged
+            .into_iter()
+            .map(|(model, pricing_id, usage)| UnpricedModel {
+                model,
+                pricing_id,
+                app_types: usage.app_types.into_iter().collect(),
+                request_count: usage.request_count,
+                total_tokens: usage.total_tokens,
+                last_seen: usage.last_seen,
+            })
+            .collect())
+    }
+}
+
 pub(crate) fn find_model_pricing(conn: &Connection, model_id: &str) -> Option<ModelPricing> {
     find_model_pricing_row(conn, model_id)
         .ok()
@@ -5031,3 +5214,7 @@ mod tests {
 #[cfg(test)]
 #[path = "usage_stats_query_tests.rs"]
 mod query_tests;
+
+#[cfg(test)]
+#[path = "usage_stats_unpriced_tests.rs"]
+mod unpriced_tests;

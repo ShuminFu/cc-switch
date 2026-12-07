@@ -65,6 +65,19 @@ export interface ModelPricing {
   cacheCreationCostPerMillion: string;
 }
 
+/** A model used in successful requests that no pricing row matches yet. */
+export interface UnpricedModel {
+  /** Model name the cost backfill looks the price up by. */
+  model: string;
+  /** Normalized id that a new pricing row must use to match these requests. */
+  pricingId: string;
+  appTypes: string[];
+  requestCount: number;
+  totalTokens: number;
+  /** Unix seconds of the latest unpriced request. */
+  lastSeen: number;
+}
+
 export interface UsageSummary {
   totalRequests: number;
   totalCost: string;

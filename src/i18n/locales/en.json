@@ -1638,7 +1638,19 @@
     "modelsDevTruncated": "Showing first {{shown}} of {{total}} results — refine your search",
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
-    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)"
+    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
+    "unpricedModels": {
+      "title": "{{count}} models used without pricing — their costs show as $0",
+      "hint": "Add a price to include these requests in your cost totals. Past requests are recalculated when you save.",
+      "addPrice": "Add price",
+      "columns": {
+        "model": "Model",
+        "apps": "Apps",
+        "requests": "Requests",
+        "tokens": "Tokens",
+        "lastSeen": "Last seen"
+      }
+    }
   },
   "usageScript": {
     "title": "Configure Usage Query",

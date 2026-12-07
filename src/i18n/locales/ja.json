@@ -1638,7 +1638,19 @@
     "modelsDevTruncated": "{{total}} 件中、先頭 {{shown}} 件のみ表示しています。検索条件を絞り込んでください",
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
-    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）"
+    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
+    "unpricedModels": {
+      "title": "{{count}} 個のモデルに料金が設定されていません（コストは $0 として表示）",
+      "hint": "料金を追加すると、これらのリクエストがコスト集計に含まれます。保存時に過去のリクエストのコストも再計算されます。",
+      "addPrice": "料金を追加",
+      "columns": {
+        "model": "モデル",
+        "apps": "アプリ",
+        "requests": "リクエスト数",
+        "tokens": "トークン",
+        "lastSeen": "最終使用"
+      }
+    }
   },
   "usageScript": {
     "title": "利用状況を設定",

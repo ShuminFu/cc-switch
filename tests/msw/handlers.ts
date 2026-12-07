@@ -327,6 +327,9 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/reset_circuit_breaker`, () => success(true)),
   http.post(`${TAURI_ENDPOINT}/get_circuit_breaker_stats`, () => success(null)),
 
+  // Usage statistics
+  http.post(`${TAURI_ENDPOINT}/get_unpriced_models`, () => success([])),
+
   // Skills / project profiles (queried by the settings page and header)
   http.post(`${TAURI_ENDPOINT}/get_installed_skills`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/list_profiles`, () =>

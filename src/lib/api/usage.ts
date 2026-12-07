@@ -8,6 +8,7 @@ import type {
   RequestLog,
   LogFilters,
   ModelPricing,
+  UnpricedModel,
   ProviderLimitStatus,
   PaginatedLogs,
   SessionSyncResult,
@@ -174,6 +175,10 @@ export const usageApi = {
 
   deleteModelPricing: async (modelId: string): Promise<void> => {
     return invoke("delete_model_pricing", { modelId });
+  },
+
+  getUnpricedModels: async (): Promise<UnpricedModel[]> => {
+    return invoke("get_unpriced_models");
   },
 
   checkProviderLimits: async (

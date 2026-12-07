@@ -126,6 +126,7 @@ export const usageKeys = {
   detail: (requestId: string) =>
     [...usageKeys.all, "detail", requestId] as const,
   pricing: () => [...usageKeys.all, "pricing"] as const,
+  unpricedModels: () => [...usageKeys.all, "unpriced-models"] as const,
   script: (providerId: string, appType: string) =>
     [...usageKeys.all, providerId, appType] as const,
 };
@@ -296,6 +297,17 @@ export function useModelPricing() {
   return useQuery({
     queryKey: usageKeys.pricing(),
     queryFn: usageApi.getModelPricing,
+  });
+}
+
+/**
+ * Models used without a matching price. Lives under `usageKeys.all`, so the
+ * pricing mutations below refresh it together with the pricing list.
+ */
+export function useUnpricedModels() {
+  return useQuery({
+    queryKey: usageKeys.unpricedModels(),
+    queryFn: usageApi.getUnpricedModels,
   });
 }
 
