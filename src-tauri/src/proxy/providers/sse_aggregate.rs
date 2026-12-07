@@ -13,7 +13,12 @@ use crate::proxy::ProxyError;
 use serde_json::{json, Value};
 
 /// 把 OpenAI Responses SSE 流聚合成一个完整的 Responses JSON 对象，供下游转成 Anthropic
-/// 非流响应。仅在 Codex OAuth 把 `stream:false` 强制升级为 SSE 的场景下调用。
+/// 非流响应。用于 Codex OAuth 把 `stream:false` 强制升级为 SSE 的场景，以及上游对
+/// 非流请求返回未标记 SSE 体的兜底（#2234）。
+///
+/// 终止事件与流式转换器（streaming_responses）一致：`response.completed` 与
+/// `response.incomplete`（如 max_output_tokens 截断）都是成功终点，`response.failed`
+/// 与 `error` 事件判失败；事件名缺省（网关省略 `event:` 行）时回退到 data.type。
 ///
 /// 复用 `proxy::sse` 的 `take_sse_block`/`strip_sse_field`：`take_sse_block` 同时支持
 /// `\n\n` 与 `\r\n\r\n` 两种分隔符，`strip_sse_field` 兼容带/不带空格的字段写法。
@@ -62,21 +67,46 @@ pub(crate) fn responses_sse_to_response_value(body: &str) -> Result<Value, Proxy
             }
         };
 
-        match event_name {
+        let event_name = if event_name.is_empty() {
+            data.get("type").and_then(Value::as_str).unwrap_or_default()
+        } else {
+            event_name
+        }
+        .to_string();
+
+        match event_name.as_str() {
             "response.output_item.done" => {
                 if let Some(item) = data.get("item") {
                     output_items.push(item.clone());
                 }
             }
-            "response.completed" => {
-                completed_response = Some(data.get("response").cloned().unwrap_or(data));
+            "response.completed" | "response.incomplete" => {
+                let mut response = data.get("response").cloned().unwrap_or(data);
+                // 与流式转换器一致：response.incomplete 的终止对象缺 status 时补 incomplete，
+                // 下游才能映射出 max_tokens 而非当作正常结束
+                if event_name == "response.incomplete" {
+                    if let Some(obj) = response
+                        .as_object_mut()
+                        .filter(|obj| obj.get("status").and_then(Value::as_str).is_none())
+                    {
+                        obj.insert("status".to_string(), json!("incomplete"));
+                    }
+                }
+                completed_response = Some(response);
             }
             "response.failed" => {
-                let message = data
-                    .pointer("/response/error/message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("response.failed event received");
-                return Err(ProxyError::TransformError(message.to_string()));
+                let message =
+                    first_error_text(&data, &["/response/error/message", "/response/error/code"])
+                        .unwrap_or_else(|| "response.failed event received".to_string());
+                return Err(ProxyError::TransformError(message));
+            }
+            "error" => {
+                let message = first_error_text(
+                    &data,
+                    &["/message", "/error/message", "/code", "/error/code"],
+                )
+                .unwrap_or_else(|| "Responses upstream sent an error event".to_string());
+                return Err(ProxyError::TransformError(message));
             }
             _ => {}
         }
@@ -106,6 +136,17 @@ pub(crate) fn responses_sse_to_response_value(body: &str) -> Result<Value, Proxy
     }
 
     Ok(response)
+}
+
+/// `pointers` 中第一个非空的错误字段（字符串，或数字形式的错误码）。
+fn first_error_text(data: &Value, pointers: &[&str]) -> Option<String> {
+    pointers
+        .iter()
+        .find_map(|pointer| match data.pointer(pointer)? {
+            Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
 }
 
 /// 判断响应体是否"看起来像" SSE 文本（#2234 兜底嗅探）。
@@ -458,7 +499,7 @@ fn merge_tool_call_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::providers::transform;
+    use crate::proxy::providers::{transform, transform_responses};
 
     #[test]
     fn body_looks_like_sse_detects_unlabeled_sse_prefixes() {
@@ -1059,5 +1100,136 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert_eq!(tool_calls[&0]["id"], "call_1");
         assert_eq!(tool_calls[&0]["function"]["name"], "write");
         assert_eq!(tool_calls[&0]["function"]["arguments"], expected.as_str());
+    }
+
+    const RESPONSES_INCOMPLETE_SSE: &str = "event: response.created\n\
+data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_inc\",\"model\":\"gpt-5\",\"status\":\"in_progress\"}}\n\n\
+event: response.output_text.delta\n\
+data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_inc\",\"output_index\":0,\"delta\":\"Partial\"}\n\n\
+event: response.output_item.done\n\
+data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_inc\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Partial answer\"}]}}\n\n\
+event: response.incomplete\n\
+data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_inc\",\"model\":\"gpt-5\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[],\"usage\":{\"input_tokens\":9,\"output_tokens\":16}}}\n\n";
+
+    /// The same body as `sse`, with every `event:` line removed.
+    fn without_event_lines(sse: &str) -> String {
+        sse.split_inclusive('\n')
+            .filter(|line| !line.starts_with("event:"))
+            .collect()
+    }
+
+    #[test]
+    fn responses_sse_incomplete_is_terminal() {
+        let response = responses_sse_to_response_value(RESPONSES_INCOMPLETE_SSE).unwrap();
+
+        assert_eq!(response["id"], "resp_inc");
+        assert_eq!(response["status"], "incomplete");
+        assert_eq!(
+            response["incomplete_details"]["reason"],
+            "max_output_tokens"
+        );
+        assert_eq!(
+            response["output"][0]["content"][0]["text"],
+            "Partial answer"
+        );
+
+        let anthropic = transform_responses::responses_to_anthropic(response).unwrap();
+        assert_eq!(anthropic["stop_reason"], "max_tokens");
+        assert_eq!(anthropic["content"][0]["type"], "text");
+        assert_eq!(anthropic["content"][0]["text"], "Partial answer");
+    }
+
+    #[test]
+    fn responses_sse_incomplete_without_status_is_marked_incomplete() {
+        let sse = "event: response.incomplete\n\
+data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_ns\",\"output\":[]}}\n\n";
+
+        let response = responses_sse_to_response_value(sse).unwrap();
+
+        assert_eq!(response["status"], "incomplete");
+    }
+
+    #[test]
+    fn responses_sse_error_event_reports_message() {
+        let sse = "event: response.created\n\
+data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_e\"}}\n\n\
+event: error\n\
+data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}\n\n";
+
+        let msg = transform_error_message(responses_sse_to_response_value(sse));
+        assert!(msg.contains("slow down"), "{msg}");
+
+        for (data, expected) in [
+            (
+                "{\"type\":\"error\",\"error\":{\"message\":\"nested reason\"}}",
+                "nested reason",
+            ),
+            (
+                "{\"type\":\"error\",\"message\":\"\",\"code\":\"rate_limit_exceeded\"}",
+                "rate_limit_exceeded",
+            ),
+            (
+                "{\"type\":\"error\",\"error\":{\"code\":\"server_error\"}}",
+                "server_error",
+            ),
+            (
+                "{\"type\":\"error\"}",
+                "Responses upstream sent an error event",
+            ),
+        ] {
+            let sse = format!("event: error\ndata: {data}\n\n");
+            let msg = transform_error_message(responses_sse_to_response_value(&sse));
+            assert!(msg.contains(expected), "{data}: {msg}");
+        }
+    }
+
+    #[test]
+    fn responses_sse_trailing_error_after_completed_keeps_success() {
+        // Same remainder rule as response.failed (C8): a trailing block without a
+        // final blank line is skipped once a terminal response was aggregated.
+        let sse = "event: response.completed\n\
+data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[]}}\n\n\
+event: error\n\
+data: {\"type\":\"error\",\"message\":\"late\"}\n";
+
+        let response = responses_sse_to_response_value(sse).unwrap();
+        assert_eq!(response["id"], "resp_ok");
+    }
+
+    #[test]
+    fn responses_sse_without_event_lines_uses_data_type() {
+        let completed = "event: response.output_item.done\n\
+data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}}\n\n\
+event: response.completed\n\
+data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n\n";
+
+        for sse in [completed, RESPONSES_INCOMPLETE_SSE] {
+            let unlabeled = without_event_lines(sse);
+            assert!(!unlabeled.contains("event:"));
+            assert_eq!(
+                responses_sse_to_response_value(&unlabeled).unwrap(),
+                responses_sse_to_response_value(sse).unwrap()
+            );
+        }
+
+        let failed = without_event_lines(
+            "event: response.failed\n\
+data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"boom\"}}}\n\n",
+        );
+        let msg = transform_error_message(responses_sse_to_response_value(&failed));
+        assert!(msg.contains("boom"), "{msg}");
+    }
+
+    #[test]
+    fn responses_sse_failed_without_message_uses_code() {
+        let sse = "event: response.failed\n\
+data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"message\":\"\",\"code\":\"server_error\"}}}\n\n";
+        let msg = transform_error_message(responses_sse_to_response_value(sse));
+        assert_eq!(msg, "server_error");
+
+        let sse = "event: response.failed\n\
+data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n";
+        let msg = transform_error_message(responses_sse_to_response_value(sse));
+        assert_eq!(msg, "response.failed event received");
     }
 }

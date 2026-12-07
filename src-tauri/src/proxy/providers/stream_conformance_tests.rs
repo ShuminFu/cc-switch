@@ -845,6 +845,25 @@ const RESPONSES_FIXTURES: &[Fixture] = &[
             "\n\n",
         ),
     },
+    // PXT2-R1: response.incomplete is a terminal event (max_output_tokens), not a
+    // stream that never completed.
+    Fixture {
+        name: "responses_incomplete_max_output_tokens",
+        body: concat!(
+            "event: response.created\n",
+            r#"data: {"type":"response.created","response":{"id":"resp_i","model":"gpt-5"}}"#,
+            "\n\n",
+            "event: response.output_text.delta\n",
+            r#"data: {"type":"response.output_text.delta","item_id":"msg_i","output_index":0,"content_index":0,"delta":"Cut off mid"}"#,
+            "\n\n",
+            "event: response.output_item.done\n",
+            r#"data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_i","type":"message","role":"assistant","content":[{"type":"output_text","text":"Cut off mid"}]}}"#,
+            "\n\n",
+            "event: response.incomplete\n",
+            r#"data: {"type":"response.incomplete","response":{"id":"resp_i","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":7,"output_tokens":4}}}"#,
+            "\n\n",
+        ),
+    },
 ];
 
 const GEMINI_FIXTURES: &[Fixture] = &[
@@ -1375,6 +1394,15 @@ fn regression_fixtures_keep_their_outcome() {
                 "[reasoning+message] response.completed",
             ),
         ],
+    );
+    assert_outcomes(
+        "responses→anthropic",
+        responses_to_anthropic,
+        anthropic_outcome,
+        &[(
+            "responses_incomplete_max_output_tokens",
+            "[text] stop:max_tokens",
+        )],
     );
     assert_outcomes(
         "gemini→anthropic",
