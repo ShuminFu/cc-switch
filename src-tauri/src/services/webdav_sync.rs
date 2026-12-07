@@ -134,10 +134,8 @@ pub async fn download(
     // swap is a rename)
     run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
-    let record = SyncRecord {
-        manifest_hash: sha256_hex(&snapshot.manifest_bytes),
-        manifest_etag: snapshot.manifest_etag,
-    };
+    let record =
+        SyncRecord::downloaded(sha256_hex(&snapshot.manifest_bytes), snapshot.manifest_etag);
     let _persisted = persist_sync_success_best_effort(settings, record, persist_sync_success);
     Ok(serde_json::json!({
         "status": "downloaded",
@@ -282,6 +280,10 @@ impl WebDavStore {
 impl RemoteStore for WebDavStore {
     fn label(&self) -> &'static str {
         "WebDAV"
+    }
+
+    fn has_directories(&self) -> bool {
+        true
     }
 
     async fn prepare(&self) -> Result<(), AppError> {

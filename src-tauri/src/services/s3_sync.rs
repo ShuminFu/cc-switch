@@ -109,10 +109,7 @@ pub async fn download(db: Arc<Database>, settings: &mut S3SyncSettings) -> Resul
     // swap is a rename)
     run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
-    let record = SyncRecord {
-        manifest_hash: sha256_hex(&manifest_bytes),
-        manifest_etag: etag,
-    };
+    let record = SyncRecord::downloaded(sha256_hex(&manifest_bytes), etag);
     let _persisted = persist_sync_success_best_effort(settings, record, persist_sync_success);
     Ok(serde_json::json!({ "status": "downloaded" }))
 }
@@ -218,6 +215,10 @@ impl S3Store {
 impl RemoteStore for S3Store {
     fn label(&self) -> &'static str {
         "S3"
+    }
+
+    fn has_directories(&self) -> bool {
+        false
     }
 
     /// S3 has no directories: nothing to prepare.

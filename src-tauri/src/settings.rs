@@ -96,6 +96,14 @@ pub struct WebDavSyncStatus {
     pub last_local_manifest_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_remote_manifest_hash: Option<String>,
+    /// sha256 of the skills.zip this device last uploaded (or found unchanged).
+    /// Together with `last_skills_zip_etag` it lets an auto upload skip an
+    /// unchanged skills.zip; a download clears both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_skills_zip_sha256: Option<String>,
+    /// Remote ETag of that skills.zip, read back after this device's own PUT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_skills_zip_etag: Option<String>,
 }
 
 fn default_remote_root() -> String {

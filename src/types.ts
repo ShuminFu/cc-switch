@@ -294,6 +294,9 @@ export interface WebDavSyncStatus {
   lastRemoteEtag?: string | null;
   lastLocalManifestHash?: string | null;
   lastRemoteManifestHash?: string | null;
+  // skills.zip 上传凭据（sha256 + 上传后读回的远端 ETag），用于自动上传跳过未变化的 skills.zip
+  lastSkillsZipSha256?: string | null;
+  lastSkillsZipEtag?: string | null;
 }
 
 // WebDAV 同步配置
