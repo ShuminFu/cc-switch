@@ -687,6 +687,8 @@
     "autoLaunchFailed": "設定開機自動啟動失敗",
     "minimizeToTray": "關閉時最小化至系統匣",
     "minimizeToTrayDescription": "勾選後點擊關閉按鈕會隱藏至系統匣，取消則直接退出應用程式。",
+    "lightweightOnClose": "關閉至系統匣時進入輕量模式",
+    "lightweightOnCloseDescription": "關閉視窗（以及靜默啟動）時銷毀主視窗以釋放記憶體，僅保留系統匣圖示；再次開啟時需要稍候片刻。",
     "useAppWindowControls": "啟用應用程式等級視窗按鈕",
     "useAppWindowControlsDescription": "開啟後使用應用程式自建的最小化、最大化/還原、關閉按鈕；關閉後沿用系統視窗模式。",
     "enableClaudePluginIntegration": "套用至 Claude Code 外掛程式",

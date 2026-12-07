@@ -374,6 +374,7 @@ pub fn run() {
                     in_db_recovery,
                     settings.minimize_to_tray_on_close,
                     tray::is_tray_available(),
+                    settings.lightweight_on_close,
                 ) {
                     CloseAction::HideToTray => {
                         api.prevent_close();
@@ -386,6 +387,10 @@ pub fn run() {
                         {
                             tray::apply_tray_policy(window.app_handle(), false);
                         }
+                    }
+                    CloseAction::EnterLightweight => {
+                        api.prevent_close();
+                        defer_enter_lightweight_mode(window.app_handle(), false);
                     }
                     CloseAction::Exit => {
                         api.prevent_close();
@@ -1290,6 +1295,18 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     tray::apply_tray_policy(app.handle(), false);
                     log::info!("静默启动模式：主窗口已隐藏");
+
+                    // 与“关闭到托盘”一致：开启了关闭时进入轻量模式，就不在后台保留隐藏的 WebView
+                    // （由深链接拉起时不会走到这里，窗口需要保留以展示导入内容）
+                    if close_action(
+                        false,
+                        settings.minimize_to_tray_on_close,
+                        tray_available,
+                        settings.lightweight_on_close,
+                    ) == CloseAction::EnterLightweight
+                    {
+                        defer_enter_lightweight_mode(app.handle(), true);
+                    }
                 } else {
                     // 正常启动模式：显示窗口
                     let _ = window.show();
@@ -2124,22 +2141,61 @@ pub(crate) enum CloseAction {
     Exit,
     /// 隐藏主窗口，应用留在托盘后台运行。
     HideToTray,
+    /// 销毁主窗口进入轻量模式，只保留托盘（再次打开时重建 WebView）。
+    EnterLightweight,
 }
 
-/// 决定关闭主窗口时是退出还是隐藏到托盘。
+/// 决定关闭主窗口时是退出、隐藏到托盘还是进入轻量模式。
 ///
-/// 只有托盘真实存在时才允许隐藏，否则用户找不到唤回窗口的入口：
+/// 只有托盘真实存在时才允许留在后台，否则用户找不到唤回窗口的入口：
 /// - 数据库版本过新的恢复模式在建托盘前就结束了 setup，始终退出；
 /// - 托盘创建失败（`tray_available == false`）时即使开启了“关闭时最小化到托盘”也退出。
+///
+/// `lightweight_on_close` 只在“关闭时最小化到托盘”生效时才起作用。
 pub(crate) fn close_action(
     in_db_recovery: bool,
     minimize_to_tray: bool,
     tray_available: bool,
+    lightweight_on_close: bool,
 ) -> CloseAction {
-    if !in_db_recovery && minimize_to_tray && tray_available {
-        CloseAction::HideToTray
-    } else {
+    if in_db_recovery || !minimize_to_tray || !tray_available {
         CloseAction::Exit
+    } else if lightweight_on_close {
+        CloseAction::EnterLightweight
+    } else {
+        CloseAction::HideToTray
+    }
+}
+
+/// 在主线程的下一轮事件循环中进入轻量模式。
+///
+/// 不能在窗口事件回调（如 `CloseRequested`）或 setup 中同步销毁主窗口，因此统一推迟执行。
+/// `skip_if_visible`：执行前主窗口若已被其它入口（深链接、再次启动、Dock 激活）显示，
+/// 则不再进入轻量模式，避免销毁用户正在使用的窗口。
+fn defer_enter_lightweight_mode(app: &tauri::AppHandle, skip_if_visible: bool) {
+    let handle = app.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        if skip_if_visible
+            && handle
+                .get_webview_window("main")
+                .and_then(|window| window.is_visible().ok())
+                .unwrap_or(false)
+        {
+            log::info!("主窗口已显示，跳过进入轻量模式");
+            return;
+        }
+
+        if let Err(e) = crate::lightweight::enter_lightweight_mode(&handle) {
+            // 销毁失败时至少把窗口收进托盘，避免关闭按钮看起来毫无反应
+            log::error!("进入轻量模式失败，改为隐藏主窗口: {e}");
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.hide();
+            }
+        }
+    });
+
+    if let Err(e) = scheduled {
+        log::error!("调度进入轻量模式失败: {e}");
     }
 }
 
@@ -2332,23 +2388,33 @@ mod tests {
 
     #[test]
     fn close_action_matrix() {
-        // (in_db_recovery, minimize_to_tray, tray_available, expected)
+        use CloseAction::{EnterLightweight, Exit, HideToTray};
+
+        // (in_db_recovery, minimize_to_tray, tray_available, lightweight_on_close, expected)
         let cases = [
-            (false, false, false, CloseAction::Exit),
-            (false, false, true, CloseAction::Exit),
-            (false, true, false, CloseAction::Exit),
-            (false, true, true, CloseAction::HideToTray),
-            (true, false, false, CloseAction::Exit),
-            (true, false, true, CloseAction::Exit),
-            (true, true, false, CloseAction::Exit),
-            (true, true, true, CloseAction::Exit),
+            (false, false, false, false, Exit),
+            (false, false, false, true, Exit),
+            (false, false, true, false, Exit),
+            (false, false, true, true, Exit),
+            (false, true, false, false, Exit),
+            (false, true, false, true, Exit),
+            (false, true, true, false, HideToTray),
+            (false, true, true, true, EnterLightweight),
+            (true, false, false, false, Exit),
+            (true, false, false, true, Exit),
+            (true, false, true, false, Exit),
+            (true, false, true, true, Exit),
+            (true, true, false, false, Exit),
+            (true, true, false, true, Exit),
+            (true, true, true, false, Exit),
+            (true, true, true, true, Exit),
         ];
 
-        for (in_db_recovery, minimize_to_tray, tray_available, expected) in cases {
+        for (recovery, minimize, tray, lightweight, expected) in cases {
             assert_eq!(
-                close_action(in_db_recovery, minimize_to_tray, tray_available),
+                close_action(recovery, minimize, tray, lightweight),
                 expected,
-                "recovery={in_db_recovery} minimize={minimize_to_tray} tray={tray_available}"
+                "recovery={recovery} minimize={minimize} tray={tray} lightweight={lightweight}"
             );
         }
     }

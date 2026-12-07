@@ -687,6 +687,8 @@
     "autoLaunchFailed": "自動起動の設定に失敗しました",
     "minimizeToTray": "閉じるときトレイへ最小化",
     "minimizeToTrayDescription": "チェックすると閉じるボタンでトレイに隠し、オフならアプリを終了します。",
+    "lightweightOnClose": "トレイへ閉じるときに軽量モードを使用",
+    "lightweightOnCloseDescription": "ウィンドウを閉じたとき（およびサイレント起動時）にメインウィンドウを破棄してメモリを解放し、トレイアイコンのみを残します。再度開くときは少し時間がかかります。",
     "useAppWindowControls": "アプリ内ウィンドウボタンを有効化",
     "useAppWindowControlsDescription": "有効にすると、アプリヘッダーに最小化・最大化/復元・閉じるボタンを表示します。",
     "enableClaudePluginIntegration": "Claude Code 拡張に適用",
