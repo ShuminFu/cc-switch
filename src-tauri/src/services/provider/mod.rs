@@ -41,8 +41,8 @@ pub(crate) use live::{
 
 // Internal re-exports
 use live::{
-    remove_hermes_provider_from_live, remove_openclaw_provider_from_live,
-    remove_opencode_provider_from_live, write_gemini_live,
+    keep_claude_internal_settings, remove_hermes_provider_from_live,
+    remove_openclaw_provider_from_live, remove_opencode_provider_from_live, write_gemini_live,
 };
 use usage::validate_usage_script;
 
@@ -137,6 +137,50 @@ pub(crate) fn apply_provider_to_live_if_current(
         }
         Ok(true)
     })
+}
+
+/// Whether a live backfill candidate holds the same configuration as the
+/// stored provider settings, compared by parsed value so that formatting or
+/// key order differences in the live files never count as an edit.
+///
+/// JSON values compare as `Value` (object key order is ignored). For Codex the
+/// `config` text compares as a parsed TOML table (falling back to string
+/// equality when either side does not parse) and every other key, `auth`
+/// included, as a `Value`.
+fn backfill_candidate_matches_stored(
+    app_type: &AppType,
+    candidate: &Value,
+    stored: &Value,
+) -> bool {
+    if !matches!(app_type, AppType::Codex) {
+        return candidate == stored;
+    }
+    let (Some(candidate), Some(stored)) = (candidate.as_object(), stored.as_object()) else {
+        return candidate == stored;
+    };
+    candidate.len() == stored.len()
+        && candidate.iter().all(|(key, value)| {
+            stored.get(key).is_some_and(|stored_value| {
+                if key == "config" {
+                    codex_config_text_matches(value, stored_value)
+                } else {
+                    value == stored_value
+                }
+            })
+        })
+}
+
+fn codex_config_text_matches(candidate: &Value, stored: &Value) -> bool {
+    let (Some(candidate_text), Some(stored_text)) = (candidate.as_str(), stored.as_str()) else {
+        return candidate == stored;
+    };
+    match (
+        candidate_text.parse::<toml::Table>(),
+        stored_text.parse::<toml::Table>(),
+    ) {
+        (Ok(candidate_table), Ok(stored_table)) => candidate_table == stored_table,
+        _ => candidate_text == stored_text,
+    }
 }
 
 /// Provider business logic service
@@ -3018,28 +3062,30 @@ impl ProviderService {
                 if !app_type.is_additive_mode() {
                     // Only backfill when switching to a different provider
                     if let Ok(live_config) = read_live_settings(app_type.clone()) {
-                        if let Some(mut current_provider) = providers.get(&current_id).cloned() {
+                        if let Some(current_provider) = providers.get(&current_id) {
                             // 切走前先把 live 里的可共享改动（含用户直接在应用内
                             // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
                             // 详见 sync_common_config_snippet_from_live 的文档。
                             Self::sync_common_config_snippet_from_live(
                                 state,
                                 &app_type,
-                                &current_provider,
+                                current_provider,
                                 &live_config,
                                 &mut result,
                             );
 
-                            current_provider.settings_config =
-                                strip_common_config_from_live_settings(
-                                    state.db.as_ref(),
-                                    &app_type,
-                                    &current_provider,
-                                    live_config,
-                                );
-                            if let Err(e) =
-                                state.db.save_provider(app_type.as_str(), &current_provider)
-                            {
+                            let backfill_settings = strip_common_config_from_live_settings(
+                                state.db.as_ref(),
+                                &app_type,
+                                current_provider,
+                                live_config,
+                            );
+                            if let Err(e) = Self::backfill_provider_from_live(
+                                state,
+                                &app_type,
+                                current_provider,
+                                backfill_settings,
+                            ) {
                                 log::warn!("Backfill failed: {e}");
                                 result
                                     .warnings
@@ -3145,6 +3191,209 @@ impl ProviderService {
         app_type: AppType,
     ) -> Result<(), AppError> {
         sync_current_provider_for_app_to_live(state, &app_type)
+    }
+
+    /// Store an app's common config snippet (`app_type` is the snippet key:
+    /// an app id, or `omo` / `omo-slim`) and re-project live from it.
+    ///
+    /// Claude, Codex and Gemini: the whole call runs under the app's switch
+    /// lock, so it waits for an in-flight switch or takeover toggle:
+    /// 1. Edits made to live since the last switch (plugins, permissions,
+    ///    `/model`, hooks, ...) are backfilled into the effective current
+    ///    provider before live is rewritten. The live settings are stripped of
+    ///    the *old* snippet and saved only when they differ from the stored
+    ///    settings. Nothing is backfilled while proxy takeover owns live or
+    ///    when live cannot be read; backfill errors are only logged. The
+    ///    shared snippet is not re-extracted from live (unlike a switch): the
+    ///    user is setting it explicitly.
+    /// 2. A non-empty old snippet goes through the legacy usage migration.
+    /// 3. The snippet and its cleared flag are stored.
+    /// 4. Live is rewritten takeover-aware (only the restore backup while
+    ///    takeover owns live). Codex MCP is re-projected after a direct write
+    ///    because its `[mcp_servers]` live in the rewritten `config.toml`;
+    ///    Claude keeps MCP in `~/.claude.json` and Gemini's write merges into
+    ///    `settings.json`, so neither loses its servers.
+    ///
+    /// OMO / OMO Slim: the snippet is stored and that variant's config file
+    /// is rewritten when one of its providers is current. Other keys are only
+    /// stored.
+    pub fn set_common_config_snippet(
+        state: &AppState,
+        app_type: &str,
+        snippet: String,
+    ) -> Result<(), AppError> {
+        Self::validate_common_config_snippet(app_type, &snippet)?;
+        let is_cleared = snippet.trim().is_empty();
+        let value = if is_cleared { None } else { Some(snippet) };
+
+        let switch_app = match app_type {
+            "claude" => Some(AppType::Claude),
+            "codex" => Some(AppType::Codex),
+            "gemini" => Some(AppType::Gemini),
+            _ => None,
+        };
+        if let Some(app) = switch_app {
+            return with_switch_lock(state, &app, || {
+                Self::set_switch_app_common_config_snippet_locked(state, &app, value, is_cleared)
+            });
+        }
+
+        state.db.set_config_snippet(app_type, value)?;
+        state.db.set_config_snippet_cleared(app_type, is_cleared)?;
+
+        if app_type == "omo"
+            && state
+                .db
+                .get_current_omo_provider("opencode", "omo")?
+                .is_some()
+        {
+            crate::services::OmoService::write_config_to_file(
+                state,
+                &crate::services::omo::STANDARD,
+            )?;
+        }
+        if app_type == "omo-slim"
+            && state
+                .db
+                .get_current_omo_provider("opencode", "omo-slim")?
+                .is_some()
+        {
+            crate::services::OmoService::write_config_to_file(state, &crate::services::omo::SLIM)?;
+        }
+        Ok(())
+    }
+
+    /// Format check of a common config snippet (JSON for Claude, Gemini and
+    /// OMO, TOML for Codex; an empty snippet clears it). The Tauri command
+    /// runs its own localized check first; this one guards direct callers.
+    fn validate_common_config_snippet(app_type: &str, snippet: &str) -> Result<(), AppError> {
+        if snippet.trim().is_empty() {
+            return Ok(());
+        }
+        match app_type {
+            "claude" | "gemini" | "omo" | "omo-slim" => {
+                serde_json::from_str::<Value>(snippet).map_err(|e| {
+                    AppError::InvalidInput(format!("invalid JSON common config snippet: {e}"))
+                })?;
+            }
+            "codex" => {
+                snippet.parse::<toml_edit::DocumentMut>().map_err(|e| {
+                    AppError::InvalidInput(format!("invalid TOML common config snippet: {e}"))
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Steps 1-4 of [`Self::set_common_config_snippet`] for a switch-mode app.
+    /// The caller holds the app's switch lock: only non-locking helpers here.
+    fn set_switch_app_common_config_snippet_locked(
+        state: &AppState,
+        app_type: &AppType,
+        value: Option<String>,
+        is_cleared: bool,
+    ) -> Result<(), AppError> {
+        let old_snippet = state.db.get_config_snippet(app_type.as_str())?;
+
+        // Backfill while the old snippet is still stored: the strip must
+        // remove exactly what the last live write merged in, and it must run
+        // before the legacy migration rewrites the stored settings.
+        Self::backfill_live_edits_before_snippet_change(state, app_type);
+
+        if let Some(legacy_snippet) = old_snippet
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Self::migrate_legacy_common_config_usage(state, app_type.clone(), legacy_snippet)?;
+        }
+
+        state.db.set_config_snippet(app_type.as_str(), value)?;
+        state
+            .db
+            .set_config_snippet_cleared(app_type.as_str(), is_cleared)?;
+
+        // Reload by id: the backfill and the migration may have changed it.
+        let Some(provider) = load_effective_current_provider(state, app_type)? else {
+            return Ok(());
+        };
+        let outcome = write_current_provider_live_locked(state, app_type, &provider)?;
+        if outcome == LiveWriteOutcome::WroteLive && matches!(app_type, AppType::Codex) {
+            McpService::sync_enabled_for_app(state, app_type)?;
+        }
+        Ok(())
+    }
+
+    /// Save edits made to live since the last switch into the effective
+    /// current provider before a common config snippet change rewrites live.
+    ///
+    /// Skipped when there is no current provider, when proxy takeover owns
+    /// live (live then holds placeholders, not the provider's config) and when
+    /// live cannot be read. The backfill candidate goes through the same
+    /// normalization as a switch-away backfill (stripping the stored snippet,
+    /// Codex MCP projection, catalog, unified session bucket and bearer token)
+    /// and is saved only when it differs from the stored settings. Failures
+    /// are logged and never block the snippet save.
+    fn backfill_live_edits_before_snippet_change(state: &AppState, app_type: &AppType) {
+        let provider = match load_effective_current_provider(state, app_type) {
+            Ok(Some(provider)) => provider,
+            Ok(None) => return,
+            Err(err) => {
+                log::warn!(
+                    "Failed to load the current {} provider before saving the common config: {err}",
+                    app_type.as_str()
+                );
+                return;
+            }
+        };
+        if live_owned_by_takeover(state, app_type) {
+            return;
+        }
+        let live_settings = match read_live_settings(app_type.clone()) {
+            Ok(settings) => settings,
+            Err(err) => {
+                log::debug!(
+                    "Skipping the {} live backfill before saving the common config: {err}",
+                    app_type.as_str()
+                );
+                return;
+            }
+        };
+
+        let mut candidate = strip_common_config_from_live_settings(
+            state.db.as_ref(),
+            app_type,
+            &provider,
+            live_settings,
+        );
+        if matches!(app_type, AppType::Claude) {
+            keep_claude_internal_settings(&mut candidate, &provider.settings_config);
+        }
+        if backfill_candidate_matches_stored(app_type, &candidate, &provider.settings_config) {
+            return;
+        }
+
+        if let Err(err) = Self::backfill_provider_from_live(state, app_type, &provider, candidate) {
+            log::warn!(
+                "Failed to backfill live edits into {} provider '{}' before saving the common config: {err}",
+                app_type.as_str(),
+                provider.id
+            );
+        }
+    }
+
+    /// Save `backfill_settings` (live settings already normalized with
+    /// [`strip_common_config_from_live_settings`]) as the provider's stored
+    /// settings.
+    fn backfill_provider_from_live(
+        state: &AppState,
+        app_type: &AppType,
+        provider: &Provider,
+        backfill_settings: Value,
+    ) -> Result<(), AppError> {
+        let mut updated = provider.clone();
+        updated.settings_config = backfill_settings;
+        state.db.save_provider(app_type.as_str(), &updated)
     }
 
     pub fn migrate_legacy_common_config_usage(

@@ -164,16 +164,39 @@ fn apply_kimi_for_coding_context_defaults(settings: &mut Value, provider: &Provi
     }
 }
 
+/// cc-switch internal fields of a Claude provider's `settings_config` (legacy
+/// API format flags). They are never written to Claude Code's settings.json.
+const CLAUDE_INTERNAL_SETTINGS_KEYS: &[&str] = &[
+    "api_format",
+    "apiFormat",
+    "openrouter_compat_mode",
+    "openrouterCompatMode",
+];
+
 pub(crate) fn sanitize_claude_settings_for_live(settings: &Value) -> Value {
     let mut v = settings.clone();
     if let Some(obj) = v.as_object_mut() {
         // Internal-only fields - never write to Claude Code settings.json
-        obj.remove("api_format");
-        obj.remove("apiFormat");
-        obj.remove("openrouter_compat_mode");
-        obj.remove("openrouterCompatMode");
+        for key in CLAUDE_INTERNAL_SETTINGS_KEYS {
+            obj.remove(*key);
+        }
     }
     v
+}
+
+/// Copy the stored provider's internal-only fields (see
+/// [`sanitize_claude_settings_for_live`]) into settings read back from live.
+/// Live never carries them, so a backfill must not take their absence for an
+/// edit.
+pub(crate) fn keep_claude_internal_settings(settings: &mut Value, stored: &Value) {
+    let (Some(target), Some(source)) = (settings.as_object_mut(), stored.as_object()) else {
+        return;
+    };
+    for key in CLAUDE_INTERNAL_SETTINGS_KEYS {
+        if let Some(value) = source.get(*key) {
+            target.insert((*key).to_string(), value.clone());
+        }
+    }
 }
 
 pub(crate) fn provider_exists_in_live_config(
