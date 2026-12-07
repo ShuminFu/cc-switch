@@ -4,11 +4,11 @@
 
 use super::hyper_client::ProxyResponse;
 use super::{
-    body_filter::filter_private_params_with_whitelist,
+    body_filter::strip_private_keys,
     content_encoding::{decompress_body, decompress_body_prefix, get_content_encoding},
     error::*,
     failover_switch::FailoverSwitchManager,
-    json_canonical::{canonicalize_value, short_value_hash},
+    json_canonical::{canonicalize_in_place, short_value_hash},
     log_codes::fwd as log_fwd,
     provider_router::ProviderRouter,
     providers::{
@@ -1240,7 +1240,7 @@ impl RequestForwarder {
         }
 
         // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
-        // 默认使用空白名单，过滤所有 _ 前缀字段
+        // 工具调用参数、Schema 取值等用户数据原样保留（见 body_filter）
         let mut filtered_body = prepare_upstream_request_body(request_body);
         if !is_copilot {
             if let Some(overrides) = provider
@@ -3255,8 +3255,10 @@ fn is_protected_local_proxy_override_header(name: &http::HeaderName) -> bool {
     )
 }
 
-fn prepare_upstream_request_body(request_body: Value) -> Value {
-    canonicalize_value(filter_private_params_with_whitelist(request_body, &[]))
+fn prepare_upstream_request_body(mut body: Value) -> Value {
+    strip_private_keys(&mut body);
+    canonicalize_in_place(&mut body);
+    body
 }
 
 fn log_prompt_cache_trace(
@@ -3357,7 +3359,7 @@ fn value_for_log(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::database::Database;
     use crate::provider::LocalProxyRequestOverrides;
@@ -3557,6 +3559,286 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&prepared).unwrap(),
             r#"{"a":2,"tools":[{"name":"lookup","parameters":{"properties":{"_id":{"type":"string"},"a":{"type":"string"},"b":{"type":"number"}},"type":"object"}}],"z":1}"#
+        );
+    }
+
+    /// Verbatim copy of the previous two-step implementation (rebuild-filter,
+    /// then rebuild-sort), kept as a byte-compatibility oracle.
+    fn legacy_prepare(body: Value) -> Value {
+        fn filter(value: Value, path: &mut Vec<String>) -> Value {
+            match value {
+                Value::Object(map) => {
+                    let is_schema_name_map = path.last().is_some_and(|key| {
+                        matches!(
+                            key.as_str(),
+                            "properties" | "patternProperties" | "definitions" | "$defs"
+                        )
+                    });
+                    let filtered: serde_json::Map<String, Value> = map
+                        .into_iter()
+                        .filter_map(|(key, val)| {
+                            if key.starts_with('_') && !is_schema_name_map {
+                                None
+                            } else {
+                                path.push(key.clone());
+                                let filtered_value = filter(val, path);
+                                path.pop();
+                                Some((key, filtered_value))
+                            }
+                        })
+                        .collect();
+                    Value::Object(filtered)
+                }
+                Value::Array(arr) => {
+                    Value::Array(arr.into_iter().map(|v| filter(v, path)).collect())
+                }
+                other => other,
+            }
+        }
+
+        fn canonicalize(value: Value) -> Value {
+            match value {
+                Value::Array(values) => {
+                    Value::Array(values.into_iter().map(canonicalize).collect())
+                }
+                Value::Object(map) => {
+                    let mut entries = map.into_iter().collect::<Vec<_>>();
+                    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+                    let mut sorted = serde_json::Map::new();
+                    for (key, value) in entries {
+                        sorted.insert(key, canonicalize(value));
+                    }
+                    Value::Object(sorted)
+                }
+                other => other,
+            }
+        }
+
+        canonicalize(filter(body, &mut Vec::new()))
+    }
+
+    #[test]
+    fn prepare_upstream_request_body_is_byte_identical_to_legacy_without_opaque_sections() {
+        let fixtures = [
+            // Claude messages with tools, system blocks and private keys at several depths.
+            json!({
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 1024,
+                "_metadata": {"trace": "drop"},
+                "stream": true,
+                "system": [
+                    {"type": "text", "text": "You are helpful", "cache_control": {"type": "ephemeral"}, "_src": "x"}
+                ],
+                "tools": [
+                    {
+                        "name": "lookup",
+                        "description": "Find a record",
+                        "input_schema": {
+                            "type": "object",
+                            "$defs": {"_Ref": {"type": "object", "properties": {"_id": {"type": "string", "_n": 1}}}},
+                            "properties": {
+                                "_id": {"type": "string", "_private_note": "drop"},
+                                "properties": {"type": "object", "_kept_by_legacy_rule": true},
+                                "zeta": {"type": "array", "items": {"type": "string", "_drop": 1}}
+                            },
+                            "patternProperties": {"^_x": {"type": "number"}},
+                            "required": ["_id"],
+                            "_schema_note": "drop"
+                        }
+                    }
+                ],
+                "messages": [
+                    {"role": "user", "_ts": 1, "content": [{"type": "text", "text": "hello", "_hint": 2}]},
+                    {"role": "assistant", "content": "plain text answer"},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok", "_x": null}]}
+                ],
+                "metadata": {"user_id": "u-1", "_tracking_id": "drop"}
+            }),
+            // Codex Responses body.
+            json!({
+                "model": "gpt-5-codex",
+                "instructions": "Be terse",
+                "_client_version": "1.2.3",
+                "input": [
+                    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi", "_t": 0}]},
+                    {"type": "function_call", "call_id": "c1", "name": "shell", "arguments": "{\"cmd\":\"ls\"}"},
+                    {"type": "function_call_output", "call_id": "c1", "output": "a\nb", "_debug": true}
+                ],
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "shell",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"cmd": {"type": "string"}, "_flag": {"type": "boolean"}},
+                            "definitions": {"_Opt": {"type": "string"}}
+                        },
+                        "strict": false
+                    }
+                ],
+                "reasoning": {"effort": "medium", "_raw": 1},
+                "store": false,
+                "include": ["reasoning.encrypted_content"],
+                "stream": true
+            }),
+            // Gemini contents without function call / response parts.
+            json!({
+                "contents": [
+                    {"role": "user", "parts": [{"text": "hello", "_cache": 1}], "_ts": 1},
+                    {"role": "model", "parts": [{"text": "hi"}, {"thought": true, "text": "..."}]}
+                ],
+                "systemInstruction": {"parts": [{"text": "be nice"}]},
+                "generationConfig": {"temperature": 0.2, "topK": 40, "_seed_hint": 7, "responseMimeType": "application/json"},
+                "safetySettings": [{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}],
+                "_internal_id": "drop"
+            }),
+        ];
+
+        for fixture in fixtures {
+            let expected = serde_json::to_vec(&legacy_prepare(fixture.clone())).unwrap();
+            let actual = serde_json::to_vec(&prepare_upstream_request_body(fixture)).unwrap();
+            assert_eq!(
+                String::from_utf8(actual).unwrap(),
+                String::from_utf8(expected).unwrap()
+            );
+        }
+    }
+
+    /// Differential check on deterministic pseudo-random trees. The key pool
+    /// includes `input` / `args` / `response` and the schema name-map keywords,
+    /// but never a key or `type` value that opens an opaque section, so the
+    /// output must match the legacy implementation byte for byte.
+    #[test]
+    fn prepare_upstream_request_body_matches_legacy_on_generated_bodies_without_opaque_sections() {
+        struct Rng(u64);
+        impl Rng {
+            fn below(&mut self, n: usize) -> usize {
+                // xorshift64
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % n as u64) as usize
+            }
+        }
+
+        const KEYS: &[&str] = &[
+            "model",
+            "type",
+            "name",
+            "content",
+            "input",
+            "args",
+            "response",
+            "items",
+            "properties",
+            "patternProperties",
+            "definitions",
+            "$defs",
+            "_id",
+            "_meta",
+            "_",
+            "B",
+            "a",
+            "z",
+        ];
+        const TYPE_VALUES: &[&str] = &["text", "object", "tool_result", "function_call"];
+
+        fn generate(rng: &mut Rng, depth: usize) -> Value {
+            let kind = if depth == 0 {
+                rng.below(4)
+            } else {
+                rng.below(7)
+            };
+            match kind {
+                0 => Value::Null,
+                1 => json!(rng.below(2) == 0),
+                2 => json!(rng.below(1000)),
+                3 => json!(format!("s{}", rng.below(10))),
+                4 | 5 => {
+                    let mut map = serde_json::Map::new();
+                    for _ in 0..rng.below(6) {
+                        let key = KEYS[rng.below(KEYS.len())];
+                        let value = if key == "type" && rng.below(2) == 0 {
+                            json!(TYPE_VALUES[rng.below(TYPE_VALUES.len())])
+                        } else {
+                            generate(rng, depth - 1)
+                        };
+                        map.insert(key.to_string(), value);
+                    }
+                    Value::Object(map)
+                }
+                _ => Value::Array(
+                    (0..rng.below(4))
+                        .map(|_| generate(rng, depth - 1))
+                        .collect(),
+                ),
+            }
+        }
+
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut bodies_with_stripped_keys = 0;
+        let mut bodies_with_kept_private_keys = 0;
+        for _ in 0..2000 {
+            let body = generate(&mut rng, 6);
+            let input = serde_json::to_string(&body).unwrap();
+            let expected = serde_json::to_string(&legacy_prepare(body.clone())).unwrap();
+            let actual = serde_json::to_string(&prepare_upstream_request_body(body)).unwrap();
+            assert_eq!(actual, expected, "diverged from legacy for input {input}");
+
+            // Only keys can start with `"_`: generated strings never do.
+            let private_keys = |json: &str| json.matches("\"_").count();
+            if private_keys(&expected) < private_keys(&input) {
+                bodies_with_stripped_keys += 1;
+            }
+            if private_keys(&expected) > 0 {
+                bodies_with_kept_private_keys += 1;
+            }
+        }
+        // Guard against a generator that never exercises either rule.
+        assert!(
+            bodies_with_stripped_keys > 100,
+            "{bodies_with_stripped_keys}"
+        );
+        assert!(
+            bodies_with_kept_private_keys > 50,
+            "{bodies_with_kept_private_keys}"
+        );
+    }
+
+    #[test]
+    fn prepare_upstream_request_body_keeps_private_keys_inside_tool_payloads() {
+        let body = json!({
+            "_metadata": {"drop": true},
+            "messages": [
+                {
+                    "role": "assistant",
+                    "_ts": 1,
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "find", "input": {"_id": "65f0", "q": {"b": 1, "a": 2}}}
+                    ]
+                }
+            ],
+            "contents": [
+                {"role": "model", "parts": [{"functionCall": {"name": "find", "args": {"_id": "65f0"}}}]},
+                {"role": "user", "parts": [{"functionResponse": {"name": "find", "response": {"_links": {"self": "/x"}}}}]}
+            ]
+        });
+
+        let prepared = prepare_upstream_request_body(body);
+
+        assert!(prepared.get("_metadata").is_none());
+        assert!(prepared["messages"][0].get("_ts").is_none());
+        assert_eq!(
+            serde_json::to_string(&prepared["messages"][0]["content"][0]["input"]).unwrap(),
+            r#"{"_id":"65f0","q":{"a":2,"b":1}}"#
+        );
+        assert_eq!(
+            prepared["contents"][0]["parts"][0]["functionCall"]["args"]["_id"],
+            "65f0"
+        );
+        assert_eq!(
+            prepared["contents"][1]["parts"][0]["functionResponse"]["response"]["_links"],
+            json!({"self": "/x"})
         );
     }
 
@@ -5428,7 +5710,7 @@ mod tests {
     /// 上游由本地 axum 服务模拟；只使用原生 Claude provider，请求经 hyper-util 直连
     /// （无 TLS、不读取系统代理），从而把真实状态码分类、错误体解码、provider 顺序
     /// 与熔断器记账放在一起验证。
-    mod loopback_tests {
+    pub(crate) mod loopback_tests {
         use super::*;
         use crate::proxy::circuit_breaker::CircuitBreakerStats;
         use axum::body::Body;
@@ -5439,20 +5721,20 @@ mod tests {
         use std::sync::Mutex;
 
         /// (状态码, 响应头, 响应体)
-        pub(super) type MockResponse = (StatusCode, Vec<(&'static str, &'static str)>, Vec<u8>);
+        pub(crate) type MockResponse = (StatusCode, Vec<(&'static str, &'static str)>, Vec<u8>);
 
         /// 按路径前缀匹配的模拟上游路由：第 N 次命中返回 `responses[N]`，超出后重复最后一个。
-        pub(super) struct MockRoute {
+        pub(crate) struct MockRoute {
             pub(super) prefix: &'static str,
             pub(super) responses: Vec<MockResponse>,
         }
 
         /// 按到达顺序记录的上游命中（路由前缀 + 请求体 JSON）。
         #[derive(Clone, Default)]
-        pub(super) struct MockHits(Arc<Mutex<Vec<(&'static str, Value)>>>);
+        pub(crate) struct MockHits(Arc<Mutex<Vec<(&'static str, Value)>>>);
 
         impl MockHits {
-            pub(super) fn count(&self, prefix: &str) -> usize {
+            pub(crate) fn count(&self, prefix: &str) -> usize {
                 self.0
                     .lock()
                     .unwrap()
@@ -5516,7 +5798,7 @@ mod tests {
             builder.body(Body::from(body.clone())).unwrap()
         }
 
-        pub(super) async fn spawn_mock_upstream(routes: Vec<MockRoute>) -> (SocketAddr, MockHits) {
+        pub(crate) async fn spawn_mock_upstream(routes: Vec<MockRoute>) -> (SocketAddr, MockHits) {
             assert!(
                 routes.iter().all(|route| !route.responses.is_empty()),
                 "every mock route needs at least one response"
@@ -5539,11 +5821,11 @@ mod tests {
             (addr, hits)
         }
 
-        pub(super) fn route(prefix: &'static str, responses: Vec<MockResponse>) -> MockRoute {
+        pub(crate) fn route(prefix: &'static str, responses: Vec<MockResponse>) -> MockRoute {
             MockRoute { prefix, responses }
         }
 
-        pub(super) fn json_response(status: StatusCode, body: &str) -> MockResponse {
+        pub(crate) fn json_response(status: StatusCode, body: &str) -> MockResponse {
             (
                 status,
                 vec![("content-type", "application/json")],

@@ -1,0 +1,585 @@
+//! 服务器级端到端回环测试
+//!
+//! 通过 TCP 驱动真实的 `ProxyServer`（手写 hyper accept 循环 + 请求头大小写捕获、
+//! axum 路由、handler 前置处理、forwarder、响应处理与 usage 记账），
+//! 上游由 127.0.0.1 上的模拟服务承担，客户端显式禁用系统代理，全程不出本机。
+
+use super::forwarder::tests::loopback_tests::{
+    json_response, route, spawn_mock_upstream, MockResponse,
+};
+use super::server::ProxyServer;
+use super::types::ProxyConfig;
+use crate::app_config::AppType;
+use crate::database::Database;
+use crate::provider::Provider;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::Response;
+use serde_json::{json, Value};
+use serial_test::serial;
+use std::env;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::TempDir;
+
+struct TempHome {
+    _dir: TempDir,
+    original_home: Option<String>,
+    original_userprofile: Option<String>,
+    original_test_home: Option<String>,
+}
+
+impl TempHome {
+    fn new() -> Self {
+        let dir = TempDir::new().expect("failed to create temp home");
+        let original_home = env::var("HOME").ok();
+        let original_userprofile = env::var("USERPROFILE").ok();
+        let original_test_home = env::var("CC_SWITCH_TEST_HOME").ok();
+
+        env::set_var("HOME", dir.path());
+        env::set_var("USERPROFILE", dir.path());
+        env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        crate::settings::reload_settings().expect("reload settings");
+
+        Self {
+            _dir: dir,
+            original_home,
+            original_userprofile,
+            original_test_home,
+        }
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        for (key, value) in [
+            ("HOME", &self.original_home),
+            ("USERPROFILE", &self.original_userprofile),
+            ("CC_SWITCH_TEST_HOME", &self.original_test_home),
+        ] {
+            match value {
+                Some(value) => env::set_var(key, value),
+                None => env::remove_var(key),
+            }
+        }
+    }
+}
+
+/// 让共享 reqwest 客户端（Gemini 等非保留大小写路径使用）对回环地址直连，
+/// 即使开发机设置了 HTTP(S)_PROXY 也不会把请求发往外部代理。
+fn ensure_loopback_bypasses_system_proxy() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for key in ["NO_PROXY", "no_proxy"] {
+            let value = match env::var(key) {
+                Ok(existing) if !existing.trim().is_empty() => {
+                    format!("127.0.0.1,localhost,{existing}")
+                }
+                _ => "127.0.0.1,localhost".to_string(),
+            };
+            env::set_var(key, value);
+        }
+        // 共享客户端在构建时快照代理环境变量，这里按“直连 + 系统代理”重建一次。
+        crate::proxy::http_client::apply_proxy(None).expect("rebuild shared http client");
+    });
+}
+
+/// 在 127.0.0.1 的随机端口上启动真实代理服务器（开启 usage 记录）。
+async fn start_test_proxy(db: Arc<Database>) -> (ProxyServer, u16) {
+    assert!(
+        crate::proxy::http_client::get_current_proxy_url().is_none(),
+        "server e2e tests must not route through a global upstream proxy"
+    );
+    ensure_loopback_bypasses_system_proxy();
+    // 共享 hyper 客户端即使只发 http:// 也会构建 rustls connector，需要进程级 provider。
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let config = ProxyConfig {
+        listen_address: "127.0.0.1".to_string(),
+        listen_port: 0,
+        enable_logging: true,
+        ..ProxyConfig::default()
+    };
+    let server = ProxyServer::new(config, db, None);
+    let info = server.start().await.expect("start proxy server");
+    (server, info.port)
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("build test client")
+}
+
+fn claude_provider(id: &str, base_url: &str, token: &str, sort_index: usize) -> Provider {
+    let mut provider = Provider::with_id(
+        id.to_string(),
+        format!("Provider {id}"),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": base_url,
+                "ANTHROPIC_AUTH_TOKEN": token,
+                "ANTHROPIC_DEFAULT_SONNET_MODEL": "upstream-sonnet"
+            }
+        }),
+        None,
+    );
+    provider.sort_index = Some(sort_index);
+    provider
+}
+
+/// 保存 provider，并同时在数据库与本地 settings 中设为当前供应商
+/// （RequestContext 读 settings，select_providers 读 effective current provider）。
+fn install_current_provider(db: &Database, app_type: AppType, provider: &Provider) {
+    db.save_provider(app_type.as_str(), provider)
+        .expect("save provider");
+    db.set_current_provider(app_type.as_str(), &provider.id)
+        .expect("set db current provider");
+    crate::settings::set_current_provider(&app_type, Some(&provider.id))
+        .expect("set settings current provider");
+}
+
+/// 按给定顺序把已保存的 provider 放入故障转移队列，并开启自动故障转移。
+async fn enable_failover_queue(db: &Database, app_type: AppType, provider_ids: &[&str]) {
+    for provider_id in provider_ids {
+        db.add_to_failover_queue(app_type.as_str(), provider_id)
+            .expect("add to failover queue");
+    }
+    let mut config = db
+        .get_proxy_config_for_app(app_type.as_str())
+        .await
+        .expect("read app proxy config");
+    config.auto_failover_enabled = true;
+    config.max_retries = 1;
+    db.update_proxy_config_for_app(config)
+        .await
+        .expect("enable failover");
+}
+
+#[derive(Debug)]
+struct UsageRow {
+    provider_id: String,
+    app_type: String,
+    model: String,
+    request_model: Option<String>,
+    input_tokens: i64,
+    output_tokens: i64,
+    first_token_ms: Option<i64>,
+    is_streaming: bool,
+    status_code: i64,
+}
+
+fn usage_rows(db: &Database) -> Vec<UsageRow> {
+    let conn = db.conn.lock().expect("lock database connection");
+    let mut stmt = conn
+        .prepare(
+            "SELECT provider_id, app_type, model, request_model, input_tokens, output_tokens,
+                    first_token_ms, is_streaming, status_code
+             FROM proxy_request_logs ORDER BY created_at",
+        )
+        .expect("prepare usage query");
+    stmt.query_map([], |row| {
+        Ok(UsageRow {
+            provider_id: row.get(0)?,
+            app_type: row.get(1)?,
+            model: row.get(2)?,
+            request_model: row.get(3)?,
+            input_tokens: row.get(4)?,
+            output_tokens: row.get(5)?,
+            first_token_ms: row.get(6)?,
+            is_streaming: row.get::<_, i64>(7)? != 0,
+            status_code: row.get(8)?,
+        })
+    })
+    .expect("query usage rows")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read usage rows")
+}
+
+/// usage 记录在后台任务中写入：有界轮询直到出现 `expected` 行。
+async fn wait_for_usage_rows(db: &Database, expected: usize) -> Vec<UsageRow> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = usage_rows(db);
+        if rows.len() >= expected || tokio::time::Instant::now() >= deadline {
+            return rows;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RecordedRequest {
+    method: Method,
+    path_and_query: String,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct RecordingUpstream {
+    response: Arc<MockResponse>,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+}
+
+async fn recording_handler(State(state): State<RecordingUpstream>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .unwrap_or_default();
+    state.requests.lock().unwrap().push(RecordedRequest {
+        method: parts.method,
+        path_and_query: parts
+            .uri
+            .path_and_query()
+            .map(|pq| pq.as_str().to_string())
+            .unwrap_or_default(),
+        headers: parts.headers,
+        body: body.to_vec(),
+    });
+
+    let (status, headers, body) = state.response.as_ref();
+    let mut builder = Response::builder().status(*status);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(Body::from(body.clone())).unwrap()
+}
+
+/// 记录完整请求（方法、路径、请求头、请求体）并始终返回同一响应的模拟上游。
+async fn spawn_recording_upstream(
+    response: MockResponse,
+) -> (SocketAddr, Arc<Mutex<Vec<RecordedRequest>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let state = RecordingUpstream {
+        response: Arc::new(response),
+        requests: requests.clone(),
+    };
+    let app = axum::Router::new()
+        .fallback(recording_handler)
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind recording upstream");
+    let addr = listener.local_addr().expect("recording upstream addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, requests)
+}
+
+const CLAUDE_SSE_BODY: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_e2e_stream\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"upstream-sonnet\",\"content\":[],\"usage\":{\"input_tokens\":21,\"output_tokens\":1}}}\n\n",
+    "event: content_block_start\n",
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+    "event: content_block_stop\n",
+    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+    "event: message_delta\n",
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n",
+    "event: message_stop\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+#[tokio::test]
+#[serial]
+async fn claude_non_streaming_request_reaches_upstream_and_logs_usage() {
+    let _home = TempHome::new();
+    let upstream_body = r#"{"id":"msg_e2e_1","type":"message","role":"assistant","model":"upstream-sonnet","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":11,"output_tokens":5}}"#;
+    let (addr, requests) =
+        spawn_recording_upstream(json_response(StatusCode::OK, upstream_body)).await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    install_current_provider(
+        &db,
+        AppType::Claude,
+        &claude_provider("a", &format!("http://{addr}/a"), "sk-e2e-a", 1),
+    );
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    let response = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .header("authorization", "Bearer PROXY_MANAGED")
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .send()
+        .await
+        .expect("send request through proxy");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.bytes().await.expect("read proxy response");
+    assert_eq!(body.as_ref(), upstream_body.as_bytes());
+
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    let upstream_request = &recorded[0];
+    assert_eq!(upstream_request.method, Method::POST);
+    assert_eq!(upstream_request.path_and_query, "/a/v1/messages");
+    assert_eq!(
+        upstream_request
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer sk-e2e-a")
+    );
+    assert!(
+        upstream_request
+            .headers
+            .values()
+            .all(|value| !value.to_str().unwrap_or_default().contains("PROXY_MANAGED")),
+        "client placeholder credentials must not reach the upstream"
+    );
+    let forwarded: Value =
+        serde_json::from_slice(&upstream_request.body).expect("upstream body is JSON");
+    assert_eq!(forwarded["model"], "upstream-sonnet");
+    assert_eq!(forwarded["messages"][0]["content"], "hello");
+
+    let rows = wait_for_usage_rows(&db, 1).await;
+    assert_eq!(rows.len(), 1, "expected exactly one usage row: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.provider_id, "a");
+    assert_eq!(row.app_type, "claude");
+    assert_eq!(row.model, "upstream-sonnet");
+    assert_eq!(row.request_model.as_deref(), Some("claude-sonnet-4-5"));
+    assert_eq!((row.input_tokens, row.output_tokens), (11, 5));
+    assert!(!row.is_streaming);
+    assert_eq!(row.status_code, 200);
+
+    server.stop().await.expect("stop proxy server");
+}
+
+#[tokio::test]
+#[serial]
+async fn claude_streaming_request_passes_sse_through_and_logs_usage() {
+    let _home = TempHome::new();
+    let (addr, hits) = spawn_mock_upstream(vec![route(
+        "/a",
+        vec![(
+            StatusCode::OK,
+            vec![("content-type", "text/event-stream")],
+            CLAUDE_SSE_BODY.as_bytes().to_vec(),
+        )],
+    )])
+    .await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    install_current_provider(
+        &db,
+        AppType::Claude,
+        &claude_provider("a", &format!("http://{addr}/a"), "sk-e2e-a", 1),
+    );
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    let response = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 64,
+            "stream": true,
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .send()
+        .await
+        .expect("send streaming request through proxy");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream")));
+    let body = response.bytes().await.expect("read proxied SSE stream");
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        CLAUDE_SSE_BODY,
+        "SSE bytes must be forwarded unchanged"
+    );
+    assert_eq!(hits.count("/a"), 1);
+
+    let rows = wait_for_usage_rows(&db, 1).await;
+    assert_eq!(rows.len(), 1, "expected exactly one usage row: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.provider_id, "a");
+    assert_eq!(row.model, "upstream-sonnet");
+    assert_eq!((row.input_tokens, row.output_tokens), (21, 9));
+    assert!(row.is_streaming);
+    assert!(
+        row.first_token_ms.is_some(),
+        "streaming rows must record first_token_ms"
+    );
+    assert_eq!(row.status_code, 200);
+
+    server.stop().await.expect("stop proxy server");
+}
+
+#[tokio::test]
+#[serial]
+async fn failover_moves_to_next_provider_after_upstream_500() {
+    let _home = TempHome::new();
+    let ok_body = r#"{"id":"msg_e2e_b","type":"message","role":"assistant","model":"upstream-sonnet","content":[],"usage":{"input_tokens":3,"output_tokens":2}}"#;
+    let (addr, hits) = spawn_mock_upstream(vec![
+        route(
+            "/a",
+            vec![json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"type":"error","error":{"type":"api_error","message":"boom"}}"#,
+            )],
+        ),
+        route("/b", vec![json_response(StatusCode::OK, ok_body)]),
+    ])
+    .await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let provider_a = claude_provider("a", &format!("http://{addr}/a"), "sk-e2e-a", 1);
+    let provider_b = claude_provider("b", &format!("http://{addr}/b"), "sk-e2e-b", 2);
+    install_current_provider(&db, AppType::Claude, &provider_a);
+    db.save_provider("claude", &provider_b)
+        .expect("save provider b");
+    enable_failover_queue(&db, AppType::Claude, &["a", "b"]).await;
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    let response = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .send()
+        .await
+        .expect("send request through proxy");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.bytes().await.expect("read proxy response");
+    assert_eq!(body.as_ref(), ok_body.as_bytes());
+    assert_eq!(hits.count("/a"), 1);
+    assert_eq!(hits.count("/b"), 1);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let a_stats = loop {
+        let stats = server.get_circuit_breaker_stats("a", "claude").await;
+        let settled = stats
+            .as_ref()
+            .is_some_and(|stats| stats.failed_requests >= 1);
+        if settled || tokio::time::Instant::now() >= deadline {
+            break stats.expect("breaker for provider a");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(a_stats.failed_requests, 1);
+
+    let rows = wait_for_usage_rows(&db, 1).await;
+    assert!(
+        rows.iter()
+            .any(|row| row.provider_id == "b" && row.status_code == 200),
+        "the successful attempt must be logged against provider b: {rows:?}"
+    );
+
+    server.stop().await.expect("stop proxy server");
+}
+
+#[tokio::test]
+#[serial]
+async fn health_endpoint_returns_ok() {
+    let _home = TempHome::new();
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let (server, port) = start_test_proxy(db).await;
+
+    let response = client()
+        .get(format!("http://127.0.0.1:{port}/health"))
+        .send()
+        .await
+        .expect("send health request");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.expect("health body is JSON");
+    assert_eq!(body["status"], "healthy");
+
+    server.stop().await.expect("stop proxy server");
+}
+
+#[tokio::test]
+#[serial]
+async fn unknown_route_returns_404() {
+    let _home = TempHome::new();
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    for (method, path) in [
+        (Method::GET, "/v2/unknown"),
+        (Method::POST, "/v1/not-a-route"),
+    ] {
+        let response = client()
+            .request(method.clone(), format!("http://127.0.0.1:{port}{path}"))
+            .send()
+            .await
+            .expect("send request to unknown route");
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {path} should not be routed"
+        );
+    }
+    assert!(usage_rows(&db).is_empty());
+
+    server.stop().await.expect("stop proxy server");
+}
+
+#[tokio::test]
+#[serial]
+async fn gemini_get_models_with_empty_body_reaches_upstream() {
+    let _home = TempHome::new();
+    let models_body = r#"{"models":[{"name":"models/gemini-2.5-pro"}]}"#;
+    let (addr, requests) =
+        spawn_recording_upstream(json_response(StatusCode::OK, models_body)).await;
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let provider = Provider::with_id(
+        "g".to_string(),
+        "Gemini Mock".to_string(),
+        json!({
+            "env": {
+                "GOOGLE_GEMINI_BASE_URL": format!("http://{addr}/g"),
+                "GEMINI_API_KEY": "AIza-e2e-key"
+            }
+        }),
+        None,
+    );
+    install_current_provider(&db, AppType::Gemini, &provider);
+    let (server, port) = start_test_proxy(db.clone()).await;
+
+    let response = client()
+        .get(format!("http://127.0.0.1:{port}/v1beta/models?pageSize=5"))
+        .send()
+        .await
+        .expect("send Gemini models request through proxy");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.bytes().await.expect("read proxy response");
+    assert_eq!(body.as_ref(), models_body.as_bytes());
+
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    let upstream_request = &recorded[0];
+    assert_eq!(upstream_request.method, Method::GET);
+    assert_eq!(
+        upstream_request.path_and_query,
+        "/g/v1beta/models?pageSize=5"
+    );
+    assert!(
+        upstream_request.body.is_empty(),
+        "GET must not carry a body upstream"
+    );
+
+    server.stop().await.expect("stop proxy server");
+}
