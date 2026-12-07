@@ -79,15 +79,24 @@ vi.mock("@/components/ui/textarea", () => ({
   ),
 }));
 
+// 最近一次渲染时 JsonEditor 收到的 onChange：jsdom 的 textarea 会把 CRLF 归一化为 LF，
+// 需要直接调用它才能模拟编辑器回传 CRLF 文本
+const jsonEditorOnChange = vi.hoisted(() => ({
+  current: null as ((value: string) => void) | null,
+}));
+
 vi.mock("@/components/JsonEditor", () => ({
-  default: ({ value, onChange, placeholder, ...rest }: any) => (
-    <textarea
-      value={value}
-      placeholder={placeholder}
-      onChange={(event) => onChange?.(event.target.value)}
-      {...rest}
-    />
-  ),
+  default: ({ value, onChange, placeholder, ...rest }: any) => {
+    jsonEditorOnChange.current = onChange ?? null;
+    return (
+      <textarea
+        value={value}
+        placeholder={placeholder}
+        onChange={(event) => onChange?.(event.target.value)}
+        {...rest}
+      />
+    );
+  },
 }));
 
 vi.mock("@/components/ui/checkbox", () => ({
@@ -631,8 +640,11 @@ type = "stdio"
       fireEvent.change(config, {
         target: { value: '{"type":"stdio","command":"new"}' },
       });
-      fireEvent.change(config, {
-        target: { value: original.replace(/\n/g, "\r\n") },
+      // 通过编辑器回调直接回传 CRLF 文本（textarea 自身会吞掉 \r）
+      const crlf = original.replace(/\n/g, "\r\n");
+      expect(crlf).not.toBe(original);
+      act(() => {
+        jsonEditorOnChange.current?.(crlf);
       });
 
       fireEvent.click(screen.getByRole("button", { name: "common.back" }));
@@ -708,7 +720,14 @@ type = "stdio"
     });
 
     it("Mod+S is blocked by a duplicate id", async () => {
-      renderForm({ existingIds: ["dup"] });
+      const props = {
+        onSave: vi.fn().mockResolvedValue(undefined),
+        onClose: vi.fn(),
+        defaultFormat: "json" as const,
+      };
+      const { rerender } = render(
+        <McpFormModal {...props} existingIds={["dup"]} />,
+      );
 
       const idInput = screen.getByPlaceholderText("mcp.form.titlePlaceholder");
       fireEvent.change(idInput, { target: { value: "dup" } });
@@ -719,6 +738,10 @@ type = "stdio"
         },
       );
       expect(screen.getByText("mcp.error.idExists")).toBeInTheDocument();
+
+      // 列表刷新后 "dup" 已不在 existingIds 中，但 id 错误要等再次编辑 id 才清除，
+      // 底部按钮仍禁用：Mod+S 必须跟随按钮状态，而不是重新走一遍提交校验
+      rerender(<McpFormModal {...props} existingIds={[]} />);
       expect(
         (screen.getByText("common.add") as HTMLButtonElement).disabled,
       ).toBe(true);
@@ -729,7 +752,47 @@ type = "stdio"
         await Promise.resolve();
       });
       expect(upsertMock).not.toHaveBeenCalled();
+      expect(props.onSave).not.toHaveBeenCalled();
       expect(toastErrorMock).not.toHaveBeenCalled();
+    });
+
+    it("Mod+S does nothing while a save is in flight", async () => {
+      let finishUpsert: () => void = () => {};
+      upsertMock.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishUpsert = resolve;
+          }),
+      );
+      const { onSave } = renderForm();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.titlePlaceholder"),
+        { target: { value: "busy" } },
+      );
+      const config = screen.getByPlaceholderText("mcp.form.jsonPlaceholder");
+      fireEvent.change(config, {
+        target: { value: '{"type":"stdio","command":"run"}' },
+      });
+
+      fireEvent.keyDown(config, { key: "s", ctrlKey: true });
+      await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
+      expect(
+        (screen.getByText("common.saving") as HTMLButtonElement).disabled,
+      ).toBe(true);
+
+      // 保存进行中：底部按钮禁用，第二次 Mod+S 不再触发保存
+      fireEvent.keyDown(config, { key: "s", ctrlKey: true });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        finishUpsert();
+      });
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+      expect(upsertMock).toHaveBeenCalledTimes(1);
     });
   });
 });
