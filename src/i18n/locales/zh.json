@@ -956,6 +956,10 @@
     "projectDirCopied": "目录已复制",
     "copySourcePath": "复制原始文件",
     "sourcePathCopied": "原始文件已复制",
+    "usage": {
+      "summary_other": "{{requests}} 次请求 · {{tokens}} tokens · {{cost}}",
+      "hint": "统计最近 30 天内此会话经代理记录及从会话日志导入的用量。更早的历史只保留按日汇总。复制到分叉会话中的历史计入原会话。"
+    },
     "delete": "删除会话",
     "deleting": "删除中...",
     "deleteTooltip": "永久删除此本地会话记录",

@@ -159,6 +159,19 @@ pub async fn get_request_detail(
     .await
 }
 
+/// 获取单个会话（Claude Code / Codex）的用量汇总；其他供应商或无记录时返回 None
+#[tauri::command]
+pub async fn get_session_usage(
+    state: State<'_, AppState>,
+    provider_id: String,
+    session_id: String,
+) -> Result<Option<SessionUsageSummary>, AppError> {
+    run_db(state.db.clone(), move |db| {
+        db.get_session_usage(&provider_id, &session_id)
+    })
+    .await
+}
+
 /// 获取模型定价列表
 #[tauri::command]
 pub async fn get_model_pricing(

@@ -371,6 +371,35 @@ export function useRequestDetail(requestId: string) {
   });
 }
 
+/** 会话管理器中支持按会话统计用量的供应商（其他客户端的代理日志无法归属到会话） */
+const SESSION_USAGE_PROVIDERS: ReadonlySet<string> = new Set([
+  "claude",
+  "codex",
+]);
+
+export function isSessionUsageSupported(
+  providerId: string | null | undefined,
+): boolean {
+  return !!providerId && SESSION_USAGE_PROVIDERS.has(providerId);
+}
+
+export function useSessionUsageQuery(
+  providerId: string | null | undefined,
+  sessionId: string | null | undefined,
+) {
+  return useQuery({
+    queryKey: [
+      ...usageKeys.all,
+      "session",
+      providerId ?? "",
+      sessionId ?? "",
+    ] as const,
+    queryFn: () => usageApi.getSessionUsage(providerId!, sessionId!),
+    enabled: !!sessionId && isSessionUsageSupported(providerId),
+    staleTime: 30_000,
+  });
+}
+
 export function useModelPricing() {
   return useQuery({
     queryKey: usageKeys.pricing(),

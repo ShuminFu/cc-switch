@@ -1698,6 +1698,122 @@ pub struct ProviderLimitStatus {
     pub monthly_exceeded: bool,
 }
 
+/// 单个会话的用量汇总（会话管理器详情头部展示）。
+///
+/// 只统计明细表 `proxy_request_logs`：超过保留期的历史已被聚合为按日汇总
+/// （`usage_daily_rollups` 不含 session_id），无法再归属到具体会话。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsageSummary {
+    pub total_requests: u64,
+    pub total_cost: String,
+    /// 已按缓存口径归一的输入 token（与 Dashboard 汇总一致，不含缓存命中/写入）
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_creation_tokens: u64,
+    pub total_cache_read_tokens: u64,
+    /// input + output + cache_creation + cache_read
+    pub real_total_tokens: u64,
+    /// 最早一条记录的时间（Unix 秒）
+    pub first_request_at: i64,
+    /// 最近一条记录的时间（Unix 秒）
+    pub last_request_at: i64,
+}
+
+/// 会话管理器的 provider id → (app_type, 该会话在日志中可能携带的 session_id 列表)。
+///
+/// 代理行与会话日志行重复时，只有代理行会留下（写入时跳过 + 读取时
+/// `effective_usage_log_filter` 隐藏），所以必须同时匹配代理侧的会话 id：
+/// - Claude：代理从 `x-claude-code-session-id` / `metadata.user_id` 提取的 id 与
+///   JSONL 的 `sessionId` 相同；
+/// - Codex：代理写入 `codex_{session_id}`，会话日志写入线程 id。
+///
+/// 其他客户端（Gemini / OpenCode 等）的代理行使用随机 id，无法归属到会话，返回 None。
+fn session_usage_scope(provider_id: &str, session_id: &str) -> Option<(&'static str, Vec<String>)> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return None;
+    }
+    match provider_id {
+        "claude" => Some(("claude", vec![session_id.to_string()])),
+        "codex" => Some((
+            "codex",
+            vec![session_id.to_string(), format!("codex_{session_id}")],
+        )),
+        _ => None,
+    }
+}
+
+impl Database {
+    /// 获取单个会话的用量汇总；不支持的供应商或没有任何记录时返回 `None`。
+    pub fn get_session_usage(
+        &self,
+        provider_id: &str,
+        session_id: &str,
+    ) -> Result<Option<SessionUsageSummary>, AppError> {
+        let Some((app_type, session_ids)) = session_usage_scope(provider_id, session_id) else {
+            return Ok(None);
+        };
+
+        let conn = lock_conn!(self.conn);
+        let placeholders = (0..session_ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let fresh_input = fresh_input_sql("l");
+        let effective_filter = effective_usage_log_filter("l");
+        let sql = format!(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0),
+                COALESCE(SUM({fresh_input}), 0),
+                COALESCE(SUM(l.output_tokens), 0),
+                COALESCE(SUM(l.cache_creation_tokens), 0),
+                COALESCE(SUM(l.cache_read_tokens), 0),
+                MIN(l.created_at),
+                MAX(l.created_at)
+             FROM proxy_request_logs l
+             WHERE l.app_type = ?1
+               AND l.session_id IN ({placeholders})
+               AND {effective_filter}"
+        );
+
+        let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(session_ids.len() + 1);
+        params_vec.push(&app_type);
+        for id in &session_ids {
+            params_vec.push(id);
+        }
+
+        let summary = conn.query_row(&sql, params_vec.as_slice(), |row| {
+            let total_requests: i64 = row.get(0)?;
+            if total_requests <= 0 {
+                return Ok(None);
+            }
+            let total_cost: f64 = row.get(1)?;
+            let token_sum = |idx: usize| row.get::<_, i64>(idx).map(|v| v.max(0) as u64);
+            let input = token_sum(2)?;
+            let output = token_sum(3)?;
+            let cache_creation = token_sum(4)?;
+            let cache_read = token_sum(5)?;
+            let (real_total_tokens, _) =
+                derive_real_total_and_hit_rate(input, output, cache_creation, cache_read);
+            Ok(Some(SessionUsageSummary {
+                total_requests: total_requests as u64,
+                total_cost: format!("{total_cost:.6}"),
+                total_input_tokens: input,
+                total_output_tokens: output,
+                total_cache_creation_tokens: cache_creation,
+                total_cache_read_tokens: cache_read,
+                real_total_tokens,
+                first_request_at: row.get::<_, Option<i64>>(6)?.unwrap_or_default(),
+                last_request_at: row.get::<_, Option<i64>>(7)?.unwrap_or_default(),
+            }))
+        })?;
+
+        Ok(summary)
+    }
+}
+
 #[derive(Clone)]
 struct PricingInfo {
     input: rust_decimal::Decimal,
@@ -3568,6 +3684,268 @@ mod tests {
         assert!(request_ids.contains(&"session-matches-error-proxy"));
         assert!(request_ids.contains(&"claude-session-cache-creation-mismatch"));
 
+        Ok(())
+    }
+
+    fn set_log_session_id(
+        conn: &Connection,
+        request_id: &str,
+        session_id: &str,
+    ) -> Result<(), AppError> {
+        conn.execute(
+            "UPDATE proxy_request_logs SET session_id = ?1 WHERE request_id = ?2",
+            params![session_id, request_id],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn session_usage_summary_dedups_proxy_copies_claude() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            // 代理行（存活行）
+            insert_usage_log(
+                &conn,
+                "claude-proxy",
+                "claude",
+                "p1",
+                "claude-sonnet-4-5",
+                "proxy",
+                10_000,
+                300,
+                60,
+                20,
+                5,
+                200,
+                "0.30",
+            )?;
+            set_log_session_id(&conn, "claude-proxy", "S")?;
+            // 与代理行重复的会话日志行（被 effective filter 隐藏）
+            insert_usage_log(
+                &conn,
+                "claude-session-dup",
+                "claude",
+                "_session",
+                "claude-sonnet-4-5",
+                "session_log",
+                10_030,
+                300,
+                60,
+                20,
+                5,
+                200,
+                "0.30",
+            )?;
+            set_log_session_id(&conn, "claude-session-dup", "S")?;
+            // 只存在于会话日志的行
+            insert_usage_log(
+                &conn,
+                "claude-session-unique",
+                "claude",
+                "_session",
+                "claude-sonnet-4-5",
+                "session_log",
+                12_000,
+                100,
+                40,
+                0,
+                0,
+                200,
+                "0.05",
+            )?;
+            set_log_session_id(&conn, "claude-session-unique", "S")?;
+            // 其他会话 / 其他 app 的同 id 行不计入
+            insert_usage_log(
+                &conn,
+                "claude-other",
+                "claude",
+                "p1",
+                "claude-sonnet-4-5",
+                "proxy",
+                13_000,
+                999,
+                999,
+                0,
+                0,
+                200,
+                "9.99",
+            )?;
+            set_log_session_id(&conn, "claude-other", "OTHER")?;
+            insert_usage_log(
+                &conn,
+                "codex-same-id",
+                "codex",
+                "p2",
+                "gpt-5",
+                "proxy",
+                13_000,
+                999,
+                999,
+                0,
+                0,
+                200,
+                "9.99",
+            )?;
+            set_log_session_id(&conn, "codex-same-id", "S")?;
+        }
+
+        let summary = db
+            .get_session_usage("claude", "S")?
+            .expect("session S has usage");
+        assert_eq!(summary.total_requests, 2);
+        assert_eq!(summary.total_input_tokens, 400);
+        assert_eq!(summary.total_output_tokens, 100);
+        assert_eq!(summary.total_cache_read_tokens, 20);
+        assert_eq!(summary.total_cache_creation_tokens, 5);
+        assert_eq!(summary.real_total_tokens, 525);
+        assert_eq!(summary.total_cost, "0.350000");
+        assert_eq!(summary.first_request_at, 10_000);
+        assert_eq!(summary.last_request_at, 12_000);
+
+        let json = serde_json::to_value(&summary).expect("serialize summary");
+        assert!(json.get("totalRequests").is_some());
+        assert!(json.get("realTotalTokens").is_some());
+        assert!(json.get("lastRequestAt").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn session_usage_summary_matches_codex_prefixed_proxy_rows() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn,
+                "codex-proxy",
+                "codex",
+                "openai",
+                "gpt-5.4",
+                "proxy",
+                20_000,
+                100,
+                20,
+                10,
+                0,
+                200,
+                "0.10",
+            )?;
+            set_log_session_id(&conn, "codex-proxy", "codex_T")?;
+            insert_usage_log(
+                &conn,
+                "codex-session-unique",
+                "codex",
+                "_codex_session",
+                "gpt-5.4",
+                "codex_session",
+                22_000,
+                50,
+                10,
+                0,
+                0,
+                200,
+                "0.02",
+            )?;
+            set_log_session_id(&conn, "codex-session-unique", "T")?;
+            // 只差前缀的其他会话不计入
+            insert_usage_log(
+                &conn,
+                "codex-other",
+                "codex",
+                "openai",
+                "gpt-5.4",
+                "proxy",
+                23_000,
+                999,
+                999,
+                0,
+                0,
+                200,
+                "9.99",
+            )?;
+            set_log_session_id(&conn, "codex-other", "codex_T2")?;
+        }
+
+        let summary = db
+            .get_session_usage("codex", "T")?
+            .expect("session T has usage");
+        assert_eq!(summary.total_requests, 2);
+        assert_eq!(summary.total_output_tokens, 30);
+        assert_eq!(summary.total_cost, "0.120000");
+        assert_eq!(summary.first_request_at, 20_000);
+        assert_eq!(summary.last_request_at, 22_000);
+        Ok(())
+    }
+
+    #[test]
+    fn session_usage_summary_none_for_unknown_session() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn,
+                "claude-proxy",
+                "claude",
+                "p1",
+                "claude-sonnet-4-5",
+                "proxy",
+                10_000,
+                1,
+                1,
+                0,
+                0,
+                200,
+                "0.01",
+            )?;
+            set_log_session_id(&conn, "claude-proxy", "S")?;
+        }
+        assert!(db.get_session_usage("claude", "missing")?.is_none());
+        assert!(db.get_session_usage("codex", "missing")?.is_none());
+        assert!(db.get_session_usage("claude", "  ")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn session_usage_summary_none_for_unsupported_provider() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn,
+                "gemini-session",
+                "gemini",
+                "_gemini_session",
+                "gemini-2.5-pro",
+                "gemini_session",
+                10_000,
+                1,
+                1,
+                0,
+                0,
+                200,
+                "0.01",
+            )?;
+            set_log_session_id(&conn, "gemini-session", "G")?;
+            insert_usage_log(
+                &conn,
+                "opencode-session",
+                "opencode",
+                "_opencode_session",
+                "m",
+                "opencode_session",
+                10_000,
+                1,
+                1,
+                0,
+                0,
+                200,
+                "0.01",
+            )?;
+            set_log_session_id(&conn, "opencode-session", "O")?;
+        }
+        assert!(db.get_session_usage("gemini", "G")?.is_none());
+        assert!(db.get_session_usage("opencode", "O")?.is_none());
+        assert!(db.get_session_usage("openclaw", "G")?.is_none());
         Ok(())
     }
 

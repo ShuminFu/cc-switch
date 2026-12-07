@@ -152,6 +152,9 @@ export const handlers = [
     return success(getSessionMessages(providerId, sourcePath));
   }),
 
+  // No usage recorded by default; SessionUsageSummary then renders nothing.
+  http.post(`${TAURI_ENDPOINT}/get_session_usage`, () => success(null)),
+
   http.post(`${TAURI_ENDPOINT}/delete_session`, async ({ request }) => {
     const { providerId, sessionId, sourcePath } = await withJson<{
       providerId: string;

@@ -12,6 +12,7 @@ import type {
   PaginatedLogs,
   SessionSyncResult,
   DataSourceSummary,
+  SessionUsageSummary,
 } from "@/types/usage";
 import type { UsageResult } from "@/types";
 import type { AppId } from "./types";
@@ -140,6 +141,14 @@ export const usageApi = {
 
   getRequestDetail: async (requestId: string): Promise<RequestLog | null> => {
     return invoke("get_request_detail", { requestId });
+  },
+
+  /** 单个会话的用量汇总；不支持的供应商或无记录时为 null */
+  getSessionUsage: async (
+    providerId: string,
+    sessionId: string,
+  ): Promise<SessionUsageSummary | null> => {
+    return invoke("get_session_usage", { providerId, sessionId });
   },
 
   getModelPricing: async (): Promise<ModelPricing[]> => {

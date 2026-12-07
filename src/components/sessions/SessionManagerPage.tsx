@@ -71,6 +71,7 @@ import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
+import { SessionUsageSummary } from "./SessionUsageSummary";
 import {
   extractCodexPromptPreview,
   FIND_IN_CONVERSATION_MIN_QUERY_LENGTH,
@@ -1706,6 +1707,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               </TooltipContent>
                             </Tooltip>
                           )}
+                          <SessionUsageSummary
+                            providerId={selectedSession.providerId}
+                            sessionId={selectedSession.sessionId}
+                          />
                         </div>
                       </div>
 
