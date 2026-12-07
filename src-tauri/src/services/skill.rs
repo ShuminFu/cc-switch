@@ -350,6 +350,20 @@ fn archive_too_many_entries_error(limit: usize) -> anyhow::Error {
     ))
 }
 
+/// 是否为归档超出大小 / 条目上限的错误（见 [`archive_too_large_error`]、
+/// [`archive_too_many_entries_error`]）。
+fn is_archive_limit_error(err: &anyhow::Error) -> bool {
+    serde_json::from_str::<serde_json::Value>(&err.to_string())
+        .ok()
+        .and_then(|value| value.get("code")?.as_str().map(str::to_owned))
+        .is_some_and(|code| {
+            matches!(
+                code.as_str(),
+                "ARCHIVE_TOO_LARGE" | "ARCHIVE_TOO_MANY_ENTRIES"
+            )
+        })
+}
+
 /// 读取 HTTP 响应体，超过 `limit` 字节立即失败：`content_length` 已超限时不读取，
 /// 流式累积时最多只持有 `limit` 字节加当前这一块。
 async fn collect_capped<S>(
@@ -2581,6 +2595,9 @@ impl SkillService {
                 Ok(temp_dir) => {
                     return Ok((temp_dir, branch.to_string()));
                 }
+                // 分支存在但归档超限：换分支重试只会重复下载，且后续分支的 404
+                // 会掩盖真正的失败原因。
+                Err(e) if is_archive_limit_error(&e) => return Err(e),
                 Err(e) => {
                     last_error = Some(e);
                     continue;
@@ -4304,5 +4321,21 @@ mod tests {
             .await
             .expect_err("Content-Length above the limit");
         assert_eq!(skill_error_code(&err), "ARCHIVE_TOO_LARGE");
+    }
+
+    #[test]
+    fn archive_limit_errors_stop_branch_fallback() {
+        assert!(is_archive_limit_error(&archive_too_large_error(
+            MAX_SKILL_DOWNLOAD_BYTES
+        )));
+        assert!(is_archive_limit_error(&archive_too_many_entries_error(
+            MAX_SKILL_ARCHIVE_ENTRIES
+        )));
+        assert!(!is_archive_limit_error(&anyhow!(format_skill_error(
+            "DOWNLOAD_FAILED",
+            &[("status", "404")],
+            Some("http404"),
+        ))));
+        assert!(!is_archive_limit_error(&anyhow!("connection reset")));
     }
 }
