@@ -1,6 +1,7 @@
 //! Hyper-based HTTP client for proxy forwarding
 //!
 //! Uses raw TCP/TLS writes to preserve exact original header name casing.
+//! Raw-path connections are kept alive and reused per upstream (see `RAW_POOL_ENABLED`).
 //! Supports HTTP CONNECT tunneling through upstream proxies.
 //! Falls back to hyper-util Client (title-case headers) when raw write is not feasible.
 
@@ -10,7 +11,9 @@ use futures::{stream::Stream, StreamExt};
 use http_body_util::BodyExt;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Our own header case map: maps lowercase header name → original wire-casing bytes.
 ///
@@ -239,7 +242,8 @@ fn proxy_for_log(proxy_url: Option<&str>) -> String {
 /// Uses a two-tier strategy:
 /// 1. Primary: raw HTTP/1.1 write via TLS stream with exact original header casing
 ///    (from `OriginalHeaderCases` captured by peek in server.rs), then hand off to
-///    hyper for response parsing.
+///    hyper for response parsing. The connection is kept alive and reused for
+///    later requests to the same upstream through the same proxy.
 /// 2. Fallback: hyper-util Client with `title_case_headers(true)` when raw write
 ///    isn't feasible (e.g., missing original cases) or failed before the full
 ///    request was written. Once the request has been written and flushed, a
@@ -331,7 +335,7 @@ pub async fn send_request(
 ///
 /// When the proxy URL uses `https://`, the connection to the proxy itself is
 /// TLS-wrapped before sending the CONNECT request.  The enum lets
-/// `send_raw_request` work with either variant generically.
+/// `connect_raw_conn` work with either variant generically.
 enum ProxyStream {
     Tcp(tokio::net::TcpStream),
     Tls(Box<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>),
@@ -396,11 +400,109 @@ enum RawSendError {
     AfterWrite(ProxyError),
 }
 
+/// Kill switch for raw-path connection reuse. `false` restores one TCP (+TLS)
+/// connection per request.
+const RAW_POOL_ENABLED: bool = true;
+/// Pooled raw connections kept per upstream (scheme, host, port, proxy).
+const RAW_POOL_MAX_PER_KEY: usize = 8;
+/// A pooled connection that has read nothing for this long is not reused:
+/// upstreams close idle keep-alive connections, and reusing one at the moment
+/// it is closed fails the request after it was written.
+const RAW_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Identity of a reusable raw connection. The proxy URL (credentials
+/// included) is part of the key so a tunnel is only reused for the exact
+/// proxy configuration it was opened through.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PoolKey {
+    scheme: String,
+    host: String,
+    port: u16,
+    proxy: Option<String>,
+}
+
+/// An HTTP/1.1 connection of the raw path: hyper's request sender plus the
+/// slot through which our raw request bytes replace hyper's own encoding.
+struct RawConn {
+    sender: hyper::client::conn::http1::SendRequest<http_body_util::Full<Bytes>>,
+    slot: Arc<RawSlot>,
+}
+
+impl RawConn {
+    fn is_expired(&self) -> bool {
+        self.sender.is_closed() || self.slot.idle_for() > RAW_POOL_IDLE_TIMEOUT
+    }
+}
+
+type RawPool = HashMap<PoolKey, Vec<RawConn>>;
+
+fn raw_pool() -> MutexGuard<'static, RawPool> {
+    static POOL: OnceLock<Mutex<RawPool>> = OnceLock::new();
+    POOL.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn prune_raw_pool(pool: &mut RawPool) {
+    pool.retain(|_, conns| {
+        conns.retain(|conn| !conn.is_expired());
+        !conns.is_empty()
+    });
+}
+
+/// Take an idle pooled connection for `key`.
+///
+/// Pooled connections whose response body is still being read report
+/// `is_ready() == false` (HTTP/1 serves one exchange at a time) and stay
+/// pooled until that exchange completes.
+fn checkout_raw_conn(key: &PoolKey) -> Option<RawConn> {
+    let mut pool = raw_pool();
+    prune_raw_pool(&mut pool);
+    let conns = pool.get_mut(key)?;
+    let index = conns.iter().rposition(|conn| conn.sender.is_ready())?;
+    let conn = conns.remove(index);
+    if conns.is_empty() {
+        pool.remove(key);
+    }
+    Some(conn)
+}
+
+/// Return a connection to the pool, evicting the oldest one when full.
+///
+/// Dropping an evicted sender never cuts off a response that is still
+/// streaming on it: hyper finishes the in-flight exchange and only then
+/// closes the connection.
+fn checkin_raw_conn(key: PoolKey, conn: RawConn) {
+    let mut pool = raw_pool();
+    prune_raw_pool(&mut pool);
+    let conns = pool.entry(key).or_default();
+    if conns.len() >= RAW_POOL_MAX_PER_KEY {
+        conns.remove(0);
+    }
+    conns.push(conn);
+}
+
+/// Whether the request lets its connection be kept alive afterwards.
+fn request_allows_reuse(headers: &http::HeaderMap) -> bool {
+    !headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("close"))
+}
+
 /// Send request via raw TCP/TLS with exact original header casing.
 ///
 /// When `proxy_url` is provided, establishes an HTTP CONNECT tunnel through
 /// the proxy first, then performs TLS + raw write through the tunnel.
 /// This preserves header casing even when an upstream proxy is configured.
+///
+/// An idle pooled connection to the same upstream (and proxy) is reused when
+/// available. If it fails before the request was fully written (typically the
+/// upstream closed it while idle), the request is sent once more on a fresh
+/// connection; the upstream cannot have received it complete. A failure after
+/// the write is never retried here.
 async fn send_raw_request(
     uri: &http::Uri,
     method: &http::Method,
@@ -409,7 +511,7 @@ async fn send_raw_request(
     body: &[u8],
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, RawSendError> {
-    use RawSendError::{AfterWrite, BeforeWrite};
+    use RawSendError::BeforeWrite;
 
     let scheme = uri.scheme_str().unwrap_or("https");
     let host = uri
@@ -421,77 +523,156 @@ async fn send_raw_request(
     let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
 
     // Build raw HTTP request bytes
-    let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
+    let raw = Bytes::from(build_raw_request(
+        method,
+        path_and_query,
+        headers,
+        original_cases,
+        body,
+    ));
 
-    // Establish TCP connection — either direct or through HTTP CONNECT proxy
+    let pool_key = (RAW_POOL_ENABLED && request_allows_reuse(headers)).then(|| PoolKey {
+        scheme: scheme.to_string(),
+        host: host.to_ascii_lowercase(),
+        port,
+        proxy: proxy_url.map(str::to_owned),
+    });
+
+    if let Some(conn) = pool_key.as_ref().and_then(checkout_raw_conn) {
+        match send_on_raw_conn(conn, method, raw.clone(), pool_key.as_ref()).await {
+            Err(BeforeWrite(e)) => {
+                log::debug!(
+                    "[HyperClient] Reused connection failed before the request was written, reconnecting: {e}"
+                );
+            }
+            result => return result,
+        }
+    }
+
+    let conn = connect_raw_conn(scheme, host, port, proxy_url)
+        .await
+        .map_err(BeforeWrite)?;
+    send_on_raw_conn(conn, method, raw, pool_key.as_ref()).await
+}
+
+/// Open a new raw-path connection — direct or through an HTTP CONNECT proxy,
+/// TLS-wrapped for `https` — and start its hyper connection driver.
+async fn connect_raw_conn(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    proxy_url: Option<&str>,
+) -> Result<RawConn, ProxyError> {
     let stream = if let Some(proxy) = proxy_url {
-        connect_via_proxy(proxy, host, port)
-            .await
-            .map_err(BeforeWrite)?
+        connect_via_proxy(proxy, host, port).await?
     } else {
         ProxyStream::Tcp(
             tokio::net::TcpStream::connect((host, port))
                 .await
-                .map_err(|e| {
-                    BeforeWrite(ProxyError::ForwardFailed(format!(
-                        "TCP connect failed: {e}"
-                    )))
-                })?,
+                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
         )
     };
 
     if scheme == "https" {
-        let tls_connector = global_tls_connector();
-        let server_name =
-            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| {
-                BeforeWrite(ProxyError::ForwardFailed(format!(
-                    "Invalid server name: {e}"
-                )))
-            })?;
-        let mut tls_stream = tls_connector
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
+        let tls_stream = global_tls_connector()
             .connect(server_name, stream)
             .await
-            .map_err(|e| {
-                BeforeWrite(ProxyError::ForwardFailed(format!(
-                    "TLS handshake failed: {e}"
-                )))
-            })?;
-
-        write_raw_request(&mut tls_stream, &raw)
-            .await
-            .map_err(BeforeWrite)?;
-        do_hyper_response(WriteFilter::new(tls_stream), method.clone())
-            .await
-            .map_err(AfterWrite)
+            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+        open_raw_conn(tls_stream).await
     } else {
-        let mut stream = stream;
-        write_raw_request(&mut stream, &raw)
-            .await
-            .map_err(BeforeWrite)?;
-        do_hyper_response(WriteFilter::new(stream), method.clone())
-            .await
-            .map_err(AfterWrite)
+        open_raw_conn(stream).await
     }
 }
 
-/// Write and flush the complete raw request.
-///
-/// A failure here means the upstream cannot have received the whole request
-/// (its Content-Length body is incomplete), so it is safe to retry elsewhere.
-async fn write_raw_request<S>(stream: &mut S, raw: &[u8]) -> Result<(), ProxyError>
+/// Run hyper's HTTP/1.1 client over `stream` (behind `RawSubstitutingIo`).
+async fn open_raw_conn<S>(stream: S) -> Result<RawConn, ProxyError>
 where
-    S: tokio::io::AsyncWrite + Unpin,
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    use tokio::io::AsyncWriteExt;
+    let slot = Arc::new(RawSlot::new());
+    let io = hyper_util::rt::TokioIo::new(RawSubstitutingIo {
+        inner: stream,
+        slot: Arc::clone(&slot),
+    });
 
-    stream
-        .write_all(raw)
+    let (sender, conn) = hyper::client::conn::http1::Builder::new()
+        .preserve_header_case(true)
+        .handshake::<_, http_body_util::Full<Bytes>>(io)
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))
+        .map_err(|e| ProxyError::ForwardFailed(format!("Handshake failed: {e}")))?;
+
+    // The driver reads responses and keeps the connection alive between them.
+    tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            log::debug!("[HyperClient] raw conn driver error: {e}");
+        }
+    });
+
+    Ok(RawConn { sender, slot })
+}
+
+/// Send `raw` over `conn` and wait for the response head.
+///
+/// hyper is driven with a placeholder request of the same method (so it frames
+/// the response correctly); `RawSubstitutingIo` writes `raw` in place of
+/// hyper's encoding of it. With `pool_key`, the connection is pooled again as
+/// soon as the head arrives: hyper only reports it ready for another request
+/// once this response's body has been read to the end, and closes it if the
+/// body is dropped early.
+async fn send_on_raw_conn(
+    mut conn: RawConn,
+    method: &http::Method,
+    raw: Bytes,
+    pool_key: Option<&PoolKey>,
+) -> Result<ProxyResponse, RawSendError> {
+    let placeholder = http::Request::builder()
+        .method(method.clone())
+        .uri("/")
+        .body(http_body_util::Full::new(Bytes::new()))
+        .map_err(|e| {
+            RawSendError::BeforeWrite(ProxyError::ForwardFailed(format!(
+                "Build placeholder request: {e}"
+            )))
+        })?;
+
+    conn.slot.arm(raw);
+    match conn.sender.send_request(placeholder).await {
+        Ok(response) => {
+            // A head that arrives before our request was flushed is an early
+            // reply (the upstream did not wait for the body); the connection
+            // state is then unclear, so it is not reused.
+            if let Some(key) = pool_key {
+                if conn.slot.is_fully_written() {
+                    checkin_raw_conn(key.clone(), conn);
+                }
+            }
+            Ok(ProxyResponse::Hyper(response))
+        }
+        Err(e) => {
+            let detail = hyper_error_detail(&e);
+            if conn.slot.is_fully_written() {
+                Err(RawSendError::AfterWrite(ProxyError::ForwardFailed(
+                    format!("Response parse failed: {detail}"),
+                )))
+            } else {
+                Err(RawSendError::BeforeWrite(ProxyError::ForwardFailed(
+                    format!("Write failed: {detail}"),
+                )))
+            }
+        }
+    }
+}
+
+/// hyper's `Display` omits the underlying cause (e.g. the I/O error).
+fn hyper_error_detail(error: &hyper::Error) -> String {
+    use std::error::Error as _;
+
+    match error.source() {
+        Some(source) => format!("{error}: {source}"),
+        None => error.to_string(),
+    }
 }
 
 /// Parse the status code of a CONNECT response status line, accepting lines
@@ -726,98 +907,132 @@ fn build_raw_request(
     raw
 }
 
-/// Use hyper's low-level client to parse the response on a stream where we've
-/// already written the request.
-///
-/// `WriteFilter` discards any writes from hyper (it would try to send its own
-/// request encoding), while passing reads through transparently.
-async fn do_hyper_response<S>(
-    stream: WriteFilter<S>,
-    method: http::Method,
-) -> Result<ProxyResponse, ProxyError>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let io = hyper_util::rt::TokioIo::new(stream);
+/// Hand-off between `send_on_raw_conn` and the connection's `RawSubstitutingIo`.
+struct RawSlot(Mutex<RawSlotState>);
 
-    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
-        .preserve_header_case(true)
-        .handshake::<_, http_body_util::Full<Bytes>>(io)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Handshake failed: {e}")))?;
-
-    // Spawn the connection driver (reads responses from the stream)
-    tokio::spawn(async move {
-        if let Err(e) = conn.await {
-            log::debug!("[HyperClient] raw conn driver error: {e}");
-        }
-    });
-
-    // Send a dummy request through hyper — hyper will encode this and try to write it,
-    // but WriteFilter discards all writes. Hyper will then read the response from the stream.
-    let dummy_req = http::Request::builder()
-        .method(method)
-        .uri("/")
-        .body(http_body_util::Full::new(Bytes::new()))
-        .map_err(|e| ProxyError::ForwardFailed(format!("Build dummy request: {e}")))?;
-
-    let resp = sender
-        .send_request(dummy_req)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Response parse failed: {e}")))?;
-
-    Ok(ProxyResponse::Hyper(resp))
+struct RawSlotState {
+    /// Raw request bytes to write in place of hyper's next request encoding.
+    pending: Option<Bytes>,
+    /// Bytes of `pending` the inner stream has accepted so far.
+    offset: usize,
+    /// All of `pending` was accepted; the next successful flush sends it out.
+    awaiting_flush: bool,
+    /// The armed raw request was written and flushed in full.
+    fully_written: bool,
+    /// When bytes were last read from the upstream.
+    last_read: Instant,
 }
 
-/// A stream wrapper that discards all writes but passes reads through.
-///
-/// This lets hyper's connection driver think it sent a request (its encoded bytes
-/// go to /dev/null), while correctly parsing the response that the upstream server
-/// sends in reply to our raw-written request.
-struct WriteFilter<S> {
-    inner: S,
-}
+impl RawSlot {
+    fn new() -> Self {
+        Self(Mutex::new(RawSlotState {
+            pending: None,
+            offset: 0,
+            awaiting_flush: false,
+            fully_written: false,
+            last_read: Instant::now(),
+        }))
+    }
 
-impl<S> WriteFilter<S> {
-    fn new(inner: S) -> Self {
-        Self { inner }
+    fn state(&self) -> MutexGuard<'_, RawSlotState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queue `raw` as the bytes of the next request hyper writes.
+    fn arm(&self, raw: Bytes) {
+        let mut state = self.state();
+        state.pending = Some(raw);
+        state.offset = 0;
+        state.awaiting_flush = false;
+        state.fully_written = false;
+    }
+
+    fn is_fully_written(&self) -> bool {
+        self.state().fully_written
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.state().last_read.elapsed()
     }
 }
 
-impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteFilter<S> {
+/// Stream wrapper that lets hyper run an HTTP/1.1 client connection while the
+/// bytes on the wire are our raw request.
+///
+/// When hyper writes a request, the raw bytes armed in the slot are written to
+/// the inner stream instead and hyper's own encoding is discarded. hyper still
+/// frames each response and tracks keep-alive, so the connection can carry
+/// many requests. Reads, flushes and shutdown pass through.
+struct RawSubstitutingIo<S> {
+    inner: S,
+    slot: Arc<RawSlot>,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for RawSubstitutingIo<S> {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        // Pass reads through to the underlying stream
-        let inner = std::pin::Pin::new(&mut self.get_mut().inner);
-        inner.poll_read(cx, buf)
+        let this = self.get_mut();
+        let filled_before = buf.filled().len();
+        let poll = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        if matches!(poll, std::task::Poll::Ready(Ok(()))) && buf.filled().len() > filled_before {
+            this.slot.state().last_read = Instant::now();
+        }
+        poll
     }
 }
 
-impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RawSubstitutingIo<S> {
     fn poll_write(
         self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        // Discard all writes — pretend they succeeded
-        std::task::Poll::Ready(Ok(buf.len()))
+        use std::task::Poll;
+
+        let this = self.get_mut();
+        let mut state = this.slot.state();
+        if let Some(raw) = state.pending.clone() {
+            while state.offset < raw.len() {
+                match std::pin::Pin::new(&mut this.inner).poll_write(cx, &raw[state.offset..]) {
+                    Poll::Ready(Ok(0)) => {
+                        return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                    }
+                    Poll::Ready(Ok(n)) => state.offset += n,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+            state.pending = None;
+            state.awaiting_flush = true;
+        }
+        // hyper's encoding of the placeholder request never reaches the wire.
+        Poll::Ready(Ok(buf.len()))
     }
 
     fn poll_flush(
         self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
+        let this = self.get_mut();
+        let poll = std::pin::Pin::new(&mut this.inner).poll_flush(cx);
+        if matches!(poll, std::task::Poll::Ready(Ok(()))) {
+            let mut state = this.slot.state();
+            if state.awaiting_flush {
+                state.awaiting_flush = false;
+                state.fully_written = true;
+            }
+        }
+        poll
     }
 
     fn poll_shutdown(
         self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }
 
@@ -1002,5 +1217,605 @@ mod tests {
     #[test]
     fn parse_connect_status_rejects_garbage() {
         assert_eq!(parse_connect_status("garbage"), None);
+    }
+
+    // ---- raw-path connection reuse ----
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const MOCK_PATH: &str = "/v1/messages?beta=true";
+    const MOCK_REQUEST_BODY: &[u8] = br#"{"model":"claude-sonnet-4-5","stream":true}"#;
+    const MOCK_JSON_BODY: &[u8] = br#"{"ok":true}"#;
+    const MOCK_SSE_EVENTS: [&str; 4] = [
+        "event: message_start\ndata: {}\n\n",
+        "event: content_block_delta\ndata: {\"n\":1}\n\n",
+        "event: content_block_delta\ndata: {\"n\":2}\n\n",
+        "event: message_stop\ndata: {}\n\n",
+    ];
+
+    /// How the mock upstream answers the N-th request it receives.
+    #[derive(Clone, Copy)]
+    enum MockReply {
+        /// JSON with `Content-Length`; the connection stays open.
+        KeepAlive,
+        /// JSON with `Connection: close`, then the connection is closed.
+        ConnectionClose,
+        /// Keep-alive JSON, then the upstream closes the now idle connection.
+        IdleClose,
+        /// Read the request, then close without answering.
+        HangUp,
+        /// Chunked SSE: first event, then the rest once released.
+        GatedSse,
+        /// Chunked SSE: first event, then silence until the client hangs up.
+        EndlessSse,
+    }
+
+    #[derive(Clone)]
+    struct MockState {
+        accepted: Arc<AtomicUsize>,
+        requests: Arc<Mutex<Vec<Vec<u8>>>>,
+        hung_up_mid_stream: Arc<AtomicUsize>,
+        release: Arc<tokio::sync::watch::Sender<bool>>,
+    }
+
+    /// Minimal HTTP/1.1 upstream on 127.0.0.1 that counts accepted
+    /// connections and records the exact bytes of every request.
+    struct MockUpstream {
+        port: u16,
+        state: MockState,
+        accept_loop: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for MockUpstream {
+        fn drop(&mut self) {
+            self.accept_loop.abort();
+        }
+    }
+
+    impl MockUpstream {
+        async fn spawn(reply: fn(usize) -> MockReply) -> Self {
+            install_crypto_provider();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let state = MockState {
+                accepted: Arc::default(),
+                requests: Arc::default(),
+                hung_up_mid_stream: Arc::default(),
+                release: Arc::new(tokio::sync::watch::channel(false).0),
+            };
+            let server_state = state.clone();
+            let accept_loop = tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    server_state.accepted.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(serve_mock_connection(socket, server_state.clone(), reply));
+                }
+            });
+            Self {
+                port,
+                state,
+                accept_loop,
+            }
+        }
+
+        fn accepted(&self) -> usize {
+            self.state.accepted.load(Ordering::SeqCst)
+        }
+
+        fn requests(&self) -> Vec<Vec<u8>> {
+            self.state.requests.lock().unwrap().clone()
+        }
+
+        fn release_streams(&self) {
+            self.state.release.send_replace(true);
+        }
+
+        fn pool_key(&self) -> PoolKey {
+            PoolKey {
+                scheme: "http".into(),
+                host: "127.0.0.1".into(),
+                port: self.port,
+                proxy: None,
+            }
+        }
+
+        fn pooled_conns(&self) -> usize {
+            raw_pool().get(&self.pool_key()).map_or(0, Vec::len)
+        }
+
+        fn headers(&self) -> http::HeaderMap {
+            let mut headers = http::HeaderMap::new();
+            for (name, value) in [
+                ("host", format!("127.0.0.1:{}", self.port)),
+                ("content-type", "application/json".to_string()),
+                ("x-api-key", "sk-test".to_string()),
+                ("anthropic-version", "2023-06-01".to_string()),
+            ] {
+                headers.insert(
+                    http::HeaderName::from_static(name),
+                    http::HeaderValue::from_str(&value).unwrap(),
+                );
+            }
+            headers
+        }
+
+        fn original_cases() -> OriginalHeaderCases {
+            OriginalHeaderCases {
+                cases: ["Host", "Content-Type", "X-Api-Key", "anthropic-version"]
+                    .iter()
+                    .map(|name| (name.to_ascii_lowercase(), name.as_bytes().to_vec()))
+                    .collect(),
+            }
+        }
+
+        /// The exact bytes the raw path must put on the wire for `send`.
+        fn expected_request(&self) -> Vec<u8> {
+            build_raw_request(
+                &http::Method::POST,
+                MOCK_PATH,
+                &self.headers(),
+                &Self::original_cases(),
+                MOCK_REQUEST_BODY,
+            )
+        }
+
+        /// Send a request through the raw path with captured header cases.
+        async fn send(&self) -> Result<ProxyResponse, ProxyError> {
+            let mut extensions = http::Extensions::new();
+            extensions.insert(Self::original_cases());
+            send_request(
+                format!("http://127.0.0.1:{}{MOCK_PATH}", self.port)
+                    .parse()
+                    .unwrap(),
+                http::Method::POST,
+                self.headers(),
+                extensions,
+                MOCK_REQUEST_BODY.to_vec(),
+                std::time::Duration::from_secs(5),
+                None,
+            )
+            .await
+        }
+    }
+
+    /// Length of the first complete request (head + Content-Length body) in `buf`.
+    fn complete_request_len(buf: &[u8]) -> Option<usize> {
+        let header_end = buf.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+        let content_length = String::from_utf8_lossy(&buf[..header_end])
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let total = header_end + content_length;
+        (buf.len() >= total).then_some(total)
+    }
+
+    fn mock_json_response(connection_close: bool) -> Vec<u8> {
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\r\n",
+            MOCK_JSON_BODY.len(),
+            if connection_close {
+                "Connection: close\r\n"
+            } else {
+                ""
+            }
+        )
+        .into_bytes();
+        response.extend_from_slice(MOCK_JSON_BODY);
+        response
+    }
+
+    fn mock_sse_head_and_first_event() -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{}",
+            sse_chunk(MOCK_SSE_EVENTS[0])
+        )
+    }
+
+    fn sse_chunk(event: &str) -> String {
+        format!("{:x}\r\n{event}\r\n", event.len())
+    }
+
+    async fn serve_mock_connection(
+        mut socket: tokio::net::TcpStream,
+        state: MockState,
+        reply: fn(usize) -> MockReply,
+    ) {
+        let mut buf = Vec::new();
+        loop {
+            let request = loop {
+                if let Some(len) = complete_request_len(&buf) {
+                    break buf.drain(..len).collect::<Vec<u8>>();
+                }
+                let mut chunk = [0u8; 4096];
+                match socket.read(&mut chunk).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            };
+            let index = {
+                let mut requests = state.requests.lock().unwrap();
+                requests.push(request);
+                requests.len() - 1
+            };
+
+            match reply(index) {
+                MockReply::KeepAlive => {
+                    let _ = socket.write_all(&mock_json_response(false)).await;
+                }
+                MockReply::ConnectionClose => {
+                    let _ = socket.write_all(&mock_json_response(true)).await;
+                    return;
+                }
+                MockReply::IdleClose => {
+                    let _ = socket.write_all(&mock_json_response(false)).await;
+                    return;
+                }
+                MockReply::HangUp => return,
+                MockReply::GatedSse => {
+                    let _ = socket
+                        .write_all(mock_sse_head_and_first_event().as_bytes())
+                        .await;
+                    let mut release = state.release.subscribe();
+                    let _ = release.wait_for(|released| *released).await;
+                    let mut rest: String =
+                        MOCK_SSE_EVENTS[1..].iter().map(|e| sse_chunk(e)).collect();
+                    rest.push_str("0\r\n\r\n");
+                    let _ = socket.write_all(rest.as_bytes()).await;
+                }
+                MockReply::EndlessSse => {
+                    let _ = socket
+                        .write_all(mock_sse_head_and_first_event().as_bytes())
+                        .await;
+                    let mut sink = [0u8; 1024];
+                    while matches!(socket.read(&mut sink).await, Ok(n) if n > 0) {}
+                    state.hung_up_mid_stream.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn full_sse_body() -> Bytes {
+        Bytes::from(MOCK_SSE_EVENTS.concat())
+    }
+
+    async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Inner stream for driving `RawSubstitutingIo` without a socket: records
+    /// what reaches it, optionally fails writes or flushes, and never yields
+    /// data to reads.
+    #[derive(Default)]
+    struct ScriptedIo {
+        written: Arc<Mutex<Vec<u8>>>,
+        write_attempts: Arc<AtomicUsize>,
+        max_write: Option<usize>,
+        fail_writes: bool,
+        fail_flush: bool,
+    }
+
+    impl tokio::io::AsyncRead for ScriptedIo {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ScriptedIo {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.write_attempts.fetch_add(1, Ordering::SeqCst);
+            if self.fail_writes {
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            let n = self.max_write.map_or(buf.len(), |max| buf.len().min(max));
+            self.written.lock().unwrap().extend_from_slice(&buf[..n]);
+            std::task::Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if self.fail_flush {
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn substituting_io_writes_only_raw_bytes_and_marks_them_written_on_flush() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let slot = Arc::new(RawSlot::new());
+        let mut io = RawSubstitutingIo {
+            inner: ScriptedIo {
+                written: Arc::clone(&written),
+                max_write: Some(3),
+                ..ScriptedIo::default()
+            },
+            slot: Arc::clone(&slot),
+        };
+
+        slot.arm(Bytes::from_static(b"RAW REQUEST BYTES"));
+        let placeholder = b"POST / HTTP/1.1\r\n\r\n";
+        assert_eq!(io.write(placeholder).await.unwrap(), placeholder.len());
+        assert!(
+            !slot.is_fully_written(),
+            "accepted bytes are not on the wire before a flush"
+        );
+        io.flush().await.unwrap();
+        assert!(slot.is_fully_written());
+
+        io.write_all(b"hyper-encoded leftovers").await.unwrap();
+        io.flush().await.unwrap();
+        assert_eq!(written.lock().unwrap().as_slice(), b"RAW REQUEST BYTES");
+
+        slot.arm(Bytes::from_static(b"NEXT"));
+        assert!(!slot.is_fully_written(), "arming resets the write state");
+    }
+
+    #[tokio::test]
+    async fn substituting_io_flush_failure_leaves_request_unwritten() {
+        let slot = Arc::new(RawSlot::new());
+        let mut io = RawSubstitutingIo {
+            inner: ScriptedIo {
+                fail_flush: true,
+                ..ScriptedIo::default()
+            },
+            slot: Arc::clone(&slot),
+        };
+
+        slot.arm(Bytes::from_static(b"RAW"));
+        io.write_all(b"placeholder").await.unwrap();
+        assert!(io.flush().await.is_err());
+        assert!(!slot.is_fully_written());
+    }
+
+    #[tokio::test]
+    async fn write_failure_on_raw_connection_is_before_write() {
+        let conn = open_raw_conn(ScriptedIo {
+            fail_writes: true,
+            ..ScriptedIo::default()
+        })
+        .await
+        .unwrap();
+
+        let result =
+            send_on_raw_conn(conn, &http::Method::POST, Bytes::from_static(b"RAW"), None).await;
+        assert!(matches!(result, Err(RawSendError::BeforeWrite(_))));
+    }
+
+    #[test]
+    fn connection_close_request_is_not_reusable() {
+        let mut headers = http::HeaderMap::new();
+        assert!(request_allows_reuse(&headers));
+        headers.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("keep-alive"),
+        );
+        assert!(request_allows_reuse(&headers));
+        headers.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("Upgrade, Close"),
+        );
+        assert!(!request_allows_reuse(&headers));
+    }
+
+    #[tokio::test]
+    async fn sequential_raw_requests_reuse_one_connection() {
+        let upstream = MockUpstream::spawn(|_| MockReply::KeepAlive).await;
+
+        for _ in 0..2 {
+            let response = upstream.send().await.expect("raw request");
+            assert_eq!(response.status(), http::StatusCode::OK);
+            assert_eq!(response.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+        }
+
+        assert_eq!(
+            upstream.accepted(),
+            1,
+            "second request must reuse the connection"
+        );
+        let expected = upstream.expected_request();
+        assert!(
+            String::from_utf8_lossy(&expected).contains("\r\nX-Api-Key: sk-test\r\n"),
+            "raw request keeps the captured header casing"
+        );
+        assert_eq!(upstream.requests(), vec![expected.clone(), expected]);
+        assert_eq!(upstream.pooled_conns(), 1);
+    }
+
+    #[tokio::test]
+    async fn connection_close_response_is_not_reused() {
+        let upstream = MockUpstream::spawn(|_| MockReply::ConnectionClose).await;
+
+        for _ in 0..2 {
+            let response = upstream.send().await.expect("raw request");
+            assert_eq!(response.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+        }
+
+        assert_eq!(upstream.accepted(), 2);
+        assert_eq!(upstream.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn idle_connection_closed_by_upstream_is_replaced() {
+        let upstream = MockUpstream::spawn(|_| MockReply::IdleClose).await;
+
+        let first = upstream.send().await.expect("first request");
+        assert_eq!(first.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let second = upstream.send().await.expect("second request");
+        assert_eq!(second.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+
+        assert_eq!(upstream.accepted(), 2);
+        let expected = upstream.expected_request();
+        assert_eq!(upstream.requests(), vec![expected.clone(), expected]);
+    }
+
+    #[tokio::test]
+    async fn dropped_body_never_returns_connection_to_service() {
+        let upstream = MockUpstream::spawn(|index| {
+            if index == 0 {
+                MockReply::EndlessSse
+            } else {
+                MockReply::KeepAlive
+            }
+        })
+        .await;
+
+        let mut stream = upstream
+            .send()
+            .await
+            .expect("streaming request")
+            .bytes_stream();
+        let first = stream.next().await.expect("first event").unwrap();
+        assert_eq!(first.as_ref(), MOCK_SSE_EVENTS[0].as_bytes());
+        drop(stream);
+
+        let next = upstream.send().await.expect("next request");
+        assert_eq!(next.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+        assert_eq!(
+            upstream.accepted(),
+            2,
+            "abandoned stream must not be reused"
+        );
+
+        let hung_up = Arc::clone(&upstream.state.hung_up_mid_stream);
+        wait_until("the abandoned connection to be closed", || {
+            hung_up.load(Ordering::SeqCst) == 1
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pooled_connection_failing_before_write_is_retried_on_fresh_connection() {
+        let upstream = MockUpstream::spawn(|_| MockReply::KeepAlive).await;
+        let stale_writes = Arc::new(AtomicUsize::new(0));
+        let mut stale = open_raw_conn(ScriptedIo {
+            fail_writes: true,
+            write_attempts: Arc::clone(&stale_writes),
+            ..ScriptedIo::default()
+        })
+        .await
+        .unwrap();
+        stale.sender.ready().await.expect("idle connection");
+        checkin_raw_conn(upstream.pool_key(), stale);
+
+        let response = upstream
+            .send()
+            .await
+            .expect("retried on a fresh connection");
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+
+        assert_eq!(
+            stale_writes.load(Ordering::SeqCst),
+            1,
+            "the pooled connection is tried first"
+        );
+        assert_eq!(upstream.accepted(), 1);
+        assert_eq!(upstream.requests(), vec![upstream.expected_request()]);
+    }
+
+    #[tokio::test]
+    async fn reused_connection_failing_after_write_is_not_retried() {
+        let upstream = MockUpstream::spawn(|index| {
+            if index == 0 {
+                MockReply::KeepAlive
+            } else {
+                MockReply::HangUp
+            }
+        })
+        .await;
+
+        let first = upstream.send().await.expect("first request");
+        assert_eq!(first.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+
+        let result = upstream.send().await;
+        assert!(
+            matches!(result, Err(ProxyError::ForwardFailed(ref m)) if m.contains("Response parse failed")),
+            "expected the post-write failure itself"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(upstream.accepted(), 1, "no retry on another connection");
+        assert_eq!(upstream.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn reused_connection_streams_sse_incrementally() {
+        let upstream = MockUpstream::spawn(|index| {
+            if index == 0 {
+                MockReply::KeepAlive
+            } else {
+                MockReply::GatedSse
+            }
+        })
+        .await;
+
+        let warm_up = upstream.send().await.expect("first request");
+        assert_eq!(warm_up.bytes().await.unwrap().as_ref(), MOCK_JSON_BODY);
+
+        let response = upstream.send().await.expect("streaming request");
+        assert!(response.is_sse());
+        let mut stream = response.bytes_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("first event arrives before the rest of the body is sent")
+            .expect("first event")
+            .unwrap();
+        assert_eq!(first.as_ref(), MOCK_SSE_EVENTS[0].as_bytes());
+
+        upstream.release_streams();
+        let mut body = first.to_vec();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(body, full_sse_body());
+        assert_eq!(upstream.accepted(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_streams_beyond_pool_capacity_complete_in_full() {
+        let upstream = MockUpstream::spawn(|_| MockReply::GatedSse).await;
+        let count = RAW_POOL_MAX_PER_KEY + 4;
+
+        // Every response head arrives (and its connection is pooled) while all
+        // bodies are still held back, so pool overflow evicts live streams.
+        let responses = futures::future::join_all((0..count).map(|_| upstream.send())).await;
+        assert_eq!(upstream.accepted(), count);
+        assert_eq!(upstream.pooled_conns(), RAW_POOL_MAX_PER_KEY);
+
+        upstream.release_streams();
+        let bodies = futures::future::join_all(
+            responses
+                .into_iter()
+                .map(|response| response.expect("streaming request").bytes()),
+        )
+        .await;
+        for body in bodies {
+            assert_eq!(body.expect("complete body"), full_sse_body());
+        }
     }
 }
