@@ -2444,6 +2444,12 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
+      "command": "コマンド",
+      "cwd": "作業ディレクトリ",
+      "envVars": "環境変数（値は非表示）",
+      "url": "サーバー URL",
+      "headers": "HTTP ヘッダー（値は非表示）",
+      "localCommandNotice": "このコンピューター上でローカルコマンドを実行します。信頼できる提供元の場合のみインポートしてください。",
       "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
     },
     "prompt": {

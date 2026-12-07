@@ -2445,6 +2445,12 @@
       "title": "批次匯入 MCP Servers",
       "targetApps": "目標應用程式",
       "serverCount": "MCP Servers ({{count}} 個)",
+      "command": "命令",
+      "cwd": "工作目錄",
+      "envVars": "環境變數（值已隱藏）",
+      "url": "伺服器 URL",
+      "headers": "HTTP 請求標頭（值已隱藏）",
+      "localCommandNotice": "將在本機執行本機命令，請僅在信任來源時匯入。",
       "enabledWarning": "匯入後將立即寫入所有指定應用程式的設定檔"
     },
     "prompt": {

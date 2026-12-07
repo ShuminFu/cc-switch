@@ -2444,6 +2444,12 @@
       "title": "Batch Import MCP Servers",
       "targetApps": "Target Apps",
       "serverCount": "MCP Servers ({{count}})",
+      "command": "Command",
+      "cwd": "Working directory",
+      "envVars": "Environment variables (values hidden)",
+      "url": "Server URL",
+      "headers": "HTTP headers (values hidden)",
+      "localCommandNotice": "Runs a local command on this computer. Only import it if you trust the source.",
       "enabledWarning": "After import, configurations will be written to all specified apps immediately"
     },
     "prompt": {
