@@ -812,3 +812,210 @@ fn claude_desktop_profile_scope_is_independent() {
         "desktop scope marker set"
     );
 }
+
+fn gemini_provider(id: &str, key: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        id.to_uppercase(),
+        json!({
+            "env": {
+                "GEMINI_API_KEY": key,
+                "GOOGLE_GEMINI_BASE_URL": "https://gemini.test"
+            }
+        }),
+        None,
+    )
+}
+
+fn gemini_prompt(id: &str, enabled: bool) -> Prompt {
+    Prompt {
+        content: format!("# gemini prompt {id}\n"),
+        ..prompt(id, enabled)
+    }
+}
+
+#[test]
+fn gemini_profile_create_and_apply_restores_gemini_only() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+
+    // ---- Gemini 侧种子：2 个供应商 + 2 个 MCP + 1 个 Skill + 2 个 GEMINI.md 提示词 ----
+    for (id, key) in [("g1", "gk-1"), ("g2", "gk-2")] {
+        state
+            .db
+            .save_provider(AppType::Gemini.as_str(), &gemini_provider(id, key))
+            .expect("save gemini provider");
+    }
+    state
+        .db
+        .set_current_provider(AppType::Gemini.as_str(), "g1")
+        .expect("set current gemini provider");
+    // 让 Gemini live 配置与 g1 一致
+    ProviderService::switch(&state, AppType::Gemini, "g1").expect("write gemini live for g1");
+
+    // Claude 侧：一个当前供应商，用于验证 Gemini 分组不会碰它
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &claude_provider("p1", "key-1"))
+        .expect("save claude provider");
+    state
+        .db
+        .set_current_provider(AppType::Claude.as_str(), "p1")
+        .expect("set current claude provider");
+
+    let gemini_mcp = |id: &str, gemini: bool| -> McpServer {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "server": { "command": "echo", "args": [] },
+            "apps": { "claude": true, "gemini": gemini }
+        }))
+        .expect("construct mcp server")
+    };
+    state
+        .db
+        .save_mcp_server(&gemini_mcp("m1", true))
+        .expect("save mcp m1");
+    state
+        .db
+        .save_mcp_server(&gemini_mcp("m2", false))
+        .expect("save mcp m2");
+
+    write_ssot_skill("gemini-skill");
+    state
+        .db
+        .save_skill(&InstalledSkill {
+            apps: SkillApps {
+                gemini: true,
+                ..Default::default()
+            },
+            ..installed_skill("local:gemini-skill", "gemini-skill", false)
+        })
+        .expect("save skill");
+
+    state
+        .db
+        .save_prompt(AppType::Gemini.as_str(), &gemini_prompt("gp1", false))
+        .expect("save prompt gp1");
+    state
+        .db
+        .save_prompt(AppType::Gemini.as_str(), &gemini_prompt("gp2", false))
+        .expect("save prompt gp2");
+    PromptService::enable_prompt(&state, AppType::Gemini, "gp1").expect("enable gp1");
+
+    // ---- 在 Gemini 页新建项目：只拍 Gemini 槽位 ----
+    let project = ProfileService::create(&state, "Gemini Project", ProfileScope::Gemini)
+        .expect("create gemini profile");
+    let payload: ProfilePayload =
+        serde_json::from_str(&project.payload).expect("parse gemini payload");
+    assert_eq!(payload.providers.gemini.as_deref(), Some("g1"));
+    assert_eq!(payload.mcp.gemini, Some(vec!["m1".to_string()]));
+    assert_eq!(
+        payload.skills.gemini,
+        Some(vec!["local:gemini-skill".to_string()])
+    );
+    assert_eq!(payload.prompts.gemini.as_deref(), Some("gp1"));
+    for (label, captured) in [
+        ("claude", payload.scope_captured(ProfileScope::Claude)),
+        (
+            "claude-desktop",
+            payload.scope_captured(ProfileScope::ClaudeDesktop),
+        ),
+        ("codex", payload.scope_captured(ProfileScope::Codex)),
+    ] {
+        assert!(
+            !captured,
+            "{label} slots must stay null for a gemini project"
+        );
+    }
+
+    // ---- 改动 Gemini 的四类配置 ----
+    ProviderService::switch(&state, AppType::Gemini, "g2").expect("switch gemini to g2");
+    McpService::toggle_app(&state, "m1", AppType::Gemini, false).expect("disable m1");
+    McpService::toggle_app(&state, "m2", AppType::Gemini, true).expect("enable m2");
+    SkillService::toggle_app(&state.db, "local:gemini-skill", &AppType::Gemini, false)
+        .expect("disable skill");
+    PromptService::enable_prompt(&state, AppType::Gemini, "gp2").expect("enable gp2");
+
+    // ---- 在 Gemini 页应用项目：只复原 Gemini 侧 ----
+    let (warnings, _) = ProfileService::apply(&state, &project.id, ProfileScope::Gemini)
+        .expect("apply gemini profile");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+    assert_eq!(
+        state
+            .db
+            .get_current_provider(AppType::Gemini.as_str())
+            .expect("get current gemini provider")
+            .as_deref(),
+        Some("g1"),
+        "gemini provider restored to g1"
+    );
+    let gemini_env =
+        fs::read_to_string(home.join(".gemini").join(".env")).expect("read gemini .env");
+    assert!(
+        gemini_env.contains("gk-1"),
+        "gemini live env restored to g1, got: {gemini_env}"
+    );
+
+    let servers = state.db.get_all_mcp_servers().expect("get mcp servers");
+    assert!(servers.get("m1").expect("m1").apps.gemini, "m1 re-enabled");
+    assert!(!servers.get("m2").expect("m2").apps.gemini, "m2 disabled");
+    assert!(
+        servers.get("m1").expect("m1").apps.claude && servers.get("m2").expect("m2").apps.claude,
+        "claude MCP flags untouched by gemini-scope apply"
+    );
+
+    let skills = state.db.get_all_installed_skills().expect("get skills");
+    assert!(
+        skills.get("local:gemini-skill").expect("skill").apps.gemini,
+        "skill re-enabled for gemini"
+    );
+
+    let prompts = state
+        .db
+        .get_prompts(AppType::Gemini.as_str())
+        .expect("get gemini prompts");
+    assert!(prompts.get("gp1").expect("gp1").enabled, "gp1 re-enabled");
+    assert!(!prompts.get("gp2").expect("gp2").enabled, "gp2 disabled");
+    let live_prompt =
+        fs::read_to_string(home.join(".gemini").join("GEMINI.md")).expect("read GEMINI.md");
+    assert_eq!(live_prompt, gemini_prompt("gp1", true).content);
+
+    // 其它分组的配置与 current 标记均不受影响
+    assert_eq!(
+        state
+            .db
+            .get_current_provider(AppType::Claude.as_str())
+            .expect("get current claude provider")
+            .as_deref(),
+        Some("p1")
+    );
+    assert_eq!(
+        state
+            .db
+            .get_current_profile_id(ProfileScope::Gemini.as_str())
+            .expect("get gemini current profile id")
+            .as_deref(),
+        Some(project.id.as_str()),
+        "gemini scope marker set"
+    );
+    for scope in [
+        ProfileScope::Claude,
+        ProfileScope::ClaudeDesktop,
+        ProfileScope::Codex,
+    ] {
+        assert_eq!(
+            state
+                .db
+                .get_current_profile_id(scope.as_str())
+                .expect("get current profile id"),
+            None,
+            "{} scope marker untouched",
+            scope.as_str()
+        );
+    }
+}

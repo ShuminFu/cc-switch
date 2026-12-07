@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { FileText } from "lucide-react";
-import { type AppId } from "@/lib/api";
+import { promptsApi, type AppId, type Prompt } from "@/lib/api";
 import { usePromptActions } from "@/hooks/usePromptActions";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import PromptListItem from "./PromptListItem";
 import PromptFormPanel from "./PromptFormPanel";
+import { promptFileName } from "./promptFiles";
 import { ConfirmDialog } from "../ConfirmDialog";
 
 interface PromptPanelProps {
@@ -16,6 +18,8 @@ interface PromptPanelProps {
 
 export interface PromptPanelHandle {
   openAdd: () => void;
+  /** Import the app's live prompt file (CLAUDE.md, AGENTS.md, …) as a new disabled prompt. */
+  openImport: () => Promise<void>;
 }
 
 const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
@@ -38,7 +42,9 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
       savePrompt,
       deletePrompt,
       toggleEnabled,
+      importFromFile,
     } = usePromptActions(appId);
+    const importInFlight = useRef(false);
 
     useEffect(() => {
       if (open) reload();
@@ -68,8 +74,55 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
       setIsFormOpen(true);
     };
 
+    const handleImport = async () => {
+      if (importInFlight.current) return;
+      importInFlight.current = true;
+      try {
+        const filename = promptFileName(appId);
+        // Read the live file and the stored prompts on demand, so the
+        // duplicate check never runs against a list that is still loading.
+        let liveContent: string | null;
+        let existingPrompts: Record<string, Prompt>;
+        try {
+          [liveContent, existingPrompts] = await Promise.all([
+            promptsApi.getCurrentFileContent(appId),
+            promptsApi.getPrompts(appId),
+          ]);
+        } catch (error) {
+          console.error("[PromptPanel] Failed to read prompt file", error);
+          toast.error(t("prompts.importFailed"));
+          return;
+        }
+
+        const trimmed = liveContent?.trim() ?? "";
+        if (!trimmed) {
+          toast.info(t("prompts.importNoFile", { filename }));
+          return;
+        }
+
+        const duplicate = Object.values(existingPrompts).find(
+          (prompt) => prompt.content.trim() === trimmed,
+        );
+        if (duplicate) {
+          toast.info(
+            t("prompts.importAlreadyExists", { name: duplicate.name }),
+          );
+          return;
+        }
+
+        try {
+          await importFromFile();
+        } catch {
+          // usePromptActions already reported the failure.
+        }
+      } finally {
+        importInFlight.current = false;
+      }
+    };
+
     React.useImperativeHandle(ref, () => ({
       openAdd: handleAdd,
+      openImport: handleImport,
     }));
 
     const handleEdit = (id: string) => {

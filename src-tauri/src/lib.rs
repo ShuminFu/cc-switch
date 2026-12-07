@@ -36,6 +36,7 @@ mod settings;
 mod store;
 
 mod tray;
+mod ui_language;
 mod usage_events;
 mod usage_script;
 
@@ -156,25 +157,8 @@ fn handle_deeplink_url(
     // 无论解析成功与否都显示窗口：失败时的错误提示也需要可见
     // 与托盘“显示主窗口”一致：静默启动 / 最小化到托盘时窗口已被移出任务栏（Windows）
     // 或隐藏了 Dock 图标（macOS），这里一并恢复（冷启动深链接会在静默启动之后显示窗口）。
-    if focus_main_window {
-        if let Some(window) = app.get_webview_window("main") {
-            #[cfg(target_os = "windows")]
-            {
-                let _ = window.set_skip_taskbar(false);
-            }
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-            #[cfg(target_os = "linux")]
-            {
-                linux_fix::nudge_main_window(window.clone());
-            }
-            #[cfg(target_os = "macos")]
-            {
-                tray::apply_tray_policy(app, true);
-            }
-            log::info!("✓ Window shown and focused");
-        }
+    if focus_main_window && tray::show_main_window(app) {
+        log::info!("✓ Window shown and focused");
     }
 
     true
@@ -254,16 +238,9 @@ pub fn run() {
                 log::info!("ℹ No deep link URL found in args (this is expected on macOS when launched via system)");
             }
 
-            // Show and focus window regardless
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-                #[cfg(target_os = "linux")]
-                {
-                    linux_fix::nudge_main_window(window.clone());
-                }
-            }
+            // Show and focus window regardless. 关闭到托盘 / 静默启动后窗口处于“隐藏但非轻量”
+            // 状态，必须一并恢复任务栏按钮（Windows）与 Dock 图标（macOS）。
+            tray::show_main_window(app);
         }));
     }
 
@@ -1660,12 +1637,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         {
             if let RunEvent::Reopen { .. } = event {
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    tray::apply_tray_policy(app_handle, true);
-                } else if crate::lightweight::is_lightweight_mode() {
+                if !tray::show_main_window(app_handle) && crate::lightweight::is_lightweight_mode()
+                {
                     if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
                         log::error!("退出轻量模式重建窗口失败: {e}");
                     }
@@ -1930,65 +1903,275 @@ where
 }
 
 // ============================================================
-// 迁移错误对话框辅助函数
+// 启动阶段原生对话框：语言与文本
 // ============================================================
 
-/// 检测是否为中文环境
-fn is_chinese_locale() -> bool {
-    std::env::var("LANG")
-        .or_else(|_| std::env::var("LC_ALL"))
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .map(|lang| lang.starts_with("zh"))
-        .unwrap_or(false)
+/// 启动对话框在语言无法识别时使用的回退语言（托盘回退 `zh`，此处保持英文）。
+const STARTUP_DIALOG_FALLBACK_LANGUAGE: &str = "en";
+
+/// 设置存储可用之后（迁移 / 数据库初始化失败）对话框的语言：
+/// 可识别的 `settings.language` 优先，其次系统区域，否则英文。
+fn startup_dialog_language() -> &'static str {
+    ui_language::resolve_ui_language(
+        crate::settings::get_settings().language.as_deref(),
+        sys_locale::get_locale().as_deref(),
+        STARTUP_DIALOG_FALLBACK_LANGUAGE,
+    )
 }
+
+/// 设置存储初始化之前（数据目录不可用对话框）的语言。
+///
+/// 此时不能调用 `settings::get_settings()`：其惰性初始化会在 settings.json 损坏时
+/// 向 `~/.cc-switch` 写入 `.invalid-`/`.corrupt-` 备份，而用户随后可能直接选择退出。
+/// 因此只读地解析同一个文件（路径与 `AppSettings::settings_path` 一致）。
+fn pre_settings_dialog_language() -> &'static str {
+    let settings_file = crate::config::get_home_dir()
+        .join(".cc-switch")
+        .join("settings.json");
+    let setting = ui_language::read_language_from_settings_file(&settings_file);
+    ui_language::resolve_ui_language(
+        setting.as_deref(),
+        sys_locale::get_locale().as_deref(),
+        STARTUP_DIALOG_FALLBACK_LANGUAGE,
+    )
+}
+
+/// 启动对话框的按钮文本（各对话框共用，消息正文中引用的按钮名也取自这里）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StartupDialogButtons {
+    retry: &'static str,
+    use_default: &'static str,
+    exit: &'static str,
+}
+
+fn startup_dialog_buttons(language: &str) -> StartupDialogButtons {
+    match language {
+        "zh" => StartupDialogButtons {
+            retry: "重试",
+            use_default: "本次使用默认目录",
+            exit: "退出",
+        },
+        "zh-TW" => StartupDialogButtons {
+            retry: "重試",
+            use_default: "本次使用預設目錄",
+            exit: "退出",
+        },
+        "ja" => StartupDialogButtons {
+            retry: "再試行",
+            use_default: "今回はデフォルトを使用",
+            exit: "終了",
+        },
+        _ => StartupDialogButtons {
+            retry: "Retry",
+            use_default: "Use Default This Session",
+            exit: "Exit",
+        },
+    }
+}
+
+/// 启动对话框的标题与正文
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StartupDialogText {
+    title: &'static str,
+    message: String,
+}
+
+/// 旧版 config.json 迁移失败对话框文本
+fn migration_error_dialog_text(language: &str, error: &str) -> StartupDialogText {
+    let StartupDialogButtons { retry, exit, .. } = startup_dialog_buttons(language);
+    match language {
+        "zh" => StartupDialogText {
+            title: "配置迁移失败",
+            message: format!(
+                "从旧版本迁移配置时发生错误：\n\n{error}\n\n\
+                您的数据尚未丢失，旧配置文件仍然保留。\n\
+                建议回退到旧版本 CC Switch 以保护数据。\n\n\
+                点击「{retry}」重新尝试迁移\n\
+                点击「{exit}」关闭程序（可回退版本后重新打开）"
+            ),
+        },
+        "zh-TW" => StartupDialogText {
+            title: "設定遷移失敗",
+            message: format!(
+                "從舊版本遷移設定時發生錯誤：\n\n{error}\n\n\
+                您的資料尚未遺失，舊設定檔仍然保留。\n\
+                建議回退到舊版本 CC Switch 以保護資料。\n\n\
+                點擊「{retry}」重新嘗試遷移\n\
+                點擊「{exit}」關閉程式（可回退版本後重新開啟）"
+            ),
+        },
+        "ja" => StartupDialogText {
+            title: "設定の移行に失敗しました",
+            message: format!(
+                "旧バージョンから設定を移行する際にエラーが発生しました:\n\n{error}\n\n\
+                データは失われていません。旧設定ファイルはそのまま保持されています。\n\
+                データを保護するため、旧バージョンの CC Switch に戻すことをおすすめします。\n\n\
+                「{retry}」をクリックすると移行を再試行します\n\
+                「{exit}」をクリックするとプログラムを終了します（旧バージョンに戻してから再度起動できます）"
+            ),
+        },
+        _ => StartupDialogText {
+            title: "Migration Failed",
+            message: format!(
+                "An error occurred while migrating configuration:\n\n{error}\n\n\
+                Your data is NOT lost - the old config file is still preserved.\n\
+                Consider rolling back to an older CC Switch version.\n\n\
+                Click '{retry}' to attempt migration again\n\
+                Click '{exit}' to close the program"
+            ),
+        },
+    }
+}
+
+/// 数据库初始化 / Schema 迁移失败对话框文本
+fn database_init_error_dialog_text(
+    language: &str,
+    db_path: &std::path::Path,
+    error: &str,
+) -> StartupDialogText {
+    let StartupDialogButtons { retry, exit, .. } = startup_dialog_buttons(language);
+    let db = db_path.display();
+    match language {
+        "zh" => StartupDialogText {
+            title: "数据库初始化失败",
+            message: format!(
+                "初始化数据库或迁移数据库结构时发生错误：\n\n{error}\n\n\
+                数据库文件路径：\n{db}\n\n\
+                您的数据尚未丢失，应用不会自动删除数据库文件。\n\
+                常见原因包括：数据库版本过新、文件损坏、权限不足、磁盘空间不足等。\n\n\
+                建议：\n\
+                1) 先备份整个配置目录（包含 cc-switch.db）\n\
+                2) 如果提示“数据库版本过新”，请升级到更新版本\n\
+                3) 如果刚升级出现异常，可回退旧版本导出/备份后再升级\n\n\
+                点击「{retry}」重新尝试初始化\n\
+                点击「{exit}」关闭程序"
+            ),
+        },
+        "zh-TW" => StartupDialogText {
+            title: "資料庫初始化失敗",
+            message: format!(
+                "初始化資料庫或遷移資料庫結構時發生錯誤：\n\n{error}\n\n\
+                資料庫檔案路徑：\n{db}\n\n\
+                您的資料尚未遺失，應用程式不會自動刪除資料庫檔案。\n\
+                常見原因包括：資料庫版本過新、檔案損毀、權限不足、磁碟空間不足等。\n\n\
+                建議：\n\
+                1) 先備份整個設定目錄（包含 cc-switch.db）\n\
+                2) 如果提示「資料庫版本過新」，請升級到更新版本\n\
+                3) 如果剛升級後出現異常，可回退舊版本匯出/備份後再升級\n\n\
+                點擊「{retry}」重新嘗試初始化\n\
+                點擊「{exit}」關閉程式"
+            ),
+        },
+        "ja" => StartupDialogText {
+            title: "データベースの初期化に失敗しました",
+            message: format!(
+                "データベースの初期化またはスキーマの移行中にエラーが発生しました:\n\n{error}\n\n\
+                データベースファイルのパス:\n{db}\n\n\
+                データは失われていません。アプリがデータベースファイルを自動的に削除することはありません。\n\
+                主な原因: データベースのバージョンが新しすぎる、ファイルの破損、権限不足、ディスク容量不足など。\n\n\
+                推奨される対処:\n\
+                1) まず設定ディレクトリ全体（cc-switch.db を含む）をバックアップしてください\n\
+                2) 「データベースのバージョンが新しすぎる」と表示された場合は、CC Switch をアップデートしてください\n\
+                3) アップデート直後に問題が発生した場合は、旧バージョンに戻してエクスポート/バックアップしてから再度アップデートしてください\n\n\
+                「{retry}」をクリックすると初期化を再試行します\n\
+                「{exit}」をクリックするとプログラムを終了します"
+            ),
+        },
+        _ => StartupDialogText {
+            title: "Database Initialization Failed",
+            message: format!(
+                "An error occurred while initializing or migrating the database:\n\n{error}\n\n\
+                Database file path:\n{db}\n\n\
+                Your data is NOT lost - the app will not delete the database automatically.\n\
+                Common causes include: newer database version, corrupted file, permission issues, or low disk space.\n\n\
+                Suggestions:\n\
+                1) Back up the entire config directory (including cc-switch.db)\n\
+                2) If you see “database version is newer”, please upgrade CC Switch\n\
+                3) If this happened right after upgrading, consider rolling back to export/backup then upgrade again\n\n\
+                Click '{retry}' to attempt initialization again\n\
+                Click '{exit}' to close the program"
+            ),
+        },
+    }
+}
+
+/// “配置的数据目录不存在”对话框文本
+fn missing_config_dir_dialog_text(
+    language: &str,
+    missing: &std::path::Path,
+    default_dir: &std::path::Path,
+) -> StartupDialogText {
+    let StartupDialogButtons {
+        retry,
+        use_default,
+        exit,
+    } = startup_dialog_buttons(language);
+    let missing = missing.display();
+    let default = default_dir.display();
+    match language {
+        "zh" => StartupDialogText {
+            title: "数据目录不可用",
+            message: format!(
+                "设置中指定的 CC Switch 数据目录不存在或无法访问：\n{missing}\n\n\
+                如果它位于外接硬盘或网络驱动器上，请连接/挂载后点击「{retry}」。\n\n\
+                点击「{use_default}」将使用默认目录启动：\n{default}\n\
+                本次会话中的修改不会写入上述数据目录，设置中保存的目录保持不变。\n\n\
+                点击「{exit}」关闭程序"
+            ),
+        },
+        "zh-TW" => StartupDialogText {
+            title: "資料目錄無法使用",
+            message: format!(
+                "設定中指定的 CC Switch 資料目錄不存在或無法存取：\n{missing}\n\n\
+                如果它位於外接硬碟或網路磁碟機上，請連接/掛載後點擊「{retry}」。\n\n\
+                點擊「{use_default}」將使用預設目錄啟動：\n{default}\n\
+                本次工作階段中的修改不會寫入上述資料目錄，設定中儲存的目錄保持不變。\n\n\
+                點擊「{exit}」關閉程式"
+            ),
+        },
+        "ja" => StartupDialogText {
+            title: "データディレクトリを利用できません",
+            message: format!(
+                "設定で指定された CC Switch のデータディレクトリが存在しないか、アクセスできません:\n{missing}\n\n\
+                外付けドライブやネットワークドライブ上にある場合は、接続/マウントしてから「{retry}」をクリックしてください。\n\n\
+                「{use_default}」をクリックすると、デフォルトのディレクトリで起動します:\n{default}\n\
+                このセッション中の変更は上記のデータディレクトリには書き込まれず、設定に保存されたディレクトリは変更されません。\n\n\
+                「{exit}」をクリックするとプログラムを終了します"
+            ),
+        },
+        _ => StartupDialogText {
+            title: "Data Directory Unavailable",
+            message: format!(
+                "The CC Switch data directory configured in Settings does not exist or is not accessible:\n{missing}\n\n\
+                If it is on an external or network drive, connect/mount it and click '{retry}'.\n\n\
+                Click '{use_default}' to start with the default directory:\n{default}\n\
+                Changes made in this session will not be written to the configured directory; the saved setting is kept.\n\n\
+                Click '{exit}' to close the program"
+            ),
+        },
+    }
+}
+
+// ============================================================
+// 迁移错误对话框辅助函数
+// ============================================================
 
 /// 显示迁移错误对话框
 /// 返回 true 表示用户选择重试，false 表示用户选择退出
 fn show_migration_error_dialog(app: &tauri::AppHandle, error: &str) -> bool {
-    let title = if is_chinese_locale() {
-        "配置迁移失败"
-    } else {
-        "Migration Failed"
-    };
-
-    let message = if is_chinese_locale() {
-        format!(
-            "从旧版本迁移配置时发生错误：\n\n{error}\n\n\
-            您的数据尚未丢失，旧配置文件仍然保留。\n\
-            建议回退到旧版本 CC Switch 以保护数据。\n\n\
-            点击「重试」重新尝试迁移\n\
-            点击「退出」关闭程序（可回退版本后重新打开）"
-        )
-    } else {
-        format!(
-            "An error occurred while migrating configuration:\n\n{error}\n\n\
-            Your data is NOT lost - the old config file is still preserved.\n\
-            Consider rolling back to an older CC Switch version.\n\n\
-            Click 'Retry' to attempt migration again\n\
-            Click 'Exit' to close the program"
-        )
-    };
-
-    let retry_text = if is_chinese_locale() {
-        "重试"
-    } else {
-        "Retry"
-    };
-    let exit_text = if is_chinese_locale() {
-        "退出"
-    } else {
-        "Exit"
-    };
+    let language = startup_dialog_language();
+    let text = migration_error_dialog_text(language, error);
+    let buttons = startup_dialog_buttons(language);
 
     // 使用 blocking_show 同步等待用户响应
     // OkCancelCustom: 第一个按钮（重试）返回 true，第二个按钮（退出）返回 false
     app.dialog()
-        .message(&message)
-        .title(title)
+        .message(&text.message)
+        .title(text.title)
         .kind(MessageDialogKind::Error)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            retry_text.to_string(),
-            exit_text.to_string(),
+            buttons.retry.to_string(),
+            buttons.exit.to_string(),
         ))
         .blocking_show()
 }
@@ -2000,60 +2183,17 @@ fn show_database_init_error_dialog(
     db_path: &std::path::Path,
     error: &str,
 ) -> bool {
-    let title = if is_chinese_locale() {
-        "数据库初始化失败"
-    } else {
-        "Database Initialization Failed"
-    };
-
-    let message = if is_chinese_locale() {
-        format!(
-            "初始化数据库或迁移数据库结构时发生错误：\n\n{error}\n\n\
-            数据库文件路径：\n{db}\n\n\
-            您的数据尚未丢失，应用不会自动删除数据库文件。\n\
-            常见原因包括：数据库版本过新、文件损坏、权限不足、磁盘空间不足等。\n\n\
-            建议：\n\
-            1) 先备份整个配置目录（包含 cc-switch.db）\n\
-            2) 如果提示“数据库版本过新”，请升级到更新版本\n\
-            3) 如果刚升级出现异常，可回退旧版本导出/备份后再升级\n\n\
-            点击「重试」重新尝试初始化\n\
-            点击「退出」关闭程序",
-            db = db_path.display()
-        )
-    } else {
-        format!(
-            "An error occurred while initializing or migrating the database:\n\n{error}\n\n\
-            Database file path:\n{db}\n\n\
-            Your data is NOT lost - the app will not delete the database automatically.\n\
-            Common causes include: newer database version, corrupted file, permission issues, or low disk space.\n\n\
-            Suggestions:\n\
-            1) Back up the entire config directory (including cc-switch.db)\n\
-            2) If you see “database version is newer”, please upgrade CC Switch\n\
-            3) If this happened right after upgrading, consider rolling back to export/backup then upgrade again\n\n\
-            Click 'Retry' to attempt initialization again\n\
-            Click 'Exit' to close the program",
-            db = db_path.display()
-        )
-    };
-
-    let retry_text = if is_chinese_locale() {
-        "重试"
-    } else {
-        "Retry"
-    };
-    let exit_text = if is_chinese_locale() {
-        "退出"
-    } else {
-        "Exit"
-    };
+    let language = startup_dialog_language();
+    let text = database_init_error_dialog_text(language, db_path, error);
+    let buttons = startup_dialog_buttons(language);
 
     app.dialog()
-        .message(&message)
-        .title(title)
+        .message(&text.message)
+        .title(text.title)
         .kind(MessageDialogKind::Error)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            retry_text.to_string(),
-            exit_text.to_string(),
+            buttons.retry.to_string(),
+            buttons.exit.to_string(),
         ))
         .blocking_show()
 }
@@ -2093,63 +2233,31 @@ fn map_missing_dir_dialog_result(
 }
 
 /// 显示“配置的数据目录不存在”对话框（重试 / 本次使用默认目录 / 退出）
+///
+/// 运行于设置存储初始化之前，语言通过只读解析 settings.json 得出，不调用 `get_settings()`。
 fn show_missing_config_dir_dialog(
     app: &tauri::AppHandle,
     missing: &std::path::Path,
 ) -> MissingDirChoice {
-    let zh = is_chinese_locale();
+    let language = pre_settings_dialog_language();
     // 会话值尚未初始化，此处得到的是默认目录
     let default_dir = crate::config::get_app_config_dir();
-
-    let title = if zh {
-        "数据目录不可用"
-    } else {
-        "Data Directory Unavailable"
-    };
-
-    let message = if zh {
-        format!(
-            "设置中指定的 CC Switch 数据目录不存在或无法访问：\n{missing}\n\n\
-            如果它位于外接硬盘或网络驱动器上，请连接/挂载后点击「重试」。\n\n\
-            点击「本次使用默认目录」将使用默认目录启动：\n{default}\n\
-            本次会话中的修改不会写入上述数据目录，设置中保存的目录保持不变。\n\n\
-            点击「退出」关闭程序",
-            missing = missing.display(),
-            default = default_dir.display()
-        )
-    } else {
-        format!(
-            "The CC Switch data directory configured in Settings does not exist or is not accessible:\n{missing}\n\n\
-            If it is on an external or network drive, connect/mount it and click 'Retry'.\n\n\
-            Click 'Use Default This Session' to start with the default directory:\n{default}\n\
-            Changes made in this session will not be written to the configured directory; the saved setting is kept.\n\n\
-            Click 'Exit' to close the program",
-            missing = missing.display(),
-            default = default_dir.display()
-        )
-    };
-
-    let retry_text = if zh { "重试" } else { "Retry" };
-    let use_default_text = if zh {
-        "本次使用默认目录"
-    } else {
-        "Use Default This Session"
-    };
-    let exit_text = if zh { "退出" } else { "Exit" };
+    let text = missing_config_dir_dialog_text(language, missing, &default_dir);
+    let buttons = startup_dialog_buttons(language);
 
     let result = app
         .dialog()
-        .message(&message)
-        .title(title)
+        .message(&text.message)
+        .title(text.title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::YesNoCancelCustom(
-            retry_text.to_string(),
-            use_default_text.to_string(),
-            exit_text.to_string(),
+            buttons.retry.to_string(),
+            buttons.use_default.to_string(),
+            buttons.exit.to_string(),
         ))
         .blocking_show_with_result();
 
-    map_missing_dir_dialog_result(&result, retry_text, use_default_text)
+    map_missing_dir_dialog_result(&result, buttons.retry, buttons.use_default)
 }
 
 /// 启动时 app_config_dir 的判定结果。在日志系统初始化之前得出，初始化之后再记录。
@@ -2289,8 +2397,9 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_exit_request, enabled_proxy_apps_on_startup, map_missing_dir_dialog_result,
-        run_blocking, ExitRequestAction, MissingDirChoice,
+        classify_exit_request, database_init_error_dialog_text, enabled_proxy_apps_on_startup,
+        map_missing_dir_dialog_result, migration_error_dialog_text, missing_config_dir_dialog_text,
+        run_blocking, startup_dialog_buttons, ExitRequestAction, MissingDirChoice,
     };
     use crate::database::Database;
     use crate::error::AppError;
@@ -2373,6 +2482,109 @@ mod tests {
             ),
             MissingDirChoice::UseDefault
         );
+        // 日文标签（取自实际对话框使用的按钮表）
+        let ja = startup_dialog_buttons("ja");
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom(ja.retry.to_string()),
+                ja.retry,
+                ja.use_default
+            ),
+            MissingDirChoice::Retry
+        );
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom(ja.use_default.to_string()),
+                ja.retry,
+                ja.use_default
+            ),
+            MissingDirChoice::UseDefault
+        );
+        assert_eq!(
+            map_missing_dir_dialog_result(
+                &MessageDialogResult::Custom(ja.exit.to_string()),
+                ja.retry,
+                ja.use_default
+            ),
+            MissingDirChoice::Exit
+        );
+    }
+
+    const STARTUP_DIALOG_LANGUAGES: [&str; 4] = ["zh", "zh-TW", "ja", "en"];
+
+    #[test]
+    fn startup_dialog_buttons_cover_all_languages_and_default_to_english() {
+        let mut seen = std::collections::HashSet::new();
+        for lang in STARTUP_DIALOG_LANGUAGES {
+            let buttons = startup_dialog_buttons(lang);
+            assert!(!buttons.retry.is_empty() && !buttons.use_default.is_empty());
+            assert!(!buttons.exit.is_empty());
+            // 三个按钮标签必须互不相同，否则 Custom(label) 无法区分
+            assert_ne!(buttons.retry, buttons.use_default, "{lang}");
+            assert_ne!(buttons.retry, buttons.exit, "{lang}");
+            assert_ne!(buttons.use_default, buttons.exit, "{lang}");
+            seen.insert(buttons.use_default);
+        }
+        assert_eq!(seen.len(), 4, "each language has its own labels");
+        assert_eq!(startup_dialog_buttons("de"), startup_dialog_buttons("en"));
+    }
+
+    #[test]
+    fn startup_dialog_texts_cover_all_languages() {
+        let db = std::path::Path::new("/data/cc-switch.db");
+        let missing = std::path::Path::new("/mnt/external/cc-switch");
+        let default_dir = std::path::Path::new("/home/u/.cc-switch");
+        let mut titles = std::collections::HashSet::new();
+        for lang in STARTUP_DIALOG_LANGUAGES {
+            let buttons = startup_dialog_buttons(lang);
+
+            let migration = migration_error_dialog_text(lang, "boom-1");
+            assert!(migration.message.contains("boom-1"), "{lang}");
+            assert!(migration.message.contains(buttons.retry), "{lang}");
+            assert!(migration.message.contains(buttons.exit), "{lang}");
+
+            let db_init = database_init_error_dialog_text(lang, db, "boom-2");
+            assert!(db_init.message.contains("boom-2"), "{lang}");
+            assert!(db_init.message.contains("/data/cc-switch.db"), "{lang}");
+            assert!(db_init.message.contains(buttons.retry), "{lang}");
+            assert!(db_init.message.contains(buttons.exit), "{lang}");
+
+            let missing_dir = missing_config_dir_dialog_text(lang, missing, default_dir);
+            assert!(missing_dir.message.contains("/mnt/external/cc-switch"));
+            assert!(missing_dir.message.contains("/home/u/.cc-switch"));
+            assert!(missing_dir.message.contains(buttons.retry), "{lang}");
+            assert!(missing_dir.message.contains(buttons.use_default), "{lang}");
+            assert!(missing_dir.message.contains(buttons.exit), "{lang}");
+
+            titles.insert(migration.title);
+            titles.insert(db_init.title);
+            titles.insert(missing_dir.title);
+        }
+        // 4 种语言 × 3 个对话框，标题各不相同（zh-TW 不再复用简体）
+        assert_eq!(titles.len(), 12);
+
+        // 未知语言回退英文
+        assert_eq!(
+            migration_error_dialog_text("fr", "e"),
+            migration_error_dialog_text("en", "e")
+        );
+        assert_eq!(
+            missing_config_dir_dialog_text("fr", missing, default_dir),
+            missing_config_dir_dialog_text("en", missing, default_dir)
+        );
+    }
+
+    #[test]
+    fn startup_dialog_texts_use_the_expected_scripts() {
+        let has_kana = |s: &str| s.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+        let ja = migration_error_dialog_text("ja", "e");
+        assert!(has_kana(ja.title) && has_kana(&ja.message));
+        let en = database_init_error_dialog_text("en", std::path::Path::new("/x"), "e");
+        assert!(!en.message.chars().any(|c| c >= '\u{3040}'));
+        let zh = migration_error_dialog_text("zh", "e");
+        let zh_tw = migration_error_dialog_text("zh-TW", "e");
+        assert!(zh.message.contains("迁移") && !zh.message.contains("遷移"));
+        assert!(zh_tw.message.contains("遷移") && !zh_tw.message.contains("迁移"));
     }
 
     #[test]
