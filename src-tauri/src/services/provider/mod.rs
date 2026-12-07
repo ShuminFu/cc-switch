@@ -3943,7 +3943,7 @@ impl ProviderService {
         // Backfill while the old snippet is still stored: the strip must
         // remove exactly what the last live write merged in, and it must run
         // before the legacy migration rewrites the stored settings.
-        Self::backfill_live_edits_before_snippet_change(state, app_type);
+        Self::backfill_live_edits_before_snippet_change(state, app_type, old_snippet.as_deref());
 
         if let Some(legacy_snippet) = old_snippet
             .as_deref()
@@ -3978,7 +3978,18 @@ impl ProviderService {
     /// Codex MCP projection, catalog, unified session bucket and bearer token)
     /// and is saved only when it differs from the stored settings. Failures
     /// are logged and never block the snippet save.
-    fn backfill_live_edits_before_snippet_change(state: &AppState, app_type: &AppType) {
+    ///
+    /// A legacy provider (no explicit common config flag) whose stored
+    /// settings embed `old_snippet` is compared and saved in the form the
+    /// legacy migration gives it (flag set, snippet removed). Live minus the
+    /// snippet would otherwise look like an edit, and the saved settings would
+    /// no longer embed the snippet, so the migration that follows would not
+    /// recognize the provider and it would lose the common config.
+    fn backfill_live_edits_before_snippet_change(
+        state: &AppState,
+        app_type: &AppType,
+        old_snippet: Option<&str>,
+    ) {
         let provider = match load_effective_current_provider(state, app_type) {
             Ok(Some(provider)) => provider,
             Ok(None) => return,
@@ -4003,6 +4014,11 @@ impl ProviderService {
                 return;
             }
         };
+
+        let provider = old_snippet
+            .filter(|snippet| !snippet.trim().is_empty())
+            .and_then(|snippet| Self::legacy_common_config_migration(app_type, &provider, snippet))
+            .unwrap_or(provider);
 
         let mut candidate = strip_common_config_from_live_settings(
             state.db.as_ref(),
@@ -4052,46 +4068,62 @@ impl ProviderService {
         let providers = state.db.get_all_providers(app_type.as_str())?;
 
         for provider in providers.values() {
-            if provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.common_config_enabled)
-                .is_some()
+            if let Some(updated_provider) =
+                Self::legacy_common_config_migration(&app_type, provider, legacy_snippet)
             {
-                continue;
+                state
+                    .db
+                    .save_provider(app_type.as_str(), &updated_provider)?;
             }
-
-            if !live::provider_uses_common_config(&app_type, provider, Some(legacy_snippet)) {
-                continue;
-            }
-
-            let mut updated_provider = provider.clone();
-            updated_provider
-                .meta
-                .get_or_insert_with(Default::default)
-                .common_config_enabled = Some(true);
-
-            match live::remove_common_config_from_settings(
-                &app_type,
-                &updated_provider.settings_config,
-                legacy_snippet,
-            ) {
-                Ok(settings) => updated_provider.settings_config = settings,
-                Err(err) => {
-                    log::warn!(
-                        "Failed to normalize legacy common config for {} provider '{}': {err}",
-                        app_type.as_str(),
-                        updated_provider.id
-                    );
-                }
-            }
-
-            state
-                .db
-                .save_provider(app_type.as_str(), &updated_provider)?;
         }
 
         Ok(())
+    }
+
+    /// What [`Self::migrate_legacy_common_config_usage`] makes of `provider`:
+    /// `None` unless it is a legacy provider (no explicit common config flag)
+    /// whose stored settings embed `legacy_snippet`; then the provider marked
+    /// as using the common config, with the snippet removed from its settings.
+    fn legacy_common_config_migration(
+        app_type: &AppType,
+        provider: &Provider,
+        legacy_snippet: &str,
+    ) -> Option<Provider> {
+        if provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.common_config_enabled)
+            .is_some()
+        {
+            return None;
+        }
+
+        if !live::provider_uses_common_config(app_type, provider, Some(legacy_snippet)) {
+            return None;
+        }
+
+        let mut updated_provider = provider.clone();
+        updated_provider
+            .meta
+            .get_or_insert_with(Default::default)
+            .common_config_enabled = Some(true);
+
+        match live::remove_common_config_from_settings(
+            app_type,
+            &updated_provider.settings_config,
+            legacy_snippet,
+        ) {
+            Ok(settings) => updated_provider.settings_config = settings,
+            Err(err) => {
+                log::warn!(
+                    "Failed to normalize legacy common config for {} provider '{}': {err}",
+                    app_type.as_str(),
+                    updated_provider.id
+                );
+            }
+        }
+
+        Some(updated_provider)
     }
 
     pub fn migrate_legacy_common_config_usage_if_needed(

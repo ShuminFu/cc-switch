@@ -3455,6 +3455,79 @@ fn set_common_config_snippet_keeps_claude_internal_fields_on_backfill() {
     assert_eq!(stored["enabledPlugins"], json!({ "x": true }));
 }
 
+/// A legacy provider (no explicit common config flag) whose stored settings
+/// still embed the old snippet must end up migrated, with the new snippet in
+/// live, whether or not live carries an external edit.
+#[test]
+fn set_common_config_snippet_migrates_legacy_provider_on_backfill() {
+    for external_edit in [false, true] {
+        let _guard = lock_test_mutex();
+        reset_test_fs();
+        let _home = ensure_test_home();
+
+        let mut legacy_settings = claude_settings();
+        legacy_settings["includeCoAuthoredBy"] = json!(false);
+        let state =
+            claude_common_config_state(legacy_settings, r#"{ "includeCoAuthoredBy": false }"#);
+        let mut provider = state
+            .db
+            .get_provider_by_id(COMMON_CONFIG_PROVIDER, AppType::Claude.as_str())
+            .expect("read provider")
+            .expect("provider exists");
+        provider.meta = None;
+        state
+            .db
+            .save_provider(AppType::Claude.as_str(), &provider)
+            .expect("make the provider legacy");
+        if external_edit {
+            let mut live = read_claude_live();
+            live["enabledPlugins"] = json!({ "x": true });
+            write_claude_live(&live);
+        }
+
+        ProviderService::set_common_config_snippet(
+            &state,
+            "claude",
+            r#"{ "includeCoAuthoredBy": false, "theme": "dark" }"#.to_string(),
+        )
+        .expect("save snippet");
+
+        let live_after = read_claude_live();
+        assert_eq!(
+            live_after["theme"],
+            json!("dark"),
+            "external_edit={external_edit}: the new snippet must reach live, got: {live_after}"
+        );
+        assert_eq!(live_after["includeCoAuthoredBy"], json!(false));
+
+        let provider = state
+            .db
+            .get_provider_by_id(COMMON_CONFIG_PROVIDER, AppType::Claude.as_str())
+            .expect("read provider")
+            .expect("provider exists");
+        assert_eq!(
+            provider.meta.as_ref().and_then(|m| m.common_config_enabled),
+            Some(true),
+            "external_edit={external_edit}: the legacy provider must be migrated"
+        );
+        assert!(
+            provider
+                .settings_config
+                .get("includeCoAuthoredBy")
+                .is_none(),
+            "external_edit={external_edit}: snippet keys stay out of storage, got: {}",
+            provider.settings_config
+        );
+        if external_edit {
+            assert_eq!(
+                provider.settings_config["enabledPlugins"],
+                json!({ "x": true })
+            );
+            assert_eq!(live_after["enabledPlugins"], json!({ "x": true }));
+        }
+    }
+}
+
 #[test]
 fn set_common_config_snippet_under_takeover_updates_backup_only() {
     let _guard = lock_test_mutex();
