@@ -4,10 +4,14 @@
 //! 所有用例都标 `#[serial]`：harness 会改写 HOME、全局 settings 与进程级代理端口。
 //! 客户端使用不走环境代理的 reqwest，或在需要精确控制请求头大小写时使用裸 TCP。
 
+use super::media_sanitizer::UNSUPPORTED_IMAGE_MARKER;
 use super::test_support::{
-    claude_messages_body, e2e_client, poll_until, request_log_rows, send_raw_http,
-    start_proxy_with_claude_providers, MockResponse, MockUpstream,
+    anthropic_error_body, claude_body_with_budget, claude_body_with_image,
+    claude_body_with_signed_thinking, claude_messages_body, e2e_client, poll_until,
+    request_log_rows, send_raw_http, start_proxy_with_claude_providers, E2eProxy, MockAction,
+    MockResponse, MockUpstream, RequestLogRow,
 };
+use super::types::{ProviderHealth, RectifierConfig};
 use serde_json::{json, Value};
 use serial_test::serial;
 use std::time::Duration;
@@ -249,6 +253,463 @@ async fn e2e_failed_request_logging_follows_runtime_switch() {
     assert_eq!(send().await, 400);
     assert_eq!(request_log_rows(&proxy.db).len(), 2);
     assert_eq!(upstream.request_count(), 3);
+
+    proxy.stop().await;
+}
+
+// ============================================================================
+// 同一供应商的整流 / media 降级重试（forward_with_retry_inner）
+// ============================================================================
+
+/// 触发 thinking 签名整流器（invalid + signature + thinking + block）
+const SIGNATURE_ERROR: &str = "messages.1.content.0: Invalid 'signature' in 'thinking' block";
+/// 触发 thinking budget 整流器（budget_tokens + thinking + 1024 约束）
+const BUDGET_ERROR: &str = "thinking.budget_tokens: Input should be greater than or equal to 1024";
+/// 触发 media 降级（提到 image + 不支持）
+const IMAGE_ERROR: &str = "This model does not support image input";
+
+fn respond_error(status: u16, message: &str) -> MockAction {
+    MockAction::Respond(MockResponse::json(status, &anthropic_error_body(message)))
+}
+
+fn respond_server_error() -> MockAction {
+    MockAction::Respond(MockResponse::json(
+        500,
+        &json!({"type": "error", "error": {"type": "api_error", "message": "overloaded"}}),
+    ))
+}
+
+fn respond_ok(text: &str) -> MockAction {
+    MockAction::Respond(MockResponse::json(200, &claude_message_response(text)))
+}
+
+/// 请求体中 thinking / redacted_thinking 块与残留 signature 字段的总数
+fn thinking_artifacts(body: &Value) -> usize {
+    body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|block| {
+            matches!(
+                block["type"].as_str(),
+                Some("thinking" | "redacted_thinking")
+            ) || block.get("signature").is_some()
+        })
+        .count()
+}
+
+/// 经代理发送一个非流式 Messages 请求，返回 `(状态码, JSON 响应体)`
+async fn post_messages(proxy: &E2eProxy, body: &Value) -> (u16, Value) {
+    let response = e2e_client()
+        .post(proxy.url("/v1/messages"))
+        .json(body)
+        .send()
+        .await
+        .expect("send request through proxy");
+    let status = response.status().as_u16();
+    let body = response.json().await.expect("JSON response");
+    (status, body)
+}
+
+/// 等待成功请求的用量行写入（后台任务），并断言整个请求只记录了这一行
+async fn single_log_row(proxy: &E2eProxy) -> RequestLogRow {
+    poll_until(Duration::from_secs(3), || async {
+        (!request_log_rows(&proxy.db).is_empty()).then_some(())
+    })
+    .await
+    .expect("request log row within 3s");
+    let rows = request_log_rows(&proxy.db);
+    assert_eq!(rows.len(), 1, "one client request, one log row: {rows:?}");
+    rows.into_iter().next().unwrap()
+}
+
+async fn provider_health(proxy: &E2eProxy, provider_id: &str) -> ProviderHealth {
+    proxy
+        .db
+        .get_provider_health(provider_id, "claude")
+        .await
+        .expect("provider health")
+}
+
+/// 成功结果在熔断器闭合时异步记录：轮询直到写入
+async fn wait_for_health_success(proxy: &E2eProxy, provider_id: &str) -> ProviderHealth {
+    poll_until(Duration::from_secs(3), || async {
+        let health = provider_health(proxy, provider_id).await;
+        health.last_success_at.is_some().then_some(health)
+    })
+    .await
+    .unwrap_or_else(|| panic!("{provider_id} success not recorded within 3s"))
+}
+
+#[tokio::test]
+#[serial]
+async fn e2e_signature_rectifier_retries_same_provider() {
+    let upstream = MockUpstream::start(vec![
+        respond_error(400, SIGNATURE_ERROR),
+        respond_ok("rectified"),
+    ])
+    .await;
+    let proxy = start_proxy_with_claude_providers(&[&upstream]).await;
+    let original = claude_body_with_signed_thinking();
+
+    let (status, body) = post_messages(&proxy, &original).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, claude_message_response("rectified"));
+    let requests = upstream.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "one rectified retry on the same upstream"
+    );
+    let first = requests[0].body_json();
+    assert_eq!(first["messages"], original["messages"]);
+    assert_eq!(thinking_artifacts(&first), 2);
+    let retry = requests[1].body_json();
+    assert_eq!(thinking_artifacts(&retry), 0, "{retry}");
+    assert_eq!(
+        retry["messages"][1]["content"],
+        json!([{"type": "text", "text": "pong"}])
+    );
+    assert_eq!(retry["messages"][2], original["messages"][2]);
+    assert_eq!(
+        retry["thinking"], original["thinking"],
+        "no tool_use, so top-level thinking stays"
+    );
+
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.total_requests, 1);
+    assert_eq!(status.success_requests, 1);
+    assert_eq!(status.failed_requests, 0);
+    assert_eq!(status.failover_count, 0);
+    assert_eq!(status.last_error, None);
+
+    let row = single_log_row(&proxy).await;
+    assert_eq!((row.provider_id.as_str(), row.status_code), ("p1", 200));
+    let health = wait_for_health_success(&proxy, "p1").await;
+    assert_eq!(health.consecutive_failures, 0);
+    assert_eq!(
+        health.last_failure_at, None,
+        "the rectified 400 must not count against the provider"
+    );
+
+    proxy.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn e2e_signature_rectifier_retry_5xx_fails_over_with_original_body() {
+    let p1 = MockUpstream::start(vec![
+        respond_error(400, SIGNATURE_ERROR),
+        respond_server_error(),
+    ])
+    .await;
+    let p2 = MockUpstream::start(vec![respond_ok("from p2")]).await;
+    let proxy = start_proxy_with_claude_providers(&[&p1, &p2]).await;
+    let original = claude_body_with_signed_thinking();
+
+    let (status, body) = post_messages(&proxy, &original).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, claude_message_response("from p2"));
+    let p1_requests = p1.requests();
+    assert_eq!(p1_requests.len(), 2);
+    assert_eq!(thinking_artifacts(&p1_requests[0].body_json()), 2);
+    assert_eq!(thinking_artifacts(&p1_requests[1].body_json()), 0);
+    let p2_requests = p2.requests();
+    assert_eq!(p2_requests.len(), 1);
+    let p2_body = p2_requests[0].body_json();
+    assert_eq!(
+        p2_body["messages"], original["messages"],
+        "the next provider gets the original body, thinking blocks intact"
+    );
+
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.total_requests, 1);
+    assert_eq!(status.success_requests, 1);
+    assert_eq!(status.failed_requests, 0);
+    assert_eq!(status.failover_count, 1);
+    assert_eq!(status.current_provider_id.as_deref(), Some("p2"));
+    assert_eq!(status.last_error, None);
+
+    let row = single_log_row(&proxy).await;
+    assert_eq!((row.provider_id.as_str(), row.status_code), ("p2", 200));
+    // Only the failed retry counts against p1 (the rectified 400 does not).
+    let p1_health = provider_health(&proxy, "p1").await;
+    assert_eq!(p1_health.consecutive_failures, 1);
+    assert!(p1_health.last_failure_at.is_some());
+    assert_eq!(
+        wait_for_health_success(&proxy, "p2")
+            .await
+            .consecutive_failures,
+        0
+    );
+
+    proxy.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn e2e_signature_rectifier_runs_independently_per_provider() {
+    let p1 = MockUpstream::start(vec![
+        respond_error(400, SIGNATURE_ERROR),
+        respond_server_error(),
+    ])
+    .await;
+    let p2 = MockUpstream::start(vec![
+        respond_error(400, SIGNATURE_ERROR),
+        respond_ok("p2 rectified"),
+    ])
+    .await;
+    let proxy = start_proxy_with_claude_providers(&[&p1, &p2]).await;
+    let original = claude_body_with_signed_thinking();
+
+    let (status, body) = post_messages(&proxy, &original).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, claude_message_response("p2 rectified"));
+    assert_eq!(p1.request_count(), 2);
+    let p2_requests = p2.requests();
+    assert_eq!(
+        p2_requests.len(),
+        2,
+        "p2 is rectified on its own, not short-circuited by p1's retry"
+    );
+    assert_eq!(p2_requests[0].body_json()["messages"], original["messages"]);
+    assert_eq!(thinking_artifacts(&p2_requests[1].body_json()), 0);
+
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.total_requests, 1);
+    assert_eq!(status.success_requests, 1);
+    assert_eq!(status.failed_requests, 0);
+    assert_eq!(status.failover_count, 1);
+    assert_eq!(status.current_provider_id.as_deref(), Some("p2"));
+
+    let row = single_log_row(&proxy).await;
+    assert_eq!((row.provider_id.as_str(), row.status_code), ("p2", 200));
+    assert_eq!(provider_health(&proxy, "p1").await.consecutive_failures, 1);
+    let p2_health = wait_for_health_success(&proxy, "p2").await;
+    assert_eq!(p2_health.last_failure_at, None);
+
+    proxy.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn e2e_signature_rectifier_retry_4xx_returns_error() {
+    let retry_error = "messages: roles must alternate between user and assistant";
+    let p1 = MockUpstream::start(vec![
+        respond_error(400, SIGNATURE_ERROR),
+        respond_error(400, retry_error),
+    ])
+    .await;
+    let p2 = MockUpstream::start(vec![respond_ok("must not be reached")]).await;
+    let proxy = start_proxy_with_claude_providers(&[&p1, &p2]).await;
+
+    let (status, body) = post_messages(&proxy, &claude_body_with_signed_thinking()).await;
+
+    assert_eq!(status, 400);
+    assert_eq!(
+        body,
+        anthropic_error_body(retry_error),
+        "the retry's error is returned"
+    );
+    assert_eq!(p1.request_count(), 2);
+    assert_eq!(p2.request_count(), 0, "a client error must not fail over");
+
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.total_requests, 1);
+    assert_eq!(status.success_requests, 0);
+    assert_eq!(status.failed_requests, 1);
+    assert_eq!(status.failover_count, 0);
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("roles must alternate")),
+        "{:?}",
+        status.last_error
+    );
+
+    let rows = request_log_rows(&proxy.db);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].provider_id.as_str(), rows[0].status_code),
+        ("p1", 400)
+    );
+    assert!(
+        rows[0]
+            .error_message
+            .as_deref()
+            .is_some_and(|message| message.contains("roles must alternate")),
+        "{:?}",
+        rows[0].error_message
+    );
+    let p1_health = provider_health(&proxy, "p1").await;
+    assert_eq!(
+        (p1_health.consecutive_failures, p1_health.last_failure_at),
+        (0, None),
+        "client errors leave provider health untouched"
+    );
+
+    proxy.stop().await;
+}
+
+/// RECT-006：签名错误但请求里没有可整流的内容 → 不重试，按客户端错误返回。
+#[tokio::test]
+#[serial]
+async fn e2e_signature_rectifier_without_thinking_returns_client_error() {
+    let upstream = MockUpstream::start(vec![
+        respond_error(400, SIGNATURE_ERROR),
+        respond_ok("must not be reached"),
+    ])
+    .await;
+    let proxy = start_proxy_with_claude_providers(&[&upstream]).await;
+
+    let (status, body) = post_messages(&proxy, &claude_messages_body(false)).await;
+
+    assert_eq!(status, 400);
+    assert_eq!(body, anthropic_error_body(SIGNATURE_ERROR));
+    assert_eq!(upstream.request_count(), 1, "nothing to rectify, no retry");
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.success_requests, 0);
+    assert_eq!(status.failed_requests, 1);
+    assert_eq!(request_log_rows(&proxy.db).len(), 1);
+
+    proxy.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn e2e_budget_rectifier_retries_with_adjusted_budget() {
+    let upstream = MockUpstream::start(vec![
+        respond_error(400, BUDGET_ERROR),
+        respond_ok("budget fixed"),
+    ])
+    .await;
+    let proxy = start_proxy_with_claude_providers(&[&upstream]).await;
+    let original = claude_body_with_budget(512);
+
+    let (status, body) = post_messages(&proxy, &original).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, claude_message_response("budget fixed"));
+    let requests = upstream.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "one budget-rectified retry on the same upstream"
+    );
+    let first = requests[0].body_json();
+    assert_eq!(first["thinking"]["budget_tokens"], 512);
+    assert_eq!(first["max_tokens"], 4096);
+    let retry = requests[1].body_json();
+    assert_eq!(
+        retry["thinking"],
+        json!({"type": "enabled", "budget_tokens": 32000})
+    );
+    assert_eq!(
+        retry["max_tokens"], 64000,
+        "max_tokens must exceed the budget"
+    );
+    assert_eq!(retry["messages"], original["messages"]);
+
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.total_requests, 1);
+    assert_eq!(status.success_requests, 1);
+    assert_eq!(status.failed_requests, 0);
+    assert_eq!(status.failover_count, 0);
+
+    let row = single_log_row(&proxy).await;
+    assert_eq!((row.provider_id.as_str(), row.status_code), ("p1", 200));
+    assert_eq!(
+        wait_for_health_success(&proxy, "p1").await.last_failure_at,
+        None
+    );
+
+    proxy.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn e2e_media_fallback_retries_with_marker() {
+    let upstream = MockUpstream::start(vec![
+        respond_error(400, IMAGE_ERROR),
+        respond_ok("text only answer"),
+    ])
+    .await;
+    let proxy = start_proxy_with_claude_providers(&[&upstream]).await;
+    let original = claude_body_with_image();
+
+    let (status, body) = post_messages(&proxy, &original).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, claude_message_response("text only answer"));
+    let requests = upstream.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "one media-fallback retry on the same upstream"
+    );
+    let first = requests[0].body_json();
+    assert_eq!(
+        first["messages"], original["messages"],
+        "the image is sent first (no proactive stripping for this model)"
+    );
+    let retry = requests[1].body_json();
+    let content = &retry["messages"][0]["content"];
+    assert_eq!(content[0], original["messages"][0]["content"][0]);
+    assert_eq!(
+        content[1],
+        json!({"type": "text", "text": UNSUPPORTED_IMAGE_MARKER})
+    );
+
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.total_requests, 1);
+    assert_eq!(status.success_requests, 1);
+    assert_eq!(status.failed_requests, 0);
+
+    let row = single_log_row(&proxy).await;
+    assert_eq!((row.provider_id.as_str(), row.status_code), ("p1", 200));
+
+    proxy.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn e2e_rectifier_disabled_does_not_retry() {
+    let upstream = MockUpstream::start(vec![
+        respond_error(400, SIGNATURE_ERROR),
+        respond_ok("must not be reached"),
+    ])
+    .await;
+    let proxy = start_proxy_with_claude_providers(&[&upstream]).await;
+    // 整流器配置按请求从数据库读取：代理启动后再关闭也立即生效
+    proxy
+        .db
+        .set_rectifier_config(&RectifierConfig {
+            enabled: false,
+            ..RectifierConfig::default()
+        })
+        .expect("disable rectifier");
+
+    let (status, body) = post_messages(&proxy, &claude_body_with_signed_thinking()).await;
+
+    assert_eq!(status, 400);
+    assert_eq!(body, anthropic_error_body(SIGNATURE_ERROR));
+    assert_eq!(
+        upstream.request_count(),
+        1,
+        "disabled rectifier must not retry"
+    );
+    let status = proxy.server.get_status().await;
+    assert_eq!(status.success_requests, 0);
+    assert_eq!(status.failed_requests, 1);
+    let rows = request_log_rows(&proxy.db);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].status_code, 400);
 
     proxy.stop().await;
 }
