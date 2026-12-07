@@ -1094,11 +1094,13 @@ mod tests {
         let temp = tempdir().expect("tempdir");
         let root = temp.path().join("skills");
         write_file(&root.join("skill-a/SKILL.md"), "a");
-        let extracted = temp.path().join("extracted");
-        write_file(&extracted.join("skill-b/SKILL.md"), "b");
+        // Short names: a socket path must fit in sun_path (104-108 bytes) even
+        // under a long TMPDIR.
+        let extracted = temp.path().join("x");
+        write_file(&extracted.join("b/SKILL.md"), "b");
         // Opening a socket fails (ENXIO) even as root, so copying the tree fails midway.
-        let _socket = std::os::unix::net::UnixListener::bind(extracted.join("skill-b/socket"))
-            .expect("bind socket");
+        let _socket =
+            std::os::unix::net::UnixListener::bind(extracted.join("b/s")).expect("bind socket");
 
         replace_ssot_root(&extracted, &root, &HashSet::new())
             .expect_err("copying a socket must fail the restore");
@@ -1107,7 +1109,7 @@ mod tests {
         assert_eq!(read_file(&root.join("skill-a/SKILL.md")), "a");
         assert_eq!(
             top_level_names(temp.path()),
-            string_set(&["extracted", "skills"]),
+            string_set(&["skills", "x"]),
             "the previous root must be moved back, leaving no backup"
         );
     }
