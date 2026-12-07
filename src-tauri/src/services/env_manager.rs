@@ -781,6 +781,7 @@ mod tests {
                 ("  A='1 2'  B=2\tC=3\n", 1, &["C"], "  A='1 2'  B=2\n"),
                 ("  A='1 2'  B=2\tC=3\n", 1, &["A", "B"], "  C=3\n"),
                 ("export A=1 B=2;\n", 1, &["A"], "export B=2;\n"),
+                ("export A=1 B=2 A=3\n", 1, &["A"], "export B=2\n"),
                 ("A=1 B=2 > /dev/null\n", 1, &["A"], "B=2 > /dev/null\n"),
                 ("export A=1 2>&1\necho ok\n", 1, &["A"], "echo ok\n"),
                 (

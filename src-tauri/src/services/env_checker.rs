@@ -505,9 +505,17 @@ fn scan_rc_content(path: &Path, content: &str, keywords: &[&str]) -> Vec<EnvConf
         .enumerate()
         .filter_map(|(index, line)| Some((index, parse_assignments(line)?)))
         .flat_map(|(index, parsed)| {
+            let names: Vec<&str> = parsed.assignments.iter().map(|a| a.name).collect();
             parsed
                 .assignments
                 .into_iter()
+                .enumerate()
+                // A name assigned twice on one line (`A=1 A=2`) is one variable with the
+                // last value; reporting it once keeps each (name, line) conflict unique.
+                .filter(move |(position, assignment)| {
+                    !names[position + 1..].contains(&assignment.name)
+                })
+                .map(|(_, assignment)| assignment)
                 .filter(|assignment| {
                     let upper = assignment.name.to_uppercase();
                     keywords.iter().any(|k| upper.contains(k))
@@ -758,7 +766,8 @@ mod tests {
         let content = "export ANTHROPIC_API_KEY=x OPENAI_API_KEY=y ANTHROPIC_MODEL='m 1'\n\
                        ANTHROPIC_BASE_URL=http://x claude\n\
                        export ANTHROPIC_BASE_URL=\"abc\" # note\n\
-                       export ANTHROPIC_AUTH_TOKEN=\"$(pass show k)\"\n";
+                       export ANTHROPIC_AUTH_TOKEN=\"$(pass show k)\"\n\
+                       export ANTHROPIC_MODEL=old OPENAI_API_KEY=y ANTHROPIC_MODEL=new\n";
         let conflicts = scan_rc_content(Path::new("/h/.bashrc"), content, &["ANTHROPIC"]);
         let found: Vec<_> = conflicts
             .iter()
@@ -777,6 +786,8 @@ mod tests {
                 ("ANTHROPIC_MODEL", "m 1", "/h/.bashrc:1"),
                 ("ANTHROPIC_BASE_URL", "abc", "/h/.bashrc:3"),
                 ("ANTHROPIC_AUTH_TOKEN", "$(pass show k)", "/h/.bashrc:4"),
+                // Assigned twice on one line: reported once, with the value that wins.
+                ("ANTHROPIC_MODEL", "new", "/h/.bashrc:5"),
             ]
         );
     }
