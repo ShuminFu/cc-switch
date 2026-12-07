@@ -1324,7 +1324,12 @@
     "pricingModelSourceInherit": "グローバル設定を継承",
     "pricingModelSourceRequest": "リクエストモデル",
     "pricingModelSourceResponse": "レスポンスモデル",
-    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択"
+    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
+    "spendLimits": "利用上限",
+    "spendLimitDaily": "1 日の上限（USD）",
+    "spendLimitMonthly": "1 か月の上限（USD）",
+    "spendLimitHint": "空白の場合は上限なし。プロバイダーカードに表示されるだけで、リクエストはブロックされません。",
+    "spendLimitInvalid": "利用上限は 0 以上の数値で入力してください"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

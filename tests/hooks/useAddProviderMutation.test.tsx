@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAddProviderMutation } from "@/lib/query/mutations";
+import { usageKeys } from "@/lib/query/usage";
 import type { Provider } from "@/types";
 
 const apiMocks = vi.hoisted(() => ({
@@ -54,7 +55,7 @@ function createWrapper() {
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
 
-  return { wrapper };
+  return { wrapper, queryClient };
 }
 
 beforeEach(() => {
@@ -166,5 +167,25 @@ describe("useAddProviderMutation", () => {
     expect(apiMocks.getAll).toHaveBeenCalledWith("codex");
     expect(apiMocks.add).not.toHaveBeenCalled();
     expect(persistedProvider).toEqual(seedProvider);
+  });
+
+  it("refreshes the card spend overview so a new provider's limits show at once", async () => {
+    const { wrapper, queryClient } = createWrapper();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const { result } = renderHook(() => useAddProviderMutation("claude"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        name: "Limited Relay",
+        settingsConfig: { env: {} },
+        meta: { limitDailyUsd: "5" },
+      });
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: usageKeys.providerSpend("claude"),
+    });
   });
 });

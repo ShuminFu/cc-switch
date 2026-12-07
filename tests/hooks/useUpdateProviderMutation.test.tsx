@@ -95,6 +95,24 @@ describe("useUpdateProviderMutation", () => {
     });
   });
 
+  it("refreshes the card spend overview so edited limits show at once", async () => {
+    const { wrapper, invalidateSpy } = createWrapper();
+    const provider = createProvider({
+      meta: { limitDailyUsd: "5", limitMonthlyUsd: "100" },
+    });
+    const { result } = renderHook(() => useUpdateProviderMutation("claude"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync({ provider });
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: usageKeys.providerSpend("claude"),
+    });
+  });
+
   it("also invalidates the previous usage query when provider id changes", async () => {
     const { wrapper, invalidateSpy } = createWrapper();
     const provider = createProvider({ id: "provider-new" });

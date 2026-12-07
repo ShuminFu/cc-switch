@@ -89,6 +89,7 @@ import { parseOmoOtherFieldsObject } from "@/types/omo";
 import {
   ProviderAdvancedConfig,
   type PricingModelSourceOption,
+  type ProviderSpendLimits,
 } from "./ProviderAdvancedConfig";
 import {
   useProviderCategory,
@@ -306,6 +307,10 @@ function ProviderFormFull({
       initialData?.meta?.pricingModelSource,
     ),
   }));
+  const [spendLimits, setSpendLimits] = useState<ProviderSpendLimits>(() => ({
+    daily: initialData?.meta?.limitDailyUsd ?? "",
+    monthly: initialData?.meta?.limitMonthlyUsd ?? "",
+  }));
 
   const { category } = useProviderCategory({
     appId,
@@ -316,6 +321,11 @@ function ProviderFormFull({
   const isOmoCategory = appId === "opencode" && category === "omo";
   const isOmoSlimCategory = appId === "opencode" && category === "omo-slim";
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
+  const showAdvancedConfig =
+    !isAnyOmoCategory &&
+    appId !== "opencode" &&
+    appId !== "openclaw" &&
+    appId !== "hermes";
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -336,6 +346,10 @@ function ProviderFormFull({
       pricingModelSource: normalizePricingSource(
         initialData?.meta?.pricingModelSource,
       ),
+    });
+    setSpendLimits({
+      daily: initialData?.meta?.limitDailyUsd ?? "",
+      monthly: initialData?.meta?.limitMonthlyUsd ?? "",
     });
     setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
     setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
@@ -1122,6 +1136,20 @@ function ProviderFormFull({
       return;
     }
 
+    if (
+      showAdvancedConfig &&
+      [spendLimits.daily, spendLimits.monthly].some(
+        (limit) => limit.trim() && !isNonNegativeDecimalString(limit),
+      )
+    ) {
+      toast.error(
+        t("providerAdvanced.spendLimitInvalid", {
+          defaultValue: "消费限额必须为非负数",
+        }),
+      );
+      return;
+    }
+
     // opencode / openclaw / hermes: providerKey 是主键 ID，空 / 格式不合法 /
     // 重复 / 状态加载中都属于完整性约束，保留硬拒绝（mutations 层也会 throw，
     // 软化只会让错误更晦涩）
@@ -1469,6 +1497,8 @@ function ProviderFormFull({
         pricingConfig.enabled && pricingConfig.pricingModelSource !== "inherit"
           ? pricingConfig.pricingModelSource
           : undefined,
+      limitDailyUsd: spendLimits.daily.trim() || undefined,
+      limitMonthlyUsd: spendLimits.monthly.trim() || undefined,
       apiFormat:
         appId === "claude" && category !== "official"
           ? localApiFormat
@@ -2240,15 +2270,14 @@ function ProviderFormFull({
             </>
           )}
 
-          {!isAnyOmoCategory &&
-            appId !== "opencode" &&
-            appId !== "openclaw" &&
-            appId !== "hermes" && (
-              <ProviderAdvancedConfig
-                pricingConfig={pricingConfig}
-                onPricingConfigChange={setPricingConfig}
-              />
-            )}
+          {showAdvancedConfig && (
+            <ProviderAdvancedConfig
+              pricingConfig={pricingConfig}
+              onPricingConfigChange={setPricingConfig}
+              spendLimits={spendLimits}
+              onSpendLimitsChange={setSpendLimits}
+            />
+          )}
 
           {showButtons && (
             <div className="flex justify-end gap-2">
