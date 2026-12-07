@@ -323,6 +323,8 @@ export function ProviderPresetSelector({
               })}
               className="w-60 h-8"
               autoFocus
+              // Filtering presets is not an edit of the provider.
+              data-dirty-ignore=""
             />
           )}
           <Button
