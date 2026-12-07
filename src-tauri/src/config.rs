@@ -383,6 +383,43 @@ pub fn create_private_dir_all(path: &Path) -> Result<(), AppError> {
     set_unix_mode(path, 0o700)
 }
 
+/// Whether the app config dir must be owner-only strictly: true for the
+/// default dir, false under a user-chosen config-dir override, which may sit
+/// on a file system without unix permissions (SMB/vfat/FUSE mounts) where
+/// every chmod fails.
+fn app_config_dir_is_strict() -> bool {
+    crate::app_store::get_app_config_dir_override().is_none()
+}
+
+/// Create a backups dir under the app config dir and restrict it to the
+/// owner (`0700`): backups hold provider keys. A failed chmod is fatal for
+/// the default config dir and only logged under a config-dir override, like
+/// the database backups dir.
+pub(crate) fn create_app_backup_dir(dir: &Path) -> Result<(), AppError> {
+    if app_config_dir_is_strict() {
+        return create_private_dir_all(dir);
+    }
+    fs::create_dir_all(dir).map_err(|e| AppError::io(dir, e))?;
+    if let Err(e) = set_unix_mode(dir, 0o700) {
+        log::warn!(
+            "无法将备份目录 {} 的权限设置为 700（自定义配置目录所在的文件系统可能不支持 unix 权限）: {e}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// Write options for backup files under the app config dir: owner-only
+/// (`0600`), with a failed final chmod only logged under a config-dir
+/// override (see [`create_app_backup_dir`]).
+pub(crate) fn app_backup_file_options() -> AtomicWriteOptions {
+    if app_config_dir_is_strict() {
+        OWNER_ONLY_FILE
+    } else {
+        PREFER_OWNER_ONLY_FILE
+    }
+}
+
 /// Permission policy applied by [`atomic_write_with_options`].
 ///
 /// Modes are unix permission bits; on other platforms they are ignored.
@@ -606,6 +643,16 @@ pub(crate) fn with_failing_dir_chmod<T>(f: impl FnOnce() -> T) -> T {
     FAIL_DIR_CHMOD.with(|fail| fail.set(true));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     FAIL_DIR_CHMOD.with(|fail| fail.set(false));
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Run `f` with the app config dir overridden to `dir` on this thread
+/// (test-only), as a user-chosen config-dir override does.
+#[cfg(all(unix, test))]
+pub(crate) fn with_app_config_dir_override<T>(dir: PathBuf, f: impl FnOnce() -> T) -> T {
+    crate::app_store::set_app_config_dir_override_for_test(Some(dir));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    crate::app_store::set_app_config_dir_override_for_test(None);
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 

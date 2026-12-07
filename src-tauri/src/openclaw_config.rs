@@ -4,8 +4,8 @@
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
 use crate::config::{
-    atomic_write_with_options, backup_live_file_once, create_private_dir_all, get_app_config_dir,
-    OWNER_ONLY_FILE, PRIVATE_NEW_FILE,
+    app_backup_file_options, atomic_write_with_options, backup_live_file_once,
+    create_app_backup_dir, get_app_config_dir, PRIVATE_NEW_FILE,
 };
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
@@ -433,8 +433,9 @@ fn set_agents_defaults_field(key: &str, value: Value) -> Result<OpenClawWriteOut
 
 fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
     let backup_dir = get_app_config_dir().join("backups").join("openclaw");
-    // Backups hold every provider's key: owner-only dir and files.
-    create_private_dir_all(&backup_dir)?;
+    // Backups hold every provider's key: owner-only dir and files (best
+    // effort under a config-dir override).
+    create_app_backup_dir(&backup_dir)?;
 
     let base_id = format!("openclaw_{}", Local::now().format("%Y%m%d_%H%M%S"));
     let mut filename = format!("{base_id}.json5");
@@ -447,7 +448,7 @@ fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write_with_options(&backup_path, source.as_bytes(), OWNER_ONLY_FILE)?;
+    atomic_write_with_options(&backup_path, source.as_bytes(), app_backup_file_options())?;
     cleanup_openclaw_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -1283,6 +1284,42 @@ mod tests {
             assert_eq!(fs::read_to_string(&backup_path).unwrap(), source);
             // The existing live config keeps its mode.
             assert_eq!(mode_of(config_path), 0o644);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn openclaw_backup_chmod_failure_is_fatal_only_without_config_dir_override() {
+        let source = "{\n  models: {\n    mode: 'merge',\n    providers: {},\n  },\n}\n";
+        let write = || write_root_section("env", |_| Ok(Some(json!({ "TOKEN": "value" }))));
+
+        with_test_paths(source, |config_path| {
+            // Default config dir: the owner-only backup dir stays mandatory.
+            assert!(crate::config::with_failing_dir_chmod(write).is_err());
+            assert_eq!(
+                fs::read_to_string(config_path).unwrap(),
+                source,
+                "no write without a backup"
+            );
+
+            // A config-dir override on a file system without unix permissions:
+            // the backup dir and file are restricted best effort.
+            let override_dir = config_path
+                .parent()
+                .unwrap()
+                .with_file_name("custom-cc-switch");
+            let outcome = crate::config::with_app_config_dir_override(override_dir.clone(), || {
+                crate::config::with_failing_dir_chmod(|| {
+                    crate::config::with_failing_final_chmod(write)
+                })
+            })
+            .expect("write under a config-dir override");
+
+            let backup_path = PathBuf::from(outcome.backup_path.expect("backup taken"));
+            assert!(backup_path.starts_with(&override_dir));
+            assert_eq!(fs::read_to_string(&backup_path).unwrap(), source);
+            assert!(fs::read_to_string(config_path).unwrap().contains("TOKEN"));
         });
     }
 
