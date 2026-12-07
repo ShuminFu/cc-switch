@@ -1494,7 +1494,17 @@ impl SkillService {
         search_sources.push((ssot_dir.clone(), "cc-switch".to_string()));
 
         for selection in imports {
-            let dir_name = selection.directory;
+            // 目录名来自前端，按安装名规则校验（单段、无路径分隔符、不以点开头、无首尾空白）。
+            let dir_name = match Self::sanitize_install_name(&selection.directory) {
+                Some(name) if name == selection.directory => name,
+                _ => {
+                    log::warn!(
+                        "Skip importing skill with invalid directory name: {:?}",
+                        selection.directory
+                    );
+                    continue;
+                }
+            };
             // 在所有候选目录中查找
             let mut source_path: Option<PathBuf> = None;
 
@@ -1524,7 +1534,7 @@ impl SkillService {
             // 复制到 SSOT
             let dest = ssot_dir.join(&dir_name);
             if !dest.exists() {
-                Self::copy_dir_recursive(&source, &dest)?;
+                Self::install_dir_atomically(&source, &dest)?;
             }
 
             // 解析元数据
@@ -1561,12 +1571,46 @@ impl SkillService {
             // 保存到数据库
             db.save_skill(&skill)?;
 
+            Self::link_imported_skill_into_new_apps(&skill);
+
             imported.push(skill);
         }
 
         log::info!("成功导入 {} 个 Skills", imported.len());
 
         Ok(imported)
+    }
+
+    /// 把刚导入的 Skill 同步到用户勾选、但目录中还没有同名条目的应用。
+    ///
+    /// 已存在的条目（包括导入来源本身）一律不动；同步失败只记录警告，不影响导入结果。
+    fn link_imported_skill_into_new_apps(skill: &InstalledSkill) {
+        for app in skill.apps.enabled_apps() {
+            let entry = match Self::get_app_skills_dir(&app) {
+                Ok(dir) => dir.join(&skill.directory),
+                Err(err) => {
+                    log::warn!(
+                        "导入后同步 Skill {} 到 {app:?} 失败: {err:#}",
+                        skill.directory
+                    );
+                    continue;
+                }
+            };
+            match fs::symlink_metadata(&entry) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if let Err(err) = Self::sync_to_app_dir(&skill.directory, &app) {
+                        log::warn!(
+                            "导入后同步 Skill {} 到 {app:?} 失败: {err:#}",
+                            skill.directory
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    log::warn!("检查 {} 失败，跳过导入后同步: {err}", entry.display());
+                }
+            }
+        }
     }
 
     // ========== 文件同步方法 ==========
@@ -1843,18 +1887,26 @@ impl SkillService {
         Ok(())
     }
 
+    /// 应用能否启用 Skill。`SkillApps` 没有 OpenClaw / Claude Desktop 的开关，
+    /// 这些应用的启用状态恒为 false，CC Switch 不会为它们持久同步 Skill。
+    fn app_can_enable_skills(app: &AppType) -> bool {
+        SkillApps::only(app).is_enabled_for(app)
+    }
+
     /// 判断应用目录中的同名条目是否可视为 CC Switch 放置的（因而可以删除）。
     ///
     /// - 符号链接 / junction：始终可删（只删链接本身，不触及任何内容，
     ///   也覆盖存储位置迁移后仍指向旧 SSOT 的链接）；
-    /// - 真实目录：仅当内容哈希与 SSOT 中的同名副本一致时才算（Copy 模式或
-    ///   Auto 回退复制产生的副本）；SSOT 副本缺失或哈希失败时一律视为外部内容；
+    /// - 真实目录：仅当该应用可以启用 Skill、且内容哈希与 SSOT 中的同名副本一致时才算
+    ///   （Copy 模式或 Auto 回退复制产生的副本）；SSOT 副本缺失或哈希失败时一律视为外部内容。
+    ///   无法启用 Skill 的应用（OpenClaw）中不会有 CC Switch 的副本，其中与 SSOT 一致的
+    ///   真实目录通常正是"从应用导入"时的来源目录；
     /// - 其他（普通文件等）：CC Switch 从不创建，视为外部内容。
-    fn is_owned_app_entry(path: &Path, ssot_dir: &Path, directory: &str) -> bool {
+    fn is_owned_app_entry(path: &Path, ssot_dir: &Path, directory: &str, app: &AppType) -> bool {
         if Self::is_symlink(path) {
             return true;
         }
-        if !path.is_dir() {
+        if !Self::app_can_enable_skills(app) || !path.is_dir() {
             return false;
         }
 
@@ -1885,7 +1937,7 @@ impl SkillService {
         }
 
         let ssot_dir = Self::get_ssot_dir()?;
-        if !Self::is_owned_app_entry(&skill_path, &ssot_dir, directory) {
+        if !Self::is_owned_app_entry(&skill_path, &ssot_dir, directory, app) {
             log::warn!(
                 "保留 {app:?} 中与 Skill {directory} 同名但非 CC Switch 创建的条目: {}",
                 skill_path.display()
@@ -1902,8 +1954,9 @@ impl SkillService {
     ///
     /// 应用目录中的清理遵循 SSOT 所有权规则：
     /// - 数据库中已知、但未对该应用启用的 Skill：仅移除 CC Switch 放置的条目
-    ///   （符号链接，或与 SSOT 副本内容一致的复制目录，见 [`Self::is_owned_app_entry`]），
-    ///   内容不同的同名真实目录属于用户或其他工具，保留并记录警告；
+    ///   （符号链接，或可启用 Skill 的应用中与 SSOT 副本内容一致的复制目录，
+    ///   见 [`Self::is_owned_app_entry`]）；其他同名真实目录属于用户或其他工具，
+    ///   保留并记录警告；
     /// - 指向 SSOT 但数据库中没有记录的符号链接：CcSwitch 模式下 SSOT
     ///   (`~/.cc-switch/skills`) 归 CC Switch 独占，直接移除；Unified 模式下 SSOT
     ///   (`~/.agents/skills`) 与 `skills` CLI 等其他工具共享，仅移除目标已不存在的悬空链接。
@@ -1946,7 +1999,8 @@ impl SkillService {
                 let should_remove = match indexed_skills.get(&dir_name.to_lowercase()) {
                     Some(skill) if skill.apps.is_enabled_for(app) => false,
                     Some(skill) => {
-                        let owned = Self::is_owned_app_entry(&path, &ssot_dir, &skill.directory);
+                        let owned =
+                            Self::is_owned_app_entry(&path, &ssot_dir, &skill.directory, app);
                         if !owned {
                             log::warn!(
                                 "保留 {app:?} 中与 Skill {} 同名但非 CC Switch 创建的条目: {}",

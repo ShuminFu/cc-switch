@@ -121,6 +121,159 @@ fn import_from_apps_does_not_rewrite_selected_app_directory() {
 }
 
 #[test]
+fn import_from_apps_rejects_traversal_directory() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    // `~/.claude/skills/../evil` 解析到 `~/.claude/evil`
+    write_skill(&home.join(".claude").join("evil"), "Evil");
+    write_skill(
+        &home.join(".claude").join("skills").join(".hidden"),
+        "Hidden",
+    );
+    write_skill(
+        &home.join(".claude").join("skills").join("padded"),
+        "Padded",
+    );
+
+    let state = create_test_state().expect("create test state");
+    let claude_only = SkillApps {
+        claude: true,
+        ..Default::default()
+    };
+    let absolute = home.join(".claude").join("evil").display().to_string();
+    let selections = [
+        "../evil",
+        absolute.as_str(),
+        "skills/padded",
+        ".hidden",
+        " padded ",
+        "",
+    ]
+    .into_iter()
+    .map(|directory| ImportSkillSelection {
+        directory: directory.to_string(),
+        apps: claude_only.clone(),
+    })
+    .collect();
+
+    let imported = SkillService::import_from_apps(&state.db, selections).expect("import skills");
+
+    assert!(
+        imported.is_empty(),
+        "invalid names should be ignored: {imported:?}"
+    );
+    assert!(
+        !home.join(".cc-switch").join("evil").exists(),
+        "nothing should be copied outside the SSOT"
+    );
+    let ssot_entries: Vec<_> = fs::read_dir(home.join(".cc-switch").join("skills"))
+        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        ssot_entries.is_empty(),
+        "nothing should be copied into the SSOT: {ssot_entries:?}"
+    );
+    assert!(
+        state
+            .db
+            .get_all_installed_skills()
+            .expect("query skills")
+            .is_empty(),
+        "no database rows should be written"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn import_from_apps_links_into_newly_enabled_apps() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let claude_foo = home.join(".claude").join("skills").join("foo");
+    write_skill(&claude_foo, "Foo");
+    fs::write(claude_foo.join("prompt.md"), "original").expect("write prompt");
+
+    let state = create_test_state().expect("create test state");
+    let imported = SkillService::import_from_apps(
+        &state.db,
+        vec![ImportSkillSelection {
+            directory: "foo".to_string(),
+            apps: SkillApps {
+                claude: true,
+                codex: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .expect("import skills");
+
+    assert_eq!(imported.len(), 1, "expected exactly one imported skill");
+    assert!(
+        home.join(".codex")
+            .join("skills")
+            .join("foo")
+            .join("SKILL.md")
+            .is_file(),
+        "a newly enabled app should receive the imported skill"
+    );
+    assert!(
+        !fs::symlink_metadata(&claude_foo)
+            .expect("read claude skill metadata")
+            .file_type()
+            .is_symlink(),
+        "the import source must not be replaced"
+    );
+    assert_eq!(
+        fs::read_to_string(claude_foo.join("prompt.md")).expect("read claude prompt"),
+        "original"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn imported_openclaw_original_survives_sync_and_uninstall() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let openclaw_foo = home.join(".openclaw").join("skills").join("foo");
+    write_skill(&openclaw_foo, "Foo");
+
+    let state = create_test_state().expect("create test state");
+    let imported = SkillService::import_from_apps(
+        &state.db,
+        vec![ImportSkillSelection {
+            directory: "foo".to_string(),
+            apps: SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .expect("import skills");
+    assert_eq!(imported.len(), 1, "expected exactly one imported skill");
+
+    SkillService::sync_to_app(&state.db, &AppType::OpenClaw).expect("reconcile openclaw skills");
+    assert!(
+        openclaw_foo.join("SKILL.md").is_file(),
+        "the OpenClaw original (identical to the SSOT copy) must survive a sync"
+    );
+
+    SkillService::uninstall(&state.db, &imported[0].id).expect("uninstall skill");
+    assert!(
+        openclaw_foo.join("SKILL.md").is_file(),
+        "the OpenClaw original must survive uninstalling the imported skill"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
 fn sync_to_app_removes_disabled_and_orphaned_ssot_symlinks() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
