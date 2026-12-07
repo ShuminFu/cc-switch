@@ -1806,6 +1806,16 @@ pub(crate) struct PricingInfo {
     pub(crate) cache_creation: rust_decimal::Decimal,
 }
 
+impl PricingInfo {
+    /// 各项单价都为 0：任何用量算出的成本都是 0。
+    fn is_free(&self) -> bool {
+        self.input.is_zero()
+            && self.output.is_zero()
+            && self.cache_read.is_zero()
+            && self.cache_creation.is_zero()
+    }
+}
+
 /// 按原样模型名缓存查价结果；`None` 表示确认查不到定价。未命中也要缓存：
 /// 否则未定价模型的每一行都会重走一遍 candidates 精确/前缀查询。
 type PricingCache = HashMap<String, Option<PricingInfo>>;
@@ -1929,15 +1939,16 @@ impl Database {
                     continue;
                 }
             }
-            if Self::resolve_log_pricing(
+            let pricing = Self::resolve_log_pricing(
                 conn,
                 &mut pricing_cache,
                 pricing_model.as_deref(),
                 model,
                 request_model.as_deref(),
-            )?
-            .is_some()
-            {
+            )?;
+            // 单价全为 0（如 `:free` 模型）时任何行算出的总价都是 0，不会写库：
+            // 不必为它加载行，否则免费模型的全部历史每次回填都要读一遍。
+            if pricing.is_some_and(|pricing| !pricing.is_free()) {
                 resolvable.insert(key);
             }
         }
@@ -3416,6 +3427,37 @@ mod tests {
             .expect("zero-multiplier row listed");
         assert_cost_eq(&zero_multiplier.input_cost_usd, "5");
         assert_cost_eq(&zero_multiplier.total_cost_usd, "0");
+
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_does_not_load_rows_of_free_models() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+             VALUES ('free-model', 'Free Model', '0', '0')",
+            [],
+        )?;
+        insert_zero_cost_rows(&conn, "free", "free-model", 3)?;
+        // 与 backfill_returns_early_when_no_key_resolves 相同：加载候选行就会报错，
+        // Ok(0) 说明只解析到免费定价时没有加载任何行。
+        conn.execute(
+            "UPDATE proxy_request_logs SET latency_ms = 'unreadable' WHERE request_id = 'free-0'",
+            [],
+        )?;
+
+        let changes_before = total_changes(&conn);
+        assert_eq!(
+            Database::backfill_missing_usage_costs_on_conn(&conn, None)?,
+            0
+        );
+        assert_eq!(
+            Database::backfill_missing_usage_costs_on_conn(&conn, Some("free-model"))?,
+            0
+        );
+        assert_eq!(total_changes(&conn), changes_before);
 
         Ok(())
     }
