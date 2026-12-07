@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Provider } from "@/types";
 
@@ -28,6 +29,10 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
+// When set, a closed panel keeps rendering its children, like the real panel
+// does during its exit animation.
+const panelMock = vi.hoisted(() => ({ renderWhileClosing: false }));
+
 vi.mock("@/components/common/FullScreenPanel", () => ({
   FullScreenPanel: ({
     isOpen,
@@ -44,7 +49,7 @@ vi.mock("@/components/common/FullScreenPanel", () => ({
     onSave?: () => void;
     saveDisabled?: boolean;
   }) =>
-    isOpen ? (
+    isOpen || panelMock.renderWhileClosing ? (
       <div>
         <div>{children}</div>
         <div>{footer}</div>
@@ -132,6 +137,7 @@ describe("EditProviderDialog", () => {
   beforeEach(() => {
     formSubmitOverrides.providerKey = undefined;
     formRenders.length = 0;
+    panelMock.renderWhileClosing = false;
     apiMocks.getCurrent.mockReset();
     apiMocks.getLiveProviderSettings.mockReset();
     apiMocks.getOpenClawLiveProvider.mockReset();
@@ -507,6 +513,30 @@ describe("EditProviderDialog", () => {
       };
       apiMocks.getCurrent.mockReturnValue(new Promise(() => {}));
 
+      // The very first render pass (no effects run): form, never a spinner.
+      const firstFrame = (props: {
+        appId: "claude" | "opencode";
+        isProxyTakeover?: boolean;
+      }) =>
+        renderToStaticMarkup(
+          <EditProviderDialog
+            open
+            provider={provider}
+            onOpenChange={vi.fn()}
+            onSubmit={vi.fn()}
+            {...props}
+          />,
+        );
+      for (const markup of [
+        firstFrame({ appId: "claude", isProxyTakeover: true }),
+        firstFrame({ appId: "opencode" }),
+      ]) {
+        expect(markup).toContain('data-testid="settings-config"');
+        expect(markup).not.toContain('role="status"');
+      }
+      // Whereas an app that reads live starts with the spinner
+      expect(firstFrame({ appId: "claude" })).toContain('role="status"');
+
       const { unmount } = render(
         <EditProviderDialog
           open
@@ -537,6 +567,66 @@ describe("EditProviderDialog", () => {
         screen.queryByRole("status", { name: "common.loading" }),
       ).not.toBeInTheDocument();
       expect(apiMocks.getCurrent).not.toHaveBeenCalled();
+    });
+
+    it("a panel closed during the load never mounts the form", async () => {
+      panelMock.renderWhileClosing = true;
+      const provider: Provider = {
+        id: "relay",
+        name: "Relay",
+        settingsConfig: { baseUrl: "https://db.example.com/v1" },
+      };
+      const pending = deferred<unknown>();
+      apiMocks.getOpenClawLiveProvider.mockReturnValue(pending.promise);
+      const props = {
+        provider,
+        onOpenChange: vi.fn(),
+        onSubmit: vi.fn(),
+        appId: "openclaw" as const,
+      };
+
+      const { rerender } = render(<EditProviderDialog open {...props} />);
+      expect(
+        screen.getByRole("status", { name: "common.loading" }),
+      ).toBeInTheDocument();
+
+      // Closing (exit animation) keeps the spinner instead of the DB form
+      rerender(<EditProviderDialog open={false} {...props} />);
+      pending.resolve({ baseUrl: "https://live.example.com/v1" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(
+        screen.getByRole("status", { name: "common.loading" }),
+      ).toBeInTheDocument();
+      expect(formRenders).toHaveLength(0);
+    });
+
+    it("a panel closed after the load keeps the form, not the spinner", async () => {
+      panelMock.renderWhileClosing = true;
+      const provider: Provider = {
+        id: "relay",
+        name: "Relay",
+        settingsConfig: { baseUrl: "https://db.example.com/v1" },
+      };
+      apiMocks.getOpenClawLiveProvider.mockResolvedValue({
+        baseUrl: "https://live.example.com/v1",
+      });
+      const props = {
+        provider,
+        onOpenChange: vi.fn(),
+        onSubmit: vi.fn(),
+        appId: "openclaw" as const,
+      };
+
+      const { rerender } = render(<EditProviderDialog open {...props} />);
+      await screen.findByTestId("settings-config");
+
+      // Closing resets the live state, but the closing panel keeps the form
+      rerender(<EditProviderDialog open={false} {...props} />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(screen.getByTestId("settings-config")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("status", { name: "common.loading" }),
+      ).not.toBeInTheDocument();
     });
   });
   describe("unsaved-changes guard and Mod+S", () => {

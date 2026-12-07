@@ -11,6 +11,7 @@ import {
 import { requestProviderFormSubmit } from "@/components/providers/forms/helpers/requestProviderFormSubmit";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
 import { isAdditiveProviderApp } from "@/utils/providerCapabilities";
+import { useLastValidValue } from "@/hooks/useLastValidValue";
 
 /** Live settings must be a JSON object; anything else means "use the DB copy". */
 const asSettingsObject = (value: unknown): Record<string, unknown> | null =>
@@ -61,6 +62,13 @@ export function EditProviderDialog({
   // config first. Derived synchronously so those two paths render the form on
   // the first frame.
   const needsLiveRead = !isProxyTakeover && appId !== "opencode";
+
+  // Mount ProviderForm once, with the final initialData (live or DB). While
+  // the panel closes (exit animation) it keeps what it showed when it was
+  // last open: a panel closed after loading never flips back to the spinner,
+  // and one closed during the load never mounts the form with DB data.
+  const isWaitingForLive =
+    useLastValidValue(open ? needsLiveRead && !hasLoadedLive : null) ?? false;
 
   useEffect(() => {
     let cancelled = false;
@@ -218,10 +226,6 @@ export function EditProviderDialog({
   if (!provider || !initialData) {
     return null;
   }
-
-  // Mount ProviderForm once, with the final initialData (live or DB). Gated on
-  // `open` too, so a closing panel never flips back to the spinner.
-  const isWaitingForLive = open && needsLiveRead && !hasLoadedLive;
 
   return (
     <FullScreenPanel
