@@ -1783,7 +1783,7 @@ impl Database {
     fn maybe_backfill_log_costs(
         conn: &Connection,
         log: &mut RequestLogDetail,
-        pricing_cache: &mut HashMap<String, PricingInfo>,
+        pricing_cache: &mut HashMap<String, Option<PricingInfo>>,
     ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
@@ -1873,15 +1873,19 @@ impl Database {
 
     fn get_model_pricing_cached(
         conn: &Connection,
-        cache: &mut HashMap<String, PricingInfo>,
+        cache: &mut HashMap<String, Option<PricingInfo>>,
         model: &str,
     ) -> Result<Option<PricingInfo>, AppError> {
-        if let Some(info) = cache.get(model) {
-            return Ok(Some(info.clone()));
+        // 命中与未命中都缓存：真实但未定价的模型（本地/中转模型如 my-local-llm）
+        // 的行永远拿不到成本，每次回填都会重查；不缓存 miss 时每行都要重复
+        // 全部 candidates 的精确 + 前缀查询。
+        if let Some(cached) = cache.get(model) {
+            return Ok(cached.clone());
         }
 
         let row = find_model_pricing_row(conn, model)?;
         let Some((input, output, cache_read, cache_creation)) = row else {
+            cache.insert(model.to_string(), None);
             return Ok(None);
         };
 
@@ -1896,13 +1900,13 @@ impl Database {
                 .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
         };
 
-        cache.insert(model.to_string(), pricing.clone());
+        cache.insert(model.to_string(), Some(pricing.clone()));
         Ok(Some(pricing))
     }
 
     fn get_log_model_pricing_cached(
         conn: &Connection,
-        cache: &mut HashMap<String, PricingInfo>,
+        cache: &mut HashMap<String, Option<PricingInfo>>,
         log: &RequestLogDetail,
     ) -> Result<Option<PricingInfo>, AppError> {
         // 写入时的计价基准已落库（v11+）：回填只按它重算，找不到就保持 0 成本
@@ -1955,6 +1959,9 @@ pub(crate) fn find_model_pricing_row(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
+    #[cfg(test)]
+    pricing_test_support::record_lookup();
+
     let candidates = model_pricing_candidates(model_id);
     if candidates.is_empty() {
         return Ok(None);
@@ -1975,6 +1982,28 @@ pub(crate) fn find_model_pricing_row(
     }
 
     Ok(None)
+}
+
+/// 测试辅助：统计当前线程上 [`find_model_pricing_row`] 的调用次数，
+/// 用于断言按调用缓存的定价查询（含 miss）不会逐行重复查库。
+///
+/// 单元测试各自跑在独立线程上，计数为线程局部，不会被并行测试互相干扰。
+#[cfg(test)]
+pub(crate) mod pricing_test_support {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOOKUP_COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_lookup() {
+        LOOKUP_COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// 返回当前线程自上次调用以来的查价次数，并清零。
+    pub(crate) fn take_lookup_count() -> u64 {
+        LOOKUP_COUNT.with(|count| count.replace(0))
+    }
 }
 
 /// 精准回填的行筛选：log 的任一模型字段归一化后与目标模型的 candidates 相交，
@@ -2010,22 +2039,23 @@ fn query_model_pricing_exact(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
          WHERE model_id = ?1",
-        [model_id],
-        |row| {
+    )
+    .and_then(|mut stmt| {
+        stmt.query_row([model_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
             ))
-        },
-    )
-    .optional()
+        })
+        .optional()
+    })
     .map_err(|e| AppError::Database(format!("查询模型定价失败: {e}")))
 }
 
@@ -2033,26 +2063,41 @@ fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    let pattern = format!("{model_id}-%");
-    conn.query_row(
+    // 前缀按字面匹配（与 log_pricing_scope_matches 的 strip_prefix 一致）：
+    // 转义 LIKE 通配符，避免含 `_`/`%` 的模型名误命中无关定价。
+    let pattern = format!("{}-%", escape_like_literal(model_id));
+    conn.prepare_cached(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
-         WHERE model_id LIKE ?1
+         WHERE model_id LIKE ?1 ESCAPE '\\'
          ORDER BY LENGTH(model_id) ASC
          LIMIT 1",
-        [pattern],
-        |row| {
+    )
+    .and_then(|mut stmt| {
+        stmt.query_row([pattern], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
             ))
-        },
-    )
-    .optional()
+        })
+        .optional()
+    })
     .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
+}
+
+/// 转义 LIKE 模式中的 `\`、`%`、`_`，配合 `ESCAPE '\'` 使用，使其按字面匹配。
+fn escape_like_literal(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 fn model_pricing_candidates(model_id: &str) -> Vec<String> {
@@ -4029,6 +4074,121 @@ mod tests {
         assert!(
             result.is_none(),
             "缺少 gpt-5 基础定价时，不应前缀误匹配到 gpt-5-mini/gpt-5-pro"
+        );
+
+        Ok(())
+    }
+
+    fn insert_unpriced_local_model_rows(
+        conn: &Connection,
+        prefix: &str,
+        count: usize,
+    ) -> Result<(), AppError> {
+        let tx = conn.unchecked_transaction()?;
+        for i in 0..count {
+            insert_usage_log(
+                &tx,
+                &format!("{prefix}-{i}"),
+                "claude",
+                "p-local",
+                "my-local-llm",
+                "proxy",
+                1_000 + i as i64,
+                1_000,
+                100,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_caches_pricing_misses() -> Result<(), AppError> {
+        use super::pricing_test_support::take_lookup_count;
+
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_unpriced_local_model_rows(&conn, "local-miss", 5_000)?;
+        }
+
+        take_lookup_count();
+        assert_eq!(db.backfill_missing_usage_costs()?, 0);
+        assert_eq!(
+            take_lookup_count(),
+            1,
+            "同一未定价模型的 5000 行只应查价一次（miss 也要缓存）"
+        );
+
+        let conn = lock_conn!(db.conn);
+        let still_zero: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs
+             WHERE model = 'my-local-llm' AND total_cost_usd = '0'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(still_zero, 5_000);
+
+        Ok(())
+    }
+
+    #[test]
+    fn request_logs_page_caches_misses() -> Result<(), AppError> {
+        use super::pricing_test_support::take_lookup_count;
+
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_unpriced_local_model_rows(&conn, "local-page", 20)?;
+        }
+
+        take_lookup_count();
+        let page = db.get_request_logs(&LogFilters::default(), 0, 20)?;
+        assert_eq!(page.data.len(), 20);
+        assert_eq!(
+            take_lookup_count(),
+            1,
+            "一页 20 行同一未定价模型只应查价一次"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_pricing_match_is_literal() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+
+        conn.execute(
+            "INSERT INTO model_pricing (
+                model_id, display_name, input_cost_per_million, output_cost_per_million
+            ) VALUES ('gptX4-foo', 'Wildcard Bait', '9', '9')",
+            [],
+        )?;
+        assert!(
+            query_model_pricing_prefix(&conn, "gpt_4")?.is_none(),
+            "`_` 必须按字面匹配，不能命中 gptX4-foo"
+        );
+        assert!(
+            query_model_pricing_prefix(&conn, "gpt%")?.is_none(),
+            "`%` 必须按字面匹配，不能命中 gptX4-foo"
+        );
+
+        conn.execute(
+            "INSERT INTO model_pricing (
+                model_id, display_name, input_cost_per_million, output_cost_per_million
+            ) VALUES ('gpt_4-foo', 'Literal Underscore', '1', '2')",
+            [],
+        )?;
+        let row = query_model_pricing_prefix(&conn, "gpt_4")?;
+        assert_eq!(
+            row.map(|(input, output, ..)| (input, output)),
+            Some(("1".to_string(), "2".to_string())),
+            "字面前缀 gpt_4- 应命中 gpt_4-foo"
         );
 
         Ok(())
