@@ -1,3 +1,4 @@
+use crate::proxy::error::ProxyError;
 use serde_json::{json, Map, Value};
 
 const THINK_OPEN_TAG: &str = "<think>";
@@ -595,6 +596,40 @@ pub(crate) fn chat_sse_payload_error(
     }
 }
 
+/// Non-streaming counterpart of [`chat_sse_payload_error`]: a Chat Completions
+/// response body (including one aggregated from an unlabeled SSE stream)
+/// fails when it carries a reportable `error` (the `null` / `{}` /
+/// empty-message / code-only placeholders are ignored exactly as for streams)
+/// or when its first choice finished with `finish_reason: "error"`.
+/// Returns the message and the upstream error type or code.
+pub(crate) fn chat_completion_error(body: &Value) -> Option<(String, Option<String>)> {
+    if let Some(error) = chat_sse_error(None, body) {
+        return Some(error);
+    }
+
+    let finish_reason = body
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str);
+    (finish_reason == Some("error")).then(|| {
+        (
+            "Upstream Chat Completions response finished with finish_reason=error".to_string(),
+            body.get("error").and_then(chat_error_type),
+        )
+    })
+}
+
+/// [`chat_completion_error`] as the error the non-streaming Chat converters
+/// return instead of turning the failure into a successful reply.
+pub(crate) fn chat_completion_failure(body: &Value) -> Option<ProxyError> {
+    let (message, error_type) = chat_completion_error(body)?;
+    let error_type = error_type
+        .map(|error_type| format!(" ({error_type})"))
+        .unwrap_or_default();
+    Some(ProxyError::TransformError(format!(
+        "Upstream Chat Completions response failed: {message}{error_type}"
+    )))
+}
+
 fn chat_error_message(error: &Value) -> Option<String> {
     if let Some(text) = error.as_str() {
         return (!text.is_empty()).then(|| text.to_string());
@@ -622,20 +657,108 @@ pub(crate) fn chat_error_type(error: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// `error` values one-api style gateways attach to successful responses;
+    /// `None` means no `error` key at all.
+    fn error_placeholders() -> [Option<Value>; 7] {
+        [
+            Some(Value::Null),
+            Some(json!({})),
+            Some(json!({"message": ""})),
+            Some(json!({"code": 500})),
+            Some(json!("")),
+            Some(json!(false)),
+            None,
+        ]
+    }
+
+    fn with_error_placeholder(mut body: Value, placeholder: Option<Value>) -> Value {
+        if let Some(placeholder) = placeholder {
+            body["error"] = placeholder;
+        }
+        body
+    }
+
     #[test]
     fn chat_sse_error_ignores_placeholders() {
-        for chunk in [
-            json!({"id": "c1", "error": null, "choices": []}),
-            json!({"id": "c1", "error": {}, "choices": []}),
-            json!({"id": "c1", "error": {"message": ""}, "choices": []}),
-            json!({"id": "c1", "error": {"code": 500}, "choices": []}),
-            json!({"id": "c1", "error": "", "choices": []}),
-            json!({"id": "c1", "error": false, "choices": []}),
-            json!({"id": "c1", "choices": []}),
-        ] {
+        for placeholder in error_placeholders() {
+            let chunk = with_error_placeholder(json!({"id": "c1", "choices": []}), placeholder);
             assert_eq!(chat_sse_error(None, &chunk), None, "{chunk}");
             assert_eq!(chat_sse_error(Some("message"), &chunk), None, "{chunk}");
         }
+    }
+
+    #[test]
+    fn chat_completion_error_detects_finish_reason_error() {
+        let finish_reason_error =
+            "Upstream Chat Completions response finished with finish_reason=error";
+        assert_eq!(
+            chat_completion_error(&json!({
+                "choices": [{"message": {"content": "Partial"}, "finish_reason": "error"}]
+            })),
+            Some((finish_reason_error.to_string(), None))
+        );
+        assert_eq!(
+            chat_completion_error(&json!({
+                "error": {"code": 500},
+                "choices": [{"message": {"content": "Partial"}, "finish_reason": "error"}]
+            })),
+            Some((finish_reason_error.to_string(), Some("500".to_string())))
+        );
+        for finish_reason in ["stop", "length", "content_filter", "tool_calls"] {
+            let body = json!({
+                "choices": [{"message": {"content": "ok"}, "finish_reason": finish_reason}]
+            });
+            assert_eq!(chat_completion_error(&body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn chat_completion_error_reports_error_envelope_message_and_type() {
+        let error = json!({"message": "quota exceeded", "type": "rate_limit_error"});
+        let expected = Some((
+            "quota exceeded".to_string(),
+            Some("rate_limit_error".to_string()),
+        ));
+        assert_eq!(
+            chat_completion_error(&json!({"error": error, "choices": []})),
+            expected
+        );
+        assert_eq!(chat_completion_error(&json!({ "error": error })), expected);
+        // A reportable error wins over finish_reason=error.
+        assert_eq!(
+            chat_completion_error(&json!({
+                "error": error,
+                "choices": [{"message": {"content": ""}, "finish_reason": "error"}]
+            })),
+            expected
+        );
+    }
+
+    #[test]
+    fn chat_completion_error_ignores_placeholders() {
+        for placeholder in error_placeholders() {
+            let body = with_error_placeholder(
+                json!({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}),
+                placeholder,
+            );
+            assert_eq!(chat_completion_error(&body), None, "{body}");
+            assert!(chat_completion_failure(&body).is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn chat_completion_failure_formats_message_and_type() {
+        let failure = chat_completion_failure(&json!({
+            "error": {"message": "quota exceeded", "type": "rate_limit_error"}
+        }));
+        assert!(
+            matches!(
+                &failure,
+                Some(ProxyError::TransformError(message))
+                    if message == "Upstream Chat Completions response failed: quota exceeded (rate_limit_error)"
+            ),
+            "{failure:?}"
+        );
     }
 
     #[test]

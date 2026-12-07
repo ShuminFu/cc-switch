@@ -3,7 +3,7 @@
 //! 实现 Anthropic ↔ OpenAI 格式转换，用于 OpenRouter 支持
 //! 参考: anthropic-proxy-rs
 
-use super::codex_chat_common::extract_reasoning_field_text;
+use super::codex_chat_common::{chat_completion_failure, extract_reasoning_field_text};
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
@@ -672,6 +672,12 @@ fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
 
 /// OpenAI 响应 → Anthropic 响应
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
+    // A failure inside a 2xx body (or a stream aggregated by the #2234
+    // fallback) must not become a successful Claude turn.
+    if let Some(error) = chat_completion_failure(&body) {
+        return Err(error);
+    }
+
     let choices = body
         .get("choices")
         .and_then(|c| c.as_array())
@@ -1980,6 +1986,94 @@ mod tests {
 
         let result = openai_to_anthropic(input).unwrap();
         assert_eq!(result["stop_reason"], "end_turn");
+    }
+
+    fn transform_error_text(result: Result<Value, ProxyError>) -> String {
+        match result {
+            Err(ProxyError::TransformError(message)) => message,
+            other => panic!("expected TransformError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn openai_to_anthropic_finish_reason_error_fails() {
+        let input = json!({
+            "id": "chatcmpl-123",
+            "model": "gpt-4",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "Partial"},
+                "finish_reason": "error"
+            }]
+        });
+
+        let message = transform_error_text(openai_to_anthropic(input));
+        assert!(message.contains("finish_reason=error"), "{message}");
+    }
+
+    #[test]
+    fn openai_to_anthropic_error_envelope_reports_upstream_message() {
+        let error = json!({"message": "quota exceeded", "type": "rate_limit_error"});
+        for input in [
+            json!({"error": error, "choices": []}),
+            json!({ "error": error }),
+        ] {
+            let message = transform_error_text(openai_to_anthropic(input));
+            assert!(message.contains("quota exceeded"), "{message}");
+            assert!(message.contains("rate_limit_error"), "{message}");
+            assert!(!message.contains("choices"), "{message}");
+        }
+    }
+
+    #[test]
+    fn openai_to_anthropic_error_placeholder_still_converts() {
+        let input = json!({
+            "id": "chatcmpl-123",
+            "model": "gpt-4",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "Hello"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1}
+        });
+        let expected = openai_to_anthropic(input.clone()).unwrap();
+
+        for placeholder in [
+            Value::Null,
+            json!({}),
+            json!({"message": ""}),
+            json!({"code": 500}),
+        ] {
+            let mut with_placeholder = input.clone();
+            with_placeholder["error"] = placeholder;
+            assert_eq!(
+                openai_to_anthropic(with_placeholder).unwrap(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn openai_to_anthropic_aggregated_finish_reason_error_fails() {
+        // Shape produced by handlers::chat_sse_to_response_value for a stream
+        // that ended with finish_reason "error" (#2234 fallback).
+        let aggregated = json!({
+            "id": "chatcmpl-agg",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gpt-5.4",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "Partial"},
+                "finish_reason": "error"
+            }],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1}
+        });
+
+        let message = transform_error_text(openai_to_anthropic(aggregated));
+        assert!(message.contains("finish_reason=error"), "{message}");
     }
 
     #[test]

@@ -5,9 +5,9 @@
 //! OpenAI-compatible Chat Completions endpoint.
 
 use super::codex_chat_common::{
-    append_reasoning_content, extract_reasoning_field_text, extract_reasoning_summary_text,
-    response_function_call_item, response_function_call_item_with_namespace,
-    split_leading_think_block,
+    append_reasoning_content, chat_completion_failure, extract_reasoning_field_text,
+    extract_reasoning_summary_text, response_function_call_item,
+    response_function_call_item_with_namespace, split_leading_think_block,
 };
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::{
@@ -1395,6 +1395,12 @@ pub(crate) fn chat_completion_to_response_with_context(
     body: Value,
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
+    // Report an upstream failure instead of a "completed" response (which the
+    // caller would also record as a finished Codex turn).
+    if let Some(error) = chat_completion_failure(&body) {
+        return Err(error);
+    }
+
     let choices = body
         .get("choices")
         .and_then(|v| v.as_array())
@@ -3434,6 +3440,74 @@ mod tests {
 
         assert_eq!(result["status"], "incomplete");
         assert_eq!(result["incomplete_details"]["reason"], "max_output_tokens");
+    }
+
+    fn transform_error_text(result: Result<Value, ProxyError>) -> String {
+        match result {
+            Err(ProxyError::TransformError(message)) => message,
+            other => panic!("expected TransformError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chat_completion_finish_reason_error_fails() {
+        let input = json!({
+            "id": "chatcmpl_err",
+            "model": "gpt-5.4",
+            "choices": [{
+                "message": {"role": "assistant", "content": "Partial"},
+                "finish_reason": "error"
+            }]
+        });
+
+        let message = transform_error_text(chat_completion_to_response_with_context(
+            input,
+            &CodexToolContext::default(),
+        ));
+        assert!(message.contains("finish_reason=error"), "{message}");
+    }
+
+    #[test]
+    fn chat_completion_error_envelope_fails() {
+        let error = json!({"message": "quota exceeded", "type": "rate_limit_error"});
+        for input in [
+            json!({"error": error, "choices": []}),
+            json!({ "error": error }),
+        ] {
+            let message = transform_error_text(chat_completion_to_response(input));
+            assert!(message.contains("quota exceeded"), "{message}");
+            assert!(message.contains("rate_limit_error"), "{message}");
+        }
+    }
+
+    #[test]
+    fn chat_completion_error_placeholder_still_converts() {
+        let input = json!({
+            "id": "chatcmpl_ok",
+            "created": 123,
+            "model": "gpt-5.4",
+            "choices": [{
+                "message": {"role": "assistant", "content": "pong"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}
+        });
+        let expected = chat_completion_to_response(input.clone()).unwrap();
+        assert_eq!(expected["status"], "completed");
+
+        for placeholder in [
+            Value::Null,
+            json!({}),
+            json!({"message": ""}),
+            json!({"code": 500}),
+        ] {
+            let mut with_placeholder = input.clone();
+            with_placeholder["error"] = placeholder;
+            assert_eq!(
+                chat_completion_to_response(with_placeholder).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
