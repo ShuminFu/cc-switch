@@ -212,6 +212,10 @@ export function useSettings(): UseSettingsResult {
                 defaultValue: "设置开机自启失败",
               }),
             );
+            // 系统调用失败时后端已把 launchOnStartup 恢复为旧值：回滚表单字段并重新读取设置，
+            // 使开关与系统一致，后续无关的自动保存也不会再次发送失败的值
+            updateSettings({ launchOnStartup: !payload.launchOnStartup });
+            await queryClient.invalidateQueries({ queryKey: ["settings"] });
           }
         }
 
@@ -281,7 +285,15 @@ export function useSettings(): UseSettingsResult {
         throw error;
       }
     },
-    [data, queryClient, saveMutation, settings, syncClaudePluginIfChanged, t],
+    [
+      data,
+      queryClient,
+      saveMutation,
+      settings,
+      syncClaudePluginIfChanged,
+      t,
+      updateSettings,
+    ],
   );
 
   // 完整保存设置（用于 Advanced 标签页的手动保存）
@@ -332,6 +344,10 @@ export function useSettings(): UseSettingsResult {
                 defaultValue: "设置开机自启失败",
               }),
             );
+            // 系统调用失败时后端已把 launchOnStartup 恢复为旧值：回滚表单字段并重新读取设置，
+            // 使开关与系统一致，后续无关的自动保存也不会再次发送失败的值
+            updateSettings({ launchOnStartup: !payload.launchOnStartup });
+            await queryClient.invalidateQueries({ queryKey: ["settings"] });
           }
         }
 
@@ -432,6 +448,7 @@ export function useSettings(): UseSettingsResult {
       setRequiresRestart,
       syncClaudePluginIfChanged,
       t,
+      updateSettings,
     ],
   );
 

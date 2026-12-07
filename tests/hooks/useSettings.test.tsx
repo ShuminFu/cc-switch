@@ -14,6 +14,8 @@ const updateTrayMenuMock = vi.fn();
 const getCurrentMock = vi.fn();
 const getAllMock = vi.fn();
 const getQueryDataMock = vi.fn();
+const invalidateQueriesMock = vi.fn();
+const setAutoLaunchMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
 
@@ -57,6 +59,7 @@ vi.mock("@tanstack/react-query", async () => {
     ...actual,
     useQueryClient: () => ({
       getQueryData: (...args: unknown[]) => getQueryDataMock(...args),
+      invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
     }),
   };
 });
@@ -73,6 +76,7 @@ vi.mock("@/lib/api", () => ({
       clearClaudeOnboardingSkipMock(...args),
     syncCurrentProvidersLive: (...args: unknown[]) =>
       syncCurrentProvidersLiveMock(...args),
+    setAutoLaunch: (...args: unknown[]) => setAutoLaunchMock(...args),
   },
   providersApi: {
     updateTrayMenu: (...args: unknown[]) => updateTrayMenuMock(...args),
@@ -147,6 +151,8 @@ describe("useSettings hook", () => {
     getCurrentMock.mockReset();
     getAllMock.mockReset();
     getQueryDataMock.mockReset();
+    invalidateQueriesMock.mockReset();
+    setAutoLaunchMock.mockReset();
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
     window.localStorage.clear();
@@ -186,6 +192,8 @@ describe("useSettings hook", () => {
     syncCurrentProvidersLiveMock.mockResolvedValue({ ok: true });
     getCurrentMock.mockResolvedValue(null);
     getAllMock.mockResolvedValue({});
+    invalidateQueriesMock.mockResolvedValue(undefined);
+    setAutoLaunchMock.mockResolvedValue(true);
     // 默认将 queryClient 缓存对齐到 serverSettings，既有断言的 "prev === data" 语义保持不变
     getQueryDataMock.mockImplementation(() => serverSettings);
   });
@@ -244,6 +252,98 @@ describe("useSettings hook", () => {
 
     expect(clearClaudeOnboardingSkipMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("reverts launchOnStartup and refetches settings when setAutoLaunch fails", async () => {
+    serverSettings = { ...serverSettings, launchOnStartup: false };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, language: "zh" },
+    });
+    setAutoLaunchMock.mockRejectedValueOnce(new Error("permission denied"));
+
+    const { result, rerender } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ launchOnStartup: true });
+    });
+
+    expect(setAutoLaunchMock).toHaveBeenCalledTimes(1);
+    expect(setAutoLaunchMock).toHaveBeenCalledWith(true);
+    expect(toastErrorMock).toHaveBeenCalledWith("设置开机自启失败");
+    expect(settingsFormMock.updateSettings).toHaveBeenCalledWith({
+      launchOnStartup: false,
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ["settings"],
+    });
+
+    // 回滚后表单与重新读取的设置都是 false：下一次无关的自动保存不再调用 setAutoLaunch
+    const updateSettingsMock = settingsFormMock.updateSettings;
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, language: "zh" },
+      updateSettings: updateSettingsMock,
+    });
+    rerender();
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ showInTray: false });
+    });
+
+    expect(mutateAsyncMock).toHaveBeenCalledTimes(2);
+    expect(setAutoLaunchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reverts launchOnStartup and refetches settings when setAutoLaunch fails on full save", async () => {
+    serverSettings = { ...serverSettings, launchOnStartup: true };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, launchOnStartup: false, language: "zh" },
+    });
+    setAutoLaunchMock.mockRejectedValueOnce(new Error("policy blocked"));
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.saveSettings(undefined, { silent: true });
+    });
+
+    expect(setAutoLaunchMock).toHaveBeenCalledWith(false);
+    expect(toastErrorMock).toHaveBeenCalledWith("设置开机自启失败");
+    expect(settingsFormMock.updateSettings).toHaveBeenCalledWith({
+      launchOnStartup: true,
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ["settings"],
+    });
+  });
+
+  it("does not revert launchOnStartup when setAutoLaunch succeeds", async () => {
+    serverSettings = { ...serverSettings, launchOnStartup: false };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, language: "zh" },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ launchOnStartup: true });
+    });
+
+    expect(setAutoLaunchMock).toHaveBeenCalledWith(true);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(settingsFormMock.updateSettings).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
   it("saves settings and flags restart when app config directory changes", async () => {
