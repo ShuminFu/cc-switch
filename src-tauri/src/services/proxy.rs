@@ -4915,6 +4915,93 @@ wire_api = "responses"
 
     #[tokio::test]
     #[serial]
+    async fn reapply_codex_official_refreshes_taken_over_live() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        crate::settings::update_settings(crate::settings::AppSettings::default())
+            .expect("reset settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let state = crate::store::AppState::new(db.clone());
+        let oauth_auth = json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "id_token": "oauth-id",
+                "access_token": "oauth-access"
+            }
+        });
+        crate::codex_config::write_codex_live_atomic(&oauth_auth, Some("model = \"gpt-5.4\"\n"))
+            .expect("seed official live config");
+
+        let mut official = Provider::with_id(
+            crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string(),
+            "OpenAI Official".to_string(),
+            json!({ "auth": {}, "config": "model = \"gpt-5.4\"\n" }),
+            None,
+        );
+        official.category = Some("official".to_string());
+        db.save_provider("codex", &official)
+            .expect("save official provider");
+        db.set_current_provider("codex", &official.id)
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Codex, Some(&official.id))
+            .expect("set local current provider");
+
+        state
+            .proxy_service
+            .set_takeover_for_app("codex", true)
+            .await
+            .expect("enable Codex takeover");
+        let proxy_base_url = running_codex_base_url(&state.proxy_service).await;
+
+        official.settings_config["config"] = json!("model = \"gpt-5.5\"\n");
+        db.save_provider("codex", &official)
+            .expect("update official provider model");
+
+        let reapplied = crate::services::provider::reapply_current_codex_official_live(&state)
+            .expect("reapply official live during takeover");
+        assert!(
+            reapplied,
+            "current provider is official, reapply should run"
+        );
+
+        let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
+            .expect("read taken-over config.toml");
+        let live: toml_edit::DocumentMut = live_config.parse().expect("parse config.toml");
+        assert_eq!(live["model"].as_str(), Some("gpt-5.5"), "{live_config}");
+        assert!(
+            crate::codex_config::codex_config_has_official_proxy_route(&live_config),
+            "the refreshed live must keep the official proxy route: {live_config}"
+        );
+        assert!(
+            live_config.contains(&proxy_base_url),
+            "the refreshed live must still point at the running proxy: {live_config}"
+        );
+        let live_auth: Value =
+            crate::config::read_json_file(&crate::codex_config::get_codex_auth_path())
+                .expect("read live auth");
+        assert_eq!(live_auth, oauth_auth, "reapply must not rewrite auth.json");
+
+        let backup = live_backup_value(&db, "codex")
+            .await
+            .expect("Codex backup exists");
+        assert!(
+            backup["config"]
+                .as_str()
+                .is_some_and(|config| config.contains("model = \"gpt-5.5\"")),
+            "the restore backup must carry the new model: {backup}"
+        );
+
+        state
+            .proxy_service
+            .set_takeover_for_app("codex", false)
+            .await
+            .expect("disable Codex takeover");
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn codex_sync_current_to_live_during_takeover_activation_keeps_proxy_live_config() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("reload settings");

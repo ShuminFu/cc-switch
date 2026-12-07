@@ -1212,9 +1212,11 @@ pub(crate) fn sync_current_provider_for_app_to_live(
             None => return Ok(()),
         };
 
-        let providers = state.db.get_all_providers(app_type.as_str())?;
-        if let Some(provider) = providers.get(&current_id) {
-            write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
+        if let Some(provider) = state
+            .db
+            .get_provider_by_id(&current_id, app_type.as_str())?
+        {
+            write_live_with_common_config(state.db.as_ref(), app_type, &provider)?;
         }
     }
 
@@ -1226,9 +1228,90 @@ pub(crate) fn sync_current_provider_for_app_to_live(
     Ok(())
 }
 
+/// Where [`project_provider_respecting_takeover`] projected the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveProjection {
+    /// The live config was rewritten from the provider; callers re-project MCP.
+    Live,
+    /// Proxy takeover owns the live config: the restore backup was rebuilt from
+    /// the provider and, while the proxy runs, the taken-over live config was
+    /// re-projected with the proxy endpoint and placeholders kept.
+    TakeoverBackup,
+}
+
+/// Project an app's current `provider` into its live config, respecting proxy
+/// takeover ownership.
+///
+/// A stored restore backup or proxy placeholders in the live file mark the live
+/// config as takeover-owned (this also covers the activation window before
+/// `proxy_config.enabled` is committed and a temporarily stopped proxy server).
+/// In that case the backup is rebuilt from the provider and, if the proxy is
+/// running, settings the proxy does not remap (models, model catalog) are
+/// re-projected into the taken-over live file. Otherwise the live config is
+/// written directly. Claude Desktop is never taken over and always writes live.
+///
+/// The caller holds the app's switch lock (`ProxyService::lock_switch_blocking`);
+/// this does not lock.
+pub(crate) fn project_provider_respecting_takeover(
+    state: &AppState,
+    app_type: &AppType,
+    provider: &Provider,
+) -> Result<LiveProjection, AppError> {
+    if !matches!(app_type, AppType::ClaudeDesktop) {
+        let live_taken_over = state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(app_type);
+        if live_taken_over || state.proxy_service.has_live_backup(app_type) {
+            futures::executor::block_on(
+                state
+                    .proxy_service
+                    .update_live_backup_from_provider_inner(app_type.as_str(), provider),
+            )
+            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+            refresh_taken_over_live_if_proxy_running(state, app_type, provider, live_taken_over)?;
+            return Ok(LiveProjection::TakeoverBackup);
+        }
+    }
+
+    write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
+    Ok(LiveProjection::Live)
+}
+
+/// While the proxy server is running, re-project `provider` into the
+/// takeover-owned live config (see
+/// `ProxyService::sync_live_from_provider_while_proxy_active`).
+///
+/// Does not take the per-app switch lock; callers hold it.
+fn refresh_taken_over_live_if_proxy_running(
+    state: &AppState,
+    app_type: &AppType,
+    provider: &Provider,
+    live_taken_over: bool,
+) -> Result<(), AppError> {
+    if !futures::executor::block_on(state.proxy_service.is_running()) {
+        return Ok(());
+    }
+    futures::executor::block_on(
+        state
+            .proxy_service
+            .sync_live_from_provider_while_proxy_active(app_type, provider, live_taken_over),
+    )
+    .map_err(|e| {
+        let app_label = match app_type {
+            AppType::Claude => "Claude",
+            AppType::Codex => "Codex",
+            AppType::GrokBuild => "Grok Build",
+            AppType::Gemini => "Gemini",
+            other => other.as_str(),
+        };
+        AppError::Message(format!("同步 {app_label} Live 配置失败: {e}"))
+    })
+}
+
 /// Takes the per-app switch lock (see `ProxyService::lock_switch_blocking`) for
 /// the duration of the decision and the write; must not be called while it is
-/// held.
+/// held. MCP is not re-projected here: `sync_current_to_live` runs
+/// `McpService::sync_all_enabled` after every app.
 fn sync_current_provider_for_app_respecting_takeover(
     state: &AppState,
     app_type: &AppType,
@@ -1240,29 +1323,15 @@ fn sync_current_provider_for_app_respecting_takeover(
         None => return Ok(()),
     };
 
-    let providers = state.db.get_all_providers(app_type.as_str())?;
-    let Some(provider) = providers.get(&current_id) else {
+    let Some(provider) = state
+        .db
+        .get_provider_by_id(&current_id, app_type.as_str())?
+    else {
         return Ok(());
     };
 
-    // `enabled` is set only after takeover writes complete. During that
-    // activation window, backup/live placeholders are the authoritative signal
-    // that normal provider sync must not rewrite the managed live file.
-    if state.proxy_service.live_owned_by_takeover(app_type) {
-        if matches!(app_type, AppType::ClaudeDesktop) {
-            write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
-        } else {
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .update_live_backup_from_provider_inner(app_type.as_str(), provider),
-            )
-            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
-        }
-        return Ok(());
-    }
-
-    write_live_with_common_config(state.db.as_ref(), app_type, provider)
+    project_provider_respecting_takeover(state, app_type, &provider)?;
+    Ok(())
 }
 
 /// Sync current provider to live configuration
@@ -1280,8 +1349,9 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
             sync_all_providers_to_live(state, &app_type)?;
         } else {
             // Switch mode: sync only current provider. During proxy takeover,
-            // update the restore backup instead of rewriting the taken-over
-            // live file.
+            // update the restore backup and refresh the taken-over live file
+            // (proxy endpoint and placeholders kept) instead of writing the
+            // provider's real config into it.
             sync_current_provider_for_app_respecting_takeover(state, &app_type)?;
         }
     }

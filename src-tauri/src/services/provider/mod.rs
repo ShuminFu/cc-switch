@@ -38,8 +38,9 @@ pub(crate) use live::{
 
 // Internal re-exports
 use live::{
-    remove_hermes_provider_from_live, remove_openclaw_provider_from_live,
-    remove_opencode_provider_from_live, write_gemini_live,
+    project_provider_respecting_takeover, remove_hermes_provider_from_live,
+    remove_openclaw_provider_from_live, remove_opencode_provider_from_live, write_gemini_live,
+    LiveProjection,
 };
 use usage::validate_usage_script;
 
@@ -64,8 +65,10 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
     if current_id.is_empty() {
         return Ok(false);
     }
-    let providers = state.db.get_all_providers(AppType::Codex.as_str())?;
-    let Some(provider) = providers.get(&current_id) else {
+    let Some(provider) = state
+        .db
+        .get_provider_by_id(&current_id, AppType::Codex.as_str())?
+    else {
         return Ok(false);
     };
     if provider.category.as_deref() != Some("official") {
@@ -74,19 +77,13 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 
     // 代理接管期间 live 归代理所有（开启代理时官方供应商只警告不拦截，
     // 二者可以共存）。与切换/保存路径一致：以 backup/占位符为所有权信号，
-    // 只更新备份，注入后的配置由接管释放时的恢复路径落盘。
-    if state.proxy_service.live_owned_by_takeover(&AppType::Codex) {
-        futures::executor::block_on(
-            state
-                .proxy_service
-                .update_live_backup_from_provider_inner(AppType::Codex.as_str(), provider),
-        )
-        .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+    // 更新备份（注入后的配置由接管释放时的恢复路径落盘），代理运行时再把
+    // 新配置重投影到接管中的 live（保留代理地址，不改 auth.json）。
+    let projection = project_provider_respecting_takeover(state, &AppType::Codex, &provider)?;
+    drop(switch_guard);
+    if projection == LiveProjection::TakeoverBackup {
         return Ok(true);
     }
-
-    live::write_live_with_common_config(&state.db, &AppType::Codex, provider)?;
-    drop(switch_guard);
     // 重写 live 会整体替换 config.toml（有意设计），[mcp_servers] 随之丢失，
     // 写完必须立刻从 DB 重新投影启用的 MCP。只投影 Codex 而非
     // sync_all_enabled：后者按 AppType::all() 顺序逐应用短路，排在 Codex
@@ -1636,6 +1633,134 @@ requires_openai_auth = true
             .expect("stop proxy service");
     }
 
+    fn gemini_provider_with_model(model: &str) -> Provider {
+        Provider::with_id(
+            "g1".into(),
+            "Gemini".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "key-a",
+                    "GOOGLE_GEMINI_BASE_URL": "https://gemini.example.com",
+                    "GEMINI_MODEL": model
+                }
+            }),
+            None,
+        )
+    }
+
+    /// Takes Gemini over with `provider` current and the proxy running, then
+    /// seeds the taken-over `.env`; returns the proxy port.
+    async fn start_gemini_takeover_with_live(state: &AppState, provider: &Provider) -> u16 {
+        let port = start_takeover_with_current_provider(
+            state,
+            AppType::Gemini,
+            provider,
+            &json!({ "env": provider.settings_config["env"] }),
+        )
+        .await;
+        state
+            .proxy_service
+            .sync_gemini_live_from_provider_while_proxy_active(provider)
+            .await
+            .expect("seed taken-over Gemini .env");
+        assert!(state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&AppType::Gemini));
+        port
+    }
+
+    async fn gemini_backup_env(state: &AppState) -> Value {
+        let backup = state
+            .db
+            .get_live_backup("gemini")
+            .await
+            .expect("get live backup")
+            .expect("backup exists");
+        let backup: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
+        backup["env"].clone()
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn sync_current_to_live_refreshes_taken_over_gemini_live() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = AppState::new(Arc::new(Database::memory().expect("init db")));
+        let original = gemini_provider_with_model("google/gemini-3.5-flash");
+        let port = start_gemini_takeover_with_live(&state, &original).await;
+
+        // An import / cloud-sync download rewrites the current provider's row and
+        // then runs sync_current_to_live.
+        let imported = gemini_provider_with_model("google/gemini-3.5-pro");
+        state
+            .db
+            .save_provider("gemini", &imported)
+            .expect("save imported provider");
+        ProviderService::sync_current_to_live(&state).expect("sync current providers to live");
+
+        let env = crate::gemini_config::read_gemini_env().expect("read Gemini .env");
+        assert_eq!(
+            env.get("GEMINI_MODEL").map(String::as_str),
+            Some("google/gemini-3.5-pro"),
+            "the imported model must reach the taken-over live .env"
+        );
+        assert_eq!(
+            env.get("GEMINI_API_KEY").map(String::as_str),
+            Some("PROXY_MANAGED")
+        );
+        let proxy_url = format!("http://127.0.0.1:{port}");
+        assert_eq!(
+            env.get("GOOGLE_GEMINI_BASE_URL").map(String::as_str),
+            Some(proxy_url.as_str())
+        );
+
+        let backup_env = gemini_backup_env(&state).await;
+        assert_eq!(backup_env["GEMINI_MODEL"], json!("google/gemini-3.5-pro"));
+        assert_eq!(backup_env["GEMINI_API_KEY"], json!("key-a"));
+
+        state
+            .proxy_service
+            .stop()
+            .await
+            .expect("stop proxy service");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn sync_current_to_live_only_updates_backup_when_proxy_stopped() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let state = AppState::new(Arc::new(Database::memory().expect("init db")));
+        let original = gemini_provider_with_model("google/gemini-3.5-flash");
+        start_gemini_takeover_with_live(&state, &original).await;
+        // Stopping the server keeps the backup and the takeover flag.
+        state
+            .proxy_service
+            .stop()
+            .await
+            .expect("stop proxy service");
+        let env_path = crate::gemini_config::get_gemini_env_path();
+        let live_before = fs::read(&env_path).expect("read taken-over .env");
+
+        let imported = gemini_provider_with_model("google/gemini-3.5-pro");
+        state
+            .db
+            .save_provider("gemini", &imported)
+            .expect("save imported provider");
+        ProviderService::sync_current_to_live(&state).expect("sync current providers to live");
+
+        assert_eq!(
+            fs::read(&env_path).expect("read .env after sync"),
+            live_before,
+            "without a running proxy the taken-over .env must stay untouched"
+        );
+        let backup_env = gemini_backup_env(&state).await;
+        assert_eq!(backup_env["GEMINI_MODEL"], json!("google/gemini-3.5-pro"));
+        assert_eq!(backup_env["GEMINI_API_KEY"], json!("key-a"));
+    }
+
     fn universal_with_models(
         gemini_model: &str,
         codex_model: &str,
@@ -2882,39 +3007,11 @@ impl ProviderService {
         let is_current = effective_current.as_deref() == Some(provider.id.as_str());
 
         if is_current {
-            // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
-            // - 不直接走普通 Live 写入逻辑
-            // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
-            let live_taken_over = state
-                .proxy_service
-                .detect_takeover_in_live_config_for_app(&app_type);
-            // Backup or live placeholders mean the live file is currently owned
-            // by proxy takeover, including the short activation window before
-            // proxy_config.enabled is committed.
-            let should_sync_via_proxy =
-                live_taken_over || state.proxy_service.has_live_backup(&app_type);
-
-            if should_sync_via_proxy {
-                if matches!(app_type, AppType::ClaudeDesktop) {
-                    write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
-                } else {
-                    futures::executor::block_on(
-                        state
-                            .proxy_service
-                            .update_live_backup_from_provider_inner(app_type.as_str(), &provider),
-                    )
-                    .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
-                }
-
-                Self::refresh_taken_over_live_if_proxy_running(
-                    state,
-                    &app_type,
-                    &provider,
-                    live_taken_over,
-                )?;
-            } else {
-                write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
-                drop(switch_guard);
+            // 代理接管期间（backup 或 live 占位符为所有权信号）只更新 Live
+            // 备份，并在代理运行时把新配置重投影到接管中的 live。
+            let projection = project_provider_respecting_takeover(state, &app_type, &provider)?;
+            drop(switch_guard);
+            if projection == LiveProjection::Live {
                 // 重写 live 后只重投影本应用的 MCP：全量 sync_all_enabled 会把
                 // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）牵连进保存
                 // 流程。走到这里 DB 与 live 都已按新配置落盘，保存事实上已
@@ -3358,39 +3455,9 @@ impl ProviderService {
         sync_current_to_live(state)
     }
 
-    /// While the proxy server is running, re-project `provider` into the
-    /// takeover-owned live config (see
-    /// `ProxyService::sync_live_from_provider_while_proxy_active`).
-    ///
-    /// Does not take the per-app switch lock; callers hold it.
-    fn refresh_taken_over_live_if_proxy_running(
-        state: &AppState,
-        app_type: &AppType,
-        provider: &Provider,
-        live_taken_over: bool,
-    ) -> Result<(), AppError> {
-        if !futures::executor::block_on(state.proxy_service.is_running()) {
-            return Ok(());
-        }
-        futures::executor::block_on(
-            state
-                .proxy_service
-                .sync_live_from_provider_while_proxy_active(app_type, provider, live_taken_over),
-        )
-        .map_err(|e| {
-            let app_label = match app_type {
-                AppType::Claude => "Claude",
-                AppType::Codex => "Codex",
-                AppType::GrokBuild => "Grok Build",
-                AppType::Gemini => "Gemini",
-                other => other.as_str(),
-            };
-            AppError::Message(format!("同步 {app_label} Live 配置失败: {e}"))
-        })
-    }
-
-    /// Re-project the app's current provider into live config (or into the
-    /// restore backup while takeover owns live).
+    /// Re-project the app's current provider into live config (or, while
+    /// takeover owns live, into the restore backup and the running proxy's
+    /// taken-over live; see `live::project_provider_respecting_takeover`).
     ///
     /// For switch-mode apps this takes the per-app switch lock (see
     /// `ProxyService::lock_switch_blocking`); must not be called while it is held.
@@ -3410,45 +3477,21 @@ impl ProviderService {
                 None => return Ok(()),
             };
 
-        let providers = state.db.get_all_providers(app_type.as_str())?;
-        let Some(provider) = providers.get(&current_id) else {
+        let Some(provider) = state
+            .db
+            .get_provider_by_id(&current_id, app_type.as_str())?
+        else {
             return Ok(());
         };
 
-        // See the save path above: backup/placeholders are the ownership signal
-        // here, not just proxy_config.enabled.
-        let live_taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app_type);
-        if live_taken_over || state.proxy_service.has_live_backup(&app_type) {
-            if matches!(app_type, AppType::ClaudeDesktop) {
-                write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
-                return Ok(());
-            }
-
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .update_live_backup_from_provider_inner(app_type.as_str(), provider),
-            )
-            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
-            // Same as saving the current provider: values the proxy does not remap
-            // (e.g. the model) must also reach the taken-over live config.
-            Self::refresh_taken_over_live_if_proxy_running(
-                state,
-                &app_type,
-                provider,
-                live_taken_over,
-            )?;
-            return Ok(());
-        }
-
-        write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+        let projection = project_provider_respecting_takeover(state, &app_type, &provider)?;
         drop(switch_guard);
 
-        // Same projection as sync_current_provider_for_app_to_live: this app only,
-        // and failures propagate because no DB state was changed here.
-        McpService::sync_enabled_for_app(state, &app_type)?;
+        if projection == LiveProjection::Live {
+            // Same projection as sync_current_provider_for_app_to_live: this app
+            // only, and failures propagate because no DB state was changed here.
+            McpService::sync_enabled_for_app(state, &app_type)?;
+        }
         Ok(())
     }
 
