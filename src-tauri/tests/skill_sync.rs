@@ -133,8 +133,16 @@ fn import_from_apps_rejects_traversal_directory() {
         "Hidden",
     );
     write_skill(
-        &home.join(".claude").join("skills").join("padded"),
+        &home.join(".claude").join("skills").join(" padded"),
         "Padded",
+    );
+    write_skill(
+        &home
+            .join(".claude")
+            .join("skills")
+            .join("nested")
+            .join("inner"),
+        "Inner",
     );
 
     let state = create_test_state().expect("create test state");
@@ -146,9 +154,9 @@ fn import_from_apps_rejects_traversal_directory() {
     let selections = [
         "../evil",
         absolute.as_str(),
-        "skills/padded",
+        "nested/inner",
         ".hidden",
-        " padded ",
+        " padded",
         "",
     ]
     .into_iter()
