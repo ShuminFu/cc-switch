@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo } from "react";
 import type { AppId } from "@/lib/api";
 import { useProvidersQuery } from "@/lib/query/queries";
+import { useSettingsConfigSync } from "./useSettingsConfigSync";
 import {
   HERMES_DEFAULT_API_MODE,
   type HermesApiMode,
@@ -16,6 +17,11 @@ interface UseHermesFormStateParams {
   providerId?: string;
   onSettingsConfigChange: (config: string) => void;
   getSettingsConfig: () => string;
+  /**
+   * Current settingsConfig JSON. When given, the fields re-sync from edits
+   * made outside this hook (e.g. the JSON editor).
+   */
+  settingsConfig?: string;
 }
 
 const HERMES_DEFAULT_CONFIG_OBJ = {
@@ -77,6 +83,7 @@ export function useHermesFormState({
   providerId,
   onSettingsConfigChange,
   getSettingsConfig,
+  settingsConfig,
 }: UseHermesFormStateParams): HermesFormState {
   const { data: hermesProvidersData } = useProvidersQuery("hermes");
   const existingHermesKeys = useMemo(() => {
@@ -123,17 +130,42 @@ export function useHermesFormState({
     return parseRateLimitDelay(initialData?.settingsConfig?.rate_limit_delay);
   });
 
+  const applyConfigToState = useCallback(
+    (config?: Partial<HermesProviderSettingsConfig>) => {
+      const stringField = (value: unknown) =>
+        typeof value === "string" ? value : "";
+
+      setHermesBaseUrl(stringField(config?.base_url));
+      setHermesApiKey(stringField(config?.api_key));
+      setHermesApiMode(
+        (stringField(config?.api_mode) as HermesApiMode) ||
+          HERMES_DEFAULT_API_MODE,
+      );
+      setHermesModels(Array.isArray(config?.models) ? config.models : []);
+      setHermesRateLimitDelay(parseRateLimitDelay(config?.rate_limit_delay));
+    },
+    [],
+  );
+
+  const markWritten = useSettingsConfigSync({
+    enabled: appId === "hermes",
+    settingsConfig,
+    applyConfig: applyConfigToState,
+  });
+
   const updateHermesConfig = useCallback(
     (updater: (config: Record<string, unknown>) => void) => {
       try {
         const config = JSON.parse(getSettingsConfig() || HERMES_DEFAULT_CONFIG);
         updater(config);
-        onSettingsConfigChange(JSON.stringify(config, null, 2));
+        const next = JSON.stringify(config, null, 2);
+        markWritten(next);
+        onSettingsConfigChange(next);
       } catch {
         // ignore
       }
     },
-    [getSettingsConfig, onSettingsConfigChange],
+    [getSettingsConfig, markWritten, onSettingsConfigChange],
   );
 
   const handleHermesBaseUrlChange = useCallback(
@@ -197,13 +229,9 @@ export function useHermesFormState({
   const resetHermesState = useCallback(
     (config?: Partial<HermesProviderSettingsConfig>) => {
       setHermesProviderKey("");
-      setHermesBaseUrl(config?.base_url || "");
-      setHermesApiKey(config?.api_key || "");
-      setHermesApiMode(config?.api_mode ?? HERMES_DEFAULT_API_MODE);
-      setHermesModels(config?.models ?? []);
-      setHermesRateLimitDelay(parseRateLimitDelay(config?.rate_limit_delay));
+      applyConfigToState(config);
     },
-    [],
+    [applyConfigToState],
   );
 
   return {

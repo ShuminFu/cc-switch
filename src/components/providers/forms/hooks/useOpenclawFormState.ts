@@ -2,7 +2,9 @@ import { useState, useCallback, useMemo } from "react";
 import type { OpenClawModel, OpenClawProviderConfig } from "@/types";
 import type { AppId } from "@/lib/api";
 import { useProvidersQuery } from "@/lib/query/queries";
+import { isPlainObject } from "@/lib/requestOverrides";
 import { OPENCLAW_DEFAULT_CONFIG } from "../helpers/opencodeFormUtils";
+import { useSettingsConfigSync } from "./useSettingsConfigSync";
 
 interface UseOpenclawFormStateParams {
   initialData?: {
@@ -12,10 +14,21 @@ interface UseOpenclawFormStateParams {
   providerId?: string;
   onSettingsConfigChange: (config: string) => void;
   getSettingsConfig: () => string;
+  /**
+   * Current settingsConfig JSON. When given, the fields re-sync from edits
+   * made outside this hook (e.g. the JSON editor).
+   */
+  settingsConfig?: string;
 }
 
 export const OPENCLAW_DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:148.0) Gecko/20100101 Firefox/148.0";
+
+/** HTTP header names are case-insensitive. */
+export function findUserAgentKey(headers: unknown): string | undefined {
+  if (!isPlainObject(headers)) return undefined;
+  return Object.keys(headers).find((key) => key.toLowerCase() === "user-agent");
+}
 
 export interface OpenclawFormState {
   openclawProviderKey: string;
@@ -57,6 +70,7 @@ export function useOpenclawFormState({
   providerId,
   onSettingsConfigChange,
   getSettingsConfig,
+  settingsConfig,
 }: UseOpenclawFormStateParams): OpenclawFormState {
   // Query existing providers for duplicate key checking
   const { data: openclawProvidersData } = useProvidersQuery("openclaw");
@@ -94,12 +108,30 @@ export function useOpenclawFormState({
 
   const [openclawUserAgent, setOpenclawUserAgent] = useState<boolean>(() => {
     if (appId !== "openclaw") return true;
-    const headers = parseOpenclawField<Record<string, string>>(
-      initialData,
-      "headers",
-      {},
-    );
-    return "User-Agent" in headers;
+    const headers = parseOpenclawField<unknown>(initialData, "headers", {});
+    return findUserAgentKey(headers) !== undefined;
+  });
+
+  const applyConfigToState = useCallback(
+    (config?: OpenClawProviderConfig | Record<string, unknown>) => {
+      const stringField = (value: unknown, fallback: string) =>
+        typeof value === "string" && value ? value : fallback;
+
+      setOpenclawBaseUrl(stringField(config?.baseUrl, ""));
+      setOpenclawApiKey(stringField(config?.apiKey, ""));
+      setOpenclawApi(stringField(config?.api, "openai-completions"));
+      setOpenclawModels(
+        Array.isArray(config?.models) ? (config.models as OpenClawModel[]) : [],
+      );
+      setOpenclawUserAgent(findUserAgentKey(config?.headers) !== undefined);
+    },
+    [],
+  );
+
+  const markWritten = useSettingsConfigSync({
+    enabled: appId === "openclaw",
+    settingsConfig,
+    applyConfig: applyConfigToState,
   });
 
   const updateOpenclawConfig = useCallback(
@@ -109,12 +141,14 @@ export function useOpenclawFormState({
           getSettingsConfig() || OPENCLAW_DEFAULT_CONFIG,
         );
         updater(config);
-        onSettingsConfigChange(JSON.stringify(config, null, 2));
+        const next = JSON.stringify(config, null, 2);
+        markWritten(next);
+        onSettingsConfigChange(next);
       } catch {
         // ignore
       }
     },
-    [getSettingsConfig, onSettingsConfigChange],
+    [getSettingsConfig, markWritten, onSettingsConfigChange],
   );
 
   const handleOpenclawBaseUrlChange = useCallback(
@@ -161,8 +195,21 @@ export function useOpenclawFormState({
     (enabled: boolean) => {
       setOpenclawUserAgent(enabled);
       updateOpenclawConfig((config) => {
+        // Only the User-Agent entry is managed here; other headers (custom
+        // auth, X-*) and a preset's own UA value are kept.
+        const headers: Record<string, unknown> = isPlainObject(config.headers)
+          ? { ...config.headers }
+          : {};
+        const userAgentKey = findUserAgentKey(headers);
         if (enabled) {
-          config.headers = { "User-Agent": OPENCLAW_DEFAULT_USER_AGENT };
+          const key = userAgentKey ?? "User-Agent";
+          headers[key] = headers[key] || OPENCLAW_DEFAULT_USER_AGENT;
+        } else if (userAgentKey) {
+          delete headers[userAgentKey];
+        }
+
+        if (Object.keys(headers).length > 0) {
+          config.headers = headers;
         } else {
           delete config.headers;
         }
@@ -171,15 +218,13 @@ export function useOpenclawFormState({
     [updateOpenclawConfig],
   );
 
-  const resetOpenclawState = useCallback((config?: OpenClawProviderConfig) => {
-    setOpenclawProviderKey("");
-    setOpenclawBaseUrl(config?.baseUrl || "");
-    setOpenclawApiKey(config?.apiKey || "");
-    setOpenclawApi(config?.api || "openai-completions");
-    setOpenclawModels(config?.models || []);
-    const ua = config?.headers ? "User-Agent" in config.headers : false;
-    setOpenclawUserAgent(ua);
-  }, []);
+  const resetOpenclawState = useCallback(
+    (config?: OpenClawProviderConfig) => {
+      setOpenclawProviderKey("");
+      applyConfigToState(config);
+    },
+    [applyConfigToState],
+  );
 
   return {
     openclawProviderKey,

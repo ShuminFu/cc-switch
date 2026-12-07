@@ -1,5 +1,6 @@
 import { useState, useCallback } from "react";
 import type { OpenCodeModel, OpenCodeProviderConfig } from "@/types";
+import { isPlainObject } from "@/lib/requestOverrides";
 import {
   OPENCODE_DEFAULT_NPM,
   OPENCODE_DEFAULT_CONFIG,
@@ -9,6 +10,7 @@ import {
   parseOpencodeConfig,
   toOpencodeExtraOptions,
 } from "../helpers/opencodeFormUtils";
+import { useSettingsConfigSync } from "./useSettingsConfigSync";
 
 interface UseOpencodeFormStateParams {
   initialData?: {
@@ -18,7 +20,21 @@ interface UseOpencodeFormStateParams {
   providerId?: string;
   onSettingsConfigChange: (config: string) => void;
   getSettingsConfig: () => string;
+  /**
+   * Current settingsConfig JSON. When given, the fields re-sync from edits
+   * made outside this hook (e.g. the JSON editor).
+   */
+  settingsConfig?: string;
 }
+
+/** Draft rows (not yet named) live only in local state, never in the JSON. */
+const pickDraftEntries = (
+  entries: Record<string, string>,
+  draftPrefix: string,
+): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(entries).filter(([key]) => key.startsWith(draftPrefix)),
+  );
 
 export interface OpencodeFormState {
   opencodeProviderKey: string;
@@ -44,6 +60,7 @@ export function useOpencodeFormState({
   providerId,
   onSettingsConfigChange,
   getSettingsConfig,
+  settingsConfig,
 }: UseOpencodeFormStateParams): OpencodeFormState {
   const initialOpencodeConfig =
     appId === "opencode"
@@ -97,6 +114,62 @@ export function useOpencodeFormState({
     return toOpencodeExtraOptions(initialOpencodeOptions);
   });
 
+  const applyConfigToState = useCallback(
+    (config?: OpenCodeProviderConfig, { keepDrafts = false } = {}) => {
+      const options: OpenCodeProviderConfig["options"] = isPlainObject(
+        config?.options,
+      )
+        ? config.options
+        : {};
+      const headers = isPlainObject(options.headers)
+        ? (options.headers as Record<string, string>)
+        : {};
+      const extraOptions = toOpencodeExtraOptions(options);
+
+      setOpencodeNpm(
+        typeof config?.npm === "string" && config.npm
+          ? config.npm
+          : OPENCODE_DEFAULT_NPM,
+      );
+      setOpencodeBaseUrl(
+        typeof options.baseURL === "string" ? options.baseURL : "",
+      );
+      setOpencodeApiKey(
+        typeof options.apiKey === "string" ? options.apiKey : "",
+      );
+      setOpencodeHeaders((prev) =>
+        keepDrafts
+          ? {
+              ...headers,
+              ...pickDraftEntries(prev, OPENCODE_HEADER_DRAFT_PREFIX),
+            }
+          : headers,
+      );
+      setOpencodeModels(isPlainObject(config?.models) ? config.models : {});
+      setOpencodeExtraOptions((prev) =>
+        keepDrafts
+          ? {
+              ...extraOptions,
+              ...pickDraftEntries(prev, OPENCODE_EXTRA_OPTION_DRAFT_PREFIX),
+            }
+          : extraOptions,
+      );
+    },
+    [],
+  );
+
+  const syncFromSettingsConfig = useCallback(
+    (config: Record<string, unknown>) =>
+      applyConfigToState(parseOpencodeConfig(config), { keepDrafts: true }),
+    [applyConfigToState],
+  );
+
+  const markWritten = useSettingsConfigSync({
+    enabled: appId === "opencode",
+    settingsConfig,
+    applyConfig: syncFromSettingsConfig,
+  });
+
   const updateOpencodeSettings = useCallback(
     (updater: (config: Record<string, any>) => void) => {
       try {
@@ -104,10 +177,12 @@ export function useOpencodeFormState({
           getSettingsConfig() || OPENCODE_DEFAULT_CONFIG,
         ) as Record<string, any>;
         updater(config);
-        onSettingsConfigChange(JSON.stringify(config, null, 2));
+        const next = JSON.stringify(config, null, 2);
+        markWritten(next);
+        onSettingsConfigChange(next);
       } catch {}
     },
-    [getSettingsConfig, onSettingsConfigChange],
+    [getSettingsConfig, markWritten, onSettingsConfigChange],
   );
 
   const handleOpencodeNpmChange = useCallback(
@@ -203,15 +278,13 @@ export function useOpencodeFormState({
     [updateOpencodeSettings],
   );
 
-  const resetOpencodeState = useCallback((config?: OpenCodeProviderConfig) => {
-    setOpencodeProviderKey("");
-    setOpencodeNpm(config?.npm || OPENCODE_DEFAULT_NPM);
-    setOpencodeBaseUrl(config?.options?.baseURL || "");
-    setOpencodeApiKey(config?.options?.apiKey || "");
-    setOpencodeHeaders(config?.options?.headers || {});
-    setOpencodeModels(config?.models || {});
-    setOpencodeExtraOptions(toOpencodeExtraOptions(config?.options || {}));
-  }, []);
+  const resetOpencodeState = useCallback(
+    (config?: OpenCodeProviderConfig) => {
+      setOpencodeProviderKey("");
+      applyConfigToState(config);
+    },
+    [applyConfigToState],
+  );
 
   return {
     opencodeProviderKey,

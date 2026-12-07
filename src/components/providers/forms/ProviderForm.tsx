@@ -844,6 +844,7 @@ function ProviderFormFull({
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
     getSettingsConfig,
+    settingsConfig: watchedSettingsConfig,
   });
 
   const initialOmoSettings =
@@ -865,6 +866,7 @@ function ProviderFormFull({
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
     getSettingsConfig,
+    settingsConfig: watchedSettingsConfig,
   });
   const {
     data: openclawLiveProviderIds = [],
@@ -877,6 +879,7 @@ function ProviderFormFull({
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
     getSettingsConfig,
+    settingsConfig: watchedSettingsConfig,
   });
   const {
     data: hermesLiveProviderIds = [],
