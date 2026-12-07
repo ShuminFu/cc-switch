@@ -2220,7 +2220,12 @@
     },
     "delete": {
       "success": "Environment variables deleted successfully",
-      "error": "Failed to delete environment variables"
+      "error": "Failed to delete environment variables",
+      "undo": "Undo"
+    },
+    "restore": {
+      "success": "Environment variables restored. Restart the terminal for changes to take effect.",
+      "error": "Failed to restore environment variables"
     },
     "backup": {
       "location": "Backup location: {{path}}"

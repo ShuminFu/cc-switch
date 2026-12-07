@@ -4,7 +4,7 @@ import { AlertTriangle, ChevronDown, ChevronUp, X, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { EnvConflict } from "@/types/env";
-import { deleteEnvVars } from "@/lib/api/env";
+import { deleteEnvVars, restoreEnvBackup } from "@/lib/api/env";
 import { envConflictKey } from "@/hooks/useEnvConflicts";
 import { ENV_CONFLICT_STALE, parseEnvError } from "@/lib/errors/envErrorParser";
 import { toast } from "sonner";
@@ -76,6 +76,35 @@ export function EnvWarningBanner({
     }
   };
 
+  /**
+   * Undo action of the delete toast. The toast outlives the banner (which
+   * unmounts once no conflicts remain), so this must not touch banner state.
+   * Single use: a restore appends the lines again, so it is not idempotent.
+   */
+  const createUndoHandler = (backupPath: string) => {
+    let used = false;
+    return () => {
+      if (used) return;
+      used = true;
+      void (async () => {
+        try {
+          await restoreEnvBackup(backupPath);
+          toast.success(t("env.restore.success"), { closeButton: true });
+        } catch (error) {
+          console.error(
+            "[EnvWarningBanner] Failed to restore env backup:",
+            error,
+          );
+          toast.error(t("env.restore.error"), { description: String(error) });
+        }
+        // Lists the restored conflicts and shows the banner again (unless it
+        // was dismissed this session); after a partial failure it shows what
+        // is actually in the files.
+        await refreshConflicts();
+      })();
+    };
+  };
+
   const handleDelete = async () => {
     setShowConfirmDialog(false);
 
@@ -96,8 +125,12 @@ export function EnvWarningBanner({
           description: t("env.backup.location", {
             path: backupInfo.backupPath,
           }),
-          duration: 5000,
+          duration: 15000,
           closeButton: true,
+          action: {
+            label: t("env.delete.undo"),
+            onClick: createUndoHandler(backupInfo.backupPath),
+          },
         });
         setSelectedConflicts(new Set());
       } catch (error) {

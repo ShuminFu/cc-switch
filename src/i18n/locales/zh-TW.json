@@ -2221,7 +2221,12 @@
     },
     "delete": {
       "success": "環境變數已成功刪除",
-      "error": "刪除環境變數失敗"
+      "error": "刪除環境變數失敗",
+      "undo": "復原"
+    },
+    "restore": {
+      "success": "環境變數已還原，重新啟動終端機後生效。",
+      "error": "還原環境變數失敗"
     },
     "backup": {
       "location": "備份位置：{{path}}"

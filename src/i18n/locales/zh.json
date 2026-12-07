@@ -2220,7 +2220,12 @@
     },
     "delete": {
       "success": "环境变量已成功删除",
-      "error": "删除环境变量失败"
+      "error": "删除环境变量失败",
+      "undo": "撤销"
+    },
+    "restore": {
+      "success": "环境变量已恢复，重启终端后生效。",
+      "error": "恢复环境变量失败"
     },
     "backup": {
       "location": "备份位置: {{path}}"

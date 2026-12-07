@@ -9,6 +9,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import en from "@/i18n/locales/en.json";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
+import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import type { BackupInfo, EnvConflict } from "@/types/env";
 
 const toastSuccessMock = vi.fn();
@@ -103,6 +104,26 @@ function renderWithRefresh(initial: EnvConflict[]) {
   return { onRefresh };
 }
 
+/** Undo action passed to the last delete-success toast. */
+function lastUndoAction(): {
+  label: string;
+  onClick: (event?: unknown) => void;
+} {
+  const call = toastSuccessMock.mock.calls.find(
+    ([title]) => title === en.env.delete.success,
+  );
+  expect(call).toBeDefined();
+  return (call![1] as { action: { label: string; onClick: () => void } })
+    .action;
+}
+
+/** Click the toast's Undo action and let the restore and refresh settle. */
+async function clickUndo(action: { onClick: (event?: unknown) => void }) {
+  await act(async () => {
+    action.onClick();
+  });
+}
+
 const expand = () =>
   fireEvent.click(screen.getByRole("button", { name: /View Details/ }));
 
@@ -125,6 +146,8 @@ describe("EnvWarningBanner", () => {
     envApi.deleteEnvVars.mockReset();
     envApi.restoreEnvBackup.mockReset();
     envApi.checkAllEnvConflicts.mockReset();
+    envApi.checkEnvConflicts.mockReset();
+    sessionStorage.clear();
   });
 
   it("refreshes_after_failed_delete", async () => {
@@ -230,6 +253,134 @@ describe("EnvWarningBanner", () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
     expect(toastErrorMock).toHaveBeenCalledWith(en.env.delete.error, {
       description: "permission denied",
+    });
+  });
+
+  describe("undo after delete", () => {
+    const deleteOne = async () => {
+      const a = conflict("ANTHROPIC_API_KEY", 3);
+      envApi.deleteEnvVars.mockResolvedValueOnce(backupInfo([a]));
+      envApi.checkAllEnvConflicts.mockResolvedValueOnce({});
+      const view = renderWithRefresh([a]);
+      expand();
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "ANTHROPIC_API_KEY" }),
+      );
+      await deleteSelected(1);
+      await waitFor(() => expect(view.onRefresh).toHaveBeenCalledTimes(1));
+      return { ...view, a };
+    };
+
+    it("delete_success_toast_offers_undo", async () => {
+      await deleteOne();
+
+      expect(toastSuccessMock).toHaveBeenCalledWith(en.env.delete.success, {
+        description: "Backup location: " + backupInfo([]).backupPath,
+        duration: 15000,
+        closeButton: true,
+        action: { label: en.env.delete.undo, onClick: expect.any(Function) },
+      });
+    });
+
+    it("undo_calls_restore_and_refreshes", async () => {
+      const { onRefresh, a } = await deleteOne();
+      envApi.restoreEnvBackup.mockResolvedValueOnce(undefined);
+      envApi.checkAllEnvConflicts.mockResolvedValueOnce({ claude: [a] });
+
+      await clickUndo(lastUndoAction());
+
+      expect(envApi.restoreEnvBackup).toHaveBeenCalledTimes(1);
+      expect(envApi.restoreEnvBackup).toHaveBeenCalledWith(
+        backupInfo([]).backupPath,
+      );
+      expect(toastSuccessMock).toHaveBeenLastCalledWith(
+        en.env.restore.success,
+        expect.anything(),
+      );
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      // The restored conflict is listed again.
+      expect(screen.getByText("ANTHROPIC_API_KEY")).toBeInTheDocument();
+      expect(toastErrorMock).not.toHaveBeenCalled();
+    });
+
+    it("undo_failure_shows_error", async () => {
+      await deleteOne();
+      envApi.restoreEnvBackup.mockRejectedValueOnce("backup file not found");
+      envApi.checkAllEnvConflicts.mockResolvedValueOnce({});
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+
+      await clickUndo(lastUndoAction());
+
+      expect(toastErrorMock).toHaveBeenCalledWith(en.env.restore.error, {
+        description: "backup file not found",
+      });
+      expect(toastSuccessMock).not.toHaveBeenCalledWith(
+        en.env.restore.success,
+        expect.anything(),
+      );
+      consoleError.mockRestore();
+    });
+
+    it("undo_is_single_use", async () => {
+      await deleteOne();
+      envApi.restoreEnvBackup.mockResolvedValue(undefined);
+      envApi.checkAllEnvConflicts.mockResolvedValue({});
+      const undo = lastUndoAction();
+
+      await clickUndo(undo);
+      await clickUndo(undo);
+
+      expect(envApi.restoreEnvBackup).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the banner again after select all, delete and undo", async () => {
+      const a = conflict("ANTHROPIC_API_KEY", 3);
+      const b = conflict("ANTHROPIC_BASE_URL", 5);
+      envApi.checkEnvConflicts.mockResolvedValue([]);
+      envApi.checkAllEnvConflicts.mockResolvedValueOnce({ claude: [a, b] });
+
+      // App-like owner: the real hook decides whether the banner is shown.
+      function App() {
+        const { conflicts, showBanner, refresh, dismiss } =
+          useEnvConflicts("claude");
+        return showBanner && conflicts.length > 0 ? (
+          <EnvWarningBanner
+            conflicts={conflicts}
+            onDismiss={dismiss}
+            onRefresh={refresh}
+          />
+        ) : null;
+      }
+      render(<App />);
+      await screen.findByText(en.env.warning.title);
+      await waitFor(() =>
+        expect(envApi.checkEnvConflicts).toHaveBeenCalledTimes(1),
+      );
+
+      expand();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select All" }));
+      envApi.deleteEnvVars.mockResolvedValueOnce(backupInfo([a, b]));
+      envApi.checkAllEnvConflicts.mockResolvedValueOnce({});
+      await deleteSelected(2);
+
+      // Nothing left: the banner is gone, but the toast's Undo still works.
+      await waitFor(() =>
+        expect(
+          screen.queryByText(en.env.warning.title),
+        ).not.toBeInTheDocument(),
+      );
+      envApi.restoreEnvBackup.mockResolvedValueOnce(undefined);
+      envApi.checkAllEnvConflicts.mockResolvedValueOnce({ claude: [a, b] });
+      await clickUndo(lastUndoAction());
+
+      expect(await screen.findByText(en.env.warning.title)).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          "Found 2 environment variables that may override your configuration",
+        ),
+      ).toBeInTheDocument();
     });
   });
 });
