@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    atomic_write_private, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
-    write_json_file, write_json_file_private, write_text_file,
+    atomic_write_private, delete_file, get_home_dir, read_json_file, write_json_file,
+    write_json_file_private, write_text_file,
 };
 use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
@@ -177,37 +177,101 @@ pub fn get_codex_model_catalog_path() -> PathBuf {
     get_codex_config_dir().join(CC_SWITCH_CODEX_MODEL_CATALOG_FILENAME)
 }
 
-/// 获取 Codex 供应商配置文件路径
-#[allow(dead_code)]
-pub fn get_codex_provider_paths(
-    provider_id: &str,
-    provider_name: Option<&str>,
-) -> (PathBuf, PathBuf) {
-    let base_name = provider_name
-        .map(sanitize_provider_name)
-        .unwrap_or_else(|| sanitize_provider_name(provider_id));
+/// Carry the live top-level `mcp_servers` item over into a provider-owned
+/// `config.toml` text that is about to replace the live file.
+///
+/// Stored provider configs never contain `[mcp_servers]` (backfill and common
+/// config extraction strip it), so writing one verbatim would wipe the live
+/// table, permanently losing servers the DB does not know about (e.g. ones
+/// added with `codex mcp add`). The MCP projection that runs after a provider
+/// write stays authoritative for DB-managed ids (rewritten when enabled,
+/// removed when disabled); unmanaged entries are left as they are.
+///
+/// The live item is cloned with its formatting and appended after the new
+/// text's tables. `new_text` is returned unchanged when it already has a
+/// top-level `mcp_servers` key (written as given, no merge), does not parse,
+/// or when the live file is missing, unparsable or has no top-level
+/// `mcp_servers`. The legacy `[mcp.servers]` form is never carried.
+pub(crate) fn carry_over_live_mcp_servers(new_text: &str, live_path: &Path) -> String {
+    let Ok(mut doc) = new_text.parse::<DocumentMut>() else {
+        return new_text.to_string();
+    };
+    if doc.contains_key("mcp_servers") {
+        return new_text.to_string();
+    }
+    let live_text = match fs::read_to_string(live_path) {
+        Ok(live_text) => live_text,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                log::warn!(
+                    "Cannot read live {}; its MCP servers are not carried over: {err}",
+                    live_path.display()
+                );
+            }
+            return new_text.to_string();
+        }
+    };
+    let live_doc = match live_text.parse::<DocumentMut>() {
+        Ok(live_doc) => live_doc,
+        Err(err) => {
+            log::warn!(
+                "Live {} is not valid TOML; its MCP servers are not carried over: {err}",
+                live_path.display()
+            );
+            return new_text.to_string();
+        }
+    };
+    let Some((key, item)) = live_doc.as_table().get_key_value("mcp_servers") else {
+        return new_text.to_string();
+    };
 
-    let auth_path = get_codex_config_dir().join(format!("auth-{base_name}.json"));
-    let config_path = get_codex_config_dir().join(format!("config-{base_name}.toml"));
-
-    (auth_path, config_path)
+    // Table positions come from the live document; shift them past the new
+    // document's tables so the carried entries render last, in live order.
+    let mut item = item.clone();
+    let offset = max_table_position(doc.as_table()) + 1;
+    shift_table_positions(&mut item, offset);
+    doc.as_table_mut().insert_formatted(key, item);
+    doc.to_string()
 }
 
-/// 删除 Codex 供应商配置文件
-#[allow(dead_code)]
-pub fn delete_codex_provider_config(
-    provider_id: &str,
-    provider_name: &str,
-) -> Result<(), AppError> {
-    let (auth_path, config_path) = get_codex_provider_paths(provider_id, Some(provider_name));
+fn max_table_position(table: &toml_edit::Table) -> usize {
+    table
+        .iter()
+        .map(|(_, item)| match item {
+            toml_edit::Item::Table(child) => max_table_position(child),
+            toml_edit::Item::ArrayOfTables(array) => {
+                array.iter().map(max_table_position).max().unwrap_or(0)
+            }
+            _ => 0,
+        })
+        .fold(table.position().unwrap_or(0), usize::max)
+}
 
-    delete_file(&auth_path).ok();
-    delete_file(&config_path).ok();
+fn shift_table_positions(item: &mut toml_edit::Item, offset: usize) {
+    fn shift_table(table: &mut toml_edit::Table, offset: usize) {
+        if let Some(position) = table.position() {
+            table.set_position(position + offset);
+        }
+        for (_, child) in table.iter_mut() {
+            shift_table_positions(child, offset);
+        }
+    }
 
-    Ok(())
+    match item {
+        toml_edit::Item::Table(table) => shift_table(table, offset),
+        toml_edit::Item::ArrayOfTables(array) => {
+            for table in array.iter_mut() {
+                shift_table(table, offset);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// 原子写 Codex 的 `auth.json` 与 `config.toml`，在第二步失败时回滚第一步
+///
+/// 新文本未定义 `[mcp_servers]` 时沿用 live 中现有的整张表
+/// （见 `carry_over_live_mcp_servers`）。
 pub fn write_codex_live_atomic(
     auth: &Value,
     config_text_opt: Option<&str>,
@@ -219,14 +283,9 @@ pub fn write_codex_live_atomic(
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
-    // 读取旧内容用于回滚
+    // 读取旧 auth.json 用于回滚
     let old_auth = if auth_path.exists() {
         Some(fs::read(&auth_path).map_err(|e| AppError::io(&auth_path, e))?)
-    } else {
-        None
-    };
-    let _old_config = if config_path.exists() {
-        Some(fs::read(&config_path).map_err(|e| AppError::io(&config_path, e))?)
     } else {
         None
     };
@@ -239,6 +298,7 @@ pub fn write_codex_live_atomic(
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
+    let cfg_text = carry_over_live_mcp_servers(&cfg_text, &config_path);
 
     // 第一步：写 auth.json
     write_json_file_private(&auth_path, auth)?;
@@ -304,7 +364,9 @@ pub(crate) fn is_custom_codex_model_provider_id(id: &str) -> bool {
 ///
 /// Codex login state lives in `auth.json`; provider routing, endpoint, model,
 /// and provider-scoped bearer tokens live in `config.toml`. Provider switches
-/// should not overwrite the user's ChatGPT login cache.
+/// should not overwrite the user's ChatGPT login cache. The live
+/// `[mcp_servers]` table is kept when the new text does not define one (see
+/// `carry_over_live_mcp_servers`).
 pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(), AppError> {
     let config_path = get_codex_config_path();
     let cfg_text = match config_text_opt {
@@ -315,6 +377,7 @@ pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
+    let cfg_text = carry_over_live_mcp_servers(&cfg_text, &config_path);
 
     write_text_file(&config_path, &cfg_text)
 }
@@ -3525,5 +3588,172 @@ model_catalog_json = "cc-switch-model-catalog.json"
             parsed.get("model_catalog_json").is_none(),
             "None arm should remove relative cc-switch-owned field"
         );
+    }
+
+    const LIVE_WITH_MCP_SERVERS: &str = r#"model = "old"
+model_provider = "oldp"
+
+[model_providers.oldp]
+base_url = "https://old.example/v1"
+
+# servers added with `codex mcp add`
+[mcp_servers.manual]
+command = "manual-cmd"
+args = ["--flag"]
+enabled = false
+tool_timeout_sec = 30
+
+[mcp_servers.manual.env]
+TOKEN = "x"
+
+[mcp_servers.other]
+url = "https://mcp.example/mcp"
+"#;
+
+    const NEW_PROVIDER_CONFIG: &str = r#"model = "new"
+model_provider = "newp"
+
+[model_providers.newp]
+base_url = "https://new.example/v1"
+
+[features]
+web = true
+"#;
+
+    fn live_mcp_servers_section() -> &'static str {
+        let start = LIVE_WITH_MCP_SERVERS
+            .find("\n# servers added")
+            .expect("mcp section");
+        &LIVE_WITH_MCP_SERVERS[start..]
+    }
+
+    fn write_live(dir: &tempfile::TempDir, text: &str) -> PathBuf {
+        let path = dir.path().join("config.toml");
+        fs::write(&path, text).expect("seed live config");
+        path
+    }
+
+    #[test]
+    fn carry_over_appends_live_mcp_servers_verbatim_after_new_tables() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live_path = write_live(&dir, LIVE_WITH_MCP_SERVERS);
+
+        let result = carry_over_live_mcp_servers(NEW_PROVIDER_CONFIG, &live_path);
+
+        assert_eq!(
+            result,
+            format!("{NEW_PROVIDER_CONFIG}{}", live_mcp_servers_section())
+        );
+    }
+
+    #[test]
+    fn carry_over_into_empty_text_keeps_only_live_mcp_servers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live_path = write_live(&dir, LIVE_WITH_MCP_SERVERS);
+
+        let result = carry_over_live_mcp_servers("", &live_path);
+
+        assert_eq!(result, live_mcp_servers_section());
+        let parsed: toml::Table = toml::from_str(&result).expect("valid TOML");
+        assert_eq!(parsed.keys().collect::<Vec<_>>(), vec!["mcp_servers"]);
+    }
+
+    #[test]
+    fn carry_over_keeps_new_text_that_defines_mcp_servers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live_path = write_live(&dir, LIVE_WITH_MCP_SERVERS);
+        let new_text = format!("{NEW_PROVIDER_CONFIG}\n[mcp_servers.own]\ncommand = \"own\"\n");
+
+        assert_eq!(
+            carry_over_live_mcp_servers(&new_text, &live_path),
+            new_text,
+            "a provider config that defines mcp_servers is written as given"
+        );
+    }
+
+    #[test]
+    fn carry_over_ignores_missing_or_unparsable_live() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing.toml");
+        assert_eq!(
+            carry_over_live_mcp_servers(NEW_PROVIDER_CONFIG, &missing),
+            NEW_PROVIDER_CONFIG
+        );
+
+        let broken = write_live(&dir, "[mcp_servers.manual\ncommand = \"x\"\n");
+        assert_eq!(
+            carry_over_live_mcp_servers(NEW_PROVIDER_CONFIG, &broken),
+            NEW_PROVIDER_CONFIG
+        );
+    }
+
+    #[test]
+    fn carry_over_ignores_live_without_mcp_servers_or_with_legacy_form() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live_path = write_live(
+            &dir,
+            "model = \"old\"\n\n[mcp.servers.legacy]\ncommand = \"legacy\"\n",
+        );
+
+        assert_eq!(
+            carry_over_live_mcp_servers(NEW_PROVIDER_CONFIG, &live_path),
+            NEW_PROVIDER_CONFIG,
+            "the legacy [mcp.servers] form is not carried"
+        );
+    }
+
+    #[test]
+    fn carry_over_keeps_dotted_and_inline_live_forms_valid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let new_text = "model = \"new\"\n\n[model_providers.newp]\nbase_url = \"https://new\"";
+
+        for live in [
+            "model = \"old\"\nmcp_servers.dotted.command = \"d\"\n\n[profiles.p]\nmodel = \"x\"\n",
+            "mcp_servers = { inline = { command = \"i\" } }\n\n[profiles.p]\nmodel = \"x\"\n",
+        ] {
+            let live_path = write_live(&dir, live);
+            let result = carry_over_live_mcp_servers(new_text, &live_path);
+
+            let parsed: toml::Table = toml::from_str(&result)
+                .unwrap_or_else(|e| panic!("invalid TOML for live {live:?}: {e}\n{result}"));
+            let live_parsed: toml::Table = toml::from_str(live).expect("live TOML");
+            assert_eq!(parsed.get("mcp_servers"), live_parsed.get("mcp_servers"));
+            assert_eq!(parsed["model"].as_str(), Some("new"));
+            assert!(
+                parsed.get("profiles").is_none(),
+                "only mcp_servers is carried, got: {result}"
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn codex_live_writers_keep_unmanaged_live_mcp_servers() {
+        struct RestoreTestHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreTestHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+        let config_path = get_codex_config_path();
+        assert_eq!(config_path, temp.path().join(".codex").join("config.toml"));
+        fs::create_dir_all(config_path.parent().unwrap()).expect("create codex dir");
+        let expected = format!("{NEW_PROVIDER_CONFIG}{}", live_mcp_servers_section());
+
+        fs::write(&config_path, LIVE_WITH_MCP_SERVERS).expect("seed live");
+        write_codex_live_config_atomic(Some(NEW_PROVIDER_CONFIG)).expect("config-only write");
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), expected);
+
+        fs::write(&config_path, LIVE_WITH_MCP_SERVERS).expect("reseed live");
+        write_codex_live_atomic(&json!({ "OPENAI_API_KEY": "k" }), Some(NEW_PROVIDER_CONFIG))
+            .expect("auth + config write");
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), expected);
     }
 }

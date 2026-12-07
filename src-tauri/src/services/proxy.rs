@@ -3160,6 +3160,15 @@ impl ProxyService {
             .transpose()
             .map_err(|e| format!("写入 Codex 配置失败: {e}"))?;
 
+        // Config-only writes keep the live [mcp_servers] table the same way
+        // the codex_config writers do (see carry_over_live_mcp_servers).
+        let write_config_only = |cfg: &str| {
+            let config_path = get_codex_config_path();
+            let cfg = crate::codex_config::carry_over_live_mcp_servers(cfg, &config_path);
+            crate::config::write_text_file(&config_path, &cfg)
+                .map_err(|e| format!("写入 Codex config 失败: {e}"))
+        };
+
         match (auth, prepared_cfg.as_deref()) {
             (Some(auth), Some(cfg)) => {
                 if auth.as_object().is_some_and(|obj| obj.is_empty()) {
@@ -3167,9 +3176,7 @@ impl ProxyService {
                     // Codex login. This is especially important when takeover
                     // switches from an API-key-backed official session to the
                     // built-in empty `codex-official` seed.
-                    let config_path = get_codex_config_path();
-                    crate::config::write_text_file(&config_path, cfg)
-                        .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
+                    write_config_only(cfg)?;
                 } else {
                     crate::codex_config::write_codex_live_atomic(auth, Some(cfg))
                         .map_err(|e| format!("写入 Codex 配置失败: {e}"))?;
@@ -3180,11 +3187,7 @@ impl ProxyService {
                 write_json_file(&auth_path, auth)
                     .map_err(|e| format!("写入 Codex auth 失败: {e}"))?;
             }
-            (None, Some(cfg)) => {
-                let config_path = get_codex_config_path();
-                crate::config::write_text_file(&config_path, cfg)
-                    .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
-            }
+            (None, Some(cfg)) => write_config_only(cfg)?,
             (None, None) => {}
         }
 
@@ -4779,6 +4782,38 @@ wire_api = "responses"
             crate::config::read_json_file(&crate::codex_config::get_codex_auth_path())
                 .expect("read auth");
         assert_eq!(live_auth, auth);
+    }
+
+    #[test]
+    #[serial]
+    fn codex_config_only_restore_keeps_unmanaged_live_mcp_servers() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db);
+        let config_path = crate::codex_config::get_codex_config_path();
+        let manual = "\n[mcp_servers.manual]\ncommand = \"manual-cmd\"\n";
+
+        for snapshot in [
+            json!({ "auth": {}, "config": "model = \"gpt-5.4-mini\"\n" }),
+            json!({ "config": "model = \"gpt-5.4-mini\"\n" }),
+        ] {
+            crate::codex_config::write_codex_live_atomic(
+                &json!({ "OPENAI_API_KEY": "sk-real" }),
+                Some(&format!("model = \"gpt-5.4\"\n{manual}")),
+            )
+            .expect("seed live");
+
+            service
+                .write_codex_live_verbatim(&snapshot)
+                .expect("restore config-only snapshot");
+
+            assert_eq!(
+                std::fs::read_to_string(&config_path).expect("read config"),
+                format!("model = \"gpt-5.4-mini\"\n{manual}"),
+                "a restore without [mcp_servers] must keep the live table: {snapshot}"
+            );
+        }
     }
 
     #[tokio::test]

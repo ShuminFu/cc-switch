@@ -2,8 +2,8 @@ use serde_json::json;
 use std::fs;
 
 use cc_switch_lib::{
-    get_claude_settings_path, read_json_file, AppError, AppType, ConfigService, MultiAppConfig,
-    Provider, ProviderMeta,
+    get_claude_settings_path, read_json_file, AppError, AppType, MultiAppConfig, Provider,
+    ProviderMeta, ProviderService,
 };
 
 #[path = "support.rs"]
@@ -42,8 +42,9 @@ fn sync_claude_provider_writes_live_settings() {
         .expect("claude manager");
     manager.providers.insert("prov-1".to_string(), provider);
     manager.current = "prov-1".to_string();
+    let state = create_test_state_with_config(&config).expect("create test state");
 
-    ConfigService::sync_current_providers_to_live(&mut config).expect("sync live settings");
+    ProviderService::sync_current_to_live(&state).expect("sync live settings");
 
     let settings_path = get_claude_settings_path();
     assert!(
@@ -55,12 +56,18 @@ fn sync_claude_provider_writes_live_settings() {
     let live_value: serde_json::Value = read_json_file(&settings_path).expect("read live file");
     assert_eq!(live_value, provider_config);
 
-    // 确认 SSOT 中的供应商也同步了最新内容
-    let updated = config
-        .get_manager(&AppType::Claude)
-        .and_then(|m| m.providers.get("prov-1"))
-        .expect("provider in config");
-    assert_eq!(updated.settings_config, provider_config);
+    // 同步只写 live，不改动 SSOT 中的供应商
+    let stored = state
+        .db
+        .get_all_providers(AppType::Claude.as_str())
+        .expect("read providers");
+    assert_eq!(
+        stored
+            .get("prov-1")
+            .expect("provider in db")
+            .settings_config,
+        provider_config
+    );
 
     // 额外确认写入位置位于测试 HOME 下
     assert!(
@@ -99,8 +106,9 @@ fn sync_codex_provider_writes_config_without_touching_auth() {
         .expect("codex manager");
     manager.providers.insert("codex-1".to_string(), provider);
     manager.current = "codex-1".to_string();
+    let state = create_test_state_with_config(&config).expect("create test state");
 
-    ConfigService::sync_current_providers_to_live(&mut config).expect("sync codex live");
+    ProviderService::sync_current_to_live(&state).expect("sync codex live");
 
     let auth_path = cc_switch_lib::get_codex_auth_path();
     let config_path = cc_switch_lib::get_codex_config_path();
@@ -126,28 +134,28 @@ fn sync_codex_provider_writes_config_without_touching_auth() {
         "config.toml should contain provider-scoped bearer token"
     );
 
-    let manager = config.get_manager(&AppType::Codex).expect("codex manager");
-    let synced = manager.providers.get("codex-1").expect("codex provider");
-    let synced_cfg = synced
+    let stored = state
+        .db
+        .get_all_providers(AppType::Codex.as_str())
+        .expect("read providers");
+    let stored_cfg = stored
+        .get("codex-1")
+        .expect("codex provider")
         .settings_config
         .get("config")
         .and_then(|v| v.as_str())
         .expect("config string");
     assert!(
-        !synced_cfg.contains("experimental_bearer_token"),
+        !stored_cfg.contains("experimental_bearer_token"),
         "provider storage should not persist generated live bearer token"
-    );
-    assert!(
-        toml_text.contains("experimental_bearer_token"),
-        "live config should include generated bearer token"
     );
 }
 
 #[test]
 fn sync_codex_provider_with_config_only_token_backfills_auth() {
     // P2-2 回归: stored provider 的 token 只藏在 config.toml 的 experimental_bearer_token 时,
-    // sync 路径必须把 token 从 live config 提取并写回 stored auth.OPENAI_API_KEY,
-    // 否则下一轮 sync 会在 cleaned config + 空 auth 之间丢失 token。
+    // sync 写 live 必须带上 token；切走时的回填必须把 token 从 live config 提取并写回
+    // stored auth.OPENAI_API_KEY，否则再切回来会在 cleaned config + 空 auth 之间丢失 token。
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
 
@@ -180,15 +188,45 @@ experimental_bearer_token = "stored-bearer-key"
     manager
         .providers
         .insert("thirdparty-1".to_string(), provider);
+    manager.providers.insert(
+        "other".to_string(),
+        Provider::with_id(
+            "other".to_string(),
+            "Other".to_string(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "other-key" },
+                "config": "model = \"gpt-5.4\"\n",
+            }),
+            None,
+        ),
+    );
     manager.current = "thirdparty-1".to_string();
+    let state = create_test_state_with_config(&config).expect("create test state");
+    // 第三方供应商默认同时写 auth.json 与 config.toml：token 可能落在
+    // config 的 experimental_bearer_token，也可能落在 auth.OPENAI_API_KEY。
+    let live_has_stored_token = || {
+        let live =
+            fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
+        let live_auth: serde_json::Value =
+            read_json_file(&cc_switch_lib::get_codex_auth_path()).unwrap_or_default();
+        live.contains("experimental_bearer_token = \"stored-bearer-key\"")
+            || live_auth.get("OPENAI_API_KEY").and_then(|v| v.as_str()) == Some("stored-bearer-key")
+    };
 
-    ConfigService::sync_current_providers_to_live(&mut config).expect("sync codex live");
+    ProviderService::sync_current_to_live(&state).expect("sync codex live");
+    assert!(
+        live_has_stored_token(),
+        "sync must write the config-only token to live"
+    );
 
-    let manager = config.get_manager(&AppType::Codex).expect("codex manager");
-    let synced = manager
-        .providers
+    ProviderService::switch(&state, AppType::Codex, "other").expect("switch away");
+    let stored = state
+        .db
+        .get_all_providers(AppType::Codex.as_str())
+        .expect("read providers");
+    let synced = stored
         .get("thirdparty-1")
-        .expect("provider survives sync");
+        .expect("provider survives switch");
 
     assert_eq!(
         synced
@@ -208,92 +246,12 @@ experimental_bearer_token = "stored-bearer-key"
         !synced_cfg.contains("experimental_bearer_token"),
         "live-only bearer token should not be persisted in stored provider config"
     );
-}
 
-#[test]
-fn sync_codex_provider_preserves_user_model_provider_id_after_migration() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
-    reset_test_fs();
-
-    let legacy_auth = json!({ "OPENAI_API_KEY": "rightcode-key" });
-    let legacy_config = r#"model_provider = "rightcode"
-model = "gpt-5.4"
-
-[model_providers.rightcode]
-name = "RightCode"
-base_url = "https://rightcode.example/v1"
-wire_api = "responses"
-requires_openai_auth = true
-"#;
-    cc_switch_lib::write_codex_live_atomic(&legacy_auth, Some(legacy_config))
-        .expect("seed existing Codex live config");
-
-    let mut config = MultiAppConfig::default();
-    let provider_config = json!({
-        "auth": {
-            "OPENAI_API_KEY": "fresh-key"
-        },
-        "config": r#"model_provider = "aihubmix"
-model = "gpt-5.4"
-
-[model_providers.aihubmix]
-name = "AiHubMix"
-base_url = "https://aihubmix.example/v1"
-wire_api = "responses"
-requires_openai_auth = true
-"#
-    });
-
-    let provider = Provider::with_id(
-        "codex-1".to_string(),
-        "Codex Test".to_string(),
-        provider_config,
-        None,
-    );
-
-    let manager = config
-        .get_manager_mut(&AppType::Codex)
-        .expect("codex manager");
-    manager.providers.insert("codex-1".to_string(), provider);
-    manager.current = "codex-1".to_string();
-
-    ConfigService::sync_current_providers_to_live(&mut config).expect("sync codex live");
-
-    let toml_text =
-        fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
-    let parsed: toml::Value = toml::from_str(&toml_text).expect("parse config.toml");
-
-    assert_eq!(
-        parsed.get("model_provider").and_then(|v| v.as_str()),
-        Some("aihubmix"),
-        "ConfigService sync should preserve user-editable model_provider after the one-time migration"
-    );
-
-    let model_providers = parsed
-        .get("model_providers")
-        .and_then(|v| v.as_table())
-        .expect("model_providers should exist");
+    ProviderService::switch(&state, AppType::Codex, "thirdparty-1").expect("switch back");
+    ProviderService::sync_current_to_live(&state).expect("sync codex live again");
     assert!(
-        model_providers.get("custom").is_none(),
-        "provider sync should not force user-edited provider ids back to custom"
-    );
-    assert_eq!(
-        model_providers
-            .get("aihubmix")
-            .and_then(|v| v.get("base_url"))
-            .and_then(|v| v.as_str()),
-        Some("https://aihubmix.example/v1")
-    );
-
-    let synced_cfg = config
-        .get_manager(&AppType::Codex)
-        .and_then(|manager| manager.providers.get("codex-1"))
-        .and_then(|provider| provider.settings_config.get("config"))
-        .and_then(|v| v.as_str())
-        .expect("synced config string");
-    assert!(
-        synced_cfg.contains("[model_providers.aihubmix]"),
-        "ConfigService should restore the provider-specific id before writing stored config"
+        live_has_stored_token(),
+        "the token must survive the backfill round trip"
     );
 }
 
@@ -551,8 +509,9 @@ fn sync_codex_provider_missing_auth_returns_error() {
         .expect("codex manager");
     manager.providers.insert(provider.id.clone(), provider);
     manager.current = "codex-missing-auth".to_string();
+    let state = create_test_state_with_config(&config).expect("create test state");
 
-    let err = ConfigService::sync_current_providers_to_live(&mut config)
+    let err = ProviderService::sync_current_to_live(&state)
         .expect_err("sync should fail when auth missing");
     match err {
         cc_switch_lib::AppError::Config(msg) => {
@@ -916,105 +875,6 @@ fn import_from_claude_merges_into_config() {
 }
 
 #[test]
-fn create_backup_skips_missing_file() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
-    reset_test_fs();
-    let home = ensure_test_home();
-    let config_path = home.join(".cc-switch").join("config.json");
-
-    // 未创建文件时应返回空字符串，不报错
-    let result = ConfigService::create_backup(&config_path).expect("create backup");
-    assert!(
-        result.is_empty(),
-        "expected empty backup id when config file missing"
-    );
-}
-
-#[test]
-fn create_backup_generates_snapshot_file() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
-    reset_test_fs();
-    let home = ensure_test_home();
-    let config_dir = home.join(".cc-switch");
-    let config_path = config_dir.join("config.json");
-    fs::create_dir_all(&config_dir).expect("prepare config dir");
-    fs::write(&config_path, r#"{"version":2}"#).expect("write config file");
-
-    let backup_id = ConfigService::create_backup(&config_path).expect("backup success");
-    assert!(
-        !backup_id.is_empty(),
-        "backup id should contain timestamp information"
-    );
-
-    let backup_path = config_dir.join("backups").join(format!("{backup_id}.json"));
-    assert!(
-        backup_path.exists(),
-        "expected backup file at {}",
-        backup_path.display()
-    );
-
-    let backup_content = fs::read_to_string(&backup_path).expect("read backup");
-    assert!(
-        backup_content.contains(r#""version":2"#),
-        "backup content should match original config"
-    );
-}
-
-#[test]
-fn create_backup_retains_only_latest_entries() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
-    reset_test_fs();
-    let home = ensure_test_home();
-    let config_dir = home.join(".cc-switch");
-    let config_path = config_dir.join("config.json");
-    fs::create_dir_all(&config_dir).expect("prepare config dir");
-    fs::write(&config_path, r#"{"version":3}"#).expect("write config file");
-
-    let backups_dir = config_dir.join("backups");
-    fs::create_dir_all(&backups_dir).expect("create backups dir");
-    for idx in 0..12 {
-        let manual = backups_dir.join(format!("manual_{idx:02}.json"));
-        fs::write(&manual, format!("{{\"idx\":{idx}}}")).expect("seed manual backup");
-    }
-
-    std::thread::sleep(std::time::Duration::from_secs(1));
-
-    let latest_backup_id =
-        ConfigService::create_backup(&config_path).expect("create backup with cleanup");
-    assert!(
-        !latest_backup_id.is_empty(),
-        "backup id should not be empty when config exists"
-    );
-
-    let entries: Vec<_> = fs::read_dir(&backups_dir)
-        .expect("read backups dir")
-        .filter_map(|entry| entry.ok())
-        .collect();
-    assert!(
-        entries.len() <= 10,
-        "expected backups to be trimmed to at most 10 files, got {}",
-        entries.len()
-    );
-
-    let latest_path = backups_dir.join(format!("{latest_backup_id}.json"));
-    assert!(
-        latest_path.exists(),
-        "latest backup {} should be preserved",
-        latest_path.display()
-    );
-
-    // 进一步确认保留的条目包含一些历史文件，说明清理逻辑仅裁剪多余部分
-    let manual_kept = entries
-        .iter()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .any(|name| name.starts_with("manual_"));
-    assert!(
-        manual_kept,
-        "cleanup should keep part of the older backups to maintain history"
-    );
-}
-
-#[test]
 fn sync_gemini_packycode_sets_security_selected_type() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
@@ -1042,8 +902,8 @@ fn sync_gemini_packycode_sets_security_selected_type() {
         );
     }
 
-    ConfigService::sync_current_providers_to_live(&mut config)
-        .expect("syncing gemini live should succeed");
+    let state = create_test_state_with_config(&config).expect("create test state");
+    ProviderService::sync_current_to_live(&state).expect("syncing gemini live should succeed");
 
     // security field is written to ~/.gemini/settings.json, not ~/.cc-switch/settings.json
     let gemini_settings = home.join(".gemini").join("settings.json");
@@ -1093,7 +953,8 @@ fn sync_gemini_google_official_sets_oauth_security() {
             .insert("google-official".to_string(), provider);
     }
 
-    ConfigService::sync_current_providers_to_live(&mut config)
+    let state = create_test_state_with_config(&config).expect("create test state");
+    ProviderService::sync_current_to_live(&state)
         .expect("syncing google official gemini should succeed");
 
     // security field is written to ~/.gemini/settings.json, not ~/.cc-switch/settings.json

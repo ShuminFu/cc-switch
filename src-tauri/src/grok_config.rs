@@ -342,6 +342,9 @@ pub fn write_grok_provider_live(provider: &Provider) -> Result<(), AppError> {
     write_grok_live_settings(&json!({ "config": config }))
 }
 
+/// Write the live Grok Build `config.toml`. MCP servers share this file, so
+/// the live `[mcp_servers]` table is kept when `config` does not define one
+/// (see `crate::codex_config::carry_over_live_mcp_servers`).
 pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
     let config = settings
         .get("config")
@@ -354,7 +357,9 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
             )
         })?;
     validate_config_toml(config)?;
-    write_text_file(&get_grok_config_path(), config)
+    let path = get_grok_config_path();
+    let config = crate::codex_config::carry_over_live_mcp_servers(config, &path);
+    write_text_file(&path, &config)
 }
 
 #[cfg(test)]
@@ -506,6 +511,41 @@ context_window = 500000
                 .get("config")
                 .and_then(Value::as_str),
             Some(valid_config())
+        );
+
+        match original_test_home {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn live_write_keeps_unmanaged_mcp_servers_unless_config_defines_them() {
+        let temp = TempDir::new().expect("temp dir");
+        let original_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+        let path = get_grok_config_path();
+        fs::create_dir_all(path.parent().unwrap()).expect("create grok dir");
+
+        let mcp_section =
+            "\n[mcp_servers.manual]\ncommand = \"manual-cmd\"\nstartup_timeout_sec = 5\n";
+        let live = valid_env_key_config().to_string() + mcp_section;
+        fs::write(&path, &live).expect("seed live config");
+
+        write_grok_live_settings(&json!({ "config": valid_config() })).expect("write live");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read config"),
+            format!("{}{mcp_section}", valid_config()),
+            "an unmanaged live MCP server must survive a provider write"
+        );
+
+        let own = format!("{}\n[mcp_servers.own]\ncommand = \"own\"\n", valid_config());
+        write_grok_live_settings(&json!({ "config": own })).expect("write live with MCP");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read config"),
+            own,
+            "a config that defines mcp_servers is written as given"
         );
 
         match original_test_home {
