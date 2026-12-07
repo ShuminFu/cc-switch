@@ -14,7 +14,8 @@ Implementation record for the 100 tickets in [README.md](README.md). Code state:
   refuted (details below).
 - Code diff since the plan commit (`src/`, `src-tauri/`): 186 files, +34,080 / −7,158 lines.
 - Open items that came up along the way are in [backlog.md](backlog.md#follow-ups-found-during-implementation)
-  ("Follow-ups found during implementation"), next to the 57 deferred tickets.
+  ("Follow-ups found during implementation"), next to the 57 deferred tickets: 45 items (P1 1, P2 10, P3 34),
+  each re-checked against `83f6c07` and independently verified; items found from more than one area were merged.
 
 ## Gates at `83f6c07`
 
