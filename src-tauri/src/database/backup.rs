@@ -1590,6 +1590,7 @@ mod tests {
     }
 
     /// Dump lines without the generation timestamp, which differs per export.
+    #[cfg(unix)]
     fn dump_lines_without_timestamp(dump: &str) -> Vec<&str> {
         dump.lines()
             .filter(|line| !line.starts_with("-- 生成时间"))
