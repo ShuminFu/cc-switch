@@ -169,18 +169,52 @@ fn extract_text_thought_signature(parts: &[Value]) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Whether `incoming` is a later snapshot of the call recorded in `existing`:
+/// the same function name, and args that only grew. Every top-level key of
+/// `existing.args` must be present in `incoming.args` with an equal value or,
+/// for strings, a value that starts with the existing one (a cumulative relay
+/// growing a string); non-object args must be equal.
+///
+/// Known limitation: an incremental stream that sends `Read{file_path:"a"}`
+/// and then a separate `Read{file_path:"a", offset:10}` at the same position
+/// looks like growth and is merged into one call.
+fn is_same_call_snapshot(existing: &GeminiToolCallMeta, incoming: &GeminiToolCallMeta) -> bool {
+    if existing.name != incoming.name {
+        return false;
+    }
+    match (&existing.args, &incoming.args) {
+        (Value::Object(existing_args), Value::Object(incoming_args)) => {
+            existing_args.iter().all(|(key, existing_value)| {
+                incoming_args.get(key).is_some_and(|incoming_value| {
+                    match (existing_value, incoming_value) {
+                        (Value::String(existing), Value::String(incoming)) => {
+                            incoming.starts_with(existing.as_str())
+                        }
+                        _ => existing_value == incoming_value,
+                    }
+                })
+            })
+        }
+        (existing_args, incoming_args) => existing_args == incoming_args,
+    }
+}
+
 fn merge_tool_call_snapshots(
     tool_call_snapshots: &mut Vec<GeminiToolCallMeta>,
     incoming: Vec<GeminiToolCallMeta>,
 ) {
-    // Gemini's `streamGenerateContent?alt=sse` delivers each chunk as the
-    // cumulative snapshot of `content.parts`. For the same tool call across
-    // chunks we therefore need to map an incoming entry back to whichever
-    // snapshot entry it describes:
+    // Gemini chunks may be cumulative snapshots of `content.parts` (some
+    // relays resend every part so far) or incremental (the official
+    // `streamGenerateContent?alt=sse` sends only the new parts). An incoming
+    // entry is therefore mapped back to an existing snapshot only when it
+    // describes the same call:
     //
     // 1. If both sides carry a genuine Gemini id, match by id.
-    // 2. Otherwise match by position in the cumulative `parts` array — this
-    //    is how parallel no-id calls stay distinguishable.
+    // 2. Otherwise use the snapshot at the same position in `parts` (this is
+    //    how parallel no-id calls stay distinguishable), but only when it has
+    //    no genuine id and `is_same_call_snapshot` holds. A different call at
+    //    that position (an incremental chunk's new call) becomes a new
+    //    snapshot instead of overwriting the earlier one.
     //
     // A previous implementation fell back to matching by `name`, which silently
     // merged two parallel calls to the same function into one entry (losing
@@ -207,29 +241,34 @@ fn merge_tool_call_snapshots(
                     // pure id-match would miss the existing synthesized
                     // snapshot and push a second entry, yielding duplicate
                     // `tool_use` content blocks at stream end. If the
-                    // same-position slot currently holds a synthesized id,
-                    // merge into it — `or(preserved_id)` below will keep
-                    // the real id, dropping the synthesized one.
+                    // same-position slot currently holds a synthesized id
+                    // for the same call, merge into it — `or(preserved_id)`
+                    // below will keep the real id, dropping the synthesized
+                    // one. A different call there is a new snapshot.
                     tool_call_snapshots
                         .get(position)
                         .filter(|existing| {
                             matches!(
                                 existing.id.as_deref(),
                                 Some(id) if is_synthesized_tool_call_id(id)
-                            )
+                            ) && is_same_call_snapshot(existing, &tool_call)
                         })
                         .map(|_| position)
                 }),
             None => tool_call_snapshots
                 .get(position)
-                .filter(|existing| match existing.id.as_deref() {
+                .filter(|existing| {
                     // Only merge into a positional match when the prior
                     // snapshot was itself id-less (or we synthesized one).
                     // A snapshot with a genuine Gemini id at this index is
                     // treated as a different call — the incoming entry gets
-                    // its own synthesized id below.
-                    Some(id) => is_synthesized_tool_call_id(id),
-                    None => true,
+                    // its own synthesized id below. So is a different call
+                    // (another name, or conflicting args) at this index.
+                    let mergeable_id = match existing.id.as_deref() {
+                        Some(id) => is_synthesized_tool_call_id(id),
+                        None => true,
+                    };
+                    mergeable_id && is_same_call_snapshot(existing, &tool_call)
                 })
                 .map(|_| position),
         };
@@ -1280,6 +1319,249 @@ mod tests {
             shadow["parts"][0]["thoughtSignature"], "sig-keep",
             "prior thoughtSignature must survive a later chunk that omits it: {shadow}"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // PROXYXFORM-22: incremental chunks must not overwrite earlier calls.
+    // ------------------------------------------------------------------
+
+    /// One Gemini SSE chunk whose candidate carries the given parts.
+    fn gemini_parts_chunk(parts: Value, finish: bool) -> String {
+        let mut candidate = json!({ "content": { "role": "model", "parts": parts } });
+        if finish {
+            candidate["finishReason"] = json!("STOP");
+        }
+        let chunk = json!({
+            "responseId": "resp_calls",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [candidate],
+            "usageMetadata": { "promptTokenCount": 4, "totalTokenCount": 9 }
+        });
+        format!("data: {}\n\n", serde_json::to_string(&chunk).unwrap())
+    }
+
+    fn function_call(id: Option<&str>, name: &str, args: Value) -> Value {
+        let mut call = json!({ "name": name, "args": args });
+        if let Some(id) = id {
+            call["id"] = json!(id);
+        }
+        json!({ "functionCall": call })
+    }
+
+    /// `(id, name, input)` of every emitted tool_use block, in order.
+    fn emitted_tool_uses(output: &str) -> Vec<(String, String, Value)> {
+        let events = parse_events(output);
+        let mut tool_uses = Vec::new();
+        for (index, (_, data)) in events.iter().enumerate() {
+            if data["type"] != "content_block_start" || data["content_block"]["type"] != "tool_use"
+            {
+                continue;
+            }
+            let block_index = data["index"].clone();
+            let input_json: String = events[index + 1..]
+                .iter()
+                .take_while(|(_, event)| event["type"] != "content_block_stop")
+                .filter(|(_, event)| event["index"] == block_index)
+                .filter_map(|(_, event)| event["delta"]["partial_json"].as_str())
+                .collect();
+            tool_uses.push((
+                data["content_block"]["id"].as_str().unwrap().to_string(),
+                data["content_block"]["name"].as_str().unwrap().to_string(),
+                serde_json::from_str(&input_json).unwrap(),
+            ));
+        }
+        tool_uses
+    }
+
+    #[test]
+    fn is_same_call_snapshot_cases() {
+        let call = |name: &str, args: Value| {
+            GeminiToolCallMeta::new(None::<String>, name, args, None::<String>)
+        };
+        let same = |a: GeminiToolCallMeta, b: GeminiToolCallMeta| is_same_call_snapshot(&a, &b);
+
+        assert!(same(call("f", json!({"a": 1})), call("f", json!({"a": 1}))));
+        assert!(same(
+            call("f", json!({"a": 1})),
+            call("f", json!({"a": 1, "b": 2}))
+        ));
+        assert!(same(
+            call("f", json!({"q": "ab"})),
+            call("f", json!({"q": "abc"}))
+        ));
+        assert!(same(call("f", json!({})), call("f", json!({"a": 1}))));
+        assert!(same(call("f", json!([1])), call("f", json!([1]))));
+
+        assert!(!same(
+            call("f", json!({"a": 1})),
+            call("g", json!({"a": 1}))
+        ));
+        assert!(!same(
+            call("f", json!({"a": 1})),
+            call("f", json!({"a": 2}))
+        ));
+        assert!(!same(
+            call("f", json!({"a": 1})),
+            call("f", json!({"b": 1}))
+        ));
+        assert!(!same(
+            call("f", json!({"q": "abc"})),
+            call("f", json!({"q": "ab"}))
+        ));
+        assert!(!same(
+            call("f", json!({"q": "a"})),
+            call("f", json!({"q": "b"}))
+        ));
+        assert!(!same(
+            call("f", json!({"n": {"a": 1}})),
+            call("f", json!({"n": {"a": 1, "b": 2}}))
+        ));
+        assert!(!same(call("f", json!([1])), call("f", json!([1, 2]))));
+        assert!(!same(call("f", json!({"a": 1})), call("f", json!("a"))));
+    }
+
+    #[test]
+    fn incremental_no_id_calls_in_separate_chunks_are_both_kept() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let first = gemini_parts_chunk(
+            json!([function_call(None, "get_weather", json!({"city": "Tokyo"}))]),
+            false,
+        );
+        let second = gemini_parts_chunk(
+            json!([function_call(None, "read_file", json!({"path": "a.rs"}))]),
+            true,
+        );
+        let output =
+            collect_stream_output_with_shadow(vec![&first, &second], store.clone(), "p22", "s22");
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 2, "{output}");
+        assert_ne!(tool_uses[0].0, tool_uses[1].0);
+        assert_eq!(tool_uses[0].1, "get_weather");
+        assert_eq!(tool_uses[0].2, json!({"city": "Tokyo"}));
+        assert_eq!(tool_uses[1].1, "read_file");
+        assert_eq!(tool_uses[1].2, json!({"path": "a.rs"}));
+        assert!(output.contains("\"stop_reason\":\"tool_use\""));
+
+        let shadow_calls = store.latest_tool_calls("p22", "s22").unwrap();
+        assert_eq!(shadow_calls.len(), 2);
+        assert_eq!(shadow_calls[0].name, "get_weather");
+        assert_eq!(shadow_calls[1].name, "read_file");
+        assert_eq!(shadow_calls[0].id.as_deref(), Some(tool_uses[0].0.as_str()));
+        assert_eq!(shadow_calls[1].id.as_deref(), Some(tool_uses[1].0.as_str()));
+        let shadow = store.latest_assistant_content("p22", "s22").unwrap();
+        assert_eq!(shadow["parts"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn incremental_same_name_conflicting_args_are_both_kept() {
+        let output = collect_stream_output(vec![
+            &gemini_parts_chunk(
+                json!([function_call(None, "Read", json!({"file_path": "a"}))]),
+                false,
+            ),
+            &gemini_parts_chunk(
+                json!([function_call(None, "Read", json!({"file_path": "b"}))]),
+                true,
+            ),
+        ]);
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 2, "{output}");
+        assert_ne!(tool_uses[0].0, tool_uses[1].0);
+        assert_eq!(tool_uses[0].2, json!({"file_path": "a"}));
+        assert_eq!(tool_uses[1].2, json!({"file_path": "b"}));
+    }
+
+    #[test]
+    fn cumulative_string_arg_growth_merges() {
+        for (first, last) in [
+            (
+                json!({"city": "Tokyo"}),
+                json!({"city": "Tokyo", "units": "c"}),
+            ),
+            (json!({"q": "ab"}), json!({"q": "abc"})),
+        ] {
+            let output = collect_stream_output(vec![
+                &gemini_parts_chunk(json!([function_call(None, "search", first.clone())]), false),
+                &gemini_parts_chunk(json!([function_call(None, "search", last.clone())]), true),
+            ]);
+
+            let tool_uses = emitted_tool_uses(&output);
+            assert_eq!(tool_uses.len(), 1, "{first} -> {last}: {output}");
+            assert_eq!(tool_uses[0].2, last);
+            assert!(tool_uses[0].0.starts_with("gemini_synth_"));
+        }
+    }
+
+    /// Documented limitation of the same-call check: a separate incremental
+    /// call whose args are a superset of the previous call at the same
+    /// position is indistinguishable from cumulative growth and is merged.
+    #[test]
+    fn superset_args_same_name_merge_is_documented_limitation() {
+        let output = collect_stream_output(vec![
+            &gemini_parts_chunk(
+                json!([function_call(None, "Read", json!({"file_path": "a"}))]),
+                false,
+            ),
+            &gemini_parts_chunk(
+                json!([function_call(
+                    None,
+                    "Read",
+                    json!({"file_path": "a", "offset": 10})
+                )]),
+                true,
+            ),
+        ]);
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 1, "{output}");
+        assert_eq!(tool_uses[0].2, json!({"file_path": "a", "offset": 10}));
+    }
+
+    #[test]
+    fn upgrade_to_real_id_requires_same_name() {
+        let output = collect_stream_output(vec![
+            &gemini_parts_chunk(
+                json!([function_call(None, "get_weather", json!({"city": "Tokyo"}))]),
+                false,
+            ),
+            &gemini_parts_chunk(
+                json!([function_call(
+                    Some("call_real"),
+                    "read_file",
+                    json!({"path": "a.rs"})
+                )]),
+                true,
+            ),
+        ]);
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 2, "{output}");
+        assert!(tool_uses[0].0.starts_with("gemini_synth_"));
+        assert_eq!(tool_uses[0].1, "get_weather");
+        assert_eq!(tool_uses[1].0, "call_real");
+        assert_eq!(tool_uses[1].1, "read_file");
+
+        // Conflicting args under the same name do not upgrade either.
+        let output = collect_stream_output(vec![
+            &gemini_parts_chunk(
+                json!([function_call(None, "Read", json!({"file_path": "a"}))]),
+                false,
+            ),
+            &gemini_parts_chunk(
+                json!([function_call(
+                    Some("call_b"),
+                    "Read",
+                    json!({"file_path": "b"})
+                )]),
+                true,
+            ),
+        ]);
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 2, "{output}");
+        assert_eq!(tool_uses[0].2, json!({"file_path": "a"}));
+        assert_eq!(tool_uses[1].0, "call_b");
     }
 
     // ------------------------------------------------------------------
