@@ -428,13 +428,53 @@ pub fn transform_claude_request_for_api_format(
             super::transform::inject_openai_stream_include_usage(&mut result);
             Ok(result)
         }
-        "gemini_native" => super::transform_gemini::anthropic_to_gemini_with_shadow(
-            body,
-            shadow_store,
-            Some(&provider.id),
-            session_id,
-        ),
+        "gemini_native" => {
+            let mut result = super::transform_gemini::anthropic_to_gemini_with_shadow(
+                body,
+                shadow_store,
+                Some(&provider.id),
+                session_id,
+            )?;
+            if provider_overrides_gemini_thinking_config(provider) {
+                remove_gemini_thinking_config(&mut result);
+            }
+            Ok(result)
+        }
         _ => Ok(body),
+    }
+}
+
+/// Whether the provider's local-proxy body override sets
+/// `generationConfig.thinkingConfig`.
+///
+/// The override is deep-merged into the converted body after the transform,
+/// so a converter `thinkingBudget` merged with an override `thinkingLevel`
+/// (or the reverse) would send both fields and Gemini rejects that with 400.
+/// The user's thinkingConfig wins as a whole instead.
+fn provider_overrides_gemini_thinking_config(provider: &Provider) -> bool {
+    provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
+        .and_then(|overrides| overrides.body.as_ref())
+        .is_some_and(|body| body.pointer("/generationConfig/thinkingConfig").is_some())
+}
+
+/// Remove the converter's `generationConfig.thinkingConfig`, and the
+/// `generationConfig` object itself when nothing else is left in it.
+fn remove_gemini_thinking_config(body: &mut Value) {
+    let Some(body) = body.as_object_mut() else {
+        return;
+    };
+    let Some(generation_config) = body
+        .get_mut("generationConfig")
+        .and_then(|value| value.as_object_mut())
+    else {
+        return;
+    };
+    generation_config.remove("thinkingConfig");
+    if generation_config.is_empty() {
+        body.remove("generationConfig");
     }
 }
 
@@ -962,7 +1002,7 @@ impl ProviderAdapter for ClaudeAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::ProviderMeta;
+    use crate::provider::{LocalProxyRequestOverrides, ProviderMeta};
     use serde_json::json;
 
     fn create_provider(config: serde_json::Value) -> Provider {
@@ -1902,6 +1942,96 @@ mod tests {
             "You are helpful."
         );
         assert_eq!(transformed["generationConfig"]["maxOutputTokens"], 64);
+    }
+
+    fn gemini_native_provider(overrides: Option<LocalProxyRequestOverrides>) -> Provider {
+        create_provider_with_meta(
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://generativelanguage.googleapis.com",
+                    "ANTHROPIC_API_KEY": "test-key"
+                }
+            }),
+            ProviderMeta {
+                api_format: Some("gemini_native".to_string()),
+                local_proxy_request_overrides: overrides,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn gemini_thinking_config_dropped_when_override_sets_it() {
+        let body = json!({
+            "model": "gemini-2.5-flash",
+            "messages": [{ "role": "user", "content": "hello" }],
+            "max_tokens": 64,
+            "thinking": { "type": "enabled", "budget_tokens": 4096 }
+        });
+
+        // Without an override the converter's thinkingConfig is sent.
+        let transformed = transform_claude_request_for_api_format(
+            body.clone(),
+            &gemini_native_provider(None),
+            "gemini_native",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            transformed["generationConfig"]["thinkingConfig"],
+            json!({ "thinkingBudget": 4096 })
+        );
+
+        // An override that sets thinkingConfig wins as a whole; the rest of
+        // generationConfig stays.
+        let provider = gemini_native_provider(Some(LocalProxyRequestOverrides {
+            headers: Default::default(),
+            body: Some(json!({
+                "generationConfig": { "thinkingConfig": { "thinkingLevel": "low" } }
+            })),
+        }));
+        let transformed = transform_claude_request_for_api_format(
+            body.clone(),
+            &provider,
+            "gemini_native",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(transformed["generationConfig"]
+            .get("thinkingConfig")
+            .is_none());
+        assert_eq!(transformed["generationConfig"]["maxOutputTokens"], 64);
+
+        // An emptied generationConfig is removed.
+        let mut without_max_tokens = body.clone();
+        without_max_tokens
+            .as_object_mut()
+            .unwrap()
+            .remove("max_tokens");
+        let transformed = transform_claude_request_for_api_format(
+            without_max_tokens,
+            &provider,
+            "gemini_native",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(transformed.get("generationConfig").is_none());
+
+        // An override touching other generationConfig fields keeps it.
+        let provider = gemini_native_provider(Some(LocalProxyRequestOverrides {
+            headers: Default::default(),
+            body: Some(json!({ "generationConfig": { "temperature": 0.2 } })),
+        }));
+        let transformed =
+            transform_claude_request_for_api_format(body, &provider, "gemini_native", None, None)
+                .unwrap();
+        assert_eq!(
+            transformed["generationConfig"]["thinkingConfig"],
+            json!({ "thinkingBudget": 4096 })
+        );
     }
 
     #[test]

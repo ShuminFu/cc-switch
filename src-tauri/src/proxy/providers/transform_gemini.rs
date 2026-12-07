@@ -76,7 +76,11 @@ pub fn anthropic_to_gemini_with_shadow(
         result["contents"] = json!(convert_messages_to_contents(messages, &shadow_turns)?);
     }
 
-    if let Some(generation_config) = build_generation_config(&body) {
+    let mut generation_config = build_generation_config(&body);
+    if let Some(thinking_config) = gemini_thinking_config(&body) {
+        generation_config.get_or_insert_with(|| json!({}))["thinkingConfig"] = thinking_config;
+    }
+    if let Some(generation_config) = generation_config {
         result["generationConfig"] = generation_config;
     }
 
@@ -407,6 +411,146 @@ fn build_generation_config(body: &Value) -> Option<Value> {
         None
     } else {
         Some(Value::Object(config))
+    }
+}
+
+/// How a Gemini model family takes a thinking setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeminiThinkingFamily {
+    /// Gemini 3: `thinkingLevel`. Only `"low"` and `"high"` are sent (Pro
+    /// accepts no other value); the default is high.
+    Level,
+    /// Gemini 2.5: `thinkingBudget` within `min..=max`, `-1` for dynamic
+    /// thinking, and `0` to disable it where `can_disable`.
+    Budget {
+        min: i64,
+        max: i64,
+        can_disable: bool,
+    },
+}
+
+impl GeminiThinkingFamily {
+    fn for_model(model: &str) -> Option<Self> {
+        let model = crate::proxy::gemini_url::normalize_gemini_model_id(model).to_lowercase();
+        // Image, speech, live-audio and embedding variants do not think.
+        if ["-image", "-tts", "-live", "native-audio", "embedding"]
+            .iter()
+            .any(|marker| model.contains(marker))
+        {
+            return None;
+        }
+
+        if model.starts_with("gemini-3") {
+            Some(Self::Level)
+        } else if model.starts_with("gemini-2.5-flash-lite") {
+            Some(Self::Budget {
+                min: 512,
+                max: 24_576,
+                can_disable: true,
+            })
+        } else if model.starts_with("gemini-2.5-flash") {
+            Some(Self::Budget {
+                min: 1,
+                max: 24_576,
+                can_disable: true,
+            })
+        } else if model.starts_with("gemini-2.5-pro") {
+            Some(Self::Budget {
+                min: 128,
+                max: 32_768,
+                can_disable: false,
+            })
+        } else {
+            // gemini-2.0, gemma, `*-latest` aliases and unknown models.
+            None
+        }
+    }
+}
+
+/// Budgets at or above this map to dynamic thinking (`-1`) on Gemini 2.5:
+/// Claude Code's large default budget must not force the maximum budget on
+/// every turn.
+const GEMINI_DYNAMIC_THINKING_THRESHOLD: i64 = 24_576;
+
+/// Below this Anthropic budget, Gemini 3 is asked for `thinkingLevel: "low"`.
+const GEMINI_LOW_THINKING_LEVEL_BUDGET: i64 = 4_000;
+
+/// Map Anthropic `thinking` / `output_config.effort` to a Gemini
+/// `generationConfig.thinkingConfig` for the upstream model in
+/// `body["model"]` (already mapped by the forwarder).
+///
+/// Precedence: `thinking.type: "disabled"`, then a known
+/// `output_config.effort` (`low`/`medium`/`high`/`max`), then
+/// `thinking.type: "enabled"` with its `budget_tokens`, then `"adaptive"`.
+/// Returns `None` (no thinkingConfig, today's behaviour) for models without a
+/// known thinking control and for requests without thinking settings. Never
+/// sets both `thinkingBudget` and `thinkingLevel`.
+///
+/// A pure function of the request body, so callers can extend the returned
+/// object (e.g. with `includeThoughts`).
+fn gemini_thinking_config(body: &Value) -> Option<Value> {
+    let family = GeminiThinkingFamily::for_model(body.get("model")?.as_str()?)?;
+    let thinking = body.get("thinking");
+    let thinking_type = thinking
+        .and_then(|thinking| thinking.get("type"))
+        .and_then(Value::as_str);
+
+    if thinking_type == Some("disabled") {
+        return match family {
+            GeminiThinkingFamily::Budget {
+                can_disable: true, ..
+            } => Some(json!({ "thinkingBudget": 0 })),
+            _ => None,
+        };
+    }
+
+    let effort = body
+        .pointer("/output_config/effort")
+        .and_then(Value::as_str)
+        .filter(|effort| matches!(*effort, "low" | "medium" | "high" | "max"));
+    if let Some(effort) = effort {
+        return Some(match family {
+            GeminiThinkingFamily::Level => {
+                let level = if effort == "low" { "low" } else { "high" };
+                json!({ "thinkingLevel": level })
+            }
+            GeminiThinkingFamily::Budget { min, max, .. } => {
+                let budget = match effort {
+                    "low" => 2_048,
+                    "medium" => 8_192,
+                    "high" => 24_576,
+                    _ => max,
+                };
+                json!({ "thinkingBudget": budget.clamp(min, max) })
+            }
+        });
+    }
+
+    match thinking_type {
+        Some("enabled") => {
+            let budget = thinking
+                .and_then(|thinking| thinking.get("budget_tokens"))
+                .and_then(Value::as_i64);
+            match family {
+                GeminiThinkingFamily::Level => budget
+                    .filter(|budget| *budget < GEMINI_LOW_THINKING_LEVEL_BUDGET)
+                    .map(|_| json!({ "thinkingLevel": "low" })),
+                GeminiThinkingFamily::Budget { min, max, .. } => {
+                    let budget = match budget {
+                        Some(budget) if budget < GEMINI_DYNAMIC_THINKING_THRESHOLD => {
+                            budget.clamp(min, max)
+                        }
+                        _ => -1,
+                    };
+                    Some(json!({ "thinkingBudget": budget }))
+                }
+            }
+        }
+        Some("adaptive") => match family {
+            GeminiThinkingFamily::Level => None,
+            GeminiThinkingFamily::Budget { .. } => Some(json!({ "thinkingBudget": -1 })),
+        },
+        _ => None,
     }
 }
 
@@ -3772,6 +3916,286 @@ mod tests {
                 "role": "model",
                 "parts": [{ "text": "[Gemini stopped: MALFORMED_FUNCTION_CALL]" }]
             })
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Anthropic thinking / effort → Gemini thinkingConfig (PROXYXFORM-26).
+    // ------------------------------------------------------------------
+
+    fn thinking_request(model: &str, extra: Value) -> Value {
+        let mut body = json!({
+            "model": model,
+            "max_tokens": 1024,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    }
+
+    fn converted_thinking_config(model: &str, extra: Value) -> Option<Value> {
+        let result = anthropic_to_gemini(thinking_request(model, extra)).unwrap();
+        result["generationConfig"].get("thinkingConfig").cloned()
+    }
+
+    fn enabled(budget: u64) -> Value {
+        json!({ "thinking": { "type": "enabled", "budget_tokens": budget } })
+    }
+
+    #[test]
+    fn thinking_budget_maps_to_gemini_25_flash() {
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", enabled(4096)),
+            Some(json!({ "thinkingBudget": 4096 }))
+        );
+        // `models/` prefixes and upper case are normalized.
+        assert_eq!(
+            converted_thinking_config("models/Gemini-2.5-Flash", enabled(2048)),
+            Some(json!({ "thinkingBudget": 2048 }))
+        );
+        // Flash-Lite has a higher floor.
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash-lite", enabled(100)),
+            Some(json!({ "thinkingBudget": 512 }))
+        );
+    }
+
+    #[test]
+    fn thinking_budget_clamped_for_25_pro() {
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", enabled(64)),
+            Some(json!({ "thinkingBudget": 128 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", enabled(10_000)),
+            Some(json!({ "thinkingBudget": 10_000 }))
+        );
+    }
+
+    #[test]
+    fn large_budget_maps_to_dynamic() {
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", enabled(31_999)),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", enabled(24_576)),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+        // `enabled` without a budget keeps today's dynamic default.
+        assert_eq!(
+            converted_thinking_config(
+                "gemini-2.5-flash",
+                json!({ "thinking": { "type": "enabled" } })
+            ),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+    }
+
+    #[test]
+    fn thinking_disabled_sets_zero_budget_on_flash() {
+        let disabled = json!({ "thinking": { "type": "disabled" } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", disabled.clone()),
+            Some(json!({ "thinkingBudget": 0 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash-lite", disabled),
+            Some(json!({ "thinkingBudget": 0 }))
+        );
+    }
+
+    #[test]
+    fn thinking_disabled_omitted_on_pro() {
+        let disabled = json!({ "thinking": { "type": "disabled" } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", disabled.clone()),
+            None
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", disabled.clone()),
+            None
+        );
+        // `disabled` wins over an effort.
+        let mut with_effort = disabled;
+        with_effort["output_config"] = json!({ "effort": "high" });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", with_effort),
+            None
+        );
+    }
+
+    #[test]
+    fn effort_takes_precedence_over_budget() {
+        let request = json!({
+            "thinking": { "type": "enabled", "budget_tokens": 4096 },
+            "output_config": { "effort": "high" }
+        });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", request),
+            Some(json!({ "thinkingBudget": 24_576 }))
+        );
+
+        let effort = |value: &str| json!({ "output_config": { "effort": value } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash-lite", effort("low")),
+            Some(json!({ "thinkingBudget": 2048 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", effort("medium")),
+            Some(json!({ "thinkingBudget": 8192 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", effort("max")),
+            Some(json!({ "thinkingBudget": 32_768 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", effort("max")),
+            Some(json!({ "thinkingBudget": 24_576 }))
+        );
+
+        // An unknown effort falls through to the thinking budget.
+        let request = json!({
+            "thinking": { "type": "enabled", "budget_tokens": 4096 },
+            "output_config": { "effort": "turbo" }
+        });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", request),
+            Some(json!({ "thinkingBudget": 4096 }))
+        );
+    }
+
+    #[test]
+    fn effort_maps_to_thinking_level_on_gemini_3() {
+        let effort = |value: &str| json!({ "output_config": { "effort": value } });
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", effort("low")),
+            Some(json!({ "thinkingLevel": "low" }))
+        );
+        for value in ["medium", "high", "max"] {
+            assert_eq!(
+                converted_thinking_config("gemini-3-flash-preview", effort(value)),
+                Some(json!({ "thinkingLevel": "high" })),
+                "{value}"
+            );
+        }
+
+        // Budgets: a small one asks for low, anything else keeps the default.
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", enabled(2048)),
+            Some(json!({ "thinkingLevel": "low" }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", enabled(8192)),
+            None
+        );
+        assert_eq!(
+            converted_thinking_config(
+                "gemini-3-pro-preview",
+                json!({ "thinking": { "type": "enabled" } })
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn adaptive_thinking_uses_dynamic_budget() {
+        let adaptive = json!({ "thinking": { "type": "adaptive" } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", adaptive.clone()),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", adaptive),
+            None
+        );
+    }
+
+    #[test]
+    fn non_thinking_variants_get_no_thinking_config() {
+        for model in [
+            "gemini-2.5-flash-image",
+            "gemini-2.5-flash-image-preview",
+            "gemini-2.5-flash-preview-tts",
+            "gemini-2.5-pro-preview-tts",
+            "gemini-live-2.5-flash-preview",
+            "gemini-2.5-flash-live-preview",
+            "gemini-2.5-flash-native-audio-preview",
+            "gemini-3-pro-image-preview",
+            "gemini-embedding-001",
+        ] {
+            assert_eq!(
+                converted_thinking_config(model, enabled(4096)),
+                None,
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_thinking_model_gets_no_thinking_config() {
+        for model in [
+            "gemini-2.0-flash",
+            "gemini-1.5-pro",
+            "gemma-3-27b-it",
+            "gemini-flash-latest",
+            "some-relay-model",
+        ] {
+            assert_eq!(
+                converted_thinking_config(model, enabled(4096)),
+                None,
+                "{model}"
+            );
+            assert_eq!(
+                converted_thinking_config(model, json!({ "output_config": { "effort": "low" } })),
+                None,
+                "{model}"
+            );
+        }
+        // No model at all.
+        let mut body = thinking_request("x", enabled(4096));
+        body.as_object_mut().unwrap().remove("model");
+        assert!(anthropic_to_gemini(body).unwrap()["generationConfig"]
+            .get("thinkingConfig")
+            .is_none());
+    }
+
+    #[test]
+    fn no_thinking_leaves_generation_config_unchanged() {
+        let body = json!({
+            "model": "gemini-2.5-flash",
+            "max_tokens": 256,
+            "temperature": 0.5,
+            "top_p": 0.9,
+            "stop_sequences": ["END"],
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let result = anthropic_to_gemini(body).unwrap();
+        assert_eq!(
+            serde_json::to_string(&result["generationConfig"]).unwrap(),
+            r#"{"maxOutputTokens":256,"temperature":0.5,"topP":0.9,"stopSequences":["END"]}"#
+        );
+
+        // No generationConfig fields and no thinking: still no generationConfig.
+        let result = anthropic_to_gemini(json!({
+            "model": "gemini-2.5-flash",
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .unwrap();
+        assert!(result.get("generationConfig").is_none());
+
+        // Thinking alone creates generationConfig.
+        let result = anthropic_to_gemini(json!({
+            "model": "gemini-2.5-flash",
+            "thinking": { "type": "disabled" },
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .unwrap();
+        assert_eq!(
+            result["generationConfig"],
+            json!({ "thinkingConfig": { "thinkingBudget": 0 } })
         );
     }
 }
