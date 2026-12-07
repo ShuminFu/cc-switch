@@ -445,7 +445,8 @@ async fn handle_claude_transform(
                 stream,
                 Some(state.gemini_shadow.clone()),
                 Some(ctx.provider.id.clone()),
-                Some(ctx.session_id.clone()),
+                gemini_shadow_session(&ctx.session_id, ctx.session_client_provided)
+                    .map(ToString::to_string),
                 tool_schema_hints.clone(),
             )))
         } else {
@@ -608,7 +609,7 @@ async fn handle_claude_transform(
             upstream_response,
             Some(state.gemini_shadow.as_ref()),
             Some(&ctx.provider.id),
-            Some(&ctx.session_id),
+            gemini_shadow_session(&ctx.session_id, ctx.session_client_provided),
             tool_schema_hints.as_ref(),
         )
     } else {
@@ -1831,6 +1832,16 @@ fn should_use_claude_transform_streaming(
     requested_streaming || upstream_is_sse || (is_codex_oauth && api_format == "openai_responses")
 }
 
+/// Session id under which a Gemini response is recorded in the shadow store.
+///
+/// The request side only reads the shadow for client-provided sessions
+/// (`forwarder.rs`), so a generated session id (a fresh UUID per request)
+/// would create a write-only shadow session. Enough of those evict real
+/// sessions from the bounded store and lose their thought-signature replay.
+fn gemini_shadow_session(session_id: &str, client_provided: bool) -> Option<&str> {
+    client_provided.then_some(session_id)
+}
+
 /// 把 OpenAI Responses SSE 流聚合成一个完整的 Responses JSON 对象，供下游转成 Anthropic
 /// 非流响应。仅在 Codex OAuth 把 `stream:false` 强制升级为 SSE 的场景下调用。
 ///
@@ -2512,7 +2523,7 @@ mod tests {
     use super::{
         body_looks_like_sse, body_snippet, bounded_error_log_message, chat_sse_to_response_value,
         codex_proxy_error_json, decode_codex_request_body, decode_codex_request_body_limited,
-        parse_json_body, read_body_limited, responses_sse_to_response_value,
+        gemini_shadow_session, parse_json_body, read_body_limited, responses_sse_to_response_value,
         should_log_forward_error, should_use_claude_transform_streaming, transform,
         upstream_body_parse_error, MAX_ERROR_LOG_MESSAGE_CHARS,
     };
@@ -3375,6 +3386,17 @@ data: [DONE]\n\n";
             "openai_responses",
             false,
         ));
+    }
+
+    #[test]
+    fn gemini_shadow_session_only_for_client_provided_ids() {
+        // A generated session id is never read back by the request side, so
+        // the response side must not record a shadow turn under it.
+        assert_eq!(gemini_shadow_session("generated-uuid", false), None);
+        assert_eq!(
+            gemini_shadow_session("client-session", true),
+            Some("client-session")
+        );
     }
 
     #[test]

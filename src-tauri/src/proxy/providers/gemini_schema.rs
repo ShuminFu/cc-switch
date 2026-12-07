@@ -108,14 +108,42 @@ fn object_requires_parameters_json_schema(obj: &Map<String, Value>) -> bool {
                     return true;
                 }
             }
-            "format" | "title" | "description" | "nullable" | "enum" | "maxItems" | "minItems"
-            | "required" | "minProperties" | "maxProperties" | "minLength" | "maxLength"
-            | "pattern" | "example" | "propertyOrdering" | "default" | "minimum" | "maximum" => {}
+            "title" | "description" | "nullable" | "maxItems" | "minItems" | "required"
+            | "minProperties" | "maxProperties" | "minLength" | "maxLength" | "pattern"
+            | "example" | "propertyOrdering" | "default" | "minimum" | "maximum" => {}
+            // `Schema.enum` is a repeated string field: numeric, boolean or
+            // `null` members (pydantic `Literal[1, 2]`, `Optional[Literal[..]]`)
+            // and enums on a non-string type fail request parsing.
+            "enum" => {
+                let Some(values) = value.as_array() else {
+                    return true;
+                };
+                if values.iter().any(|value| !value.is_string()) {
+                    return true;
+                }
+                match obj.get("type") {
+                    None => {}
+                    Some(Value::String(type_name)) if type_name == "string" => {}
+                    Some(_) => return true,
+                }
+            }
+            // Only the formats the restricted Schema has documented per type
+            // stay on `parameters`; anything else (`uri`, `email`, `uuid`, ...)
+            // is routed to `parametersJsonSchema` to be safe.
+            "format" => {
+                if !is_supported_schema_format(obj.get("type"), value) {
+                    return true;
+                }
+            }
             "properties" => {
                 let Some(properties) = value.as_object() else {
                     return true;
                 };
-                if properties.values().any(requires_parameters_json_schema) {
+                // Boolean subschemas (`"x": true`) are not valid `Schema`s.
+                if properties
+                    .values()
+                    .any(|value| !value.is_object() || requires_parameters_json_schema(value))
+                {
                     return true;
                 }
             }
@@ -128,7 +156,10 @@ fn object_requires_parameters_json_schema(obj: &Map<String, Value>) -> bool {
                 let Some(values) = value.as_array() else {
                     return true;
                 };
-                if values.iter().any(requires_parameters_json_schema) {
+                if values
+                    .iter()
+                    .any(|value| !value.is_object() || requires_parameters_json_schema(value))
+                {
                     return true;
                 }
             }
@@ -162,6 +193,22 @@ fn object_requires_parameters_json_schema(obj: &Map<String, Value>) -> bool {
     }
 
     false
+}
+
+/// Whether `format` is one the restricted `Schema` accepts for the node's
+/// `type`: `enum` / `date-time` on strings, `int32` / `int64` on integers,
+/// `float` / `double` on numbers.
+fn is_supported_schema_format(type_value: Option<&Value>, format: &Value) -> bool {
+    let (Some(type_name), Some(format)) = (type_value.and_then(Value::as_str), format.as_str())
+    else {
+        return false;
+    };
+    matches!(
+        (type_name, format),
+        ("string", "enum" | "date-time")
+            | ("integer", "int32" | "int64")
+            | ("number", "float" | "double")
+    )
 }
 
 fn to_gemini_schema(schema: Value) -> Value {
@@ -334,5 +381,129 @@ mod tests {
 
         assert_eq!(result["parameters"]["type"], "string");
         assert!(result["parameters"].get("properties").is_none());
+    }
+
+    fn routes_to_json_schema(schema: Value) -> bool {
+        matches!(
+            build_gemini_function_parameters(schema),
+            GeminiFunctionParameters::JsonSchema(_)
+        )
+    }
+
+    fn object_with_property(property: Value) -> Value {
+        json!({
+            "type": "object",
+            "properties": { "value": property }
+        })
+    }
+
+    #[test]
+    fn integer_enum_uses_parameters_json_schema() {
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "type": "integer", "enum": [1, 2, 3] })
+        )));
+        // A string-valued enum on a non-string type is rejected as well.
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "type": "integer", "enum": ["1", "2"] })
+        )));
+        // Mixed members without a type.
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "enum": ["a", 1] })
+        )));
+        // A malformed (non-array) enum.
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "type": "string", "enum": "a" })
+        )));
+    }
+
+    #[test]
+    fn nullable_enum_with_null_uses_parameters_json_schema() {
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "enum": ["fast", "slow", null] })
+        )));
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "anyOf": [{ "type": "string", "enum": ["a", "b"] }, { "enum": [null] }] })
+        )));
+    }
+
+    #[test]
+    fn string_enum_stays_on_parameters() {
+        let schema = object_with_property(json!({ "type": "string", "enum": ["fast", "slow"] }));
+        let result = build_gemini_function_declaration("mode", None, schema);
+
+        assert!(result.get("parametersJsonSchema").is_none());
+        assert_eq!(
+            result["parameters"]["properties"]["value"]["enum"],
+            json!(["fast", "slow"])
+        );
+        // A type-less string enum also stays.
+        assert!(!routes_to_json_schema(object_with_property(
+            json!({ "enum": ["a", "b"] })
+        )));
+    }
+
+    #[test]
+    fn unsupported_string_format_uses_parameters_json_schema() {
+        for format in ["uri", "email", "uuid", "date"] {
+            assert!(
+                routes_to_json_schema(object_with_property(
+                    json!({ "type": "string", "format": format })
+                )),
+                "{format}"
+            );
+        }
+        // A documented format on the wrong type, or without a type.
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "type": "string", "format": "int64" })
+        )));
+        assert!(routes_to_json_schema(object_with_property(
+            json!({ "format": "date-time" })
+        )));
+    }
+
+    #[test]
+    fn date_time_format_stays_on_parameters() {
+        for property in [
+            json!({ "type": "string", "format": "date-time" }),
+            json!({ "type": "string", "format": "enum", "enum": ["a"] }),
+            json!({ "type": "integer", "format": "int32" }),
+            json!({ "type": "integer", "format": "int64" }),
+            json!({ "type": "number", "format": "float" }),
+            json!({ "type": "number", "format": "double" }),
+        ] {
+            let result = build_gemini_function_declaration(
+                "when",
+                None,
+                object_with_property(property.clone()),
+            );
+            assert!(result.get("parametersJsonSchema").is_none(), "{property}");
+            assert_eq!(
+                result["parameters"]["properties"]["value"]["format"],
+                property["format"]
+            );
+        }
+    }
+
+    #[test]
+    fn boolean_property_schema_uses_parameters_json_schema() {
+        assert!(routes_to_json_schema(json!({
+            "type": "object",
+            "properties": { "x": true, "y": { "type": "string" } }
+        })));
+        assert!(routes_to_json_schema(json!({
+            "type": "object",
+            "properties": { "x": false }
+        })));
+    }
+
+    #[test]
+    fn boolean_any_of_entry_uses_parameters_json_schema() {
+        assert!(routes_to_json_schema(object_with_property(json!({
+            "anyOf": [true, { "type": "string" }]
+        }))));
+        // A plain object-only anyOf stays on `parameters`.
+        assert!(!routes_to_json_schema(object_with_property(json!({
+            "anyOf": [{ "type": "string" }, { "type": "integer" }]
+        }))));
     }
 }

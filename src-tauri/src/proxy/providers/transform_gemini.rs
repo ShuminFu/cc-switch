@@ -76,7 +76,11 @@ pub fn anthropic_to_gemini_with_shadow(
         result["contents"] = json!(convert_messages_to_contents(messages, &shadow_turns)?);
     }
 
-    if let Some(generation_config) = build_generation_config(&body) {
+    let mut generation_config = build_generation_config(&body);
+    if let Some(thinking_config) = gemini_thinking_config(&body) {
+        generation_config.get_or_insert_with(|| json!({}))["thinkingConfig"] = thinking_config;
+    }
+    if let Some(generation_config) = generation_config {
         result["generationConfig"] = generation_config;
     }
 
@@ -237,12 +241,26 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         }
     }
 
-    let stop_reason = map_finish_reason(
-        candidate
-            .get("finishReason")
-            .and_then(|value| value.as_str()),
-        has_tool_use,
-    );
+    let finish_reason = candidate
+        .get("finishReason")
+        .and_then(|value| value.as_str());
+    let stop_reason = map_gemini_finish_reason(finish_reason, has_tool_use, false);
+
+    // A tool-call failure (MALFORMED_FUNCTION_CALL, ...) usually arrives with
+    // no parts. Surface it as text so the client does not see an empty turn.
+    let notice_text = if content.is_empty() {
+        gemini_finish_notice(
+            finish_reason,
+            candidate
+                .get("finishMessage")
+                .and_then(|value| value.as_str()),
+        )
+    } else {
+        None
+    };
+    if let Some(notice) = &notice_text {
+        content.push(json!({ "type": "text", "text": notice }));
+    }
 
     let anthropic_response = json!({
         "id": body.get("responseId").and_then(|value| value.as_str()).unwrap_or(""),
@@ -255,16 +273,32 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         "usage": build_anthropic_usage(body.get("usageMetadata"))
     });
 
-    if let (Some(store), Some(provider_id), Some(session_id), Some(content)) = (
-        shadow_store,
-        provider_id,
-        session_id,
-        candidate.get("content"),
-    ) {
-        let mut shadow_content = content.clone();
-        if let Some(parts_value) = shadow_content.get_mut("parts") {
-            *parts_value = json!(rectified_parts.clone());
+    // A notice turn is recorded with the notice text (the client keeps it as
+    // the assistant message), even when the candidate carries no `content`.
+    let shadow_content = match (candidate.get("content"), &notice_text) {
+        (Some(content), None) => {
+            let mut shadow_content = content.clone();
+            if let Some(parts_value) = shadow_content.get_mut("parts") {
+                *parts_value = json!(rectified_parts.clone());
+            }
+            Some(shadow_content)
         }
+        (content, Some(notice)) => {
+            let mut shadow_content = content
+                .filter(|content| content.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({ "role": "model" }));
+            let mut shadow_parts = rectified_parts.clone();
+            shadow_parts.push(json!({ "text": notice }));
+            shadow_content["parts"] = json!(shadow_parts);
+            Some(shadow_content)
+        }
+        (None, None) => None,
+    };
+
+    if let (Some(store), Some(provider_id), Some(session_id), Some(shadow_content)) =
+        (shadow_store, provider_id, session_id, shadow_content)
+    {
         store.record_assistant_turn(
             provider_id,
             session_id,
@@ -380,21 +414,164 @@ fn build_generation_config(body: &Value) -> Option<Value> {
     }
 }
 
+/// How a Gemini model family takes a thinking setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeminiThinkingFamily {
+    /// Gemini 3: `thinkingLevel`. Only `"low"` and `"high"` are sent (Pro
+    /// accepts no other value); the default is high.
+    Level,
+    /// Gemini 2.5: `thinkingBudget` within `min..=max`, `-1` for dynamic
+    /// thinking, and `0` to disable it where `can_disable`.
+    Budget {
+        min: i64,
+        max: i64,
+        can_disable: bool,
+    },
+}
+
+impl GeminiThinkingFamily {
+    fn for_model(model: &str) -> Option<Self> {
+        let model = crate::proxy::gemini_url::normalize_gemini_model_id(model).to_lowercase();
+        // Image, speech, live-audio and embedding variants do not think.
+        if ["-image", "-tts", "-live", "native-audio", "embedding"]
+            .iter()
+            .any(|marker| model.contains(marker))
+        {
+            return None;
+        }
+
+        if model.starts_with("gemini-3") {
+            Some(Self::Level)
+        } else if model.starts_with("gemini-2.5-flash-lite") {
+            Some(Self::Budget {
+                min: 512,
+                max: 24_576,
+                can_disable: true,
+            })
+        } else if model.starts_with("gemini-2.5-flash") {
+            Some(Self::Budget {
+                min: 1,
+                max: 24_576,
+                can_disable: true,
+            })
+        } else if model.starts_with("gemini-2.5-pro") {
+            Some(Self::Budget {
+                min: 128,
+                max: 32_768,
+                can_disable: false,
+            })
+        } else {
+            // gemini-2.0, gemma, `*-latest` aliases and unknown models.
+            None
+        }
+    }
+}
+
+/// Budgets at or above this map to dynamic thinking (`-1`) on Gemini 2.5:
+/// Claude Code's large default budget must not force the maximum budget on
+/// every turn.
+const GEMINI_DYNAMIC_THINKING_THRESHOLD: i64 = 24_576;
+
+/// Below this Anthropic budget, Gemini 3 is asked for `thinkingLevel: "low"`.
+const GEMINI_LOW_THINKING_LEVEL_BUDGET: i64 = 4_000;
+
+/// Map Anthropic `thinking` / `output_config.effort` to a Gemini
+/// `generationConfig.thinkingConfig` for the upstream model in
+/// `body["model"]` (already mapped by the forwarder).
+///
+/// Precedence: `thinking.type: "disabled"`, then a known
+/// `output_config.effort` (`low`/`medium`/`high`/`max`), then
+/// `thinking.type: "enabled"` with its `budget_tokens`, then `"adaptive"`.
+/// Returns `None` (no thinkingConfig, today's behaviour) for models without a
+/// known thinking control and for requests without thinking settings. Never
+/// sets both `thinkingBudget` and `thinkingLevel`.
+///
+/// A pure function of the request body, so callers can extend the returned
+/// object (e.g. with `includeThoughts`).
+fn gemini_thinking_config(body: &Value) -> Option<Value> {
+    let family = GeminiThinkingFamily::for_model(body.get("model")?.as_str()?)?;
+    let thinking = body.get("thinking");
+    let thinking_type = thinking
+        .and_then(|thinking| thinking.get("type"))
+        .and_then(Value::as_str);
+
+    if thinking_type == Some("disabled") {
+        return match family {
+            GeminiThinkingFamily::Budget {
+                can_disable: true, ..
+            } => Some(json!({ "thinkingBudget": 0 })),
+            _ => None,
+        };
+    }
+
+    let effort = body
+        .pointer("/output_config/effort")
+        .and_then(Value::as_str)
+        .filter(|effort| matches!(*effort, "low" | "medium" | "high" | "max"));
+    if let Some(effort) = effort {
+        return Some(match family {
+            GeminiThinkingFamily::Level => {
+                let level = if effort == "low" { "low" } else { "high" };
+                json!({ "thinkingLevel": level })
+            }
+            GeminiThinkingFamily::Budget { min, max, .. } => {
+                let budget = match effort {
+                    "low" => 2_048,
+                    "medium" => 8_192,
+                    "high" => 24_576,
+                    _ => max,
+                };
+                json!({ "thinkingBudget": budget.clamp(min, max) })
+            }
+        });
+    }
+
+    match thinking_type {
+        Some("enabled") => {
+            let budget = thinking
+                .and_then(|thinking| thinking.get("budget_tokens"))
+                .and_then(Value::as_i64);
+            match family {
+                GeminiThinkingFamily::Level => budget
+                    .filter(|budget| *budget < GEMINI_LOW_THINKING_LEVEL_BUDGET)
+                    .map(|_| json!({ "thinkingLevel": "low" })),
+                GeminiThinkingFamily::Budget { min, max, .. } => {
+                    let budget = match budget {
+                        Some(budget) if budget < GEMINI_DYNAMIC_THINKING_THRESHOLD => {
+                            budget.clamp(min, max)
+                        }
+                        _ => -1,
+                    };
+                    Some(json!({ "thinkingBudget": budget }))
+                }
+            }
+        }
+        Some("adaptive") => match family {
+            GeminiThinkingFamily::Level => None,
+            GeminiThinkingFamily::Budget { .. } => Some(json!({ "thinkingBudget": -1 })),
+        },
+        _ => None,
+    }
+}
+
 fn convert_messages_to_contents(
     messages: &[Value],
     shadow_turns: &[GeminiAssistantTurn],
 ) -> Result<Vec<Value>, ProxyError> {
     let mut contents = Vec::new();
+    // Indices into the full `shadow_turns` slice; a turn replays at most once.
     let mut used_shadow_indices = HashSet::new();
     let total_assistant_messages = messages
         .iter()
         .filter(|message| message.get("role").and_then(|value| value.as_str()) == Some("assistant"))
         .count();
-    let effective_shadow_turns = if shadow_turns.len() > total_assistant_messages {
-        &shadow_turns[shadow_turns.len() - total_assistant_messages..]
-    } else {
-        shadow_turns
-    };
+    // Positional candidates come from the tail window: the last K shadow
+    // turns line up with the last K assistant messages of the request. A
+    // candidate is only used after `shadow_turn_matches_message` accepts it.
+    let window_len = shadow_turns.len().min(total_assistant_messages);
+    let window_start = shadow_turns.len() - window_len;
+    let shadow_turn_keys: Vec<ShadowTurnKeys> =
+        shadow_turns.iter().map(ShadowTurnKeys::from_turn).collect();
 
     // Build tool name and thought_signature maps from shadow store.
     // These are used to resolve tool_result→functionResponse names and to
@@ -428,7 +605,7 @@ fn convert_messages_to_contents(
         }
     }
 
-    let shadow_start_index = total_assistant_messages.saturating_sub(effective_shadow_turns.len());
+    let shadow_start_index = total_assistant_messages - window_len;
     let mut assistant_seen_index = 0usize;
 
     for message in messages {
@@ -448,19 +625,19 @@ fn convert_messages_to_contents(
         } = if role == "assistant" {
             let positional_shadow_index = assistant_seen_index
                 .checked_sub(shadow_start_index)
-                .filter(|index| *index < effective_shadow_turns.len())
-                .filter(|index| !used_shadow_indices.contains(index));
-            let tool_use_match_index = find_matching_shadow_turn_for_assistant_message(
-                message.get("content"),
-                effective_shadow_turns,
-            )
-            .filter(|index| !used_shadow_indices.contains(index));
+                .map(|offset| window_start + offset)
+                .filter(|index| *index < shadow_turns.len());
             assistant_seen_index += 1;
-            let shadow_index = tool_use_match_index.or(positional_shadow_index);
+            let shadow_index = select_shadow_turn_for_assistant_message(
+                &AssistantMessageKeys::from_content(message.get("content")),
+                &shadow_turn_keys,
+                positional_shadow_index,
+                &used_shadow_indices,
+            );
 
             if let Some(index) = shadow_index {
                 used_shadow_indices.insert(index);
-                let shadow_turn = &effective_shadow_turns[index];
+                let shadow_turn = &shadow_turns[index];
                 merge_tool_names_from_shadow(shadow_turn, &mut tool_name_by_id);
                 merge_thought_signatures_from_shadow(shadow_turn, &mut thought_signature_by_id);
                 if let Some(parts) = shadow_parts(&shadow_turn.assistant_content) {
@@ -526,44 +703,214 @@ fn push_content_with_tool_result_media(
     }));
 }
 
-fn find_matching_shadow_turn_for_assistant_message(
-    content: Option<&Value>,
-    shadow_turns: &[GeminiAssistantTurn],
+/// Matching keys of one assistant message of the request.
+struct AssistantMessageKeys {
+    /// Non-empty `tool_use` ids.
+    tool_use_ids: HashSet<String>,
+    /// `tool_use` names, raw and suffix-normalized.
+    tool_use_names: HashSet<String>,
+    /// Whether the message has any `tool_use` block (with or without an id).
+    has_tool_use: bool,
+    /// See [`message_visible_text`].
+    visible_text: String,
+}
+
+impl AssistantMessageKeys {
+    fn from_content(content: Option<&Value>) -> Self {
+        let (tool_use_ids, tool_use_names) = extract_assistant_tool_use_keys(content);
+        let has_tool_use = content.and_then(Value::as_array).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        });
+        Self {
+            tool_use_ids,
+            tool_use_names,
+            has_tool_use,
+            visible_text: message_visible_text(content),
+        }
+    }
+}
+
+/// Matching keys of one shadow turn, computed once per request.
+struct ShadowTurnKeys<'a> {
+    tool_ids: HashSet<&'a str>,
+    tool_names: HashSet<&'a str>,
+    has_tool_calls: bool,
+    visible_text: String,
+}
+
+impl<'a> ShadowTurnKeys<'a> {
+    fn from_turn(turn: &'a GeminiAssistantTurn) -> Self {
+        Self {
+            tool_ids: shadow_turn_tool_ids(turn),
+            tool_names: shadow_turn_tool_names(turn),
+            has_tool_calls: !turn.tool_calls.is_empty()
+                || shadow_turn_parts(turn)
+                    .iter()
+                    .any(|part| part.get("functionCall").is_some()),
+            visible_text: shadow_turn_visible_text(turn),
+        }
+    }
+}
+
+/// The recorded Gemini parts of a shadow turn (`{"parts": [...]}` or a bare
+/// array).
+fn shadow_turn_parts(turn: &GeminiAssistantTurn) -> &[Value] {
+    turn.assistant_content
+        .get("parts")
+        .and_then(Value::as_array)
+        .or_else(|| turn.assistant_content.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// Tool-call ids of a shadow turn, from its tool-call metadata and from its
+/// `functionCall` parts (older records and tests store no metadata).
+fn shadow_turn_tool_ids(turn: &GeminiAssistantTurn) -> HashSet<&str> {
+    let from_meta = turn
+        .tool_calls
+        .iter()
+        .filter_map(|tool_call| tool_call.id.as_deref());
+    let from_parts = shadow_turn_parts(turn)
+        .iter()
+        .filter_map(|part| part.get("functionCall")?.get("id")?.as_str());
+    from_meta
+        .chain(from_parts)
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// Tool names of a shadow turn, from metadata and `functionCall` parts.
+fn shadow_turn_tool_names(turn: &GeminiAssistantTurn) -> HashSet<&str> {
+    let from_meta = turn
+        .tool_calls
+        .iter()
+        .map(|tool_call| tool_call.name.as_str());
+    let from_parts = shadow_turn_parts(turn)
+        .iter()
+        .filter_map(|part| part.get("functionCall")?.get("name")?.as_str());
+    from_meta
+        .chain(from_parts)
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// Text the client saw for a shadow turn: the `text` of parts that are not
+/// thoughts and carry no `functionCall`.
+fn shadow_turn_visible_text(turn: &GeminiAssistantTurn) -> String {
+    shadow_turn_parts(turn)
+        .iter()
+        .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
+        .filter(|part| part.get("functionCall").is_none())
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect()
+}
+
+/// Visible text of an Anthropic assistant message: a string `content`, or the
+/// concatenated `text` blocks (thinking, redacted_thinking and tool_use
+/// blocks are ignored).
+fn message_visible_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+/// Whether a shadow turn is the recorded Gemini response for an assistant
+/// message, so its parts may replace the message content:
+/// - a message with tool_use ids matches when every id is in the turn (text is
+///   not compared);
+/// - a message whose tool_use blocks carry no ids matches when a tool name
+///   matches and the trimmed visible texts are equal;
+/// - a text-only message matches a turn without tool calls whose trimmed
+///   visible text is equal and non-empty;
+/// - a message with neither text nor tool_use (thinking-only) never matches.
+fn shadow_turn_matches_message(turn: &ShadowTurnKeys, message: &AssistantMessageKeys) -> bool {
+    if !message.tool_use_ids.is_empty() {
+        return message
+            .tool_use_ids
+            .iter()
+            .all(|id| turn.tool_ids.contains(id.as_str()));
+    }
+
+    let message_text = message.visible_text.trim();
+    if message.has_tool_use {
+        let name_matches = turn.tool_names.iter().any(|name| {
+            message.tool_use_names.contains(*name)
+                || message.tool_use_names.contains(normalize_tool_name(name))
+        });
+        return name_matches && turn.visible_text.trim() == message_text;
+    }
+
+    !message_text.is_empty() && !turn.has_tool_calls && turn.visible_text.trim() == message_text
+}
+
+/// Pick the shadow turn whose recorded parts replay an assistant message, or
+/// `None` to convert the client's own content. In order:
+/// 1. a tool-call id match (tool name when the message has no ids) over all
+///    unused turns, see [`find_matching_shadow_turn_for_assistant_message`];
+/// 2. the positional candidate from the tail window, if it matches;
+/// 3. the newest unused turn that matches.
+///
+/// Every candidate must pass [`shadow_turn_matches_message`], so a rewound
+/// tail turn, an interleaved side-request turn or a same-name call with
+/// another id is never substituted for the client's message.
+fn select_shadow_turn_for_assistant_message(
+    message: &AssistantMessageKeys,
+    shadow_turns: &[ShadowTurnKeys],
+    positional_index: Option<usize>,
+    used_indices: &HashSet<usize>,
 ) -> Option<usize> {
-    let (tool_use_ids, tool_use_names) = extract_assistant_tool_use_keys(content);
-    if tool_use_ids.is_empty() && tool_use_names.is_empty() {
+    if let Some(index) =
+        find_matching_shadow_turn_for_assistant_message(message, shadow_turns, used_indices)
+    {
+        return Some(index);
+    }
+
+    if let Some(index) = positional_index.filter(|index| !used_indices.contains(index)) {
+        if shadow_turn_matches_message(&shadow_turns[index], message) {
+            return Some(index);
+        }
+        log::debug!(
+            "[Claude/Gemini] Positional shadow turn {index} does not match the assistant message; searching other turns"
+        );
+    }
+
+    (0..shadow_turns.len())
+        .rev()
+        .filter(|index| !used_indices.contains(index))
+        .find(|index| shadow_turn_matches_message(&shadow_turns[*index], message))
+}
+
+/// Match a tool-call message to an unused shadow turn, oldest first.
+///
+/// Exact tool-call ids win: with identical tool suffixes across servers (e.g.
+/// `server_a:search` and `server_b:search`) a name match could pick a turn
+/// whose id is wrong for this message and mis-route replay state
+/// (functionCall id / thoughtSignature). Name matching is therefore used only
+/// when the message carries no ids at all; a message whose ids match no turn
+/// gets no name-based substitute.
+fn find_matching_shadow_turn_for_assistant_message(
+    message: &AssistantMessageKeys,
+    shadow_turns: &[ShadowTurnKeys],
+    used_indices: &HashSet<usize>,
+) -> Option<usize> {
+    if !message.has_tool_use {
         return None;
     }
 
-    // Prefer exact tool-call id match. With identical tool suffixes across
-    // servers (e.g. `server_a:search` and `server_b:search`) the
-    // normalized-name clause below would otherwise match an earlier shadow
-    // turn whose id is actually wrong for this message, mis-routing replay
-    // state (functionCall id / thoughtSignature) for later tool_result
-    // resolution. Only fall back to name matching when id-based lookup fails
-    // or when the incoming message carries no ids at all.
-    if !tool_use_ids.is_empty() {
-        if let Some(index) = shadow_turns.iter().position(|turn| {
-            turn.tool_calls.iter().any(|tool_call| {
-                tool_call
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| tool_use_ids.contains(id))
-            })
-        }) {
-            return Some(index);
-        }
-    }
-
-    shadow_turns.iter().enumerate().find_map(|(index, turn)| {
-        turn.tool_calls
-            .iter()
-            .any(|tool_call| {
-                tool_use_names.contains(tool_call.name.as_str())
-                    || tool_use_names.contains(normalize_tool_name(&tool_call.name))
-            })
-            .then_some(index)
-    })
+    shadow_turns
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !used_indices.contains(index))
+        .find(|(_, turn)| shadow_turn_matches_message(turn, message))
+        .map(|(index, _)| index)
 }
 
 fn extract_assistant_tool_use_keys(content: Option<&Value>) -> (HashSet<String>, HashSet<String>) {
@@ -1330,31 +1677,86 @@ pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
     result
 }
 
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool) -> Value {
-    let mapped = match reason {
-        Some("MAX_TOKENS") => Some("max_tokens"),
-        Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => {
-            if has_tool_use {
-                Some("tool_use")
-            } else {
-                Some("end_turn")
-            }
-        }
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => Some("refusal"),
-        Some(other) => {
-            log::warn!("[Claude/Gemini] Unknown Gemini finishReason `{other}`, using end_turn");
-            Some("end_turn")
-        }
-    };
+/// Gemini finish reasons that stop a turn because of a failed tool call (or a
+/// missing thought signature for one). They usually arrive with no parts, so
+/// the converters surface them as a visible notice instead of an empty turn.
+const GEMINI_NOTICE_FINISH_REASONS: [&str; 4] = [
+    "MALFORMED_FUNCTION_CALL",
+    "UNEXPECTED_TOOL_CALL",
+    "TOO_MANY_TOOL_CALLS",
+    "MISSING_THOUGHT_SIGNATURE",
+];
 
-    match mapped {
-        Some(value) => json!(value),
-        None => Value::Null,
+/// Map a Gemini `finishReason` to an Anthropic `stop_reason`.
+///
+/// Shared by the streaming and non-streaming converters so both report the
+/// same reason for the same response. `blocked` (a `promptFeedback` block)
+/// always wins. Everything that is neither a token limit nor a safety stop
+/// (`STOP`, `FINISH_REASON_UNSPECIFIED`, tool-call failures, `OTHER`, unknown
+/// values and a missing reason) ends as `tool_use` when the turn carries tool
+/// calls, else `end_turn`. The streaming caller applies its own EOF rule (a
+/// missing reason without tool calls is a truncation) before delegating here.
+pub(crate) fn map_gemini_finish_reason(
+    reason: Option<&str>,
+    has_tool_use: bool,
+    blocked: bool,
+) -> &'static str {
+    if blocked {
+        return "refusal";
     }
+
+    match reason {
+        Some("MAX_TOKENS") => "max_tokens",
+        Some(
+            "SAFETY"
+            | "RECITATION"
+            | "SPII"
+            | "BLOCKLIST"
+            | "PROHIBITED_CONTENT"
+            | "IMAGE_SAFETY"
+            | "IMAGE_PROHIBITED_CONTENT"
+            | "IMAGE_RECITATION",
+        ) => "refusal",
+        other => {
+            let mapped = if has_tool_use { "tool_use" } else { "end_turn" };
+            match other {
+                None | Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") => {}
+                Some(reason) if GEMINI_NOTICE_FINISH_REASONS.contains(&reason) => {
+                    log::warn!("[Claude/Gemini] Gemini stopped with finishReason `{reason}`, using {mapped}");
+                }
+                Some(other) => {
+                    log::warn!(
+                        "[Claude/Gemini] Unknown Gemini finishReason `{other}`, using {mapped}"
+                    );
+                }
+            }
+            mapped
+        }
+    }
+}
+
+/// Visible notice for a turn that Gemini stopped because of a tool-call
+/// failure (`MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`,
+/// `TOO_MANY_TOOL_CALLS`, `MISSING_THOUGHT_SIGNATURE`).
+///
+/// Returns `"[Gemini stopped: <REASON>]"`, followed by the optional
+/// `finishMessage`. The converters use it only when the response has no other
+/// visible content, so the client sees why the turn ended instead of an empty
+/// `end_turn` message.
+pub(crate) fn gemini_finish_notice(
+    reason: Option<&str>,
+    finish_message: Option<&str>,
+) -> Option<String> {
+    let reason = reason.filter(|reason| GEMINI_NOTICE_FINISH_REASONS.contains(reason))?;
+    let mut notice = format!("[Gemini stopped: {reason}]");
+    if let Some(message) = finish_message
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+    {
+        notice.push(' ');
+        notice.push_str(message);
+    }
+    Some(notice)
 }
 
 #[cfg(test)]
@@ -1951,6 +2353,35 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tool_with_integer_enum_builds_json_schema_declaration() {
+        // FastMCP / pydantic schema: no additionalProperties, `Literal[1, 2, 3]`
+        // and `Optional[Literal["asc", "desc"]]`.
+        let input_schema = json!({
+            "type": "object",
+            "properties": {
+                "level": { "type": "integer", "enum": [1, 2, 3], "title": "Level" },
+                "order": { "enum": ["asc", "desc", null], "default": null, "title": "Order" }
+            },
+            "required": ["level"],
+            "title": "set_levelArguments"
+        });
+        let input = json!({
+            "tools": [{
+                "name": "mcp__levels__set_level",
+                "description": "Set level",
+                "input_schema": input_schema.clone()
+            }]
+        });
+
+        let result = anthropic_to_gemini(input).unwrap();
+        let declaration = &result["tools"][0]["functionDeclarations"][0];
+
+        assert_eq!(declaration["name"], "mcp__levels__set_level");
+        assert!(declaration.get("parameters").is_none());
+        assert_eq!(declaration["parametersJsonSchema"], input_schema);
+    }
+
+    #[test]
     fn gemini_to_anthropic_maps_text_and_usage() {
         let input = json!({
             "responseId": "resp_1",
@@ -2135,7 +2566,10 @@ mod tests {
     #[test]
     fn shadow_replay_aligns_to_latest_turns_after_client_truncation() {
         let store = GeminiShadowStore::with_limits(8, 4);
-        // Record 3 shadow turns (assistant messages 0, 1, 2)
+        // Record 3 shadow turns (assistant messages 0, 1, 2). The signature
+        // lives only in the recorded parts (no tool-call metadata), so it can
+        // only reach the request through shadow replay, not through the
+        // client-content fallback.
         for i in 0..3 {
             store.record_assistant_turn(
                 "prov",
@@ -2146,7 +2580,8 @@ mod tests {
                             "id": format!("call_{i}"),
                             "name": format!("tool_{i}"),
                             "args": {}
-                        }
+                        },
+                        "thoughtSignature": format!("sig-{i}")
                     }]
                 }),
                 vec![],
@@ -2194,8 +2629,16 @@ mod tests {
             "tool_1"
         );
         assert_eq!(
+            result["contents"][0]["parts"][0]["thoughtSignature"],
+            "sig-1"
+        );
+        assert_eq!(
             result["contents"][2]["parts"][0]["functionCall"]["name"],
             "tool_2"
+        );
+        assert_eq!(
+            result["contents"][2]["parts"][0]["thoughtSignature"],
+            "sig-2"
         );
     }
 
@@ -2895,6 +3338,864 @@ mod tests {
                 .get("id")
                 .is_none(),
             "functionResponse.id must also be omitted for synthesized ids"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Finish reasons and tool-call failure notices (PROXYXFORM-12).
+    // ------------------------------------------------------------------
+
+    /// Run one Gemini response through the streaming converter (as a single
+    /// SSE chunk) and return the parsed Anthropic events.
+    fn stream_events_for(response: &Value) -> Vec<(Option<String>, Value)> {
+        use futures::StreamExt;
+
+        let chunk = format!("data: {}\n\n", serde_json::to_string(response).unwrap());
+        let stream = futures::stream::iter(vec![Ok::<bytes::Bytes, std::io::Error>(
+            bytes::Bytes::from(chunk),
+        )]);
+        let converted = super::super::streaming_gemini::create_anthropic_sse_stream_from_gemini(
+            stream, None, None, None, None,
+        );
+        let output = futures::executor::block_on(async move {
+            converted
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .map(|item| String::from_utf8(item.unwrap().to_vec()).unwrap())
+                .collect::<String>()
+        });
+        super::super::anthropic_sse_contract::assert_anthropic_sse_contract(&output);
+        super::super::anthropic_sse_contract::parse_anthropic_sse(&output)
+    }
+
+    fn stream_stop_reason(response: &Value) -> String {
+        stream_events_for(response)
+            .into_iter()
+            .find(|(name, _)| name.as_deref() == Some("message_delta"))
+            .and_then(|(_, data)| data["delta"]["stop_reason"].as_str().map(String::from))
+            .expect("stream must end with a message_delta")
+    }
+
+    fn gemini_response(finish_reason: Option<&str>, parts: Value) -> Value {
+        let mut candidate = json!({ "content": { "role": "model", "parts": parts } });
+        if let Some(reason) = finish_reason {
+            candidate["finishReason"] = json!(reason);
+        }
+        json!({
+            "responseId": "resp_fr",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [candidate],
+            "usageMetadata": { "promptTokenCount": 3, "totalTokenCount": 5 }
+        })
+    }
+
+    fn text_parts() -> Value {
+        json!([{ "text": "Answer" }])
+    }
+
+    fn tool_parts() -> Value {
+        json!([{
+            "functionCall": { "id": "call_fr", "name": "get_weather", "args": { "city": "Tokyo" } }
+        }])
+    }
+
+    #[test]
+    fn finish_reason_table_matches_between_paths() {
+        // (finishReason, has tool call, expected stop_reason) on both paths.
+        let table: &[(&str, bool, &str)] = &[
+            ("STOP", false, "end_turn"),
+            ("STOP", true, "tool_use"),
+            ("FINISH_REASON_UNSPECIFIED", false, "end_turn"),
+            ("FINISH_REASON_UNSPECIFIED", true, "tool_use"),
+            ("MAX_TOKENS", false, "max_tokens"),
+            ("MAX_TOKENS", true, "max_tokens"),
+            ("SAFETY", false, "refusal"),
+            ("SAFETY", true, "refusal"),
+            ("RECITATION", false, "refusal"),
+            ("SPII", false, "refusal"),
+            ("BLOCKLIST", false, "refusal"),
+            ("PROHIBITED_CONTENT", false, "refusal"),
+            ("IMAGE_SAFETY", false, "refusal"),
+            ("IMAGE_PROHIBITED_CONTENT", false, "refusal"),
+            ("IMAGE_RECITATION", false, "refusal"),
+            ("MALFORMED_FUNCTION_CALL", false, "end_turn"),
+            ("MALFORMED_FUNCTION_CALL", true, "tool_use"),
+            ("UNEXPECTED_TOOL_CALL", false, "end_turn"),
+            ("TOO_MANY_TOOL_CALLS", false, "end_turn"),
+            ("MISSING_THOUGHT_SIGNATURE", false, "end_turn"),
+            ("OTHER", false, "end_turn"),
+            ("OTHER", true, "tool_use"),
+            ("SOME_FUTURE_REASON", false, "end_turn"),
+            ("SOME_FUTURE_REASON", true, "tool_use"),
+        ];
+
+        for (reason, has_tool, expected) in table {
+            let parts = if *has_tool {
+                tool_parts()
+            } else {
+                text_parts()
+            };
+            let response = gemini_response(Some(reason), parts);
+
+            let non_stream = gemini_to_anthropic(response.clone()).unwrap();
+            assert_eq!(
+                non_stream["stop_reason"], *expected,
+                "non-stream: reason={reason} tool={has_tool}"
+            );
+            assert_eq!(
+                stream_stop_reason(&response),
+                *expected,
+                "stream: reason={reason} tool={has_tool}"
+            );
+        }
+
+        // A missing finishReason with a tool call is `tool_use` on both paths.
+        let response = gemini_response(None, tool_parts());
+        assert_eq!(
+            gemini_to_anthropic(response.clone()).unwrap()["stop_reason"],
+            "tool_use"
+        );
+        assert_eq!(stream_stop_reason(&response), "tool_use");
+
+        // Without tool calls the paths differ on purpose: a complete
+        // non-stream body without a reason ends normally, while a stream that
+        // hits EOF before any finishReason was cut off.
+        let response = gemini_response(None, text_parts());
+        assert_eq!(
+            gemini_to_anthropic(response.clone()).unwrap()["stop_reason"],
+            "end_turn"
+        );
+        assert_eq!(stream_stop_reason(&response), "max_tokens");
+    }
+
+    #[test]
+    fn malformed_function_call_is_surfaced_as_text() {
+        let response = json!({
+            "responseId": "resp_mal",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{
+                "finishReason": "MALFORMED_FUNCTION_CALL",
+                "finishMessage": "Malformed function call: print(default_api.Bash(command=",
+                "content": { "role": "model", "parts": [] }
+            }],
+            "usageMetadata": { "promptTokenCount": 3, "totalTokenCount": 3 }
+        });
+
+        let result = gemini_to_anthropic(response).unwrap();
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1, "exactly one visible block: {content:?}");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(
+            content[0]["text"],
+            "[Gemini stopped: MALFORMED_FUNCTION_CALL] Malformed function call: print(default_api.Bash(command="
+        );
+        assert_eq!(result["stop_reason"], "end_turn");
+        // Usage is unchanged by the notice.
+        assert_eq!(result["usage"]["input_tokens"], 3);
+        assert_eq!(result["usage"]["output_tokens"], 0);
+    }
+
+    #[test]
+    fn malformed_without_content_records_notice_shadow() {
+        let store = GeminiShadowStore::with_limits(8, 4);
+        let response = json!({
+            "responseId": "resp_mal_shadow",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{ "finishReason": "MALFORMED_FUNCTION_CALL" }]
+        });
+
+        let result =
+            gemini_to_anthropic_with_shadow(response, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+        assert_eq!(
+            result["content"][0]["text"],
+            "[Gemini stopped: MALFORMED_FUNCTION_CALL]"
+        );
+
+        let shadow = store
+            .latest_assistant_content("prov", "sess")
+            .expect("a notice turn without candidate content must still be recorded");
+        assert_eq!(
+            shadow,
+            json!({
+                "role": "model",
+                "parts": [{ "text": "[Gemini stopped: MALFORMED_FUNCTION_CALL]" }]
+            })
+        );
+        assert!(store.latest_tool_calls("prov", "sess").unwrap().is_empty());
+    }
+
+    #[test]
+    fn notice_without_finish_message() {
+        assert_eq!(
+            gemini_finish_notice(Some("TOO_MANY_TOOL_CALLS"), None).as_deref(),
+            Some("[Gemini stopped: TOO_MANY_TOOL_CALLS]")
+        );
+        assert_eq!(
+            gemini_finish_notice(Some("UNEXPECTED_TOOL_CALL"), Some("  ")).as_deref(),
+            Some("[Gemini stopped: UNEXPECTED_TOOL_CALL]")
+        );
+        assert_eq!(
+            gemini_finish_notice(Some("MISSING_THOUGHT_SIGNATURE"), Some("sig missing")).as_deref(),
+            Some("[Gemini stopped: MISSING_THOUGHT_SIGNATURE] sig missing")
+        );
+        for reason in [
+            None,
+            Some("STOP"),
+            Some("OTHER"),
+            Some("SAFETY"),
+            Some("MAX_TOKENS"),
+        ] {
+            assert_eq!(
+                gemini_finish_notice(reason, Some("msg")),
+                None,
+                "{reason:?}"
+            );
+        }
+
+        // End to end: no parts at all and no finishMessage.
+        let response = json!({
+            "candidates": [{
+                "finishReason": "UNEXPECTED_TOOL_CALL",
+                "content": { "role": "model" }
+            }]
+        });
+        let result = gemini_to_anthropic(response).unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{ "type": "text", "text": "[Gemini stopped: UNEXPECTED_TOOL_CALL]" }])
+        );
+        assert_eq!(result["stop_reason"], "end_turn");
+    }
+
+    #[test]
+    fn notice_not_added_when_turn_has_visible_content() {
+        let response = gemini_response(Some("MALFORMED_FUNCTION_CALL"), text_parts());
+        let result = gemini_to_anthropic(response).unwrap();
+        assert_eq!(
+            result["content"],
+            json!([{ "type": "text", "text": "Answer" }])
+        );
+    }
+
+    #[test]
+    fn unknown_reason_with_tool_call_is_tool_use() {
+        let response = gemini_response(Some("OTHER"), tool_parts());
+        let result = gemini_to_anthropic(response).unwrap();
+        assert_eq!(result["stop_reason"], "tool_use");
+        assert_eq!(result["content"][0]["type"], "tool_use");
+
+        assert_eq!(
+            map_gemini_finish_reason(Some("BRAND_NEW_REASON"), true, false),
+            "tool_use"
+        );
+        assert_eq!(
+            map_gemini_finish_reason(Some("BRAND_NEW_REASON"), false, false),
+            "end_turn"
+        );
+        assert_eq!(map_gemini_finish_reason(None, false, false), "end_turn");
+        assert_eq!(
+            map_gemini_finish_reason(Some("STOP"), true, true),
+            "refusal"
+        );
+    }
+
+    #[test]
+    fn image_safety_maps_to_refusal() {
+        for reason in [
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT",
+            "IMAGE_RECITATION",
+        ] {
+            let response = gemini_response(Some(reason), json!([]));
+            let result = gemini_to_anthropic(response.clone()).unwrap();
+            assert_eq!(result["stop_reason"], "refusal", "{reason}");
+            assert_eq!(stream_stop_reason(&response), "refusal", "{reason}");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Validated shadow-turn matching (PROXYXFORM-21).
+    // ------------------------------------------------------------------
+
+    fn record_text_turn(store: &GeminiShadowStore, text: &str, signature: &str) {
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({ "parts": [{ "text": text, "thoughtSignature": signature }] }),
+            vec![],
+        );
+    }
+
+    fn convert_with_shadow(store: &GeminiShadowStore, messages: Value) -> Value {
+        anthropic_to_gemini_with_shadow(
+            json!({ "messages": messages }),
+            Some(store),
+            Some("prov"),
+            Some("sess"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shadow_replay_ignores_rewound_tail_turns() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "A", "sig-a");
+        record_text_turn(&store, "B", "sig-b");
+        record_text_turn(&store, "C", "sig-c");
+
+        // The user rewound to after turn 1: tail alignment alone would pick C.
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "A" }] },
+                { "role": "user", "content": "q2 (edited)" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "A", "thoughtSignature": "sig-a" }])
+        );
+        let serialized = result.to_string();
+        assert!(!serialized.contains("\"C\""), "{serialized}");
+        assert!(!serialized.contains("sig-c"), "{serialized}");
+    }
+
+    #[test]
+    fn shadow_replay_skips_interleaved_side_request_turn() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "A", "sig-a");
+        record_text_turn(&store, "summary", "sig-x");
+        record_text_turn(&store, "B", "sig-b");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": "A" },
+                { "role": "user", "content": "q2" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "B" }] },
+                { "role": "user", "content": "q3" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "A", "thoughtSignature": "sig-a" }])
+        );
+        assert_eq!(
+            result["contents"][3]["parts"],
+            json!([{ "text": "B", "thoughtSignature": "sig-b" }])
+        );
+        assert!(!result.to_string().contains("summary"));
+    }
+
+    #[test]
+    fn shadow_replay_rejects_name_match_when_ids_differ() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [{
+                    "functionCall": { "id": "call_1", "name": "Bash", "args": { "command": "ls" } },
+                    "thoughtSignature": "sig-1"
+                }]
+            }),
+            vec![GeminiToolCallMeta::new(
+                Some("call_1"),
+                "Bash",
+                json!({ "command": "ls" }),
+                Some("sig-1"),
+            )],
+        );
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "tool_use", "id": "call_9", "name": "Bash", "input": { "command": "pwd" } }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": "call_9", "content": "/" }]
+                }
+            ]),
+        );
+
+        // The client's own call is sent, not the recorded call_1.
+        let function_call = &result["contents"][0]["parts"][0]["functionCall"];
+        assert_eq!(function_call["id"], "call_9");
+        assert_eq!(function_call["args"], json!({ "command": "pwd" }));
+        assert!(!result.to_string().contains("sig-1"));
+    }
+
+    #[test]
+    fn shadow_replay_text_mismatch_uses_client_content() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "Original answer", "sig-orig");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "Edited answer" }] },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "Edited answer" }])
+        );
+        assert!(!result.to_string().contains("sig-orig"));
+    }
+
+    #[test]
+    fn shadow_replay_text_only_message_never_takes_tool_turn() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [
+                    { "text": "Running it" },
+                    { "functionCall": { "id": "call_1", "name": "Bash", "args": {} } }
+                ]
+            }),
+            vec![],
+        );
+
+        // Positionally the tool-call turn lines up with this text-only
+        // message; replaying it would send a functionCall without a response.
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "Running it" }] },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"],
+            json!([{ "text": "Running it" }])
+        );
+        assert!(!result.to_string().contains("functionCall"));
+    }
+
+    #[test]
+    fn shadow_replay_matches_after_trailing_whitespace_difference() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [
+                    { "text": "thinking...", "thought": true },
+                    { "text": "Done.\n", "thoughtSignature": "sig-done" }
+                ]
+            }),
+            vec![],
+        );
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": "client-side thinking", "signature": "x" },
+                        { "type": "text", "text": "Done." }
+                    ]
+                },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1]["parts"][1]["thoughtSignature"],
+            "sig-done"
+        );
+    }
+
+    #[test]
+    fn shadow_ids_read_from_function_call_parts() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        // No tool-call metadata: the id is only in the functionCall part.
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [{
+                    "functionCall": { "id": "call_p", "name": "Read", "args": { "path": "a" } },
+                    "thoughtSignature": "sig-p"
+                }]
+            }),
+            vec![],
+        );
+        // A newer side-request turn takes the positional slot.
+        record_text_turn(&store, "side request", "sig-side");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "tool_use", "id": "call_p", "name": "Read", "input": { "path": "a" } }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": "call_p", "content": "ok" }]
+                }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][0]["parts"][0]["thoughtSignature"],
+            "sig-p"
+        );
+        assert!(!result.to_string().contains("side request"));
+    }
+
+    #[test]
+    fn shadow_replay_thinking_only_message_never_matches() {
+        let store = GeminiShadowStore::with_limits(8, 8);
+        record_text_turn(&store, "", "sig-empty");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                {
+                    "role": "assistant",
+                    "content": [{ "type": "thinking", "thinking": "hmm", "signature": "x" }]
+                },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(result["contents"][1]["parts"], json!([]));
+        assert!(!result.to_string().contains("sig-empty"));
+    }
+
+    #[test]
+    fn shadow_replay_matches_recorded_notice_turn() {
+        // A MALFORMED_FUNCTION_CALL turn is recorded with its notice text, so
+        // the client's copy of the notice replays the recorded turn.
+        let store = GeminiShadowStore::with_limits(8, 8);
+        let response = json!({
+            "candidates": [{ "finishReason": "MALFORMED_FUNCTION_CALL" }]
+        });
+        let anthropic =
+            gemini_to_anthropic_with_shadow(response, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+        record_text_turn(&store, "later side request", "sig-later");
+
+        let result = convert_with_shadow(
+            &store,
+            json!([
+                { "role": "user", "content": "q1" },
+                { "role": "assistant", "content": anthropic["content"].clone() },
+                { "role": "user", "content": "q2" }
+            ]),
+        );
+
+        assert_eq!(
+            result["contents"][1],
+            json!({
+                "role": "model",
+                "parts": [{ "text": "[Gemini stopped: MALFORMED_FUNCTION_CALL]" }]
+            })
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Anthropic thinking / effort → Gemini thinkingConfig (PROXYXFORM-26).
+    // ------------------------------------------------------------------
+
+    fn thinking_request(model: &str, extra: Value) -> Value {
+        let mut body = json!({
+            "model": model,
+            "max_tokens": 1024,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    }
+
+    fn converted_thinking_config(model: &str, extra: Value) -> Option<Value> {
+        let result = anthropic_to_gemini(thinking_request(model, extra)).unwrap();
+        result["generationConfig"].get("thinkingConfig").cloned()
+    }
+
+    fn enabled(budget: u64) -> Value {
+        json!({ "thinking": { "type": "enabled", "budget_tokens": budget } })
+    }
+
+    #[test]
+    fn thinking_budget_maps_to_gemini_25_flash() {
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", enabled(4096)),
+            Some(json!({ "thinkingBudget": 4096 }))
+        );
+        // `models/` prefixes and upper case are normalized.
+        assert_eq!(
+            converted_thinking_config("models/Gemini-2.5-Flash", enabled(2048)),
+            Some(json!({ "thinkingBudget": 2048 }))
+        );
+        // Flash-Lite has a higher floor.
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash-lite", enabled(100)),
+            Some(json!({ "thinkingBudget": 512 }))
+        );
+    }
+
+    #[test]
+    fn thinking_budget_clamped_for_25_pro() {
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", enabled(64)),
+            Some(json!({ "thinkingBudget": 128 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", enabled(10_000)),
+            Some(json!({ "thinkingBudget": 10_000 }))
+        );
+    }
+
+    #[test]
+    fn large_budget_maps_to_dynamic() {
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", enabled(31_999)),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", enabled(24_576)),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+        // `enabled` without a budget keeps today's dynamic default.
+        assert_eq!(
+            converted_thinking_config(
+                "gemini-2.5-flash",
+                json!({ "thinking": { "type": "enabled" } })
+            ),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+    }
+
+    #[test]
+    fn thinking_disabled_sets_zero_budget_on_flash() {
+        let disabled = json!({ "thinking": { "type": "disabled" } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", disabled.clone()),
+            Some(json!({ "thinkingBudget": 0 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash-lite", disabled),
+            Some(json!({ "thinkingBudget": 0 }))
+        );
+    }
+
+    #[test]
+    fn thinking_disabled_omitted_on_pro() {
+        let disabled = json!({ "thinking": { "type": "disabled" } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", disabled.clone()),
+            None
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", disabled.clone()),
+            None
+        );
+        // `disabled` wins over an effort.
+        let mut with_effort = disabled;
+        with_effort["output_config"] = json!({ "effort": "high" });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", with_effort),
+            None
+        );
+    }
+
+    #[test]
+    fn effort_takes_precedence_over_budget() {
+        let request = json!({
+            "thinking": { "type": "enabled", "budget_tokens": 4096 },
+            "output_config": { "effort": "high" }
+        });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", request),
+            Some(json!({ "thinkingBudget": 24_576 }))
+        );
+
+        let effort = |value: &str| json!({ "output_config": { "effort": value } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash-lite", effort("low")),
+            Some(json!({ "thinkingBudget": 2048 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", effort("medium")),
+            Some(json!({ "thinkingBudget": 8192 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", effort("max")),
+            Some(json!({ "thinkingBudget": 32_768 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", effort("max")),
+            Some(json!({ "thinkingBudget": 24_576 }))
+        );
+
+        // An unknown effort falls through to the thinking budget.
+        let request = json!({
+            "thinking": { "type": "enabled", "budget_tokens": 4096 },
+            "output_config": { "effort": "turbo" }
+        });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-flash", request),
+            Some(json!({ "thinkingBudget": 4096 }))
+        );
+    }
+
+    #[test]
+    fn effort_maps_to_thinking_level_on_gemini_3() {
+        let effort = |value: &str| json!({ "output_config": { "effort": value } });
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", effort("low")),
+            Some(json!({ "thinkingLevel": "low" }))
+        );
+        for value in ["medium", "high", "max"] {
+            assert_eq!(
+                converted_thinking_config("gemini-3-flash-preview", effort(value)),
+                Some(json!({ "thinkingLevel": "high" })),
+                "{value}"
+            );
+        }
+
+        // Budgets: a small one asks for low, anything else keeps the default.
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", enabled(2048)),
+            Some(json!({ "thinkingLevel": "low" }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", enabled(8192)),
+            None
+        );
+        assert_eq!(
+            converted_thinking_config(
+                "gemini-3-pro-preview",
+                json!({ "thinking": { "type": "enabled" } })
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn adaptive_thinking_uses_dynamic_budget() {
+        let adaptive = json!({ "thinking": { "type": "adaptive" } });
+        assert_eq!(
+            converted_thinking_config("gemini-2.5-pro", adaptive.clone()),
+            Some(json!({ "thinkingBudget": -1 }))
+        );
+        assert_eq!(
+            converted_thinking_config("gemini-3-pro-preview", adaptive),
+            None
+        );
+    }
+
+    #[test]
+    fn non_thinking_variants_get_no_thinking_config() {
+        for model in [
+            "gemini-2.5-flash-image",
+            "gemini-2.5-flash-image-preview",
+            "gemini-2.5-flash-preview-tts",
+            "gemini-2.5-pro-preview-tts",
+            "gemini-live-2.5-flash-preview",
+            "gemini-2.5-flash-live-preview",
+            "gemini-2.5-flash-native-audio-preview",
+            "gemini-3-pro-image-preview",
+            "gemini-embedding-001",
+        ] {
+            assert_eq!(
+                converted_thinking_config(model, enabled(4096)),
+                None,
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_thinking_model_gets_no_thinking_config() {
+        for model in [
+            "gemini-2.0-flash",
+            "gemini-1.5-pro",
+            "gemma-3-27b-it",
+            "gemini-flash-latest",
+            "some-relay-model",
+        ] {
+            assert_eq!(
+                converted_thinking_config(model, enabled(4096)),
+                None,
+                "{model}"
+            );
+            assert_eq!(
+                converted_thinking_config(model, json!({ "output_config": { "effort": "low" } })),
+                None,
+                "{model}"
+            );
+        }
+        // No model at all.
+        let mut body = thinking_request("x", enabled(4096));
+        body.as_object_mut().unwrap().remove("model");
+        assert!(anthropic_to_gemini(body).unwrap()["generationConfig"]
+            .get("thinkingConfig")
+            .is_none());
+    }
+
+    #[test]
+    fn no_thinking_leaves_generation_config_unchanged() {
+        let body = json!({
+            "model": "gemini-2.5-flash",
+            "max_tokens": 256,
+            "temperature": 0.5,
+            "top_p": 0.9,
+            "stop_sequences": ["END"],
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let result = anthropic_to_gemini(body).unwrap();
+        assert_eq!(
+            serde_json::to_string(&result["generationConfig"]).unwrap(),
+            r#"{"maxOutputTokens":256,"temperature":0.5,"topP":0.9,"stopSequences":["END"]}"#
+        );
+
+        // No generationConfig fields and no thinking: still no generationConfig.
+        let result = anthropic_to_gemini(json!({
+            "model": "gemini-2.5-flash",
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .unwrap();
+        assert!(result.get("generationConfig").is_none());
+
+        // Thinking alone creates generationConfig.
+        let result = anthropic_to_gemini(json!({
+            "model": "gemini-2.5-flash",
+            "thinking": { "type": "disabled" },
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .unwrap();
+        assert_eq!(
+            result["generationConfig"],
+            json!({ "thinkingConfig": { "thinkingBudget": 0 } })
         );
     }
 }
