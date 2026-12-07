@@ -199,6 +199,24 @@ describe("App integration with MSW", () => {
     expect(screen.queryByTestId("provider-list")).toBeNull();
   });
 
+  it.each(["agents", "universal"])(
+    "opens the providers view for the removed persisted %s view",
+    async (view) => {
+      localStorage.setItem(VIEW_STORAGE_KEY, view);
+
+      const { default: App } = await import("@/App");
+      renderApp(App);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("provider-list").textContent).toContain(
+          "claude-1",
+        ),
+      );
+      expect(screen.getByTestId("app-switcher")).toBeInTheDocument();
+      expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBe("providers");
+    },
+  );
+
   it("loads a lazy view when navigating away from providers", async () => {
     const { default: App } = await import("@/App");
     renderApp(App);
