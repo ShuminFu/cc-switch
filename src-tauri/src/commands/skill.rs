@@ -7,9 +7,9 @@
 use crate::app_config::{AppType, InstalledSkill, UnmanagedSkill};
 use crate::error::format_skill_error;
 use crate::services::skill::{
-    DiscoverableSkill, ImportSkillSelection, MigrationResult, Skill, SkillBackupEntry, SkillRepo,
-    SkillService, SkillStorageLocation, SkillUninstallResult, SkillUpdateInfo,
-    SkillsShSearchResult,
+    run_skill_blocking, DiscoverableSkill, ImportSkillSelection, MigrationResult, Skill,
+    SkillBackupEntry, SkillRepo, SkillService, SkillStorageLocation, SkillUninstallResult,
+    SkillUpdateInfo, SkillsShSearchResult,
 };
 use crate::store::AppState;
 use std::str::FromStr;
@@ -65,35 +65,45 @@ pub async fn install_skill_unified(
 }
 
 /// 卸载 Skill（新版统一卸载）
+///
+/// 备份与删除在阻塞线程池中执行，不占用主线程。
 #[tauri::command]
-pub fn uninstall_skill_unified(
+pub async fn uninstall_skill_unified(
     id: String,
     app_state: State<'_, AppState>,
 ) -> Result<SkillUninstallResult, String> {
-    SkillService::uninstall(&app_state.db, &id).map_err(|e| e.to_string())
+    let db = Arc::clone(&app_state.db);
+    run_skill_blocking(move || SkillService::uninstall(&db, &id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn restore_skill_backup(
+pub async fn restore_skill_backup(
     backup_id: String,
     current_app: String,
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, String> {
     let app_type = parse_app_type(&current_app)?;
-    SkillService::restore_from_backup(&app_state.db, &backup_id, &app_type)
+    let db = Arc::clone(&app_state.db);
+    run_skill_blocking(move || SkillService::restore_from_backup(&db, &backup_id, &app_type))
+        .await
         .map_err(|e| e.to_string())
 }
 
-/// 切换 Skill 的应用启用状态
+/// 切换 Skill 的应用启用状态（复制模式下会复制目录，在阻塞线程池中执行）
 #[tauri::command]
-pub fn toggle_skill_app(
+pub async fn toggle_skill_app(
     id: String,
     app: String,
     enabled: bool,
     app_state: State<'_, AppState>,
 ) -> Result<bool, String> {
     let app_type = parse_app_type(&app)?;
-    SkillService::toggle_app(&app_state.db, &id, &app_type, enabled).map_err(|e| e.to_string())?;
+    let db = Arc::clone(&app_state.db);
+    run_skill_blocking(move || SkillService::toggle_app(&db, &id, &app_type, enabled))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -105,13 +115,16 @@ pub fn scan_unmanaged_skills(
     SkillService::scan_unmanaged(&app_state.db).map_err(|e| e.to_string())
 }
 
-/// 从应用目录导入 Skills
+/// 从应用目录导入 Skills（复制到 SSOT，在阻塞线程池中执行）
 #[tauri::command]
-pub fn import_skills_from_apps(
+pub async fn import_skills_from_apps(
     imports: Vec<ImportSkillSelection>,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, String> {
-    SkillService::import_from_apps(&app_state.db, imports).map_err(|e| e.to_string())
+    let db = Arc::clone(&app_state.db);
+    run_skill_blocking(move || SkillService::import_from_apps(&db, imports))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ========== 发现功能命令 ==========
@@ -157,13 +170,16 @@ pub async fn update_skill(
         .map_err(|e| e.to_string())
 }
 
-/// 迁移 Skill 存储位置
+/// 迁移 Skill 存储位置（可能跨文件系统复制整棵目录树，在阻塞线程池中执行）
 #[tauri::command]
 pub async fn migrate_skill_storage(
     target: SkillStorageLocation,
     app_state: State<'_, AppState>,
 ) -> Result<MigrationResult, String> {
-    SkillService::migrate_storage(&app_state.db, target).map_err(|e| e.to_string())
+    let db = Arc::clone(&app_state.db);
+    run_skill_blocking(move || SkillService::migrate_storage(&db, target))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// 搜索 skills.sh 公共目录
@@ -263,16 +279,16 @@ pub async fn install_skill_for_app(
 
 /// 卸载技能（兼容旧 API）
 #[tauri::command]
-pub fn uninstall_skill(
+pub async fn uninstall_skill(
     directory: String,
     app_state: State<'_, AppState>,
 ) -> Result<SkillUninstallResult, String> {
-    uninstall_skill_for_app("claude".to_string(), directory, app_state)
+    uninstall_skill_for_app("claude".to_string(), directory, app_state).await
 }
 
 /// 卸载指定应用的技能（兼容旧 API）
 #[tauri::command]
-pub fn uninstall_skill_for_app(
+pub async fn uninstall_skill_for_app(
     app: String,
     directory: String,
     app_state: State<'_, AppState>,
@@ -287,7 +303,10 @@ pub fn uninstall_skill_for_app(
         .find(|s| s.directory.eq_ignore_ascii_case(&directory))
         .ok_or_else(|| format!("未找到已安装的 Skill: {directory}"))?;
 
-    SkillService::uninstall(&app_state.db, &skill.id).map_err(|e| e.to_string())
+    let db = Arc::clone(&app_state.db);
+    run_skill_blocking(move || SkillService::uninstall(&db, &skill.id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ========== 仓库管理命令 ==========
@@ -323,15 +342,19 @@ pub fn remove_skill_repo(
     Ok(true)
 }
 
-/// 从 ZIP 文件安装 Skills
+/// 从 ZIP 文件安装 Skills（解压与复制在阻塞线程池中执行）
 #[tauri::command]
-pub fn install_skills_from_zip(
+pub async fn install_skills_from_zip(
     file_path: String,
     current_app: String,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, String> {
     let app_type = parse_app_type(&current_app)?;
-    let path = std::path::Path::new(&file_path);
+    let db = Arc::clone(&app_state.db);
 
-    SkillService::install_from_zip(&app_state.db, path, &app_type).map_err(|e| e.to_string())
+    run_skill_blocking(move || {
+        SkillService::install_from_zip(&db, std::path::Path::new(&file_path), &app_type)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
