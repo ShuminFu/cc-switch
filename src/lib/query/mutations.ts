@@ -84,6 +84,10 @@ export const useAddProviderMutation = (appId: AppId) => {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      // The card spend badge also shows the limits stored in provider meta.
+      await queryClient.invalidateQueries({
+        queryKey: usageKeys.providerSpend(appId),
+      });
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
@@ -157,6 +161,10 @@ export const useUpdateProviderMutation = (appId: AppId) => {
     },
     onSuccess: async (provider, variables) => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      // The card spend badge also shows the limits stored in provider meta.
+      await queryClient.invalidateQueries({
+        queryKey: usageKeys.providerSpend(appId),
+      });
       await queryClient.invalidateQueries({
         queryKey: usageKeys.script(provider.id, appId),
       });
