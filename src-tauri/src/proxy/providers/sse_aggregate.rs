@@ -94,16 +94,29 @@ pub(crate) fn responses_sse_to_response_value(body: &str) -> Result<Value, Proxy
                 }
                 completed_response = Some(response);
             }
+            // error 可能是对象，也可能直接是字符串（与流式转换器 responses_error_details 一致）
             "response.failed" => {
-                let message =
-                    first_error_text(&data, &["/response/error/message", "/response/error/code"])
-                        .unwrap_or_else(|| "response.failed event received".to_string());
+                let message = first_error_text(
+                    &data,
+                    &[
+                        "/response/error/message",
+                        "/response/error",
+                        "/response/error/code",
+                    ],
+                )
+                .unwrap_or_else(|| "response.failed event received".to_string());
                 return Err(ProxyError::TransformError(message));
             }
             "error" => {
                 let message = first_error_text(
                     &data,
-                    &["/message", "/error/message", "/code", "/error/code"],
+                    &[
+                        "/message",
+                        "/error/message",
+                        "/error",
+                        "/code",
+                        "/error/code",
+                    ],
                 )
                 .unwrap_or_else(|| "Responses upstream sent an error event".to_string());
                 return Err(ProxyError::TransformError(message));
@@ -1173,6 +1186,10 @@ data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow do
                 "server_error",
             ),
             (
+                "{\"type\":\"error\",\"error\":\"quota exhausted\"}",
+                "quota exhausted",
+            ),
+            (
                 "{\"type\":\"error\"}",
                 "Responses upstream sent an error event",
             ),
@@ -1226,6 +1243,11 @@ data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"boom\
 data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"message\":\"\",\"code\":\"server_error\"}}}\n\n";
         let msg = transform_error_message(responses_sse_to_response_value(sse));
         assert_eq!(msg, "server_error");
+
+        let sse = "event: response.failed\n\
+data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":\"model overloaded\"}}\n\n";
+        let msg = transform_error_message(responses_sse_to_response_value(sse));
+        assert_eq!(msg, "model overloaded");
 
         let sse = "event: response.failed\n\
 data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n";
