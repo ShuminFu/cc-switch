@@ -41,6 +41,9 @@ dirs = "5.0"
 toml = "0.8"
 toml_edit = "0.22"
 reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
+# Same versions reqwest uses for `Response::text()`; usage_script decodes its capped body the same way.
+encoding_rs = "0.8"
+mime = "0.3"
 arboard = "3.6"
 flate2 = "1"
 brotli = "7"

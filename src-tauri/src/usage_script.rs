@@ -335,6 +335,7 @@ async fn send_http_request_with(
     })?;
 
     let status = resp.status();
+    let encoding = response_encoding(resp.headers());
 
     // 分块读取响应体，超过 MAX_RESPONSE_BYTES 即停止（时长已由请求超时约束）
     let mut body: Vec<u8> = Vec::new();
@@ -351,8 +352,10 @@ async fn send_http_request_with(
             break;
         }
     }
-    // 与 `Response::text()` 一致：按 UTF-8 有损解码
-    let text = String::from_utf8_lossy(&body).into_owned();
+    // 与 `Response::text()` 一致：按 Content-Type 的 charset（默认 UTF-8）解码，
+    // 嗅探并去除 BOM，非法字节替换为 U+FFFD
+    let (decoded, _, _) = encoding.decode(&body);
+    let text = decoded.into_owned();
 
     if !status.is_success() {
         let preview = if text.len() > 200 {
@@ -381,6 +384,23 @@ async fn send_http_request_with(
     }
 
     Ok(text)
+}
+
+/// The body encoding reqwest's `Response::text()` would use: the Content-Type
+/// `charset` parameter if it names a known encoding, otherwise UTF-8. Decoding
+/// with [`encoding_rs::Encoding::decode`] then sniffs and strips a BOM, exactly
+/// like `text()` (which `send_http_request_with` cannot call because it caps
+/// the body while reading).
+fn response_encoding(headers: &reqwest::header::HeaderMap) -> &'static encoding_rs::Encoding {
+    headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .and_then(|charset| encoding_rs::Encoding::for_label(charset.as_str().as_bytes()))
+        })
+        .unwrap_or(encoding_rs::UTF_8)
 }
 
 /// Append `chunk` to `body` unless that would make it exceed `max_bytes`.
@@ -960,6 +980,89 @@ mod tests {
             .expect_err("HTTP 500");
         assert_eq!(error_key(&err), Some("usage_script.http_error"));
         handle.join().expect("server thread");
+    }
+
+    /// Serve `conns` identical HTTP 200 responses with the given Content-Type
+    /// and raw body bytes on 127.0.0.1.
+    fn spawn_raw_server(
+        content_type: &'static str,
+        body: Vec<u8>,
+        conns: usize,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..conns {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                }
+            }
+        });
+        (format!("http://127.0.0.1:{port}/usage"), handle)
+    }
+
+    /// Fetch `url` once with `Response::text()` and once through
+    /// `send_http_request_with`, returning both decoded bodies.
+    async fn text_and_capped(url: String) -> (String, String) {
+        let via_text = direct_client()
+            .get(&url)
+            .send()
+            .await
+            .expect("request via text()")
+            .text()
+            .await
+            .expect("decode via text()");
+        let via_capped = send_http_request_with(&direct_client(), &get_request(url), 10)
+            .await
+            .expect("request via send_http_request_with");
+        (via_text, via_capped)
+    }
+
+    #[tokio::test]
+    async fn send_http_request_strips_utf8_bom_like_text() {
+        for content_type in ["application/json; charset=utf-8", "application/json"] {
+            let mut body = vec![0xEF, 0xBB, 0xBF];
+            body.extend_from_slice(br#"{"balance":12.3}"#);
+            let (url, handle) = spawn_raw_server(content_type, body, 2);
+
+            let (via_text, text) = text_and_capped(url).await;
+            handle.join().expect("server thread");
+            assert_eq!(text, via_text, "{content_type}: must decode like text()");
+            assert_eq!(text, r#"{"balance":12.3}"#, "{content_type}: BOM stripped");
+
+            let script = r#"({
+                request: {},
+                extractor: function (r) {
+                    return { isValid: true, remaining: r.balance, unit: "USD" };
+                }
+            })"#;
+            let result = run_extractor(script, &text, deadline_in(5_000))
+                .expect("BOM-prefixed JSON must still parse");
+            assert_eq!(result["remaining"], 12.3);
+        }
+    }
+
+    #[tokio::test]
+    async fn send_http_request_honours_content_type_charset() {
+        let mut body = br#"{"plan":""#.to_vec();
+        body.extend_from_slice(&[0xCC, 0xD7, 0xB2, 0xCD]); // "套餐" in GBK
+        body.extend_from_slice(br#""}"#);
+        let (url, handle) = spawn_raw_server("application/json; charset=gbk", body, 2);
+
+        let (via_text, text) = text_and_capped(url).await;
+        handle.join().expect("server thread");
+        assert_eq!(text, via_text, "must decode like text()");
+        assert_eq!(text, r#"{"plan":"套餐"}"#);
     }
 
     /// End-to-end through the public entry point. Network-free: with a custom
