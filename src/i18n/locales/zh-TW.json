@@ -2225,6 +2225,11 @@
     "backup": {
       "location": "備份位置：{{path}}"
     },
+    "restore": {
+      "action": "復原",
+      "success": "環境變數已恢復，重新啟動終端機後生效",
+      "error": "恢復環境變數失敗"
+    },
     "confirm": {
       "title": "確認刪除環境變數",
       "message": "確定要刪除 {{count}} 個環境變數嗎？",

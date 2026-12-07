@@ -602,6 +602,18 @@ function App() {
     checkEnvOnStartup();
   }, []);
 
+  // Re-scan after the banner deleted or restored variables; show it while any remain.
+  const refreshEnvConflicts = async () => {
+    try {
+      const allConflicts = await checkAllEnvConflicts();
+      const flatConflicts = Object.values(allConflicts).flat();
+      setEnvConflicts(flatConflicts);
+      setShowEnvBanner(flatConflicts.length > 0);
+    } catch (error) {
+      console.error("[App] Failed to re-check environment conflicts:", error);
+    }
+  };
+
   useEffect(() => {
     const checkMigration = async () => {
       try {
@@ -1247,21 +1259,8 @@ function App() {
             setShowEnvBanner(false);
             sessionStorage.setItem("env_banner_dismissed", "true");
           }}
-          onDeleted={async () => {
-            try {
-              const allConflicts = await checkAllEnvConflicts();
-              const flatConflicts = Object.values(allConflicts).flat();
-              setEnvConflicts(flatConflicts);
-              if (flatConflicts.length === 0) {
-                setShowEnvBanner(false);
-              }
-            } catch (error) {
-              console.error(
-                "[App] Failed to re-check conflicts after deletion:",
-                error,
-              );
-            }
-          }}
+          onDeleted={() => void refreshEnvConflicts()}
+          onRestored={() => void refreshEnvConflicts()}
         />
       )}
 

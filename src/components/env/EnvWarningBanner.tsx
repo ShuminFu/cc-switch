@@ -4,7 +4,7 @@ import { AlertTriangle, ChevronDown, ChevronUp, X, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { EnvConflict } from "@/types/env";
-import { deleteEnvVars } from "@/lib/api/env";
+import { deleteEnvVars, restoreEnvBackup } from "@/lib/api/env";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -19,12 +19,15 @@ interface EnvWarningBannerProps {
   conflicts: EnvConflict[];
   onDismiss: () => void;
   onDeleted: () => void;
+  /** Called after the variables of a deletion were restored from its backup. */
+  onRestored?: () => void;
 }
 
 export function EnvWarningBanner({
   conflicts,
   onDismiss,
   onDeleted,
+  onRestored,
 }: EnvWarningBannerProps) {
   const { t } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(false);
@@ -58,6 +61,21 @@ export function EnvWarningBanner({
     }
   };
 
+  // Runs from the toast action, which outlives the banner (it may unmount once the
+  // deleted conflicts are gone), so it must not touch component state.
+  const handleRestore = async (backupPath: string) => {
+    try {
+      await restoreEnvBackup(backupPath);
+      toast.success(t("env.restore.success"), { closeButton: true });
+      onRestored?.();
+    } catch (error) {
+      console.error("恢复环境变量失败:", error);
+      toast.error(t("env.restore.error"), {
+        description: String(error),
+      });
+    }
+  };
+
   const handleDelete = async () => {
     setShowConfirmDialog(false);
     setIsDeleting(true);
@@ -72,14 +90,16 @@ export function EnvWarningBanner({
         return;
       }
 
-      const backupInfo = await deleteEnvVars(conflictsToDelete);
+      const { backupPath } = await deleteEnvVars(conflictsToDelete);
 
       toast.success(t("env.delete.success"), {
-        description: t("env.backup.location", {
-          path: backupInfo.backupPath,
-        }),
-        duration: 5000,
+        description: t("env.backup.location", { path: backupPath }),
+        duration: 10000,
         closeButton: true,
+        action: {
+          label: t("env.restore.action"),
+          onClick: () => void handleRestore(backupPath),
+        },
       });
 
       // 清空选择并通知父组件
@@ -248,13 +268,15 @@ export function EnvWarningBanner({
               <AlertTriangle className="h-5 w-5 text-destructive" />
               {t("env.confirm.title")}
             </DialogTitle>
-            <DialogDescription className="space-y-2">
-              <p>
-                {t("env.confirm.message", { count: selectedConflicts.size })}
-              </p>
-              <p className="text-sm text-muted-foreground">
-                {t("env.confirm.backupNotice")}
-              </p>
+            <DialogDescription asChild>
+              <div className="space-y-2">
+                <p>
+                  {t("env.confirm.message", { count: selectedConflicts.size })}
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  {t("env.confirm.backupNotice")}
+                </p>
+              </div>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

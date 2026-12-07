@@ -2224,6 +2224,11 @@
     "backup": {
       "location": "Backup location: {{path}}"
     },
+    "restore": {
+      "action": "Undo",
+      "success": "Environment variables restored. Restart your terminal for them to take effect.",
+      "error": "Failed to restore environment variables"
+    },
     "confirm": {
       "title": "Confirm Delete Environment Variables",
       "message": "Are you sure you want to delete {{count}} environment variable(s)?",
