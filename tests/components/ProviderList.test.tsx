@@ -528,5 +528,34 @@ describe("ProviderList Component", () => {
       ).not.toBeInTheDocument();
       expect(screen.getByText("1 of 2")).toBeInTheDocument();
     });
+
+    it("matches an OpenClaw provider by a model id in its catalog", () => {
+      renderList(
+        [
+          createProvider({
+            id: "claw-glm",
+            name: "Claw GLM",
+            settingsConfig: {
+              baseUrl: "https://claw.example.com/v1",
+              models: [{ id: "GLM-4.6", name: "GLM" }],
+            },
+          }),
+          createProvider({
+            id: "claw-kimi",
+            name: "Claw Kimi",
+            settingsConfig: { models: [{ id: "kimi-k2" }] },
+          }),
+        ],
+        "openclaw",
+      );
+
+      fireEvent.change(openSearch(), { target: { value: "glm-4.6" } });
+
+      expect(screen.getByTestId("provider-card-claw-glm")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("provider-card-claw-kimi"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("1 of 2")).toBeInTheDocument();
+    });
   });
 });
