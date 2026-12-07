@@ -12,6 +12,22 @@ import {
   type StreamCheckConfig,
 } from "@/lib/api/connectivity-check";
 
+// 与后端 `services/stream_check.rs` 的 *_RANGE 常量保持一致。
+export const TIMEOUT_SECS_BOUNDS = { min: 2, max: 60 } as const;
+export const MAX_RETRIES_BOUNDS = { min: 0, max: 5 } as const;
+export const DEGRADED_THRESHOLD_MS_BOUNDS = { min: 1000, max: 30000 } as const;
+
+/** 解析整数并夹到 [min, max]；空值 / 非数字使用默认值（0 是有效输入，会被夹到下限）。 */
+export function parseBoundedInt(
+  val: string,
+  defaultVal: number,
+  bounds: { min: number; max: number },
+): number {
+  const n = parseInt(val, 10);
+  if (isNaN(n)) return defaultVal;
+  return Math.min(bounds.max, Math.max(bounds.min, n));
+}
+
 export function ConnectivityCheckConfigPanel() {
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(true);
@@ -46,19 +62,29 @@ export function ConnectivityCheckConfigPanel() {
   }
 
   async function handleSave() {
-    // 解析数字，空值使用默认值，0 是有效值
-    const parseNum = (val: string, defaultVal: number) => {
-      const n = parseInt(val);
-      return isNaN(n) ? defaultVal : n;
-    };
     try {
       setIsSaving(true);
+      // 输入框的 min/max 不约束手动键入的值，保存前按后端同一范围夹取
       const parsed: StreamCheckConfig = {
-        timeoutSecs: parseNum(config.timeoutSecs, 8),
-        maxRetries: parseNum(config.maxRetries, 1),
-        degradedThresholdMs: parseNum(config.degradedThresholdMs, 6000),
+        timeoutSecs: parseBoundedInt(
+          config.timeoutSecs,
+          8,
+          TIMEOUT_SECS_BOUNDS,
+        ),
+        maxRetries: parseBoundedInt(config.maxRetries, 1, MAX_RETRIES_BOUNDS),
+        degradedThresholdMs: parseBoundedInt(
+          config.degradedThresholdMs,
+          6000,
+          DEGRADED_THRESHOLD_MS_BOUNDS,
+        ),
       };
       await saveStreamCheckConfig(parsed);
+      // 让输入框显示实际保存的值
+      setConfig({
+        timeoutSecs: String(parsed.timeoutSecs),
+        maxRetries: String(parsed.maxRetries),
+        degradedThresholdMs: String(parsed.degradedThresholdMs),
+      });
       toast.success(t("streamCheck.configSaved"), {
         closeButton: true,
       });
@@ -107,8 +133,8 @@ export function ConnectivityCheckConfigPanel() {
             <Input
               id="timeoutSecs"
               type="number"
-              min={2}
-              max={60}
+              min={TIMEOUT_SECS_BOUNDS.min}
+              max={TIMEOUT_SECS_BOUNDS.max}
               value={config.timeoutSecs}
               onChange={(e) =>
                 setConfig({ ...config, timeoutSecs: e.target.value })
@@ -121,8 +147,8 @@ export function ConnectivityCheckConfigPanel() {
             <Input
               id="maxRetries"
               type="number"
-              min={0}
-              max={5}
+              min={MAX_RETRIES_BOUNDS.min}
+              max={MAX_RETRIES_BOUNDS.max}
               value={config.maxRetries}
               onChange={(e) =>
                 setConfig({ ...config, maxRetries: e.target.value })
@@ -137,8 +163,8 @@ export function ConnectivityCheckConfigPanel() {
             <Input
               id="degradedThresholdMs"
               type="number"
-              min={1000}
-              max={30000}
+              min={DEGRADED_THRESHOLD_MS_BOUNDS.min}
+              max={DEGRADED_THRESHOLD_MS_BOUNDS.max}
               step={1000}
               value={config.degradedThresholdMs}
               onChange={(e) =>
