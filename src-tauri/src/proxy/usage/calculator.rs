@@ -213,6 +213,25 @@ mod tests {
     }
 
     #[test]
+    fn cache_inclusive_input_is_never_billed_below_zero() {
+        // 上游报告的缓存数超过 input_tokens 时，扣减后的计费输入为 0 而不是下溢
+        let usage = TokenUsage {
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_read_tokens: 200,
+            cache_creation_tokens: 0,
+            model: None,
+            message_id: None,
+        };
+        let pricing = ModelPricing::from_strings("3.0", "15.0", "0.3", "3.75").unwrap();
+
+        let cost = CostCalculator::calculate_for_app("codex", &usage, &pricing, Decimal::ONE);
+
+        assert_eq!(cost.input_cost, Decimal::ZERO);
+        assert_eq!(cost.cache_read_cost, Decimal::from_str("0.00006").unwrap());
+    }
+
+    #[test]
     fn grokbuild_does_not_double_bill_cached_input() {
         let usage = TokenUsage {
             input_tokens: 1000,
