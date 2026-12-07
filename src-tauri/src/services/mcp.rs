@@ -236,6 +236,27 @@ impl McpService {
             return Ok(());
         }
 
+        // Claude and Gemini share one JSON file each (`~/.claude.json` is
+        // large and concurrently written by Claude Code): project the whole
+        // batch with a single read-modify-write instead of one per server.
+        if matches!(app, AppType::Claude | AppType::Gemini) {
+            let mut upserts: Vec<(String, serde_json::Value)> = Vec::new();
+            let mut removals: Vec<String> = Vec::new();
+            for server in servers.values() {
+                if server.apps.is_enabled_for(app) {
+                    upserts.push((server.id.clone(), server.server.clone()));
+                } else {
+                    removals.push(server.id.clone());
+                }
+            }
+            if matches!(app, AppType::Claude) {
+                mcp::apply_changes_to_claude(&upserts, &removals)?;
+            } else {
+                mcp::apply_changes_to_gemini(&upserts, &removals)?;
+            }
+            return Ok(());
+        }
+
         for server in servers.values() {
             if server.apps.is_enabled_for(app) {
                 Self::sync_server_to_app(state, server, app)?;
@@ -547,5 +568,174 @@ impl McpService {
                 failures.join("; ")
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_config::McpApps;
+    use crate::database::Database;
+    use serde_json::{json, Value};
+    use serial_test::serial;
+    use std::fs;
+    use std::sync::Arc;
+
+    /// Fresh `CC_SWITCH_TEST_HOME` with `~/.claude/` and `~/.gemini/` present
+    /// (so projection is not skipped); restores the old home on drop.
+    struct TestHome {
+        dir: tempfile::TempDir,
+        old: Option<std::ffi::OsString>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+            let dir = tempfile::tempdir().expect("create test home");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            fs::create_dir_all(dir.path().join(".claude")).expect("create ~/.claude");
+            fs::create_dir_all(dir.path().join(".gemini")).expect("create ~/.gemini");
+            Self { dir, old }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn server(id: &str, apps: McpApps) -> McpServer {
+        McpServer {
+            id: id.to_string(),
+            name: id.to_string(),
+            server: json!({ "type": "stdio", "command": format!("cmd-{id}") }),
+            apps,
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }
+    }
+
+    fn mcp_server_keys(path: &std::path::Path) -> Vec<String> {
+        let text = fs::read_to_string(path).expect("read live file");
+        let root: Value = serde_json::from_str(&text).expect("parse live file");
+        root["mcpServers"]
+            .as_object()
+            .expect("mcpServers object")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    #[serial]
+    fn project_servers_writes_claude_json_once() {
+        let home = TestHome::new();
+        let claude_json = home.dir.path().join(".claude.json");
+        fs::write(
+            &claude_json,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "user-entry": { "command": "user" },
+                    "off-1": { "command": "cmd-off-1" },
+                    "off-3": { "command": "cmd-off-3" }
+                },
+                "projects": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let state = AppState::new(Arc::new(Database::memory().expect("memory db")));
+        for i in 0..5 {
+            let on = McpApps {
+                claude: true,
+                ..Default::default()
+            };
+            state
+                .db
+                .save_mcp_server(&server(&format!("on-{i}"), on))
+                .unwrap();
+            state
+                .db
+                .save_mcp_server(&server(&format!("off-{i}"), McpApps::default()))
+                .unwrap();
+        }
+
+        let writes = crate::claude_mcp::writes_for_test();
+        McpService::sync_enabled_for_app(&state, &AppType::Claude).expect("project");
+        assert_eq!(
+            crate::claude_mcp::writes_for_test() - writes,
+            1,
+            "10 servers must be projected with one write"
+        );
+
+        let keys = mcp_server_keys(&claude_json);
+        assert_eq!(keys[0], "user-entry", "existing keys keep their position");
+        let mut managed: Vec<&str> = keys[1..].iter().map(String::as_str).collect();
+        managed.sort_unstable();
+        assert_eq!(managed, ["on-0", "on-1", "on-2", "on-3", "on-4"]);
+
+        let writes = crate::claude_mcp::writes_for_test();
+        McpService::sync_enabled_for_app(&state, &AppType::Claude).expect("re-project");
+        assert_eq!(
+            crate::claude_mcp::writes_for_test(),
+            writes,
+            "an unchanged projection must not rewrite ~/.claude.json"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn project_servers_writes_gemini_settings_once() {
+        let home = TestHome::new();
+        let settings = home.dir.path().join(".gemini").join("settings.json");
+        fs::write(
+            &settings,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "user-entry": { "command": "user", "timeout": 30000 },
+                    "off-0": { "command": "cmd-off-0", "timeout": 60000 }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let state = AppState::new(Arc::new(Database::memory().expect("memory db")));
+        for i in 0..3 {
+            let on = McpApps {
+                gemini: true,
+                ..Default::default()
+            };
+            state
+                .db
+                .save_mcp_server(&server(&format!("on-{i}"), on))
+                .unwrap();
+            state
+                .db
+                .save_mcp_server(&server(&format!("off-{i}"), McpApps::default()))
+                .unwrap();
+        }
+
+        let writes = crate::gemini_mcp::writes_for_test();
+        McpService::sync_enabled_for_app(&state, &AppType::Gemini).expect("project");
+        assert_eq!(crate::gemini_mcp::writes_for_test() - writes, 1);
+
+        let keys = mcp_server_keys(&settings);
+        assert_eq!(keys[0], "user-entry");
+        assert_eq!(keys.len(), 4, "off-0 removed, on-0..on-2 added: {keys:?}");
+        let text = fs::read_to_string(&settings).unwrap();
+        let root: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(root["mcpServers"]["user-entry"]["timeout"], 30000);
+
+        let writes = crate::gemini_mcp::writes_for_test();
+        McpService::sync_enabled_for_app(&state, &AppType::Gemini).expect("re-project");
+        assert_eq!(crate::gemini_mcp::writes_for_test(), writes);
     }
 }

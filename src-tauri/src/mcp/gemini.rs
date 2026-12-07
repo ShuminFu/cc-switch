@@ -109,36 +109,30 @@ pub fn import_from_gemini(config: &mut MultiAppConfig) -> Result<usize, AppError
     Ok(changed)
 }
 
+/// 以一次读-改-写把一批 MCP 变更投影到 Gemini live 配置（~/.gemini/settings.json）。
+///
+/// `upserts` 为 CC Switch 管理的 (id, spec)，`removals` 为需要移除的 id。
+/// Gemini 目录缺失时跳过；仅在内容确有变化时写文件，返回是否写入。
+pub fn apply_changes_to_gemini(
+    upserts: &[(String, Value)],
+    removals: &[String],
+) -> Result<bool, AppError> {
+    if !should_sync_gemini_mcp() {
+        return Ok(false);
+    }
+    crate::gemini_mcp::apply_mcp_changes(upserts, removals)
+}
+
 /// 将单个 MCP 服务器同步到 Gemini live 配置
 pub fn sync_single_server_to_gemini(
     _config: &MultiAppConfig,
     id: &str,
     server_spec: &Value,
 ) -> Result<(), AppError> {
-    if !should_sync_gemini_mcp() {
-        return Ok(());
-    }
-    // 读取现有的 MCP 配置
-    let mut current = crate::gemini_mcp::read_mcp_servers_map()?;
-
-    // 添加/更新当前服务器
-    current.insert(id.to_string(), server_spec.clone());
-
-    // 写回
-    crate::gemini_mcp::set_mcp_servers_map(&current)
+    apply_changes_to_gemini(&[(id.to_string(), server_spec.clone())], &[]).map(|_| ())
 }
 
 /// 从 Gemini live 配置中移除单个 MCP 服务器
 pub fn remove_server_from_gemini(id: &str) -> Result<(), AppError> {
-    if !should_sync_gemini_mcp() {
-        return Ok(());
-    }
-    // 读取现有的 MCP 配置
-    let mut current = crate::gemini_mcp::read_mcp_servers_map()?;
-
-    // 移除指定服务器
-    current.remove(id);
-
-    // 写回
-    crate::gemini_mcp::set_mcp_servers_map(&current)
+    apply_changes_to_gemini(&[], &[id.to_string()]).map(|_| ())
 }
