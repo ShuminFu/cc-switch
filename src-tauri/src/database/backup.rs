@@ -416,8 +416,19 @@ impl Database {
             .map_err(|e| AppError::Database(format!("提交保留表数据失败: {e}")))
     }
 
-    /// Periodic backup: create a new backup if the latest one is older than the configured interval
+    /// Periodic backup: create a new backup if the latest one is older than the configured
+    /// interval, then run log maintenance. A failed backup does not skip the maintenance (this
+    /// is the only path that prunes logs); its error is returned once maintenance has run.
     pub(crate) fn periodic_backup_if_needed(&self) -> Result<(), AppError> {
+        let backup_result = self.periodic_backup_step();
+        if let Err(e) = &backup_result {
+            log::warn!("Periodic backup failed, continuing with maintenance: {e}");
+        }
+        self.periodic_maintenance()?;
+        backup_result
+    }
+
+    fn periodic_backup_step(&self) -> Result<(), AppError> {
         let interval_hours = crate::settings::effective_backup_interval_hours();
         if interval_hours > 0 {
             let backup_dir = get_app_config_dir().join("backups");
@@ -449,8 +460,11 @@ impl Database {
                 }
             }
         }
+        Ok(())
+    }
 
-        // Periodic maintenance is always enabled, regardless of auto-backup settings.
+    /// Periodic maintenance is always enabled, regardless of auto-backup settings or outcome.
+    fn periodic_maintenance(&self) -> Result<(), AppError> {
         let mut reclaimed_rows = 0u64;
         match self.cleanup_old_stream_check_logs(7) {
             Ok(deleted) => {
@@ -1556,6 +1570,69 @@ mod tests {
             (request_log_ids(&db)?, rollup_count(&db)?),
             (Vec::<String>::new(), 1),
             "startup maintenance rolls up and prunes the old request log"
+        );
+
+        Ok(())
+    }
+
+    /// A failing auto-backup (here: a regular file squats on the backups path) must not skip
+    /// log maintenance, since this is the only place that rolls up and prunes logs.
+    #[test]
+    #[serial]
+    fn periodic_maintenance_runs_even_when_backup_fails() -> Result<(), AppError> {
+        let home = TestHome::new(10);
+        let app_dir = home.dir.path().join(".cc-switch");
+        fs::remove_file(app_dir.join("cc-switch.db")).expect("remove placeholder db");
+        update_settings(AppSettings {
+            backup_interval_hours: Some(24),
+            ..AppSettings::default()
+        })
+        .expect("enable auto backup");
+        fs::remove_dir_all(app_dir.join("backups")).expect("remove backups dir");
+        fs::write(app_dir.join("backups"), b"x").expect("block backups dir with a file");
+
+        let db = Database::init()?;
+        {
+            let old_noon = crate::services::session_usage::local_noon_days_ago(40).timestamp();
+            let old_stream_ts = chrono::Utc::now().timestamp() - 8 * 86400;
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model,
+                    input_tokens, output_tokens, total_cost_usd,
+                    latency_ms, status_code, created_at
+                ) VALUES ('old-req', 'p1', 'claude', 'claude-3', 100, 50, '0.01', 100, 200, ?1)",
+                [old_noon],
+            )?;
+            conn.execute(
+                "INSERT INTO stream_check_logs (
+                    provider_id, provider_name, app_type, status, success, message,
+                    response_time_ms, http_status, model_used, retry_count, tested_at
+                ) VALUES ('p1', 'Provider 1', 'claude', 'operational', 1, 'ok', 42, 200, 'claude-3', 0, ?1)",
+                [old_stream_ts],
+            )?;
+        }
+
+        assert!(
+            db.periodic_backup_if_needed().is_err(),
+            "the backup failure is still reported to the caller"
+        );
+
+        let (rollups, stream_logs): (i64, i64) = {
+            let conn = crate::database::lock_conn!(db.conn);
+            (
+                conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |row| {
+                    row.get(0)
+                })?,
+                conn.query_row("SELECT COUNT(*) FROM stream_check_logs", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        };
+        assert_eq!(
+            (request_log_ids(&db)?, rollups, stream_logs),
+            (Vec::<String>::new(), 1, 0),
+            "old logs are rolled up and pruned even though the backup failed"
         );
 
         Ok(())

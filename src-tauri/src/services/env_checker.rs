@@ -161,6 +161,8 @@ pub(crate) struct AssignmentLine<'a> {
     /// Byte ranges of all words of the command, in order: `export`, the assignments, plain
     /// exported names and redirections.
     pub words: Vec<Range<usize>>,
+    /// The line is an `export` command (`export A=1`), not a plain assignment (`A=1`).
+    pub exported: bool,
     /// `export` also lists names it does not assign (`export A=1 PATH`).
     pub exports_names: bool,
     pub manual_edit: Option<ManualEdit>,
@@ -194,6 +196,7 @@ pub(crate) fn parse_assignments(line: &str) -> Option<AssignmentLine<'_>> {
     let mut parsed = AssignmentLine {
         assignments: Vec::new(),
         words: words.iter().map(|word| word.span.clone()).collect(),
+        exported,
         exports_names: false,
         manual_edit: None,
     };
