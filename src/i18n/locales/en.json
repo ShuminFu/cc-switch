@@ -2723,10 +2723,6 @@
       "actions": {
         "save": "Save Configuration"
       },
-      "toast": {
-        "saved": "Routing configuration saved",
-        "saveFailed": "Save failed: {{error}}"
-      },
       "invalidPort": "Invalid port, please enter a number between 1024-65535",
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
       "configSaved": "Routing configuration saved",

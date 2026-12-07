@@ -2724,10 +2724,6 @@
       "actions": {
         "save": "儲存設定"
       },
-      "toast": {
-        "saved": "路由設定已儲存",
-        "saveFailed": "儲存失敗：{{error}}"
-      },
       "invalidPort": "連接埠無效，請輸入 1024-65535 之間的數字",
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
       "configSaved": "路由設定已儲存",
