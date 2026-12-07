@@ -1,11 +1,12 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   parseStatusFilter,
   RequestLogTable,
@@ -13,6 +14,13 @@ import {
 import type { RequestLog, UsageRangeSelection } from "@/types/usage";
 
 const useRequestLogsMock = vi.hoisted(() => vi.fn());
+const saveMock = vi.hoisted(() => vi.fn());
+const exportRequestLogsCsvMock = vi.hoisted(() => vi.fn());
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -20,8 +28,17 @@ vi.mock("react-i18next", () => ({
       key: string,
       options?: {
         defaultValue?: string;
+        rows?: string;
+        message?: string;
       },
-    ) => options?.defaultValue ?? key,
+    ) => {
+      if (options?.defaultValue) return options.defaultValue;
+      if (options?.rows !== undefined) return `${key} rows=${options.rows}`;
+      if (options?.message !== undefined) {
+        return `${key} message=${options.message}`;
+      }
+      return key;
+    },
     i18n: {
       resolvedLanguage: "en",
       language: "en",
@@ -32,6 +49,19 @@ vi.mock("react-i18next", () => ({
 vi.mock("@/lib/query/usage", () => ({
   useRequestLogs: (args: unknown) => useRequestLogsMock(args),
 }));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  save: (options: unknown) => saveMock(options),
+}));
+
+vi.mock("@/lib/api/usage", () => ({
+  usageApi: {
+    exportRequestLogsCsv: (filters: unknown, filePath: string) =>
+      exportRequestLogsCsvMock(filters, filePath),
+  },
+}));
+
+vi.mock("sonner", () => ({ toast: toastMock }));
 
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, ...props }: any) => (
@@ -573,5 +603,170 @@ describe("RequestLogTable", () => {
     expect(screen.getByTestId("request-log-table")).not.toHaveAttribute(
       "aria-busy",
     );
+  });
+});
+
+describe("RequestLogTable CSV export", () => {
+  // Custom range with fixed bounds and no live end, so resolveUsageRange is
+  // deterministic.
+  const range: UsageRangeSelection = {
+    preset: "custom",
+    customStartDate: 1_710_000_000,
+    customEndDate: 1_710_086_400,
+  };
+
+  const renderTable = () =>
+    render(
+      <RequestLogTable
+        range={range}
+        rangeLabel="Custom"
+        appType="all"
+        providerName="Relay One"
+        model="gpt-5.5"
+        refreshIntervalMs={0}
+      />,
+    );
+
+  const exportButton = () =>
+    screen.getByRole("button", { name: "usage.export.button" });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 7, 9, 30));
+    useRequestLogsMock.mockReset();
+    useRequestLogsMock.mockReturnValue({
+      data: { data: [], total: 0, page: 0, pageSize: 20 },
+      isLoading: false,
+    });
+    saveMock.mockReset();
+    exportRequestLogsCsvMock.mockReset();
+    toastMock.success.mockReset();
+    toastMock.warning.mockReset();
+    toastMock.error.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("export saves the CSV with the current filters and range", async () => {
+    saveMock.mockResolvedValue("/home/me/requests.csv");
+    exportRequestLogsCsvMock.mockResolvedValue({
+      rows: 1234,
+      truncated: false,
+    });
+    renderTable();
+
+    fireEvent.change(screen.getByTestId("status-filter"), {
+      target: { value: "class:error" },
+    });
+    expect(exportButton()).toHaveAttribute("title", "usage.export.hint");
+    fireEvent.click(exportButton());
+
+    await waitFor(() => {
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "usage.export.success rows=1,234",
+      );
+    });
+    expect(saveMock).toHaveBeenCalledWith({
+      defaultPath: "cc-switch-requests-20261207.csv",
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    expect(exportRequestLogsCsvMock).toHaveBeenCalledTimes(1);
+    const [filters, path] = exportRequestLogsCsvMock.mock.calls[0];
+    expect(path).toBe("/home/me/requests.csv");
+    expect(filters).toEqual({
+      appType: undefined,
+      providerName: "Relay One",
+      model: "gpt-5.5",
+      statusClass: "error",
+      startDate: 1_710_000_000,
+      endDate: 1_710_086_400,
+    });
+    expect(toastMock.error).not.toHaveBeenCalled();
+    expect(exportButton()).not.toBeDisabled();
+  });
+
+  it("cancelling the save dialog does not export", async () => {
+    saveMock.mockResolvedValue(null);
+    renderTable();
+
+    fireEvent.click(exportButton());
+
+    await waitFor(() => expect(exportButton()).not.toBeDisabled());
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(exportRequestLogsCsvMock).not.toHaveBeenCalled();
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(toastMock.warning).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it("a non-csv file name is rejected without exporting", async () => {
+    saveMock.mockResolvedValue("/home/me/requests");
+    renderTable();
+
+    fireEvent.click(exportButton());
+
+    await waitFor(() => {
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "usage.export.invalidExtension",
+      );
+    });
+    expect(exportRequestLogsCsvMock).not.toHaveBeenCalled();
+  });
+
+  it("a truncated export shows the truncation toast", async () => {
+    saveMock.mockResolvedValue("C:\\Users\\me\\requests.CSV");
+    exportRequestLogsCsvMock.mockResolvedValue({
+      rows: 100_000,
+      truncated: true,
+    });
+    renderTable();
+
+    fireEvent.click(exportButton());
+
+    await waitFor(() => {
+      expect(toastMock.warning).toHaveBeenCalledWith(
+        "usage.export.truncated rows=100,000",
+      );
+    });
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it("a failed export shows the error toast", async () => {
+    saveMock.mockResolvedValue("/home/me/requests.csv");
+    exportRequestLogsCsvMock.mockRejectedValue(new Error("disk full"));
+    renderTable();
+
+    fireEvent.click(exportButton());
+
+    await waitFor(() => {
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "usage.export.failed message=disk full",
+      );
+    });
+    expect(exportButton()).not.toBeDisabled();
+  });
+
+  it("the export button is disabled while the dialog is open", async () => {
+    let closeDialog!: (path: string | null) => void;
+    saveMock.mockReturnValue(
+      new Promise<string | null>((resolve) => {
+        closeDialog = resolve;
+      }),
+    );
+    renderTable();
+
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(exportButton()).toBeDisabled());
+    fireEvent.click(exportButton());
+    expect(saveMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      closeDialog(null);
+    });
+    await waitFor(() => expect(exportButton()).not.toBeDisabled());
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(exportRequestLogsCsvMock).not.toHaveBeenCalled();
   });
 });

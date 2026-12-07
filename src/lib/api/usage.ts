@@ -10,6 +10,7 @@ import type {
   ModelPricing,
   ProviderLimitStatus,
   PaginatedLogs,
+  RequestLogCsvExport,
   SessionSyncResult,
   DataSourceSummary,
 } from "@/types/usage";
@@ -136,6 +137,17 @@ export const usageApi = {
       page,
       pageSize,
     });
+  },
+
+  /**
+   * Write every request matching `filters` (newest first, capped by the
+   * backend) to `filePath` as CSV. Only the path and the row count cross IPC.
+   */
+  exportRequestLogsCsv: async (
+    filters: LogFilters,
+    filePath: string,
+  ): Promise<RequestLogCsvExport> => {
+    return invoke("export_request_logs_csv", { filters, filePath });
   },
 
   getRequestDetail: async (requestId: string): Promise<RequestLog | null> => {

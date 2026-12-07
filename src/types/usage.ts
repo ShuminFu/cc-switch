@@ -49,6 +49,12 @@ export interface DataSourceSummary {
   totalCostUsd: string;
 }
 
+/** Result of `export_request_logs_csv`: rows written and whether the cap cut it. */
+export interface RequestLogCsvExport {
+  rows: number;
+  truncated: boolean;
+}
+
 export interface PaginatedLogs {
   data: RequestLog[];
   total: number;

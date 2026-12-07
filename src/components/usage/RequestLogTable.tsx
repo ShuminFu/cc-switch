@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { save } from "@tauri-apps/plugin-dialog";
+import { toast } from "sonner";
 import {
   Table,
   TableBody,
@@ -18,7 +20,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { usageApi } from "@/lib/api/usage";
 import { useRequestLogs } from "@/lib/query/usage";
+import { resolveUsageRange } from "@/lib/usageRange";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   getFreshInputTokens,
   isUnpricedUsage,
@@ -27,10 +32,21 @@ import {
   type RequestLogStatusClass,
   type UsageRangeSelection,
 } from "@/types/usage";
-import { AlertCircle, ChevronLeft, ChevronRight, Info } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Info,
+} from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { RequestDetailPanel } from "./RequestDetailPanel";
 import { UsageQueryError, UsageStaleDataNote } from "./UsageQueryError";
+import {
+  isCsvPath,
+  REQUEST_LOG_CSV_DIALOG_FILTERS,
+  requestLogCsvFileName,
+} from "./requestLogExport";
 import {
   fmtInt,
   fmtUsd,
@@ -108,6 +124,7 @@ export function RequestLogTable({
   const [page, setPage] = useState(0);
   const [pageInput, setPageInput] = useState("");
   const [detailLog, setDetailLog] = useState<RequestLog | null>(null);
+  const [exporting, setExporting] = useState(false);
   const pageSize = 20;
 
   const effectiveFilters: LogFilters = {
@@ -164,6 +181,42 @@ export function RequestLogTable({
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const locale = getLocaleFromLanguage(language);
 
+  const handleExportCsv = async () => {
+    if (exporting) return;
+    // Disable the button before the dialog opens, so a second click cannot
+    // open a second dialog while the first one (or the export) is pending.
+    setExporting(true);
+    try {
+      const path = await save({
+        defaultPath: requestLogCsvFileName(new Date()),
+        filters: REQUEST_LOG_CSV_DIALOG_FILTERS,
+      });
+      if (!path) return;
+      if (!isCsvPath(path)) {
+        toast.error(t("usage.export.invalidExtension"));
+        return;
+      }
+      // Resolve the range now (after the dialog closed), exactly as
+      // useRequestLogs does at fetch time, so a live end time is current.
+      const result = await usageApi.exportRequestLogsCsv(
+        { ...effectiveFilters, ...resolveUsageRange(range) },
+        path,
+      );
+      const rows = fmtInt(result.rows, locale);
+      if (result.truncated) {
+        toast.warning(t("usage.export.truncated", { rows }));
+      } else {
+        toast.success(t("usage.export.success", { rows }));
+      }
+    } catch (e) {
+      toast.error(
+        t("usage.export.failed", { message: extractErrorMessage(e) }),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-sm">
@@ -209,6 +262,19 @@ export function RequestLogTable({
               onApply={onRangeChange}
             />
           )}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="ml-auto h-8 gap-1.5 text-xs"
+            title={t("usage.export.hint")}
+            disabled={exporting}
+            onClick={() => void handleExportCsv()}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("usage.export.button")}
+          </Button>
         </div>
       </div>
 

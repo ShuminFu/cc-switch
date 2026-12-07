@@ -163,6 +163,22 @@ pub struct RequestLogDetail {
     pub pricing_model: Option<String>,
 }
 
+/// CSV 导出的一行：表格口径的详情（已做成本回填）+ 表格投影之外的两列。
+#[derive(Debug, Clone)]
+pub(crate) struct RequestLogExportRow {
+    pub(crate) detail: RequestLogDetail,
+    pub(crate) session_id: Option<String>,
+    /// 与 Dashboard 同口径的 fresh input（[`fresh_input_sql`]）。
+    pub(crate) input_tokens_fresh: i64,
+}
+
+/// keyset 分页游标：上一页最后一行的排序键 `(created_at, request_id)`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RequestLogCursor {
+    pub(crate) created_at: i64,
+    pub(crate) request_id: String,
+}
+
 /// 把 26 列的查询结果映射为 `RequestLogDetail`。
 ///
 /// 调用方的 SELECT **必须**按以下顺序返回 26 列：
@@ -206,6 +222,28 @@ fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         input_token_semantics: row.get::<_, i64>(25)?,
     })
 }
+
+/// 请求日志列表与导出共用的 26 列 SELECT 列表（顺序即
+/// [`row_to_request_log_detail`] 要求的顺序，不可调整）。
+///
+/// `provider_name` 经 [`provider_name_coalesce`] 解析，调用方必须
+/// `LEFT JOIN providers p`（见 [`providers_join`]）。
+fn request_log_select_columns() -> String {
+    let provider_name = provider_name_coalesce("l", "p");
+    format!(
+        "l.request_id, l.provider_id, {provider_name} AS provider_name, l.app_type, l.model,
+         l.request_model, l.cost_multiplier,
+         l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+         l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd,
+         l.total_cost_usd, l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
+         l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
+         l.input_token_semantics"
+    )
+}
+
+/// 请求日志的全序排序：`created_at` 只精确到秒，同秒多行按主键 `request_id`
+/// 决出先后，表格分页与 CSV 导出（keyset 分页）因此顺序一致且稳定。
+const REQUEST_LOG_ORDER: &str = "ORDER BY l.created_at DESC, l.request_id DESC";
 
 /// SQL fragment: resolve provider_name with fallback for session-based entries.
 /// Session logs use placeholder provider_ids (e.g., `_session`, `_<app>_session`)
@@ -1560,19 +1598,13 @@ impl Database {
         params.push(Box::new(page_size as i64));
         params.push(Box::new(offset as i64));
 
-        let logs_pname = provider_name_coalesce("l", "p");
+        let columns = request_log_select_columns();
         let sql = format!(
-            "SELECT l.request_id, l.provider_id, {logs_pname} as provider_name, l.app_type, l.model,
-                    l.request_model, l.cost_multiplier,
-                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
-                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
-                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics
+            "SELECT {columns}
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
              {where_clause}
-             ORDER BY l.created_at DESC
+             {REQUEST_LOG_ORDER}
              LIMIT ? OFFSET ?"
         );
 
@@ -1595,6 +1627,78 @@ impl Database {
             page,
             page_size,
         })
+    }
+
+    /// 按 keyset 读取一页请求日志（CSV 导出用），口径与 [`Self::get_request_logs`]
+    /// 一致：同一 WHERE、同一排序、同样的成本回填。
+    ///
+    /// 每页自行持锁并返回自有数据，锁在返回前释放，调用方格式化/写文件时
+    /// 不占用数据库锁，代理日志写入可在页间插入。`after` 为上一页最后一行；
+    /// 只用 keyset 不用 OFFSET，页间插入的行不会导致重复或跳行。
+    pub(crate) fn fetch_request_log_page(
+        &self,
+        filters: &LogFilters,
+        after: Option<&RequestLogCursor>,
+        limit: u32,
+    ) -> Result<Vec<RequestLogExportRow>, AppError> {
+        let (mut conditions, mut params) = request_log_where(filters)?;
+        if let Some(cursor) = after {
+            // 单独的 `<=` 让 SQLite 能走 created_at 索引范围扫描；OR 本身不能。
+            conditions.push("l.created_at <= ?".to_string());
+            params.push(Box::new(cursor.created_at));
+            conditions.push("(l.created_at < ? OR l.request_id < ?)".to_string());
+            params.push(Box::new(cursor.created_at));
+            params.push(Box::new(cursor.request_id.clone()));
+        }
+        params.push(Box::new(i64::from(limit)));
+
+        let sql = format!(
+            "SELECT {columns}, l.session_id, {fresh_input}
+             FROM proxy_request_logs l
+             {join}
+             WHERE {where_clause}
+             {REQUEST_LOG_ORDER}
+             LIMIT ?",
+            columns = request_log_select_columns(),
+            fresh_input = fresh_input_sql("l"),
+            join = providers_join("l", "p"),
+            where_clause = conditions.join(" AND "),
+        );
+
+        let conn = lock_conn!(self.conn);
+
+        // 先完整收集本页再回填：不能在 SELECT 仍在步进时执行 UPDATE。
+        let mut rows = {
+            let mut stmt = conn.prepare(&sql)?;
+            let params_refs: Vec<&dyn rusqlite::ToSql> =
+                params.iter().map(|p| p.as_ref()).collect();
+            let mapped = stmt.query_map(params_refs.as_slice(), |row| {
+                Ok(RequestLogExportRow {
+                    detail: row_to_request_log_detail(row)?,
+                    session_id: row.get::<_, Option<String>>(26)?,
+                    input_tokens_fresh: row.get::<_, i64>(27)?,
+                })
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+
+        // 与 backfill_missing_usage_costs_on_conn 相同：一页一个事务，回填写入
+        // 至多一次提交，而不是每行一次自动提交。
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("启动导出成本回填事务失败: {e}")))?;
+        let mut pricing_cache = HashMap::new();
+        for row in &mut rows {
+            Self::maybe_backfill_log_costs(&tx, &mut row.detail, &mut pricing_cache)?;
+        }
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交导出成本回填事务失败: {e}")))?;
+
+        Ok(rows)
     }
 
     /// 获取单个请求详情
@@ -2654,6 +2758,123 @@ mod tests {
         let filters: LogFilters =
             serde_json::from_value(serde_json::json!({ "statusClass": "5xx" })).unwrap();
         assert_eq!(filters.status_class.as_deref(), Some("5xx"));
+    }
+
+    fn insert_ordered_log(conn: &Connection, request_id: &str, created_at: i64) {
+        insert_usage_log(
+            conn,
+            request_id,
+            "claude",
+            "p1",
+            "claude-sonnet-4-5",
+            "proxy",
+            created_at,
+            10,
+            5,
+            0,
+            0,
+            200,
+            "0.01",
+        )
+        .expect("insert log");
+    }
+
+    fn page_ids(rows: &[RequestLogExportRow]) -> Vec<String> {
+        rows.iter().map(|r| r.detail.request_id.clone()).collect()
+    }
+
+    #[test]
+    fn get_request_logs_orders_ties_by_request_id() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            // 插入顺序故意打乱：同秒行必须按 request_id DESC 排序，而不是 rowid。
+            insert_ordered_log(&conn, "t-1", 500);
+            insert_ordered_log(&conn, "t-3", 500);
+            insert_ordered_log(&conn, "older", 400);
+            insert_ordered_log(&conn, "t-2", 500);
+        }
+
+        let expected = vec!["t-3", "t-2", "t-1", "older"];
+        let all = db.get_request_logs(&LogFilters::default(), 0, 10)?;
+        let ids: Vec<&str> = all.data.iter().map(|r| r.request_id.as_str()).collect();
+        assert_eq!(ids, expected);
+
+        // 逐页翻（page_size=1）得到同一顺序：同秒行不会在页间重复或丢失。
+        let mut paged = Vec::new();
+        for page in 0..4 {
+            let logs = db.get_request_logs(&LogFilters::default(), page, 1)?;
+            paged.extend(logs.data.into_iter().map(|r| r.request_id));
+        }
+        assert_eq!(paged, expected);
+
+        // keyset 分页与表格顺序一致。
+        let mut keyset = Vec::new();
+        let mut cursor: Option<RequestLogCursor> = None;
+        loop {
+            let rows = db.fetch_request_log_page(&LogFilters::default(), cursor.as_ref(), 1)?;
+            let Some(last) = rows.last() else { break };
+            cursor = Some(RequestLogCursor {
+                created_at: last.detail.created_at,
+                request_id: last.detail.request_id.clone(),
+            });
+            keyset.extend(page_ids(&rows));
+        }
+        assert_eq!(keyset, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn fetch_request_log_page_keyset_skips_rows_inserted_above_cursor() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_ordered_log(&conn, "b", 200);
+            insert_ordered_log(&conn, "d", 200);
+            insert_ordered_log(&conn, "x", 150);
+            insert_ordered_log(&conn, "m", 100);
+        }
+
+        let page1 = db.fetch_request_log_page(&LogFilters::default(), None, 2)?;
+        assert_eq!(page_ids(&page1), vec!["d", "b"]);
+        let last = page1.last().expect("page 1 has rows");
+        let cursor = RequestLogCursor {
+            created_at: last.detail.created_at,
+            request_id: last.detail.request_id.clone(),
+        };
+        assert_eq!(
+            cursor,
+            RequestLogCursor {
+                created_at: 200,
+                request_id: "b".to_string()
+            }
+        );
+
+        // 页间插入（fetch 已释放锁，这里能拿到锁即证明不会死锁）。
+        {
+            let conn = lock_conn!(db.conn);
+            insert_ordered_log(&conn, "z-newer", 300); // 比游标新
+            insert_ordered_log(&conn, "c", 200); // 同秒，request_id 更大：在游标之前
+            insert_ordered_log(&conn, "a", 200); // 同秒，request_id 更小：在游标之后
+        }
+
+        let page2 = db.fetch_request_log_page(&LogFilters::default(), Some(&cursor), 10)?;
+        let ids2 = page_ids(&page2);
+        assert_eq!(ids2, vec!["a", "x", "m"]);
+
+        let mut seen = std::collections::HashSet::new();
+        for id in page_ids(&page1).into_iter().chain(ids2) {
+            assert!(seen.insert(id.clone()), "{id} appeared twice");
+        }
+        assert!(!seen.contains("z-newer"));
+        assert!(!seen.contains("c"));
+
+        // 导出行带 session_id 与 fresh input 两列。
+        assert_eq!(page2[0].session_id, None);
+        assert_eq!(page2[0].input_tokens_fresh, 10);
+
+        Ok(())
     }
 
     #[test]
