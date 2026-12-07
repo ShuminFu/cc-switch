@@ -2733,7 +2733,10 @@
     "timeout": "タイムアウト（秒）",
     "maxRetries": "最大リトライ回数",
     "degradedThreshold": "低速判定しきい値（ミリ秒）",
-    "error": "{{providerName}} のチェックでエラーが発生しました: {{error}}"
+    "error": "{{providerName}} のチェックでエラーが発生しました: {{error}}",
+    "lastCheckReachable": "接続可能 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckSlow": "接続可能だが低速 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckFailed": "接続できません · {{message}} · {{time}}"
   },
   "proxyConfig": {
     "proxyEnabled": "ルーティング総スイッチ",

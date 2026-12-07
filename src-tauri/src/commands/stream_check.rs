@@ -7,7 +7,7 @@ use crate::app_config::AppType;
 use crate::commands::copilot::CopilotAuthState;
 use crate::error::AppError;
 use crate::services::stream_check::{
-    HealthStatus, StreamCheckConfig, StreamCheckResult, StreamCheckService,
+    HealthStatus, StreamCheckConfig, StreamCheckLogEntry, StreamCheckResult, StreamCheckService,
 };
 use crate::store::AppState;
 use std::collections::HashSet;
@@ -109,6 +109,19 @@ pub async fn stream_check_all_providers(
     }
 
     Ok(results)
+}
+
+/// 每个供应商最近一次的连通性检查结果（供卡片状态点展示，重启后依然可见）
+#[tauri::command]
+pub async fn get_latest_stream_checks(
+    state: State<'_, AppState>,
+    app_type: AppType,
+) -> Result<Vec<StreamCheckLogEntry>, AppError> {
+    // 读库放到阻塞线程池，避免占用 async worker（与 commands/usage.rs 的 run_db 同理）
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_latest_stream_checks(app_type.as_str()))
+        .await
+        .map_err(|e| AppError::Message(format!("数据库任务执行失败: {e}")))?
 }
 
 /// 获取连通性检查配置

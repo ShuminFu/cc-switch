@@ -30,6 +30,8 @@ import {
   useHermesModelConfig,
 } from "@/hooks/useHermes";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
+import { useLatestStreamChecks } from "@/lib/query/streamCheck";
+import type { StreamCheckLogEntry } from "@/lib/api/connectivity-check";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
 import {
@@ -99,6 +101,14 @@ export function ProviderList({
 }: ProviderListProps) {
   const { t } = useTranslation();
   const { checkProvider, isChecking } = useStreamCheck(appId);
+  const { data: latestChecks } = useLatestStreamChecks(appId);
+  const lastCheckById = useMemo(() => {
+    const map = new Map<string, StreamCheckLogEntry>();
+    for (const entry of latestChecks ?? []) {
+      map.set(entry.providerId, entry);
+    }
+    return map;
+  }, [latestChecks]);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
     providers,
     appId,
@@ -479,6 +489,7 @@ export function ProviderList({
                 onSetAsDefault={
                   onSetAsDefault ? () => onSetAsDefault(provider) : undefined
                 }
+                lastCheck={lastCheckById.get(provider.id)}
               />
             );
           })}
@@ -611,6 +622,7 @@ interface SortableProviderCardProps {
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: () => void;
+  lastCheck?: StreamCheckLogEntry;
 }
 
 function SortableProviderCard({
@@ -641,6 +653,7 @@ function SortableProviderCard({
   activeProviderId,
   isDefaultModel,
   onSetAsDefault,
+  lastCheck,
 }: SortableProviderCardProps) {
   const {
     setNodeRef,
@@ -694,6 +707,7 @@ function SortableProviderCard({
         // OpenClaw: default model
         isDefaultModel={isDefaultModel}
         onSetAsDefault={onSetAsDefault}
+        lastCheck={lastCheck}
       />
     </div>
   );

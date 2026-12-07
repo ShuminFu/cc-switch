@@ -110,6 +110,21 @@ pub struct StreamCheckResult {
     pub error_category: Option<String>,
 }
 
+/// 某供应商最近一次连通性检查记录（读自 `stream_check_logs`，供卡片状态点展示）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamCheckLogEntry {
+    pub provider_id: String,
+    /// 存储的小写状态串：`operational` / `degraded` / `failed`
+    pub status: String,
+    pub success: bool,
+    pub message: String,
+    pub response_time_ms: Option<u64>,
+    pub http_status: Option<u16>,
+    /// Unix 秒
+    pub tested_at: i64,
+}
+
 /// 连通性检查服务
 pub struct StreamCheckService;
 

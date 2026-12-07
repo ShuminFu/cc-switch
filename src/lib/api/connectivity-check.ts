@@ -25,6 +25,18 @@ export interface StreamCheckResult {
   retryCount: number;
 }
 
+/** 某供应商最近一次的连通性检查记录（读自 stream_check_logs） */
+export interface StreamCheckLogEntry {
+  providerId: string;
+  status: HealthStatus;
+  success: boolean;
+  message: string;
+  responseTimeMs?: number | null;
+  httpStatus?: number | null;
+  /** Unix 秒 */
+  testedAt: number;
+}
+
 // ===== 连通性检查 API =====
 
 /**
@@ -45,6 +57,15 @@ export async function streamCheckAllProviders(
   proxyTargetsOnly: boolean = false,
 ): Promise<Array<[string, StreamCheckResult]>> {
   return invoke("stream_check_all_providers", { appType, proxyTargetsOnly });
+}
+
+/**
+ * 每个供应商最近一次的连通性检查结果（最多保留 7 天）
+ */
+export async function getLatestStreamChecks(
+  appType: AppId,
+): Promise<StreamCheckLogEntry[]> {
+  return invoke("get_latest_stream_checks", { appType });
 }
 
 /**
