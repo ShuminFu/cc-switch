@@ -244,11 +244,11 @@ fn parse_claude_credentials_json(
 
 /// 判断 token 是否过期，兼容 Unix 时间戳（秒/毫秒）和 ISO 字符串
 fn is_token_expired(expires_at: &serde_json::Value) -> bool {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    is_token_expired_at(expires_at, now_secs())
+}
 
+/// [`is_token_expired`] 的纯函数版本：以给定的当前时间（epoch 秒）判断。
+fn is_token_expired_at(expires_at: &serde_json::Value, now_secs: u64) -> bool {
     match expires_at {
         serde_json::Value::Number(n) => {
             if let Some(ts) = n.as_u64() {
@@ -606,11 +606,11 @@ fn parse_codex_credentials_json(content: &str) -> CodexCredentials {
 
 /// 判断 Codex token 是否可能过期（Codex CLI 在 >8 天时自动刷新）
 fn is_codex_token_stale(last_refresh: &str) -> bool {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    is_codex_token_stale_at(last_refresh, now_secs())
+}
 
+/// [`is_codex_token_stale`] 的纯函数版本：以给定的当前时间（epoch 秒）判断。
+fn is_codex_token_stale_at(last_refresh: &str, now_secs: u64) -> bool {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(last_refresh) {
         let age_secs = now_secs.saturating_sub(dt.timestamp() as u64);
         age_secs > 8 * 24 * 3600
@@ -830,7 +830,9 @@ fn read_gemini_credentials_from_keychain() -> Option<GeminiCredentials> {
 /// ```json
 /// { "token": { "accessToken": "...", "refreshToken": "...", "expiresAt": 1234 }, "updatedAt": ... }
 /// ```
-#[cfg(target_os = "macos")]
+///
+/// 纯解析函数，测试构建在所有平台上编译，以便在 Linux CI 上覆盖。
+#[cfg(any(target_os = "macos", test))]
 fn parse_gemini_keychain_json(content: &str) -> GeminiCredentials {
     let parsed: serde_json::Value = match serde_json::from_str(content) {
         Ok(v) => v,
@@ -1353,9 +1355,17 @@ fn now_millis() -> i64 {
         .as_millis() as i64
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn window_seconds_map_to_expected_tier_names() {
@@ -1368,5 +1378,686 @@ mod tests {
         // 其他窗口按小时/天回退命名
         assert_eq!(window_seconds_to_tier_name(3600), "1_hour");
         assert_eq!(window_seconds_to_tier_name(86400), "1_day");
+    }
+
+    /// 固定的“当前时间”：2027-01-15T08:00:00Z。
+    const NOW: u64 = 1_800_000_000;
+    const DAY: u64 = 24 * 3600;
+    /// Gemini 解析器读真实时钟：用远早于 / 远晚于当前时间的毫秒值保证确定性。
+    const FAR_PAST_MS: i64 = 1;
+    const FAR_FUTURE_MS: i64 = i64::MAX / 2;
+
+    fn status(status: &CredentialStatus) -> &'static str {
+        match status {
+            CredentialStatus::Valid => "valid",
+            CredentialStatus::Expired => "expired",
+            CredentialStatus::NotFound => "not_found",
+            CredentialStatus::ParseError => "parse_error",
+        }
+    }
+
+    // ── Claude 凭据 ──
+
+    #[test]
+    fn claude_credentials_early_returns() {
+        // (案例名, 输入, 期望 token, 期望状态, 期望消息片段)
+        type Case = (
+            &'static str,
+            String,
+            Option<&'static str>,
+            &'static str,
+            Option<&'static str>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "invalid json",
+                "{not json".to_string(),
+                None,
+                "parse_error",
+                Some("Failed to parse credentials JSON"),
+            ),
+            (
+                "no oauth entry",
+                json!({ "other": {} }).to_string(),
+                None,
+                "parse_error",
+                Some("No OAuth entry found"),
+            ),
+            (
+                "entry is not an object",
+                json!({ "claudeAiOauth": "token" }).to_string(),
+                None,
+                "parse_error",
+                Some("Failed to parse OAuth entry"),
+            ),
+            (
+                "accessToken has the wrong type",
+                json!({ "claudeAiOauth": { "accessToken": 42 } }).to_string(),
+                None,
+                "parse_error",
+                Some("Failed to parse OAuth entry"),
+            ),
+            (
+                "missing accessToken",
+                json!({ "claudeAiOauth": { "expiresAt": FAR_FUTURE_MS } }).to_string(),
+                None,
+                "parse_error",
+                Some("accessToken is empty or missing"),
+            ),
+            (
+                "empty accessToken",
+                json!({ "claudeAiOauth": { "accessToken": "" } }).to_string(),
+                None,
+                "parse_error",
+                Some("accessToken is empty or missing"),
+            ),
+            (
+                "no expiresAt",
+                json!({ "claudeAiOauth": { "accessToken": "sk-a" } }).to_string(),
+                Some("sk-a"),
+                "valid",
+                None,
+            ),
+            (
+                "null expiresAt",
+                json!({ "claudeAiOauth": { "accessToken": "sk-a", "expiresAt": null } })
+                    .to_string(),
+                Some("sk-a"),
+                "valid",
+                None,
+            ),
+            (
+                "far-future expiresAt (ms)",
+                json!({ "claudeAiOauth": { "accessToken": "sk-a", "expiresAt": 4_102_444_800_000u64 } })
+                    .to_string(),
+                Some("sk-a"),
+                "valid",
+                None,
+            ),
+            (
+                "expired expiresAt",
+                json!({ "claudeAiOauth": { "accessToken": "sk-a", "expiresAt": 1 } }).to_string(),
+                Some("sk-a"),
+                "expired",
+                Some("OAuth token has expired"),
+            ),
+            (
+                "expired ISO expiresAt",
+                json!({ "claudeAiOauth": { "accessToken": "sk-a", "expiresAt": "2000-01-01T00:00:00Z" } })
+                    .to_string(),
+                Some("sk-a"),
+                "expired",
+                Some("OAuth token has expired"),
+            ),
+            (
+                "unparsable expiresAt counts as valid",
+                json!({ "claudeAiOauth": { "accessToken": "sk-a", "expiresAt": "soon" } })
+                    .to_string(),
+                Some("sk-a"),
+                "valid",
+                None,
+            ),
+            (
+                "legacy claude.ai_oauth key",
+                json!({ "claude.ai_oauth": { "accessToken": "sk-legacy" } }).to_string(),
+                Some("sk-legacy"),
+                "valid",
+                None,
+            ),
+            (
+                "claudeAiOauth wins over the legacy key",
+                json!({
+                    "claudeAiOauth": { "accessToken": "sk-new" },
+                    "claude.ai_oauth": { "accessToken": "sk-old" }
+                })
+                .to_string(),
+                Some("sk-new"),
+                "valid",
+                None,
+            ),
+        ];
+
+        for (name, input, token, expected_status, message) in cases {
+            let (actual_token, actual_status, actual_message) =
+                parse_claude_credentials_json(&input);
+            assert_eq!(actual_token.as_deref(), token, "case: {name}");
+            assert_eq!(status(&actual_status), expected_status, "case: {name}");
+            match message {
+                Some(fragment) => assert!(
+                    actual_message
+                        .as_deref()
+                        .is_some_and(|m| m.contains(fragment)),
+                    "case: {name}: message {actual_message:?} should contain {fragment:?}"
+                ),
+                None => assert_eq!(actual_message, None, "case: {name}"),
+            }
+        }
+    }
+
+    // ── Claude token 过期判定 ──
+
+    #[test]
+    fn token_expiry_numeric_timestamps() {
+        // (案例名, expiresAt, 是否过期)
+        let cases = [
+            ("seconds in the past", json!(NOW - 1), true),
+            ("seconds equal to now", json!(NOW), false),
+            ("seconds in the future", json!(NOW + 1), false),
+            ("milliseconds in the past", json!((NOW - 1) * 1000), true),
+            (
+                "milliseconds in the future",
+                json!((NOW + 60) * 1000),
+                false,
+            ),
+            // 恰好 1e12 不算毫秒：按秒解读为远未来
+            (
+                "1e12 is read as seconds",
+                json!(1_000_000_000_000u64),
+                false,
+            ),
+            ("zero", json!(0), true),
+        ];
+        for (name, value, expected) in cases {
+            assert_eq!(is_token_expired_at(&value, NOW), expected, "case: {name}");
+        }
+    }
+
+    #[test]
+    fn token_expiry_iso_strings() {
+        let cases = [
+            ("rfc3339 past", "2026-01-01T00:00:00Z", true),
+            ("rfc3339 future", "2030-01-01T00:00:00Z", false),
+            (
+                "rfc3339 with offset, past",
+                "2027-01-15T15:59:59+08:00",
+                true,
+            ),
+            (
+                "rfc3339 with offset, future",
+                "2027-01-15T16:00:01+08:00",
+                false,
+            ),
+            ("naive with fraction, past", "2026-01-01T00:00:00.123", true),
+            ("naive without fraction, past", "2026-01-01T00:00:00", true),
+            ("naive future", "2030-01-01T00:00:00.000", false),
+            ("unparsable counts as valid", "next tuesday", false),
+            ("empty string counts as valid", "", false),
+        ];
+        for (name, value, expected) in cases {
+            assert_eq!(
+                is_token_expired_at(&json!(value), NOW),
+                expected,
+                "case: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn token_expiry_other_json_types_never_expire() {
+        for value in [json!(null), json!(true), json!({}), json!([1])] {
+            assert!(!is_token_expired_at(&value, NOW), "{value}");
+        }
+    }
+
+    #[test]
+    fn token_expiry_pins_current_quirks() {
+        // 怪癖（保持现状，不在此修复）：浮点 expiresAt 经 as_u64() 得到 None，
+        // 因此即使远早于当前时间也视为未过期。
+        assert!(!is_token_expired_at(&json!(1.5), NOW));
+        assert!(!is_token_expired_at(&json!(1_700_000_000.0), NOW));
+        // 负整数同理（as_u64() 为 None）
+        assert!(!is_token_expired_at(&json!(-1), NOW));
+        // 怪癖：1970 年之前的 ISO 时间戳是负数，`as u64` 回绕成极大值，视为未过期。
+        assert!(!is_token_expired_at(&json!("1960-01-01T00:00:00Z"), NOW));
+        assert!(!is_token_expired_at(&json!("1960-01-01T00:00:00.000"), NOW));
+    }
+
+    // ── Codex 凭据 ──
+
+    #[test]
+    fn codex_credentials_early_returns() {
+        // (案例名, 输入, 期望 token, 期望 account_id, 期望状态, 期望消息片段)
+        type Case = (
+            &'static str,
+            String,
+            Option<&'static str>,
+            Option<&'static str>,
+            &'static str,
+            Option<&'static str>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "invalid json",
+                "[]".to_string(),
+                None,
+                None,
+                "parse_error",
+                Some("Failed to parse Codex auth JSON"),
+            ),
+            (
+                "api key mode",
+                json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-x" }).to_string(),
+                None,
+                None,
+                "not_found",
+                Some("Codex not using OAuth mode"),
+            ),
+            (
+                "missing auth_mode",
+                json!({ "tokens": { "access_token": "at" } }).to_string(),
+                None,
+                None,
+                "not_found",
+                Some("Codex not using OAuth mode"),
+            ),
+            (
+                "oauth without tokens",
+                json!({ "auth_mode": "chatgpt" }).to_string(),
+                None,
+                None,
+                "parse_error",
+                Some("No tokens in Codex auth"),
+            ),
+            (
+                "missing access_token",
+                json!({ "auth_mode": "chatgpt", "tokens": { "account_id": "acc" } }).to_string(),
+                None,
+                None,
+                "parse_error",
+                Some("access_token is empty or missing"),
+            ),
+            (
+                "empty access_token",
+                json!({ "auth_mode": "chatgpt", "tokens": { "access_token": "" } }).to_string(),
+                None,
+                None,
+                "parse_error",
+                Some("access_token is empty or missing"),
+            ),
+            (
+                "valid without last_refresh",
+                json!({
+                    "auth_mode": "chatgpt",
+                    "tokens": { "access_token": "at", "account_id": "acc" }
+                })
+                .to_string(),
+                Some("at"),
+                Some("acc"),
+                "valid",
+                None,
+            ),
+            (
+                "valid without account_id",
+                json!({ "auth_mode": "chatgpt", "tokens": { "access_token": "at" } }).to_string(),
+                Some("at"),
+                None,
+                "valid",
+                None,
+            ),
+            (
+                "stale last_refresh",
+                json!({
+                    "auth_mode": "chatgpt",
+                    "tokens": { "access_token": "at", "account_id": "acc" },
+                    "last_refresh": "2000-01-01T00:00:00Z"
+                })
+                .to_string(),
+                Some("at"),
+                Some("acc"),
+                "expired",
+                Some(">8 days since last refresh"),
+            ),
+            (
+                "future last_refresh",
+                json!({
+                    "auth_mode": "chatgpt",
+                    "tokens": { "access_token": "at" },
+                    "last_refresh": "2999-01-01T00:00:00Z"
+                })
+                .to_string(),
+                Some("at"),
+                None,
+                "valid",
+                None,
+            ),
+            (
+                "unparsable last_refresh counts as valid",
+                json!({
+                    "auth_mode": "chatgpt",
+                    "tokens": { "access_token": "at" },
+                    "last_refresh": "yesterday"
+                })
+                .to_string(),
+                Some("at"),
+                None,
+                "valid",
+                None,
+            ),
+        ];
+
+        for (name, input, token, account_id, expected_status, message) in cases {
+            let (actual_token, actual_account, actual_status, actual_message) =
+                parse_codex_credentials_json(&input);
+            assert_eq!(actual_token.as_deref(), token, "case: {name}");
+            assert_eq!(actual_account.as_deref(), account_id, "case: {name}");
+            assert_eq!(status(&actual_status), expected_status, "case: {name}");
+            match message {
+                Some(fragment) => assert!(
+                    actual_message
+                        .as_deref()
+                        .is_some_and(|m| m.contains(fragment)),
+                    "case: {name}: message {actual_message:?} should contain {fragment:?}"
+                ),
+                None => assert_eq!(actual_message, None, "case: {name}"),
+            }
+        }
+    }
+
+    // ── Codex 刷新时间判定 ──
+
+    #[test]
+    fn codex_stale_after_eight_days() {
+        let at = |secs: u64| {
+            chrono::DateTime::from_timestamp(secs as i64, 0)
+                .expect("valid timestamp")
+                .to_rfc3339()
+        };
+        let cases = [
+            ("just refreshed", at(NOW), false),
+            ("7 days ago", at(NOW - 7 * DAY), false),
+            ("exactly 8 days ago", at(NOW - 8 * DAY), false),
+            ("8 days and 1 second ago", at(NOW - 8 * DAY - 1), true),
+            ("30 days ago", at(NOW - 30 * DAY), true),
+            ("in the future", at(NOW + DAY), false),
+        ];
+        for (name, last_refresh, expected) in cases {
+            assert_eq!(
+                is_codex_token_stale_at(&last_refresh, NOW),
+                expected,
+                "case: {name} ({last_refresh})"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_stale_parsing_edge_cases() {
+        // 带时区偏移的 RFC3339 按绝对时间计算：NOW - 9 天，用 +08:00 表示
+        assert!(is_codex_token_stale_at("2027-01-06T16:00:00+08:00", NOW));
+        // 无时区的时间无法按 RFC3339 解析：不视为过期
+        assert!(!is_codex_token_stale_at("2020-01-01T00:00:00", NOW));
+        assert!(!is_codex_token_stale_at("", NOW));
+        assert!(!is_codex_token_stale_at("not a date", NOW));
+        // 怪癖（保持现状）：1970 年之前的时间 `as u64` 回绕，saturating_sub 得 0，不视为过期
+        assert!(!is_codex_token_stale_at("1960-01-01T00:00:00Z", NOW));
+    }
+
+    // ── Gemini 凭据（Keychain 格式）──
+
+    fn assert_gemini(
+        name: &str,
+        actual: GeminiCredentials,
+        token: Option<&str>,
+        refresh: Option<&str>,
+        expected_status: &str,
+        message: Option<&str>,
+    ) {
+        let (actual_token, actual_refresh, actual_status, actual_message) = actual;
+        assert_eq!(actual_token.as_deref(), token, "case: {name}");
+        assert_eq!(actual_refresh.as_deref(), refresh, "case: {name}");
+        assert_eq!(status(&actual_status), expected_status, "case: {name}");
+        match message {
+            Some(fragment) => assert!(
+                actual_message
+                    .as_deref()
+                    .is_some_and(|m| m.contains(fragment)),
+                "case: {name}: message {actual_message:?} should contain {fragment:?}"
+            ),
+            None => assert_eq!(actual_message, None, "case: {name}"),
+        }
+    }
+
+    #[test]
+    fn gemini_keychain_early_returns() {
+        assert_gemini(
+            "invalid json",
+            parse_gemini_keychain_json("{"),
+            None,
+            None,
+            "parse_error",
+            Some("Failed to parse Gemini keychain JSON"),
+        );
+        assert_gemini(
+            "valid with far-future expiry",
+            parse_gemini_keychain_json(
+                &json!({
+                    "token": { "accessToken": "at", "refreshToken": "rt", "expiresAt": FAR_FUTURE_MS },
+                    "updatedAt": 1
+                })
+                .to_string(),
+            ),
+            Some("at"),
+            Some("rt"),
+            "valid",
+            None,
+        );
+        assert_gemini(
+            "valid without expiry",
+            parse_gemini_keychain_json(&json!({ "token": { "accessToken": "at" } }).to_string()),
+            Some("at"),
+            None,
+            "valid",
+            None,
+        );
+        assert_gemini(
+            "expired",
+            parse_gemini_keychain_json(
+                &json!({
+                    "token": { "accessToken": "at", "refreshToken": "rt", "expiresAt": FAR_PAST_MS }
+                })
+                .to_string(),
+            ),
+            Some("at"),
+            Some("rt"),
+            "expired",
+            Some("Gemini access token has expired"),
+        );
+        assert_gemini(
+            "non-integer expiresAt is ignored",
+            parse_gemini_keychain_json(
+                &json!({ "token": { "accessToken": "at", "expiresAt": "1" } }).to_string(),
+            ),
+            Some("at"),
+            None,
+            "valid",
+            None,
+        );
+        assert_gemini(
+            "missing accessToken keeps the refresh token",
+            parse_gemini_keychain_json(&json!({ "token": { "refreshToken": "rt" } }).to_string()),
+            None,
+            Some("rt"),
+            "parse_error",
+            Some("accessToken is empty or missing"),
+        );
+        assert_gemini(
+            "empty accessToken",
+            parse_gemini_keychain_json(
+                &json!({ "token": { "accessToken": "", "refreshToken": "rt" } }).to_string(),
+            ),
+            None,
+            Some("rt"),
+            "parse_error",
+            Some("accessToken is empty or missing"),
+        );
+        assert_gemini(
+            "token is not an object",
+            parse_gemini_keychain_json(&json!({ "token": "at" }).to_string()),
+            None,
+            None,
+            "parse_error",
+            Some("accessToken is empty or missing"),
+        );
+    }
+
+    #[test]
+    fn gemini_keychain_without_token_falls_back_to_file_format() {
+        assert_gemini(
+            "flat file format, valid",
+            parse_gemini_keychain_json(
+                &json!({ "access_token": "at", "refresh_token": "rt", "expiry_date": FAR_FUTURE_MS })
+                    .to_string(),
+            ),
+            Some("at"),
+            Some("rt"),
+            "valid",
+            None,
+        );
+        assert_gemini(
+            "flat file format, expired",
+            parse_gemini_keychain_json(
+                &json!({ "access_token": "at", "expiry_date": FAR_PAST_MS }).to_string(),
+            ),
+            Some("at"),
+            None,
+            "expired",
+            Some("Gemini access token has expired"),
+        );
+        // 回退后的错误消息来自文件格式解析器
+        assert_gemini(
+            "flat file format, missing token",
+            parse_gemini_keychain_json(&json!({ "updatedAt": 1 }).to_string()),
+            None,
+            None,
+            "parse_error",
+            Some("access_token is empty or missing"),
+        );
+    }
+
+    // ── Gemini 凭据（文件格式）──
+
+    #[test]
+    fn gemini_file_early_returns() {
+        assert_gemini(
+            "invalid json",
+            parse_gemini_file_json("nope"),
+            None,
+            None,
+            "parse_error",
+            Some("Failed to parse Gemini credentials"),
+        );
+        assert_gemini(
+            "wrong field type",
+            parse_gemini_file_json(
+                &json!({ "access_token": "at", "expiry_date": "tomorrow" }).to_string(),
+            ),
+            None,
+            None,
+            "parse_error",
+            Some("Failed to parse Gemini credentials"),
+        );
+        assert_gemini(
+            "missing access_token keeps the refresh token",
+            parse_gemini_file_json(&json!({ "refresh_token": "rt" }).to_string()),
+            None,
+            Some("rt"),
+            "parse_error",
+            Some("access_token is empty or missing"),
+        );
+        assert_gemini(
+            "empty access_token",
+            parse_gemini_file_json(&json!({ "access_token": "" }).to_string()),
+            None,
+            None,
+            "parse_error",
+            Some("access_token is empty or missing"),
+        );
+        assert_gemini(
+            "valid without expiry",
+            parse_gemini_file_json(
+                &json!({ "access_token": "at", "refresh_token": "rt" }).to_string(),
+            ),
+            Some("at"),
+            Some("rt"),
+            "valid",
+            None,
+        );
+        assert_gemini(
+            "valid with far-future expiry",
+            parse_gemini_file_json(
+                &json!({ "access_token": "at", "expiry_date": FAR_FUTURE_MS }).to_string(),
+            ),
+            Some("at"),
+            None,
+            "valid",
+            None,
+        );
+        assert_gemini(
+            "expired",
+            parse_gemini_file_json(
+                &json!({ "access_token": "at", "refresh_token": "rt", "expiry_date": FAR_PAST_MS })
+                    .to_string(),
+            ),
+            Some("at"),
+            Some("rt"),
+            "expired",
+            Some("Gemini access token has expired"),
+        );
+    }
+
+    // ── Gemini 项目 ID / 模型分组 ──
+
+    #[test]
+    fn extract_project_id_shapes() {
+        let cases = [
+            ("plain string", json!("proj-1"), Some("proj-1")),
+            ("object with id", json!({ "id": "proj-2" }), Some("proj-2")),
+            (
+                "object with projectId",
+                json!({ "projectId": "proj-3" }),
+                Some("proj-3"),
+            ),
+            (
+                "id wins over projectId",
+                json!({ "id": "proj-4", "projectId": "other" }),
+                Some("proj-4"),
+            ),
+            // 怪癖（保持现状）：id 存在但不是字符串时不会回退到 projectId
+            (
+                "non-string id does not fall back",
+                json!({ "id": 5, "projectId": "proj-5" }),
+                None,
+            ),
+            ("object without id", json!({ "name": "x" }), None),
+            ("null", json!(null), None),
+            ("number", json!(42), None),
+            ("array", json!(["proj"]), None),
+        ];
+        for (name, value, expected) in cases {
+            assert_eq!(
+                extract_project_id(&value).as_deref(),
+                expected,
+                "case: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_gemini_model_groups() {
+        let cases = [
+            ("gemini-2.5-pro", TIER_GEMINI_PRO),
+            ("gemini-3-pro-preview", TIER_GEMINI_PRO),
+            ("gemini-2.5-flash", TIER_GEMINI_FLASH),
+            ("gemini-2.5-flash-preview-05-20", TIER_GEMINI_FLASH),
+            ("gemini-2.5-flash-lite", TIER_GEMINI_FLASH_LITE),
+            ("gemini-2.0-flash-lite-001", TIER_GEMINI_FLASH_LITE),
+            // 未识别的模型原样返回
+            ("gemini-embedding-001", "gemini-embedding-001"),
+            ("", ""),
+            // 匹配区分大小写（保持现状）
+            ("Gemini-2.5-PRO", "Gemini-2.5-PRO"),
+        ];
+        for (model, expected) in cases {
+            assert_eq!(classify_gemini_model(model), expected, "model: {model}");
+        }
     }
 }
