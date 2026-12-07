@@ -349,30 +349,31 @@ pub(crate) struct DedupKey<'a> {
 ///
 /// 命中以下任一条件即跳过插入：① `request_id` 已存在；② 时间窗口内存在
 /// 与 `key` 匹配的 proxy 日志（指纹去重）。
+///
+/// 返回原始 `rusqlite::Error`：会话写入器据其错误码区分瞬时错误与单行错误。
 pub(crate) fn should_skip_session_insert(
     conn: &Connection,
     request_id: &str,
     key: &DedupKey,
-) -> Result<bool, AppError> {
+) -> rusqlite::Result<bool> {
     if proxy_request_id_exists(conn, request_id)? {
         return Ok(true);
     }
     has_matching_proxy_usage_log(conn, key)
 }
 
-fn proxy_request_id_exists(conn: &Connection, request_id: &str) -> Result<bool, AppError> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = ?1)",
-        params![request_id],
-        |row| row.get::<_, bool>(0),
-    )
-    .map_err(|e| AppError::Database(format!("查询 request_id 失败: {e}")))
+fn proxy_request_id_exists(conn: &Connection, request_id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = ?1)")?
+        .query_row(params![request_id], |row| row.get::<_, bool>(0))
 }
 
+/// 时间窗口内是否存在与 `key` 匹配的 proxy 日志。
+///
+/// 返回原始 `rusqlite::Error`（理由同 [`should_skip_session_insert`]）。
 pub(crate) fn has_matching_proxy_usage_log(
     conn: &Connection,
     key: &DedupKey,
-) -> Result<bool, AppError> {
+) -> rusqlite::Result<bool> {
     let allow_missing_cache_creation =
         matches!(key.app_type, "codex" | "gemini" | "opencode") && key.cache_creation_tokens == 0;
 
@@ -398,8 +399,7 @@ pub(crate) fn has_matching_proxy_usage_log(
         )"
     );
 
-    conn.query_row(
-        &sql,
+    conn.prepare_cached(&sql)?.query_row(
         params![
             key.app_type,
             key.model,
@@ -413,7 +413,6 @@ pub(crate) fn has_matching_proxy_usage_log(
         ],
         |row| row.get::<_, bool>(0),
     )
-    .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))
 }
 
 #[derive(Debug, Clone, Default)]

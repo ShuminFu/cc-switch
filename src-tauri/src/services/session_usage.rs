@@ -12,7 +12,8 @@ use crate::config::get_claude_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::session_usage_store::{
-    self, parse_session_timestamp, write_session_row, SessionUsageRow,
+    self, notify_if_imported, parse_session_timestamp, upsert_sync_state,
+    write_session_rows_batched, SessionUsageRow, SyncStateUpdate,
 };
 use crate::services::usage_stats::effective_usage_log_filter;
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,14 @@ struct ParsedAssistantUsage {
 
 /// 同步 Claude Code 会话日志到使用统计数据库
 pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppError> {
-    let projects_dir = get_claude_config_dir().join("projects");
+    sync_claude_projects_dir(db, &get_claude_config_dir().join("projects"))
+}
+
+/// 同步指定 projects 目录下的全部 Claude Code 会话日志。
+fn sync_claude_projects_dir(
+    db: &Database,
+    projects_dir: &Path,
+) -> Result<SessionSyncResult, AppError> {
     if !projects_dir.exists() {
         return Ok(SessionSyncResult {
             imported: 0,
@@ -75,7 +83,7 @@ pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppE
     };
 
     // 收集所有 .jsonl 文件
-    let jsonl_files = collect_jsonl_files(&projects_dir);
+    let jsonl_files = collect_jsonl_files(projects_dir);
 
     for file_path in &jsonl_files {
         result.files_scanned += 1;
@@ -381,10 +389,8 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         }
     }
 
-    // 写入数据库
-    let mut imported: u32 = 0;
-    let mut skipped: u32 = 0;
-
+    // 先收集本文件的全部行，再分批写入数据库
+    let mut pending: Vec<(String, &ParsedAssistantUsage)> = Vec::with_capacity(messages.len());
     for msg in messages.values() {
         // 只要产生了真实计费 token 就导入，不再强制要求 stop_reason 或 output>0。
         //
@@ -413,21 +419,28 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
             crate::proxy::usage::parser::SESSION_REQUEST_ID_PREFIX,
             msg.message_id
         );
-
-        match insert_session_log_entry(db, &request_id, msg) {
-            Ok(true) => imported += 1,
-            Ok(false) => skipped += 1,
-            Err(e) => {
-                log::warn!("[SESSION-SYNC] 插入失败 ({}): {e}", msg.message_id);
-                skipped += 1;
-            }
-        }
+        pending.push((request_id, msg));
     }
+    let rows: Vec<SessionUsageRow> = pending
+        .iter()
+        .map(|(request_id, msg)| claude_session_row(request_id, msg))
+        .collect();
 
-    // 更新同步状态：只记录完整消费的行，末尾半截行留待下次重读
-    update_sync_state(db, &file_path_str, file_modified, lines.lines_consumed())?;
+    // 同步进度与最后一批行同事务提交：只记录完整消费的行，末尾半截行留待下次重读。
+    // 瞬时数据库错误时返回 Err，进度不变，下次整份重读（已提交的行按 request_id 去重）。
+    let stats = write_session_rows_batched(
+        db,
+        &session_usage_store::CLAUDE,
+        &rows,
+        Some(SyncStateUpdate {
+            file_path: &file_path_str,
+            last_modified: file_modified,
+            last_offset: lines.lines_consumed(),
+        }),
+    )?;
+    notify_if_imported(stats.imported());
 
-    Ok((imported, skipped))
+    Ok((stats.imported(), stats.skipped))
 }
 
 /// 判断一条会话消息是否属于「已被 rollup 剪枝的历史」的重读，应跳过不导入。
@@ -479,33 +492,27 @@ pub(crate) fn update_sync_state(
     last_modified: i64,
     last_offset: i64,
 ) -> Result<(), AppError> {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
     let conn = lock_conn!(db.conn);
-    conn.execute(
-        "INSERT OR REPLACE INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![file_path, last_modified, last_offset, now],
+    upsert_sync_state(
+        &conn,
+        &SyncStateUpdate {
+            file_path,
+            last_modified,
+            last_offset,
+        },
     )
-    .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
-    Ok(())
+    .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))
 }
 
-/// 写入单条会话日志到 proxy_request_logs。
+/// 一条 Claude assistant 消息对应的会话用量行。
 ///
-/// 返回 `true` 表示确实写入了行（新插入，或把已有快照行升级为更完整的用量；
-/// 均计入 imported），`false` 表示跳过（已存在相同/更完整的行、他源行、命中
-/// proxy 去重，或 INSERT 未写入任何行）。
-fn insert_session_log_entry(
-    db: &Database,
-    request_id: &str,
-    msg: &ParsedAssistantUsage,
-) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-    let row = SessionUsageRow {
+/// 写入时：新插入，或把已有快照行升级为更完整的用量，均计入 imported；已存在
+/// 相同/更完整的行、他源行、命中 proxy 去重或 INSERT 未写入任何行则计为跳过。
+fn claude_session_row<'a>(
+    request_id: &'a str,
+    msg: &'a ParsedAssistantUsage,
+) -> SessionUsageRow<'a> {
+    SessionUsageRow {
         request_id,
         model: &msg.model,
         input: msg.input_tokens,
@@ -515,8 +522,7 @@ fn insert_session_log_entry(
         session_id: msg.session_id.as_deref(),
         created_at: parse_session_timestamp(msg.timestamp.as_deref()),
         cost_override: None,
-    };
-    Ok(write_session_row(&conn, &session_usage_store::CLAUDE, &row)?.is_imported())
+    }
 }
 
 /// 查询数据来源分布统计
@@ -557,6 +563,8 @@ pub(crate) mod test_support {
     use crate::database::{lock_conn, Database};
     use crate::error::AppError;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     /// 把文件 mtime 设为固定的 epoch 秒，使「文件已变化」判定在测试中确定可控。
@@ -627,6 +635,70 @@ pub(crate) mod test_support {
                 row.get(0)
             })?,
         )
+    }
+
+    /// proxy_request_logs 中不同 request_id 的个数。
+    pub(crate) fn distinct_request_id_count(db: &Database) -> Result<i64, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT COUNT(DISTINCT request_id) FROM proxy_request_logs",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// 之后在该连接上提交的写事务计数（`commit_hook`，只读语句不计）。
+    pub(crate) fn count_commits(db: &Database) -> Result<Arc<AtomicUsize>, AppError> {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let hook_counter = Arc::clone(&counter);
+        let conn = lock_conn!(db.conn);
+        conn.commit_hook(Some(move || {
+            hook_counter.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        Ok(counter)
+    }
+
+    /// 让之后第 `nth` 次（从 1 起）提交失败：commit hook 返回 true 时 SQLite 把
+    /// COMMIT 改为 ROLLBACK 并返回错误，模拟提交阶段的瞬时故障。
+    pub(crate) fn fail_nth_commit(db: &Database, nth: usize) -> Result<(), AppError> {
+        let mut seen = 0;
+        let conn = lock_conn!(db.conn);
+        conn.commit_hook(Some(move || {
+            seen += 1;
+            seen == nth
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn clear_commit_hook(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        conn.commit_hook(None::<fn() -> bool>);
+        Ok(())
+    }
+
+    /// 把 `max_page_count` 设为当前页数：之后任何需要新页的写入都以 `SQLITE_FULL` 失败。
+    pub(crate) fn freeze_db_growth(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        let limit: i64 =
+            conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(
+            limit, pages,
+            "max_page_count must be lowered to the current page count"
+        );
+        Ok(())
+    }
+
+    /// 撤销 [`freeze_db_growth`]。
+    pub(crate) fn allow_db_growth(db: &Database) -> Result<(), AppError> {
+        let conn = lock_conn!(db.conn);
+        conn.query_row("PRAGMA max_page_count = 1073741823", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        Ok(())
     }
 }
 
@@ -837,7 +909,8 @@ mod tests {
         take_notify_count();
 
         assert_eq!(sync_single_file(&db, &file)?, (2, 0));
-        assert_eq!(take_notify_count(), 2);
+        // DATA-06：每个文件至多通知一次（此前逐行通知）
+        assert_eq!(take_notify_count(), 1);
 
         // mtime 变了但没有新行：什么都不做
         set_mtime_secs(&file, 1_900_000_100);
@@ -1155,8 +1228,13 @@ mod tests {
             session_id: Some("session-1".to_string()),
         };
 
-        let inserted = insert_session_log_entry(&db, "session:msg_1", &msg)?;
-        assert!(!inserted);
+        let stats = write_session_rows_batched(
+            &db,
+            &session_usage_store::CLAUDE,
+            &[claude_session_row("session:msg_1", &msg)],
+            None,
+        )?;
+        assert_eq!((stats.imported(), stats.skipped), (0, 1));
 
         let conn = lock_conn!(db.conn);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
@@ -1263,6 +1341,144 @@ mod tests {
         drop(conn);
 
         fs::remove_dir_all(&tmp).ok();
+        Ok(())
+    }
+
+    /// 写一个含 `count` 条不同 message.id 的 Claude 会话文件。
+    fn write_bulk_claude_file(path: &Path, count: usize) {
+        let mut content = String::new();
+        for index in 0..count {
+            content.push_str(&claude_line(
+                &format!("msg_{index:05}"),
+                10,
+                Some("end_turn"),
+                "2026-04-05T12:00:00Z",
+            ));
+            content.push('\n');
+        }
+        fs::write(path, content).unwrap();
+        set_mtime_secs(path, 1_900_000_000);
+    }
+
+    #[test]
+    fn test_transient_db_error_does_not_advance_offset() -> Result<(), AppError> {
+        use super::test_support::{
+            allow_db_growth, distinct_request_id_count, freeze_db_growth, request_log_count,
+        };
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let project = projects.join("project-a");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join("bulk.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+        write_bulk_claude_file(&file, 2_000);
+
+        // 数据库无法再增长：写入以 SQLITE_FULL 失败（瞬时错误）
+        freeze_db_growth(&db)?;
+        let failed = sync_claude_projects_dir(&db, &projects)?;
+        assert_eq!(failed.errors.len(), 1, "errors: {:?}", failed.errors);
+        assert_eq!(failed.imported, 0);
+        assert_eq!(
+            get_sync_state(&db, &file_key)?,
+            (0, 0),
+            "瞬时错误不得推进同步进度"
+        );
+        assert!(request_log_count(&db)? < 2_000);
+
+        // 恢复后重新同步：每行恰好导入一次
+        allow_db_growth(&db)?;
+        let retried = sync_claude_projects_dir(&db, &projects)?;
+        assert!(retried.errors.is_empty(), "errors: {:?}", retried.errors);
+        assert_eq!(request_log_count(&db)?, 2_000);
+        assert_eq!(distinct_request_id_count(&db)?, 2_000);
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 2_000);
+
+        // 再同步一次：文件未变化，什么都不做
+        let again = sync_claude_projects_dir(&db, &projects)?;
+        assert_eq!((again.imported, again.skipped), (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn test_deterministic_row_error_is_skipped_and_offset_advances() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute_batch(
+                "CREATE TRIGGER fail_bad_row BEFORE INSERT ON proxy_request_logs
+                 WHEN NEW.request_id = 'session:msg_bad'
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )?;
+        }
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+        let lines = [
+            claude_line("msg_ok1", 10, Some("end_turn"), "2026-04-05T12:00:00Z"),
+            claude_line("msg_bad", 20, Some("end_turn"), "2026-04-05T12:01:00Z"),
+            claude_line("msg_ok2", 30, Some("end_turn"), "2026-04-05T12:02:00Z"),
+        ];
+        fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+        set_mtime_secs(&file, 1_900_000_000);
+
+        // RAISE(ABORT) 是约束错误而非瞬时错误：只跳过该行
+        assert_eq!(sync_single_file(&db, &file)?, (2, 1));
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 3, "同步进度必须推进");
+
+        let conn = lock_conn!(db.conn);
+        let ids: Vec<String> = conn
+            .prepare("SELECT request_id FROM proxy_request_logs ORDER BY request_id")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(ids, vec!["session:msg_ok1", "session:msg_ok2"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_bulk_import_commits_in_chunks() -> Result<(), AppError> {
+        use super::test_support::{clear_commit_hook, count_commits};
+        use std::sync::atomic::Ordering;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("bulk.jsonl");
+        write_bulk_claude_file(&file, 1_200);
+
+        let commits = count_commits(&db)?;
+        assert_eq!(sync_single_file(&db, &file)?, (1_200, 0));
+        let commits = commits.load(Ordering::SeqCst);
+        clear_commit_hook(&db)?;
+
+        // ceil(1200/200) = 6 批；同步进度随最后一批提交
+        assert!(commits <= 7, "1200 行提交了 {commits} 次");
+        assert_eq!(commits, 6);
+        assert_eq!(
+            get_sync_state(&db, &file.to_string_lossy())?.1,
+            1_200,
+            "同步进度必须随最后一批写入"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_file_import_notifies_once() -> Result<(), AppError> {
+        use crate::usage_events::test_support::take_notify_count;
+
+        let db = Database::memory()?;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("notify.jsonl");
+        write_bulk_claude_file(&file, 100);
+        take_notify_count();
+
+        assert_eq!(sync_single_file(&db, &file)?, (100, 0));
+        assert_eq!(take_notify_count(), 1, "一个文件只通知一次");
+
+        // 文件变化但没有任何行被写入：不通知
+        set_mtime_secs(&file, 1_900_000_100);
+        assert_eq!(sync_single_file(&db, &file)?, (0, 0));
+        assert_eq!(take_notify_count(), 0);
         Ok(())
     }
 }

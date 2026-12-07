@@ -21,7 +21,8 @@ use crate::services::session_usage::{
     SessionSyncResult,
 };
 use crate::services::session_usage_store::{
-    self, parse_session_timestamp, write_session_row, SessionUsageRow,
+    self, notify_if_imported, parse_session_timestamp, write_session_rows_batched,
+    OwnedSessionUsageRow, SessionUsageRow, SyncStateUpdate,
 };
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -415,7 +416,7 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     };
 
     let mut lines = CompleteJsonlLines::new(reader);
-    let mut imported: u32 = 0;
+    let mut rows: Vec<OwnedSessionUsageRow> = Vec::new();
     let mut skipped: u32 = 0;
 
     for (line_offset, line) in lines.by_ref() {
@@ -557,58 +558,59 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
 
-                match insert_codex_session_entry(
-                    db,
-                    &request_id,
+                rows.push(codex_session_row(
+                    request_id,
                     &delta,
                     &state.current_model,
                     state.thread_id.as_deref(),
                     timestamp.as_deref(),
-                ) {
-                    Ok(true) => imported += 1,
-                    Ok(false) => skipped += 1,
-                    Err(e) => {
-                        log::warn!("[CODEX-SYNC] 插入失败 ({}): {e}", request_id);
-                        skipped += 1;
-                    }
-                }
+                ));
             }
             _ => {}
         }
     }
 
-    // 更新同步状态：只记录完整消费的行。若末尾半截的 token_count 被计入 offset，
-    // 补全后它会在下次同步时被解析（推进 prev_total）却因 offset 被跳过插入，
-    // 该 delta 将永久丢失。
-    update_sync_state(db, &file_path_str, file_modified, lines.lines_consumed())?;
+    // 同步进度与最后一批行同事务提交：只记录完整消费的行。若末尾半截的 token_count
+    // 被计入 offset，补全后它会在下次同步时被解析（推进 prev_total）却因 offset 被
+    // 跳过插入，该 delta 将永久丢失。瞬时数据库错误时返回 Err、进度不变；下次从第 0
+    // 行重新解析以重建 prev_total，已提交的行按 request_id 去重。
+    let borrowed: Vec<SessionUsageRow> = rows.iter().map(OwnedSessionUsageRow::as_row).collect();
+    let stats = write_session_rows_batched(
+        db,
+        &session_usage_store::CODEX,
+        &borrowed,
+        Some(SyncStateUpdate {
+            file_path: &file_path_str,
+            last_modified: file_modified,
+            last_offset: lines.lines_consumed(),
+        }),
+    )?;
+    notify_if_imported(stats.imported());
 
-    Ok((imported, skipped))
+    Ok((stats.imported(), skipped + stats.skipped))
 }
 
-/// 写入单条 Codex 会话记录到 proxy_request_logs，返回是否确实写入了新行。
+/// 一条 Codex token_count 事件对应的会话用量行。
 ///
 /// Codex 行是累计值的 delta，一经写入不可变（[`session_usage_store::CODEX`]）。
-fn insert_codex_session_entry(
-    db: &Database,
-    request_id: &str,
+fn codex_session_row(
+    request_id: String,
     delta: &DeltaTokens,
     model: &str,
     session_id: Option<&str>,
     timestamp: Option<&str>,
-) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-    let row = SessionUsageRow {
+) -> OwnedSessionUsageRow {
+    OwnedSessionUsageRow {
         request_id,
-        model,
+        model: model.to_string(),
         input: delta.input,
         output: delta.output,
         cache_read: delta.cached_input,
         cache_creation: 0, // Codex 日志无此数据
-        session_id,
+        session_id: session_id.map(str::to_string),
         created_at: parse_session_timestamp(timestamp),
         cost_override: None,
-    };
-    Ok(write_session_row(&conn, &session_usage_store::CODEX, &row)?.is_imported())
+    }
 }
 
 #[cfg(test)]
@@ -958,7 +960,8 @@ mod tests {
         take_notify_count();
 
         assert_eq!(sync_single_codex_file(&db, &file)?, (2, 0));
-        assert_eq!(take_notify_count(), 2);
+        // DATA-06：每个文件至多通知一次（此前逐行通知）
+        assert_eq!(take_notify_count(), 1);
 
         set_mtime_secs(&file, 1_900_000_100);
         assert_eq!(sync_single_codex_file(&db, &file)?, (0, 0));
@@ -1082,15 +1085,16 @@ mod tests {
             cached_input: 1,
             output: 2,
         };
-        let inserted = insert_codex_session_entry(
-            &db,
-            "codex-session-dup",
+        let row = codex_session_row(
+            "codex-session-dup".to_string(),
             &delta,
             "gpt-5.4",
             Some("session-1"),
             Some("1970-01-01T00:16:45Z"),
-        )?;
-        assert!(!inserted);
+        );
+        let stats =
+            write_session_rows_batched(&db, &session_usage_store::CODEX, &[row.as_row()], None)?;
+        assert_eq!((stats.imported(), stats.skipped), (0, 1));
 
         let conn = lock_conn!(db.conn);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
@@ -1098,6 +1102,57 @@ mod tests {
         })?;
         assert_eq!(count, 1);
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_transient_failure_is_retried() -> Result<(), AppError> {
+        use crate::services::session_usage::test_support::{
+            clear_commit_hook, distinct_request_id_count, fail_nth_commit, request_log_count,
+            set_mtime_secs,
+        };
+        use crate::services::session_usage_store::SESSION_WRITE_CHUNK_ROWS;
+        use crate::usage_events::test_support::take_notify_count;
+
+        const EVENTS: u64 = 450;
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-retry.jsonl");
+        let file_key = file.to_string_lossy().to_string();
+        let mut values = vec![session_meta("parent", "parent"), turn_context()];
+        values.extend((1..=EVENTS).map(|i| token_count(i * 100, i * 40, i * 10)));
+        write_jsonl(&file, &values);
+        set_mtime_secs(&file, 1_900_000_000);
+        take_notify_count();
+
+        // 第 2 批提交失败（瞬时）：返回 Err，同步进度不变，第 1 批已提交
+        fail_nth_commit(&db, 2)?;
+        assert!(sync_single_codex_file(&db, &file).is_err());
+        assert_eq!(get_sync_state(&db, &file_key)?, (0, 0));
+        assert_eq!(request_log_count(&db)?, SESSION_WRITE_CHUNK_ROWS as i64);
+        assert_eq!(take_notify_count(), 1, "已提交的行仍需通知前端");
+
+        // 重试：从第 0 行重建 prev_total，已提交的行按 request_id 去重
+        clear_commit_hook(&db)?;
+        let chunk = SESSION_WRITE_CHUNK_ROWS as u32;
+        assert_eq!(
+            sync_single_codex_file(&db, &file)?,
+            (EVENTS as u32 - chunk, chunk)
+        );
+        assert_eq!(request_log_count(&db)?, EVENTS as i64);
+        assert_eq!(distinct_request_id_count(&db)?, EVENTS as i64);
+        assert_eq!(get_sync_state(&db, &file_key)?.1, EVENTS as i64 + 2);
+
+        // 每个事件的 delta 都按原值导入（重试没有改变 prev_total 基线）
+        let conn = lock_conn!(db.conn);
+        let totals: (i64, i64, i64) = conn.query_row(
+            "SELECT SUM(input_tokens), SUM(cache_read_tokens), SUM(output_tokens)
+             FROM proxy_request_logs",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let events = EVENTS as i64;
+        assert_eq!(totals, (events * 100, events * 40, events * 10));
         Ok(())
     }
 

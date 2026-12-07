@@ -13,15 +13,15 @@
 //! - 无需状态恢复：不依赖前一条消息的累计值
 //! - 天然去重：每条消息有唯一 id 字段
 
-use crate::database::{lock_conn, session_reimport_cutoff, Database};
+use crate::database::{session_reimport_cutoff, Database};
 use crate::error::AppError;
 use crate::gemini_config::get_gemini_dir;
 use crate::services::session_usage::{
-    get_sync_state, is_pruned_reimport, metadata_modified_nanos, update_sync_state,
-    SessionSyncResult,
+    get_sync_state, is_pruned_reimport, metadata_modified_nanos, SessionSyncResult,
 };
 use crate::services::session_usage_store::{
-    self, parse_session_timestamp, write_session_row, SessionUsageRow,
+    self, notify_if_imported, parse_session_timestamp, write_session_rows_batched,
+    OwnedSessionUsageRow, SessionUsageRow, SyncStateUpdate,
 };
 use chrono::Local;
 use std::fs;
@@ -161,7 +161,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
         None => return Ok((0, 0)),
     };
 
-    let mut imported: u32 = 0;
+    let mut rows: Vec<OwnedSessionUsageRow> = Vec::new();
     let mut skipped: u32 = 0;
     let mut gemini_msg_count: i64 = 0;
 
@@ -200,27 +200,30 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
         let session_id_str = session_id.as_deref().unwrap_or("unknown");
         let request_id = format!("gemini_session:{session_id_str}:{message_id}");
 
-        match insert_gemini_session_entry(
-            db,
-            &request_id,
+        rows.push(gemini_session_row(
+            request_id,
             &tokens,
             model,
             session_id.as_deref(),
             created_at,
-        ) {
-            Ok(true) => imported += 1,
-            Ok(false) => skipped += 1,
-            Err(e) => {
-                log::warn!("[GEMINI-SYNC] 插入失败 ({}): {e}", request_id);
-                skipped += 1;
-            }
-        }
+        ));
     }
 
-    // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, gemini_msg_count)?;
+    // 同步进度与最后一批行同事务提交；瞬时数据库错误时返回 Err、进度不变
+    let borrowed: Vec<SessionUsageRow> = rows.iter().map(OwnedSessionUsageRow::as_row).collect();
+    let stats = write_session_rows_batched(
+        db,
+        &session_usage_store::GEMINI,
+        &borrowed,
+        Some(SyncStateUpdate {
+            file_path: &file_path_str,
+            last_modified: file_modified,
+            last_offset: gemini_msg_count,
+        }),
+    )?;
+    notify_if_imported(stats.imported());
 
-    Ok((imported, skipped))
+    Ok((stats.imported(), skipped + stats.skipped))
 }
 
 /// 从 tokens JSON 对象中提取 token 数据
@@ -233,37 +236,35 @@ fn parse_gemini_tokens(tokens: &serde_json::Value) -> GeminiTokens {
     }
 }
 
-/// 写入单条 Gemini 会话记录到 proxy_request_logs，返回是否确实写入或更新了行。
+/// 一条 Gemini 消息对应的会话用量行。
 ///
 /// Gemini 每次 mtime 变化都会全量重读文件，同一消息若携带更大的 token，会经
 /// [`session_usage_store::GEMINI`] 的可升级策略原地更新（output 单调不减，不改他源行）。
-fn insert_gemini_session_entry(
-    db: &Database,
-    request_id: &str,
+fn gemini_session_row(
+    request_id: String,
     tokens: &GeminiTokens,
     model: &str,
     session_id: Option<&str>,
     created_at: i64,
-) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-    let row = SessionUsageRow {
+) -> OwnedSessionUsageRow {
+    OwnedSessionUsageRow {
         request_id,
-        model,
+        model: model.to_string(),
         input: tokens.input,
         // 合并 thoughts 到 output（思考 token 按输出计费）
         output: tokens.output.saturating_add(tokens.thoughts),
         cache_read: tokens.cached,
         cache_creation: 0,
-        session_id,
+        session_id: session_id.map(str::to_string),
         created_at,
         cost_override: None,
-    };
-    Ok(write_session_row(&conn, &session_usage_store::GEMINI, &row)?.is_imported())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::lock_conn;
     use crate::services::session_usage::test_support::set_mtime_secs;
     use tempfile::tempdir;
 
@@ -382,7 +383,8 @@ mod tests {
         take_notify_count();
 
         assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
-        assert_eq!(take_notify_count(), 2);
+        // DATA-06：每个文件至多通知一次（此前逐行通知）
+        assert_eq!(take_notify_count(), 1);
 
         // m1 token 变大 → 更新并计入 imported；m2 未变 → 跳过
         write_gemini_session(
@@ -546,15 +548,16 @@ mod tests {
             cached: 1,
             thoughts: 5,
         };
-        let inserted = insert_gemini_session_entry(
-            &db,
-            "gemini-session-dup",
+        let row = gemini_session_row(
+            "gemini-session-dup".to_string(),
             &tokens,
             "gemini-2.5-pro",
             Some("session-1"),
             parse_session_timestamp(Some("1970-01-01T00:16:45Z")),
-        )?;
-        assert!(!inserted);
+        );
+        let stats =
+            write_session_rows_batched(&db, &session_usage_store::GEMINI, &[row.as_row()], None)?;
+        assert_eq!((stats.imported(), stats.skipped), (0, 1));
 
         let conn = lock_conn!(db.conn);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {

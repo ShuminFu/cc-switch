@@ -8,7 +8,7 @@ use crate::provider::{Provider, ProviderManager};
 use indexmap::IndexMap;
 use rusqlite::{params, Connection};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tempfile::NamedTempFile;
 
 const LEGACY_SCHEMA_SQL: &str = r#"
@@ -1288,4 +1288,422 @@ fn init_leaves_override_dir_mode_unchanged() {
 
     assert_eq!(mode_of(&override_dir), 0o755);
     assert_eq!(mode_of(&override_dir.join("cc-switch.db")), 0o600);
+}
+
+// ---------------------------------------------------------------------------
+// Schema 一致性：全新安装 vs 升级安装 vs `Database::memory()`（DATA-17）
+//
+// 基线 = 生产环境的全新安装：空库上 `create_tables_on_conn` +
+// `apply_schema_migrations_on_conn`（`create_tables` 不写 user_version，所以全新安装
+// 也会在新建的表上跑完整条 v0→最新 迁移链）。升级安装则是在旧表上跑 `create_tables`
+// 再从其存储的版本开始迁移。两者的列与显式索引必须一致；已知差异只能写进下面带注释
+// 的白名单，且白名单条目过期（差异已消失）时测试同样失败。
+// ---------------------------------------------------------------------------
+
+/// 升级路径上已知、暂不修复的差异（`fixture`, `schema_diff` 条目）。
+/// 每条都要说明原因，并在路线图里有对应的后续工作；不要为此新增迁移。
+const KNOWN_DRIFT: &[(&str, &str)] = &[
+    // migrate_v0_to_v1 只补它列出的列，不含 providers.website_url：v0 表若没有该列，
+    // 升级后也不会有（create_tables 的 CREATE TABLE IF NOT EXISTS 不改已有表）。
+    ("v0", "column providers.website_url: missing"),
+    // 同上：migrate_v0_to_v1 补了 enabled_codex / enabled_gemini，却漏了 enabled_claude。
+    ("v0", "column mcp_servers.enabled_claude: missing"),
+];
+
+/// `Database::memory()` 只跑 `create_tables` 不跑迁移，因此缺少只由迁移添加的列。
+/// 必须与实际缺失的列完全一致：新增缺失列或条目过期都会让测试失败。
+const MEMORY_MISSING_COLUMNS: &[&str] = &[
+    // migrate_v1_to_v2 添加（供应商成本倍率），create_tables 的 providers 定义里没有。
+    "providers.cost_multiplier",
+    // migrate_v1_to_v2 添加（每日消费上限），create_tables 的 providers 定义里没有。
+    "providers.limit_daily_usd",
+    // migrate_v1_to_v2 添加（每月消费上限），create_tables 的 providers 定义里没有。
+    "providers.limit_monthly_usd",
+    // migrate_v1_to_v2 添加（供应商类型），create_tables 的 providers 定义里没有。
+    "providers.provider_type",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ColumnShape {
+    /// 大写后的声明类型
+    col_type: String,
+    notnull: bool,
+    /// 去掉一层 `'…'` / `"…"` 引号后的默认值表达式
+    default: Option<String>,
+    pk: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IndexShape {
+    unique: bool,
+    /// 键列（按索引顺序）；表达式列记为 `<expr>`，降序列带 ` DESC`
+    columns: Vec<String>,
+    /// 部分索引的 WHERE 子句（空白已归一化）
+    partial_where: Option<String>,
+}
+
+/// 一张表的形状：列按名排序（忽略列顺序：ADD COLUMN 迁移总是追加在末尾），
+/// 外加显式创建的索引（忽略主键/UNIQUE 约束的自动索引）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct TableShape {
+    columns: BTreeMap<String, ColumnShape>,
+    indexes: BTreeMap<String, IndexShape>,
+}
+
+type SchemaSnapshot = BTreeMap<String, TableShape>;
+
+fn strip_one_quote_level(value: &str) -> String {
+    for quote in ['\'', '"'] {
+        if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
+            return value[1..value.len() - 1].to_string();
+        }
+    }
+    value.to_string()
+}
+
+fn normalize_whitespace(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn partial_index_where(sql: &str) -> String {
+    let normalized = normalize_whitespace(sql);
+    match normalized.to_ascii_uppercase().rfind(" WHERE ") {
+        Some(pos) => normalized[pos + " WHERE ".len()..].to_string(),
+        None => normalized,
+    }
+}
+
+fn query_strings(conn: &Connection, sql: &str) -> Vec<String> {
+    conn.prepare(sql)
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("read rows")
+}
+
+fn table_columns(conn: &Connection, table: &str) -> BTreeMap<String, ColumnShape> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+        .expect("prepare table_info");
+    let columns = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(1)?,
+                ColumnShape {
+                    col_type: row.get::<_, String>(2)?.to_ascii_uppercase(),
+                    notnull: row.get::<_, i64>(3)? != 0,
+                    default: row
+                        .get::<_, Option<String>>(4)?
+                        .map(|value| strip_one_quote_level(&value)),
+                    pk: row.get(5)?,
+                },
+            ))
+        })
+        .expect("query table_info")
+        .collect::<Result<_, _>>()
+        .expect("read table_info");
+    columns
+}
+
+fn index_key_columns(conn: &Connection, index: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA index_xinfo(\"{index}\")"))
+        .expect("prepare index_xinfo");
+    let rows: Vec<(i64, Option<String>, bool, bool)> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get(1)?,
+                row.get(2)?,
+                row.get::<_, i64>(3)? != 0,
+                row.get::<_, i64>(5)? != 0,
+            ))
+        })
+        .expect("query index_xinfo")
+        .collect::<Result<_, _>>()
+        .expect("read index_xinfo");
+    rows.into_iter()
+        .filter(|(_, _, _, is_key)| *is_key)
+        .map(|(cid, name, desc, _)| {
+            let column = match (cid, name) {
+                (-2, _) => "<expr>".to_string(),
+                (_, Some(name)) => name,
+                (_, None) => "<rowid>".to_string(),
+            };
+            if desc {
+                format!("{column} DESC")
+            } else {
+                column
+            }
+        })
+        .collect()
+}
+
+fn table_indexes(conn: &Connection, table: &str) -> BTreeMap<String, IndexShape> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA index_list(\"{table}\")"))
+        .expect("prepare index_list");
+    let listed: Vec<(String, bool, String, bool)> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get(1)?,
+                row.get::<_, i64>(2)? != 0,
+                row.get(3)?,
+                row.get::<_, i64>(4)? != 0,
+            ))
+        })
+        .expect("query index_list")
+        .collect::<Result<_, _>>()
+        .expect("read index_list");
+
+    let mut indexes = BTreeMap::new();
+    for (name, unique, origin, partial) in listed {
+        // origin: c = CREATE INDEX；pk / u = 主键与 UNIQUE 约束的自动索引
+        if origin != "c" || name.starts_with("sqlite_autoindex_") {
+            continue;
+        }
+        let partial_where = partial.then(|| {
+            let sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [&name],
+                    |row| row.get(0),
+                )
+                .expect("read partial index sql");
+            partial_index_where(&sql)
+        });
+        let columns = index_key_columns(conn, &name);
+        indexes.insert(
+            name,
+            IndexShape {
+                unique,
+                columns,
+                partial_where,
+            },
+        );
+    }
+    indexes
+}
+
+/// 用户表（不含 `sqlite_*`，如 `sqlite_sequence`）的列与显式索引快照。
+fn schema_snapshot(conn: &Connection) -> SchemaSnapshot {
+    query_strings(
+        conn,
+        "SELECT name FROM sqlite_master
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .into_iter()
+    .map(|table| {
+        let shape = TableShape {
+            columns: table_columns(conn, &table),
+            indexes: table_indexes(conn, &table),
+        };
+        (table, shape)
+    })
+    .collect()
+}
+
+/// `expected` → `actual` 的差异，每条一行：`table t: missing|unexpected`、
+/// `column t.c: missing|unexpected|<expected> != <actual>`、`index t.i: …`。
+fn schema_diff(expected: &SchemaSnapshot, actual: &SchemaSnapshot) -> BTreeSet<String> {
+    fn diff_maps<V: PartialEq + std::fmt::Debug>(
+        kind: &str,
+        table: &str,
+        expected: &BTreeMap<String, V>,
+        actual: &BTreeMap<String, V>,
+        out: &mut BTreeSet<String>,
+    ) {
+        for name in expected.keys().chain(actual.keys()) {
+            match (expected.get(name), actual.get(name)) {
+                (Some(e), Some(a)) if e != a => {
+                    out.insert(format!("{kind} {table}.{name}: {e:?} != {a:?}"));
+                }
+                (Some(_), None) => {
+                    out.insert(format!("{kind} {table}.{name}: missing"));
+                }
+                (None, Some(_)) => {
+                    out.insert(format!("{kind} {table}.{name}: unexpected"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let empty = TableShape::default();
+    let mut out = BTreeSet::new();
+    for table in expected.keys().chain(actual.keys()) {
+        let exp = expected.get(table);
+        let act = actual.get(table);
+        match (exp, act) {
+            (Some(_), None) => {
+                out.insert(format!("table {table}: missing"));
+            }
+            (None, Some(_)) => {
+                out.insert(format!("table {table}: unexpected"));
+            }
+            _ => {}
+        }
+        let (exp, act) = (exp.unwrap_or(&empty), act.unwrap_or(&empty));
+        diff_maps("column", table, &exp.columns, &act.columns, &mut out);
+        diff_maps("index", table, &exp.indexes, &act.indexes, &mut out);
+    }
+    out
+}
+
+/// 断言差异与白名单完全一致：多出的差异与过期的白名单条目都会失败。
+fn assert_diff_matches_allowlist(
+    context: &str,
+    diff: &BTreeSet<String>,
+    allowed: &BTreeSet<String>,
+) {
+    let unexpected: Vec<&String> = diff.difference(allowed).collect();
+    let stale: Vec<&String> = allowed.difference(diff).collect();
+    assert!(
+        unexpected.is_empty() && stale.is_empty(),
+        "{context}: schema drift does not match the allowlist\n\
+         new drift (fix the schema, or document it in the allowlist): {unexpected:#?}\n\
+         stale allowlist entries (drift is gone, delete them): {stale:#?}"
+    );
+}
+
+fn known_drift(fixture: &str) -> BTreeSet<String> {
+    KNOWN_DRIFT
+        .iter()
+        .filter(|(f, _)| *f == fixture)
+        .map(|(_, entry)| entry.to_string())
+        .collect()
+}
+
+/// 与 `Database::init` 相同的连接设置。
+fn production_like_conn() -> Connection {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute("PRAGMA foreign_keys = ON;", [])
+        .expect("enable foreign keys");
+    conn
+}
+
+/// 每次启动时 `Database::init` 对表结构做的事：建表、迁移、补齐内置定价。
+fn run_startup_schema_steps(conn: &Connection) {
+    Database::create_tables_on_conn(conn).expect("create tables");
+    Database::apply_schema_migrations_on_conn(conn).expect("apply migrations");
+    Database::ensure_model_pricing_seeded_on_conn(conn).expect("seed model pricing");
+}
+
+fn fresh_install_conn() -> Connection {
+    let conn = production_like_conn();
+    run_startup_schema_steps(&conn);
+    conn
+}
+
+fn upgraded_install_conn(legacy_sql: &str, user_version: i32) -> Connection {
+    let conn = production_like_conn();
+    conn.execute_batch(legacy_sql).expect("seed legacy schema");
+    Database::set_user_version(&conn, user_version).expect("set legacy user_version");
+    run_startup_schema_steps(&conn);
+    conn
+}
+
+fn row_count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+        row.get(0)
+    })
+    .expect("count rows")
+}
+
+#[test]
+fn fresh_and_migrated_v0_schemas_match() {
+    let baseline = schema_snapshot(&fresh_install_conn());
+    let migrated = upgraded_install_conn(LEGACY_SCHEMA_SQL, 0);
+    assert_eq!(
+        Database::get_user_version(&migrated).expect("user_version"),
+        SCHEMA_VERSION
+    );
+
+    assert_diff_matches_allowlist(
+        "v0 (LEGACY_SCHEMA_SQL) upgrade",
+        &schema_diff(&baseline, &schema_snapshot(&migrated)),
+        &known_drift("v0"),
+    );
+}
+
+#[test]
+fn fresh_and_migrated_v1_schemas_match() {
+    let baseline = schema_snapshot(&fresh_install_conn());
+    let migrated = upgraded_install_conn(V3_8_SCHEMA_V1_SQL, 1);
+    assert_eq!(
+        Database::get_user_version(&migrated).expect("user_version"),
+        SCHEMA_VERSION
+    );
+
+    assert_diff_matches_allowlist(
+        "v1 (V3_8_SCHEMA_V1_SQL) upgrade",
+        &schema_diff(&baseline, &schema_snapshot(&migrated)),
+        &known_drift("v1"),
+    );
+}
+
+#[test]
+fn migrations_are_idempotent() {
+    // 每次启动都会在已是最新版本的库上再跑一遍 create_tables + 迁移
+    for (label, conn) in [
+        ("fresh install", fresh_install_conn()),
+        ("v1 upgrade", upgraded_install_conn(V3_8_SCHEMA_V1_SQL, 1)),
+    ] {
+        let snapshot = schema_snapshot(&conn);
+        let version = Database::get_user_version(&conn).expect("user_version");
+        let pricing_rows = row_count(&conn, "model_pricing");
+        let proxy_rows = row_count(&conn, "proxy_config");
+        assert_eq!(version, SCHEMA_VERSION, "{label}");
+        assert!(pricing_rows > 0, "{label}: model_pricing must be seeded");
+        assert_eq!(proxy_rows, 4, "{label}: one proxy_config row per app");
+
+        run_startup_schema_steps(&conn);
+
+        let diff = schema_diff(&snapshot, &schema_snapshot(&conn));
+        assert!(
+            diff.is_empty(),
+            "{label}: second run changed the schema: {diff:#?}"
+        );
+        assert_eq!(
+            Database::get_user_version(&conn).expect("user_version"),
+            version,
+            "{label}"
+        );
+        assert_eq!(row_count(&conn, "model_pricing"), pricing_rows, "{label}");
+        assert_eq!(row_count(&conn, "proxy_config"), proxy_rows, "{label}");
+    }
+}
+
+#[test]
+fn memory_schema_matches_production_except_allowlist() {
+    let baseline = schema_snapshot(&fresh_install_conn());
+    let db = Database::memory().expect("create memory db");
+    let memory = {
+        let conn = db.conn.lock().expect("lock conn");
+        schema_snapshot(&conn)
+    };
+
+    // memory() 的每张表、每一列都必须存在于生产 schema 中
+    for (table, shape) in &memory {
+        let production = baseline
+            .get(table)
+            .unwrap_or_else(|| panic!("memory() table {table} does not exist in production"));
+        for column in shape.columns.keys() {
+            assert!(
+                production.columns.contains_key(column),
+                "memory() column {table}.{column} does not exist in production"
+            );
+        }
+    }
+
+    // 其余差异只允许是白名单里的缺失列（同名列的类型/默认值、索引都必须一致）
+    let allowed: BTreeSet<String> = MEMORY_MISSING_COLUMNS
+        .iter()
+        .map(|column| format!("column {column}: missing"))
+        .collect();
+    assert_diff_matches_allowlist(
+        "Database::memory()",
+        &schema_diff(&baseline, &memory),
+        &allowed,
+    );
 }
