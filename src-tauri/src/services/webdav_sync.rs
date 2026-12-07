@@ -196,7 +196,8 @@ pub async fn download(
     )
     .await?;
 
-    // Apply snapshot (off the async workers: unzip, skills backup and SQL import block)
+    // Apply snapshot (off the async workers: unzip and SQL import block; the skills
+    // swap is a rename)
     run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);

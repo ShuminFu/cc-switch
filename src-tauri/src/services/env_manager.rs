@@ -70,6 +70,27 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
     Ok(backup_info)
 }
 
+/// Shell config edits grouped by physical file: `(key, write path, items)`.
+///
+/// Several allow-listed paths can be one file (e.g. `~/.bash_profile ->
+/// ~/.bashrc`), and conflicts can name it through any of them. All edits to
+/// one file must be planned from a single read and written once; otherwise a
+/// later write through one alias, planned from the original content, undoes
+/// the edits written through another. The key is the canonical path (the
+/// literal path when it cannot be resolved). Writes go through the first
+/// literal, allow-listed path seen, so `atomic_write` keeps the symlink.
+#[cfg(not(target_os = "windows"))]
+type FileGroups<T> = Vec<(PathBuf, PathBuf, Vec<T>)>;
+
+#[cfg(not(target_os = "windows"))]
+fn push_to_file_group<T>(groups: &mut FileGroups<T>, path: PathBuf, item: T) {
+    let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    match groups.iter_mut().find(|(k, _, _)| *k == key) {
+        Some((_, _, items)) => items.push(item),
+        None => groups.push((key, path, vec![item])),
+    }
+}
+
 /// Validate the conflicts and compute the new content of every shell config
 /// file they touch, without writing anything.
 #[cfg(not(target_os = "windows"))]
@@ -77,20 +98,18 @@ fn plan_file_deletions(
     conflicts: &[EnvConflict],
     home: &Path,
 ) -> Result<Vec<(PathBuf, String)>, String> {
-    let mut per_file: Vec<(PathBuf, Vec<LineTarget>)> = Vec::new();
+    let mut per_file: FileGroups<LineTarget> = Vec::new();
     for conflict in conflicts {
         match conflict.source_type.as_str() {
             "file" => {
+                // The allow-list check stays on the literal path.
                 let (path, line) = allowed_source_path(&conflict.source_path, home)?;
                 let target = (
                     line,
                     conflict.var_name.as_str(),
                     conflict.raw_line.as_deref(),
                 );
-                match per_file.iter_mut().find(|(p, _)| *p == path) {
-                    Some((_, targets)) => targets.push(target),
-                    None => per_file.push((path, vec![target])),
-                }
+                push_to_file_group(&mut per_file, path, target);
             }
             // On Unix, process environment variables cannot be deleted.
             "system" => {}
@@ -98,9 +117,11 @@ fn plan_file_deletions(
         }
     }
 
+    // Line numbers seen through different aliases refer to the same lines,
+    // so one `remove_lines` pass over all of them is correct.
     per_file
         .into_iter()
-        .map(|(path, targets)| {
+        .map(|(_, path, targets)| {
             let content = fs::read_to_string(&path)
                 .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
             let new_content = remove_lines(&content, &targets)
@@ -393,20 +414,17 @@ fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
 }
 
 /// Validate every conflict first, then append the restored lines to each
-/// allow-listed shell config file in one atomic write per file.
+/// allow-listed shell config file in one atomic write per physical file.
 #[cfg(not(target_os = "windows"))]
 fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
     let home = crate::config::get_home_dir();
-    let mut per_file: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut per_file: FileGroups<(usize, String)> = Vec::new();
     for conflict in conflicts {
         match conflict.source_type.as_str() {
             "file" => {
-                let (path, _) = allowed_source_path(&conflict.source_path, &home)?;
+                let (path, line_no) = allowed_source_path(&conflict.source_path, &home)?;
                 let line = restore_line(conflict)?;
-                match per_file.iter_mut().find(|(p, _)| *p == path) {
-                    Some((_, lines)) => lines.push(line),
-                    None => per_file.push((path, vec![line])),
-                }
+                push_to_file_group(&mut per_file, path, (line_no, line));
             }
             // Process environment variables were never deleted on Unix.
             "system" => {}
@@ -415,11 +433,16 @@ fn restore_conflicts(conflicts: &[EnvConflict]) -> Result<(), String> {
     }
 
     let mut planned = Vec::with_capacity(per_file.len());
-    for (path, lines) in per_file {
+    for (_, path, lines) in per_file {
         let mut content = fs::read_to_string(&path)
             .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
-        for line in &lines {
-            content = append_line(&content, line);
+        // The same original line listed under several aliases was removed
+        // once, so it is restored once.
+        let mut seen = BTreeSet::new();
+        for (line_no, line) in &lines {
+            if seen.insert((*line_no, line.as_str())) {
+                content = append_line(&content, line);
+            }
         }
         planned.push((path, content));
     }
@@ -858,6 +881,97 @@ mod tests {
 
             assert!(fs::symlink_metadata(&rc).unwrap().file_type().is_symlink());
             assert_eq!(fs::read_to_string(&target).unwrap(), "A=1\n");
+        }
+
+        /// `~/.bash_profile -> ~/.bashrc` (a common dotfiles layout): the two
+        /// allow-listed paths are one physical file.
+        fn symlinked_bash_pair(home: &TestHome, content: &str) -> (PathBuf, PathBuf) {
+            let bashrc = home.path().join(".bashrc");
+            fs::write(&bashrc, content).unwrap();
+            let profile = home.path().join(".bash_profile");
+            std::os::unix::fs::symlink(&bashrc, &profile).unwrap();
+            (bashrc, profile)
+        }
+
+        fn conflict_at(conflicts: &[EnvConflict], rc: &Path, line: usize) -> EnvConflict {
+            let source = format!("{}:{line}", rc.display());
+            conflicts
+                .iter()
+                .find(|c| c.source_path == source)
+                .unwrap_or_else(|| panic!("no conflict at {source}"))
+                .clone()
+        }
+
+        #[test]
+        #[serial]
+        fn delete_through_symlinked_alias_pair_keeps_both_deletions() {
+            let home = TestHome::new();
+            let original =
+                "# rc\nA=1\nexport ANTHROPIC_API_KEY=sk-secret\nB=2\nexport ANTHROPIC_BASE_URL=https://x\n";
+            let (bashrc, profile) = symlinked_bash_pair(&home, original);
+
+            // Frontend state (or an older checker) can list the same lines
+            // under both aliases; the user picks one line under each.
+            let selected = vec![
+                conflict_at(&conflicts_for(&bashrc), &bashrc, 3),
+                conflict_at(&conflicts_for(&profile), &profile, 5),
+            ];
+            let backup = delete_env_vars(selected).expect("delete");
+            assert_eq!(backup.conflicts.len(), 2);
+
+            assert!(fs::symlink_metadata(&profile)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(fs::read_to_string(&bashrc).unwrap(), "# rc\nA=1\nB=2\n");
+
+            // Restoring a backup that holds lines under both aliases brings
+            // both lines back.
+            restore_from_backup(backup.backup_path).unwrap();
+            let restored = fs::read_to_string(&bashrc).unwrap();
+            assert_eq!(
+                restored,
+                "# rc\nA=1\nB=2\nexport ANTHROPIC_API_KEY=sk-secret\nexport ANTHROPIC_BASE_URL=https://x\n"
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn delete_and_restore_same_line_under_both_aliases_happens_once() {
+            let home = TestHome::new();
+            let original = "A=1\nexport ANTHROPIC_API_KEY=sk-secret\nB=2\n";
+            let (bashrc, profile) = symlinked_bash_pair(&home, original);
+
+            // "Select all" with the line listed under both aliases.
+            let mut selected = conflicts_for(&bashrc);
+            selected.extend(conflicts_for(&profile));
+            assert_eq!(selected.len(), 2);
+            let backup = delete_env_vars(selected).expect("delete");
+            assert_eq!(fs::read_to_string(&bashrc).unwrap(), "A=1\nB=2\n");
+
+            // The line was removed once, so it is restored once.
+            restore_from_backup(backup.backup_path).unwrap();
+            assert_eq!(
+                fs::read_to_string(&bashrc).unwrap(),
+                "A=1\nB=2\nexport ANTHROPIC_API_KEY=sk-secret\n"
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn checker_lists_a_symlinked_rc_pair_once() {
+            let home = TestHome::new();
+            let (bashrc, _profile) =
+                symlinked_bash_pair(&home, "A=1\nexport ANTHROPIC_API_KEY=sk-secret\n");
+
+            let home_prefix = home.path().display().to_string();
+            let listed: Vec<String> = crate::services::env_checker::check_env_conflicts("claude")
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.source_type == "file" && c.source_path.starts_with(&home_prefix))
+                .map(|c| c.source_path)
+                .collect();
+            assert_eq!(listed, vec![format!("{}:2", bashrc.display())]);
         }
 
         #[test]

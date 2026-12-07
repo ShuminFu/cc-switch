@@ -157,8 +157,16 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
 fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
     let home = crate::config::get_home_dir();
     let mut conflicts = Vec::new();
+    let mut scanned = std::collections::HashSet::new();
 
     for file_path in shell_config_candidates(&home) {
+        // A symlinked pair (e.g. `~/.bash_profile -> ~/.bashrc`) is one file:
+        // list its assignments once, under the first path scanned.
+        if let Ok(canonical) = fs::canonicalize(&file_path) {
+            if !scanned.insert(canonical) {
+                continue;
+            }
+        }
         if let Ok(content) = fs::read_to_string(&file_path) {
             conflicts.extend(scan_shell_config(&file_path, &content, keywords));
         }
