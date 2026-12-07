@@ -8,9 +8,19 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "i18next";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import { sessionsApi } from "@/lib/api/sessions";
+import { usageApi } from "@/lib/api/usage";
 import type { SessionMessage, SessionMeta } from "@/types";
 import { setSessionFixtures } from "../msw/state";
 
@@ -679,5 +689,128 @@ describe("SessionManagerPage", () => {
     ).toBeInTheDocument();
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalled();
+  });
+});
+
+describe("SessionManagerPage Markdown export", () => {
+  const sessions: SessionMeta[] = [
+    {
+      providerId: "codex",
+      sessionId: "codex-export-1",
+      title: "Export Session",
+      projectDir: "/mock/codex",
+      createdAt: Date.UTC(2026, 0, 2),
+      lastActiveAt: Date.UTC(2026, 0, 3),
+      sourcePath: "/mock/codex/export-1.jsonl",
+    },
+  ];
+  const messages: Record<string, SessionMessage[]> = {
+    "codex:/mock/codex/export-1.jsonl": [
+      { role: "user", content: "first question", ts: Date.UTC(2026, 0, 2) },
+      { role: "assistant", content: "first answer" },
+    ],
+  };
+
+  let saveTextExportSpy: MockInstance<typeof usageApi.saveTextExport>;
+
+  beforeEach(() => {
+    toastSuccessMock.mockReset();
+    toastErrorMock.mockReset();
+    Element.prototype.scrollIntoView = vi.fn();
+    setSessionFixtures(sessions, messages);
+    saveTextExportSpy = vi.spyOn(usageApi, "saveTextExport");
+  });
+
+  afterEach(() => {
+    saveTextExportSpy.mockRestore();
+  });
+
+  const clickExport = async () => {
+    const button = await screen.findByRole("button", {
+      name: "sessionManager.exportMarkdown",
+    });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    // The mocked save settles at once; flush the whole export inside act.
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    return button;
+  };
+
+  it("saves the transcript as Markdown and reports the saved path", async () => {
+    saveTextExportSpy.mockResolvedValue("/tmp/s.md");
+    renderPage();
+
+    await clickExport();
+
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "sessionManager.exportSuccess",
+      ),
+    );
+    expect(saveTextExportSpy).toHaveBeenCalledTimes(1);
+    const [defaultName, content, format] = saveTextExportSpy.mock.calls[0];
+    expect(defaultName).toMatch(/^session-codex-Export-Session-\d{8}\.md$/);
+    expect(content).toMatch(/^# Export Session\n/);
+    expect(content).toContain("first question");
+    expect(content.indexOf("first question")).toBeLessThan(
+      content.indexOf("first answer"),
+    );
+    expect(format).toBe("markdown");
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("shows no toast when the save dialog is cancelled", async () => {
+    saveTextExportSpy.mockResolvedValue(null);
+    renderPage();
+
+    const button = await clickExport();
+
+    expect(saveTextExportSpy).toHaveBeenCalledTimes(1);
+    expect(button).not.toBeDisabled();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("reports the backend error when the export fails", async () => {
+    i18n.addResource(
+      "zh",
+      "translation",
+      "sessionManager.exportFailed",
+      "导出会话记录失败：{{error}}",
+    );
+    saveTextExportSpy.mockRejectedValue("disk full");
+    try {
+      renderPage();
+
+      await clickExport();
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
+      expect(toastErrorMock.mock.calls[0][0]).toContain("disk full");
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+    } finally {
+      i18n.removeResourceBundle("zh", "translation");
+      i18n.addResourceBundle("zh", "translation", {});
+    }
+  });
+
+  it("disables the export actions for a session without messages", async () => {
+    setSessionFixtures(sessions, {});
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Export Session" }),
+      ).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("sessionManager.emptySession")).toBeVisible(),
+    );
+    expect(
+      screen.getByRole("button", { name: "sessionManager.exportMarkdown" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "sessionManager.copyMarkdown" }),
+    ).toBeDisabled();
   });
 });

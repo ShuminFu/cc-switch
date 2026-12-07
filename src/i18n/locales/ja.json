@@ -983,7 +983,13 @@
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
-    "collapseContent": "折りたたむ"
+    "collapseContent": "折りたたむ",
+    "createdAt": "作成日時",
+    "exportMarkdown": "Markdown をエクスポート",
+    "copyMarkdown": "Markdown としてコピー",
+    "markdownCopied": "セッション記録を Markdown としてコピーしました",
+    "exportSuccess": "セッション記録を {{path}} にエクスポートしました",
+    "exportFailed": "セッション記録のエクスポートに失敗しました: {{error}}"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

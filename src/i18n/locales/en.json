@@ -983,7 +983,13 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "createdAt": "Created",
+    "exportMarkdown": "Export Markdown",
+    "copyMarkdown": "Copy transcript as Markdown",
+    "markdownCopied": "Transcript copied as Markdown",
+    "exportSuccess": "Transcript exported to {{path}}",
+    "exportFailed": "Failed to export transcript: {{error}}"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

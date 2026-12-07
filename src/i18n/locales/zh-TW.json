@@ -983,7 +983,13 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "createdAt": "建立時間",
+    "exportMarkdown": "匯出 Markdown",
+    "copyMarkdown": "複製為 Markdown",
+    "markdownCopied": "已將工作階段紀錄複製為 Markdown",
+    "exportSuccess": "工作階段紀錄已匯出至 {{path}}",
+    "exportFailed": "匯出工作階段紀錄失敗：{{error}}"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

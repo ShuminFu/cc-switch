@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tauri::State;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::commands::sync_support::{
     post_sync_warning_from_result, run_post_import_sync, success_payload_with_warning,
@@ -75,20 +75,34 @@ pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<V
 
 // ─── File dialogs ────────────────────────────────────────────
 
+/// Runs a blocking native file dialog on the blocking thread pool, so an open
+/// dialog does not park an async runtime worker (shared with the local proxy)
+/// for as long as the user keeps it open. Returns the picked path, or `None`
+/// when the dialog is cancelled.
+async fn run_dialog<F>(show: F) -> Result<Option<String>, String>
+where
+    F: FnOnce() -> Option<FilePath> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(show)
+        .await
+        .map(|picked| picked.map(|p| p.to_string()))
+        .map_err(|e| format!("File dialog failed: {e}"))
+}
+
 /// 保存文件对话框
 #[tauri::command]
 pub async fn save_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     #[allow(non_snake_case)] defaultName: String,
 ) -> Result<Option<String>, String> {
-    let dialog = app.dialog();
-    let result = dialog
-        .file()
-        .add_filter("SQL", &["sql"])
-        .set_file_name(&defaultName)
-        .blocking_save_file();
-
-    Ok(result.map(|p| p.to_string()))
+    run_dialog(move || {
+        app.dialog()
+            .file()
+            .add_filter("SQL", &["sql"])
+            .set_file_name(&defaultName)
+            .blocking_save_file()
+    })
+    .await
 }
 
 /// Upper bound for `save_text_export` payloads.
@@ -108,7 +122,23 @@ fn write_export_file(path: &Path, content: &str) -> Result<(), AppError> {
     crate::config::write_text_file(path, content)
 }
 
-/// Ask the user where to save a CSV export, then write `content` there.
+/// Save-dialog filter (label, extensions) for a `save_text_export` format.
+/// A missing format means CSV, the original export format.
+fn export_filter(
+    format: Option<&str>,
+) -> Result<(&'static str, &'static [&'static str]), AppError> {
+    match format {
+        None | Some("csv") => Ok(("CSV", &["csv"])),
+        Some("markdown") => Ok(("Markdown", &["md"])),
+        Some(other) => Err(AppError::InvalidInput(format!(
+            "unsupported export format: {other}"
+        ))),
+    }
+}
+
+/// Ask the user where to save a CSV or Markdown export, then write `content`
+/// there. `format` (`"csv"` or `"markdown"`, CSV when absent) selects the
+/// dialog's file-type filter.
 ///
 /// The path always comes from the native save dialog, never from the
 /// frontend. Returns `Ok(None)` when the dialog is cancelled.
@@ -117,14 +147,16 @@ pub async fn save_text_export<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     #[allow(non_snake_case)] defaultName: String,
     content: String,
+    format: Option<String>,
 ) -> Result<Option<String>, String> {
+    let (filter_name, extensions) = export_filter(format.as_deref()).map_err(|e| e.to_string())?;
     ensure_text_export_size(content.len()).map_err(|e| e.to_string())?;
 
     tauri::async_runtime::spawn_blocking(move || {
         let Some(picked) = app
             .dialog()
             .file()
-            .add_filter("CSV", &["csv"])
+            .add_filter(filter_name, extensions)
             .set_file_name(&defaultName)
             .blocking_save_file()
         else {
@@ -147,13 +179,13 @@ pub async fn save_text_export<R: tauri::Runtime>(
 pub async fn open_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Option<String>, String> {
-    let dialog = app.dialog();
-    let result = dialog
-        .file()
-        .add_filter("SQL", &["sql"])
-        .blocking_pick_file();
-
-    Ok(result.map(|p| p.to_string()))
+    run_dialog(move || {
+        app.dialog()
+            .file()
+            .add_filter("SQL", &["sql"])
+            .blocking_pick_file()
+    })
+    .await
 }
 
 /// 打开 ZIP 文件选择对话框
@@ -161,13 +193,13 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
 pub async fn open_zip_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Option<String>, String> {
-    let dialog = app.dialog();
-    let result = dialog
-        .file()
-        .add_filter("ZIP / Skill", &["zip", "skill"])
-        .blocking_pick_file();
-
-    Ok(result.map(|p| p.to_string()))
+    run_dialog(move || {
+        app.dialog()
+            .file()
+            .add_filter("ZIP / Skill", &["zip", "skill"])
+            .blocking_pick_file()
+    })
+    .await
 }
 
 // ─── Database backup management ─────────────────────────────
@@ -235,6 +267,37 @@ mod tests {
 
         let err = ensure_text_export_size(MAX_TEXT_EXPORT_BYTES + 1).unwrap_err();
         assert!(matches!(err, AppError::InvalidInput(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn export_filter_defaults_to_csv() {
+        assert_eq!(export_filter(None).unwrap(), ("CSV", &["csv"][..]));
+        assert_eq!(export_filter(Some("csv")).unwrap(), ("CSV", &["csv"][..]));
+    }
+
+    #[test]
+    fn export_filter_maps_markdown_to_md() {
+        assert_eq!(
+            export_filter(Some("markdown")).unwrap(),
+            ("Markdown", &["md"][..])
+        );
+    }
+
+    #[test]
+    fn export_filter_rejects_unknown_formats() {
+        let err = export_filter(Some("exe")).unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn run_dialog_maps_some_and_none() {
+        let path = PathBuf::from("/tmp/x.sql");
+        let expected = path.display().to_string();
+        let picked = run_dialog(move || Some(FilePath::Path(path))).await;
+        assert_eq!(picked, Ok(Some(expected)));
+
+        let cancelled = run_dialog(|| None).await;
+        assert_eq!(cancelled, Ok(None));
     }
 
     #[test]
