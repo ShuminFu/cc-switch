@@ -57,7 +57,7 @@ pub use mcp::{
 };
 pub use prompt::Prompt;
 pub use prompt_files::prompt_file_path;
-pub use provider::{Provider, ProviderMeta};
+pub use provider::{Provider, ProviderMeta, UniversalProvider, UniversalProviderApps};
 pub use services::{
     profile::{ProfilePayload, ProfileScope, ProfileService},
     provider::reapply_current_codex_official_live,

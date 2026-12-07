@@ -105,6 +105,84 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
     Ok(true)
 }
 
+/// Project the (already saved) effective current provider of a switch-mode app
+/// to its live config, exactly as a provider save does.
+///
+/// - When proxy takeover owns live (a live backup row exists or live carries
+///   takeover placeholders, including the activation window before
+///   `proxy_config.enabled` is committed), only the restore backup is updated
+///   (Claude Desktop writes its profile directly), followed by the proxy-safe
+///   live refresh for Claude/Codex while the proxy is running.
+/// - Otherwise live is rewritten with the common config and this app's MCP
+///   servers are re-projected (failures there are only logged).
+pub(crate) fn apply_current_provider_to_live(
+    state: &AppState,
+    app_type: &AppType,
+    provider: &Provider,
+) -> Result<(), AppError> {
+    // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
+    // - 不直接走普通 Live 写入逻辑
+    // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
+    let has_live_backup = futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
+        .ok()
+        .flatten()
+        .is_some();
+    let live_taken_over = state
+        .proxy_service
+        .detect_takeover_in_live_config_for_app(app_type);
+    // Backup or live placeholders mean the live file is currently owned
+    // by proxy takeover, including the short activation window before
+    // proxy_config.enabled is committed.
+    let should_sync_via_proxy = has_live_backup || live_taken_over;
+
+    if should_sync_via_proxy {
+        if matches!(app_type, AppType::ClaudeDesktop) {
+            write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
+        } else {
+            futures::executor::block_on(
+                state
+                    .proxy_service
+                    .update_live_backup_from_provider(app_type.as_str(), provider),
+            )
+            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+        }
+
+        if futures::executor::block_on(state.proxy_service.is_running()) {
+            if matches!(app_type, AppType::Claude) {
+                futures::executor::block_on(
+                    state
+                        .proxy_service
+                        .sync_claude_live_from_provider_while_proxy_active(provider),
+                )
+                .map_err(|e| AppError::Message(format!("同步 Claude Live 配置失败: {e}")))?;
+            } else if live_taken_over && matches!(app_type, AppType::Codex) {
+                // Codex model mappings are projected into a generated
+                // model_catalog_json file. Refresh takeover-owned Live
+                // immediately so adding/removing mappings cannot leave
+                // the previous catalog pointer and capabilities active.
+                futures::executor::block_on(
+                    state
+                        .proxy_service
+                        .sync_codex_live_from_provider_while_proxy_active(provider),
+                )
+                .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
+            }
+        }
+    } else {
+        write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
+        // 重写 live 后只重投影本应用的 MCP：全量 sync_all_enabled 会把
+        // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）牵连进保存
+        // 流程。走到这里 DB 与 live 都已按新配置落盘，保存事实上已
+        // 成功；投影失败降级为警告，避免制造"保存失败"假象（MCP
+        // 投影可自愈：下次切换 / 任一 MCP 启停都会重新投影）。
+        if let Err(err) = McpService::sync_enabled_for_app(state, app_type) {
+            log::warn!("保存供应商后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}");
+        }
+    }
+
+    Ok(())
+}
+
 /// Provider business logic service
 pub struct ProviderService;
 
@@ -2437,70 +2515,7 @@ impl ProviderService {
         let is_current = effective_current.as_deref() == Some(provider.id.as_str());
 
         if is_current {
-            // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
-            // - 不直接走普通 Live 写入逻辑
-            // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
-            let has_live_backup =
-                futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                    .ok()
-                    .flatten()
-                    .is_some();
-            let live_taken_over = state
-                .proxy_service
-                .detect_takeover_in_live_config_for_app(&app_type);
-            // Backup or live placeholders mean the live file is currently owned
-            // by proxy takeover, including the short activation window before
-            // proxy_config.enabled is committed.
-            let should_sync_via_proxy = has_live_backup || live_taken_over;
-
-            if should_sync_via_proxy {
-                if matches!(app_type, AppType::ClaudeDesktop) {
-                    write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
-                } else {
-                    futures::executor::block_on(
-                        state
-                            .proxy_service
-                            .update_live_backup_from_provider(app_type.as_str(), &provider),
-                    )
-                    .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
-                }
-
-                if futures::executor::block_on(state.proxy_service.is_running()) {
-                    if matches!(app_type, AppType::Claude) {
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_claude_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| {
-                            AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
-                        })?;
-                    } else if live_taken_over && matches!(app_type, AppType::Codex) {
-                        // Codex model mappings are projected into a generated
-                        // model_catalog_json file. Refresh takeover-owned Live
-                        // immediately so adding/removing mappings cannot leave
-                        // the previous catalog pointer and capabilities active.
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_codex_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
-                    }
-                }
-            } else {
-                write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
-                // 重写 live 后只重投影本应用的 MCP：全量 sync_all_enabled 会把
-                // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）牵连进保存
-                // 流程。走到这里 DB 与 live 都已按新配置落盘，保存事实上已
-                // 成功；投影失败降级为警告，避免制造"保存失败"假象（MCP
-                // 投影可自愈：下次切换 / 任一 MCP 启停都会重新投影）。
-                if let Err(err) = McpService::sync_enabled_for_app(state, &app_type) {
-                    log::warn!(
-                        "保存供应商后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}"
-                    );
-                }
-            }
+            apply_current_provider_to_live(state, &app_type, &provider)?;
         }
 
         Ok(true)
@@ -2560,16 +2575,32 @@ impl ProviderService {
         }
 
         // For other apps: Check both local settings and database
-        let local_current = crate::settings::get_current_provider(&app_type);
-        let db_current = state.db.get_current_provider(app_type.as_str())?;
-
-        if local_current.as_deref() == Some(id) || db_current.as_deref() == Some(id) {
-            return Err(AppError::Message(
-                "无法删除当前正在使用的供应商".to_string(),
-            ));
+        if Self::is_provider_current(state, &app_type, id)? {
+            return Err(Self::delete_current_forbidden_error());
         }
 
         state.db.delete_provider(app_type.as_str(), id)
+    }
+
+    /// Whether `id` is the current provider of a switch-mode app on either side:
+    /// the device-local settings or the database `is_current` flag. Deleting such
+    /// a provider would leave live pointing at a provider that no longer exists.
+    fn is_provider_current(
+        state: &AppState,
+        app_type: &AppType,
+        id: &str,
+    ) -> Result<bool, AppError> {
+        let local_current = crate::settings::get_current_provider(app_type);
+        let db_current = state.db.get_current_provider(app_type.as_str())?;
+        Ok(local_current.as_deref() == Some(id) || db_current.as_deref() == Some(id))
+    }
+
+    fn delete_current_forbidden_error() -> AppError {
+        AppError::localized(
+            "provider.delete_current_forbidden",
+            "无法删除当前正在使用的供应商",
+            "Cannot delete the provider that is currently in use",
+        )
     }
 
     /// Remove provider from live config only (for additive mode apps like OpenCode, OpenClaw)
@@ -4032,80 +4063,122 @@ impl ProviderService {
     }
 
     /// 删除统一供应商
+    ///
+    /// Refuses (and deletes nothing) when one of the enabled generated children is
+    /// the current provider of its app, like `delete` does for ordinary providers.
     pub fn delete_universal(state: &AppState, id: &str) -> Result<bool, AppError> {
         // 获取统一供应商（用于删除生成的子供应商）
         let provider = state.db.get_universal_provider(id)?;
+        let child_ids = provider
+            .as_ref()
+            .map(Self::universal_enabled_child_ids)
+            .unwrap_or_default();
+
+        for (app_type, child_id) in &child_ids {
+            if Self::is_provider_current(state, app_type, child_id)? {
+                return Err(Self::delete_current_forbidden_error());
+            }
+        }
 
         // 删除统一供应商
         state.db.delete_universal_provider(id)?;
 
         // 删除生成的子供应商
-        if let Some(p) = provider {
-            if p.apps.claude {
-                let claude_id = format!("universal-claude-{id}");
-                let _ = state.db.delete_provider("claude", &claude_id);
-            }
-            if p.apps.codex {
-                let codex_id = format!("universal-codex-{id}");
-                let _ = state.db.delete_provider("codex", &codex_id);
-            }
-            if p.apps.gemini {
-                let gemini_id = format!("universal-gemini-{id}");
-                let _ = state.db.delete_provider("gemini", &gemini_id);
-            }
+        for (app_type, child_id) in &child_ids {
+            let _ = state.db.delete_provider(app_type.as_str(), child_id);
         }
 
         Ok(true)
     }
 
+    fn universal_child_id(app_type: &AppType, universal_id: &str) -> String {
+        format!("universal-{}-{universal_id}", app_type.as_str())
+    }
+
+    fn universal_enabled_child_ids(provider: &UniversalProvider) -> Vec<(AppType, String)> {
+        [
+            (AppType::Claude, provider.apps.claude),
+            (AppType::Codex, provider.apps.codex),
+            (AppType::Gemini, provider.apps.gemini),
+        ]
+        .into_iter()
+        .filter(|(_, enabled)| *enabled)
+        .map(|(app_type, _)| {
+            let child_id = Self::universal_child_id(&app_type, &provider.id);
+            (app_type, child_id)
+        })
+        .collect()
+    }
+
     /// 同步统一供应商到各应用
+    ///
+    /// For each app the generated child is merged into the existing child (the
+    /// child keeps its own `meta`, `sort_index`, `created_at`, and its icon when
+    /// the universal provider has none) and saved. When the child is the app's
+    /// effective current provider, live is refreshed through the same path as a
+    /// provider save. A DB error aborts; live-refresh failures are collected and
+    /// reported as one error after every app was processed (the DB changes stay).
+    /// A disabled app's child is deleted unless it is current, in which case it is
+    /// kept as an ordinary provider.
     pub fn sync_universal_to_apps(state: &AppState, id: &str) -> Result<bool, AppError> {
         let provider = state
             .db
             .get_universal_provider(id)?
             .ok_or_else(|| AppError::Message(format!("统一供应商 {id} 不存在")))?;
 
-        // 同步到 Claude
-        if let Some(mut claude_provider) = provider.to_claude_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&claude_provider.id, "claude")? {
+        let generated_children = [
+            (AppType::Claude, provider.to_claude_provider()),
+            (AppType::Codex, provider.to_codex_provider()),
+            (AppType::Gemini, provider.to_gemini_provider()),
+        ];
+
+        let mut live_failures: Vec<String> = Vec::new();
+        for (app_type, generated) in generated_children {
+            let Some(mut child) = generated else {
+                // 应用已禁用：删除对应的子供应商（当前正在使用的除外）
+                let child_id = Self::universal_child_id(&app_type, id);
+                if Self::is_provider_current(state, &app_type, &child_id)? {
+                    log::warn!(
+                        "统一供应商 {id} 已禁用 {app_type:?}，但子供应商 {child_id} 仍是当前供应商，保留为普通供应商"
+                    );
+                } else {
+                    let _ = state.db.delete_provider(app_type.as_str(), &child_id);
+                }
+                continue;
+            };
+
+            // 合并已有配置，并保留子供应商自有的状态
+            if let Some(existing) = state.db.get_provider_by_id(&child.id, app_type.as_str())? {
                 let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &claude_provider.settings_config);
-                claude_provider.settings_config = merged;
+                Self::merge_json(&mut merged, &child.settings_config);
+                child.settings_config = merged;
+                child.meta = existing.meta;
+                child.sort_index = existing.sort_index;
+                child.created_at = existing.created_at;
+                if child.icon.is_none() {
+                    child.icon = existing.icon;
+                }
+                if child.icon_color.is_none() {
+                    child.icon_color = existing.icon_color;
+                }
             }
-            state.db.save_provider("claude", &claude_provider)?;
-        } else {
-            // 如果禁用了 Claude，删除对应的子供应商
-            let claude_id = format!("universal-claude-{id}");
-            let _ = state.db.delete_provider("claude", &claude_id);
+            state.db.save_provider(app_type.as_str(), &child)?;
+
+            let effective_current =
+                crate::settings::get_effective_current_provider(&state.db, &app_type)?;
+            if effective_current.as_deref() == Some(child.id.as_str()) {
+                if let Err(err) = apply_current_provider_to_live(state, &app_type, &child) {
+                    log::warn!("统一供应商 {id} 同步后刷新 {app_type:?} live 配置失败: {err}");
+                    live_failures.push(format!("{}: {err}", app_type.as_str()));
+                }
+            }
         }
 
-        // 同步到 Codex
-        if let Some(mut codex_provider) = provider.to_codex_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&codex_provider.id, "codex")? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &codex_provider.settings_config);
-                codex_provider.settings_config = merged;
-            }
-            state.db.save_provider("codex", &codex_provider)?;
-        } else {
-            let codex_id = format!("universal-codex-{id}");
-            let _ = state.db.delete_provider("codex", &codex_id);
-        }
-
-        // 同步到 Gemini
-        if let Some(mut gemini_provider) = provider.to_gemini_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&gemini_provider.id, "gemini")? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &gemini_provider.settings_config);
-                gemini_provider.settings_config = merged;
-            }
-            state.db.save_provider("gemini", &gemini_provider)?;
-        } else {
-            let gemini_id = format!("universal-gemini-{id}");
-            let _ = state.db.delete_provider("gemini", &gemini_id);
+        if !live_failures.is_empty() {
+            return Err(AppError::Message(format!(
+                "统一供应商已同步，但刷新 live 配置失败: {}",
+                live_failures.join("; ")
+            )));
         }
 
         Ok(true)
