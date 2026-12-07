@@ -6,7 +6,7 @@
 //! response the existing non-streaming converters expect.
 
 use super::codex_chat_common::{
-    chat_sse_error, chat_tool_arguments_text, extract_reasoning_field_text,
+    chat_sse_error, chat_tool_arguments_text, extract_reasoning_field_text, resolve_chat_tool_slot,
 };
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use crate::proxy::ProxyError;
@@ -197,7 +197,9 @@ fn sse_block_parts(block: &str) -> Option<(String, String)> {
 /// text/event-stream，header 检查（is_sse）失效。聚合后喂给既有非流转换器
 /// （Claude 侧 openai_to_anthropic、Codex 侧 chat_completion_to_response_with_context），
 /// 客户端拿到的仍是合法 JSON，非流语义不变。
-/// 增量合并语义与 providers/streaming.rs 对齐：tool_calls 按 delta.index 定位，
+/// 增量合并语义与两个流式转换器对齐：tool_calls 的槽位经
+/// codex_chat_common::resolve_chat_tool_slot 定位（有 index 按 index；缺 index 的
+/// 中转按 id / 位置推断，与 streaming.rs、streaming_codex_chat.rs 同一规则），
 /// id/name 出现即覆盖、arguments 字符串拼接；reasoning 各形态（reasoning_content /
 /// reasoning / reasoning_details）经 codex_chat_common 公共提取器并入同一累加器；
 /// finish_reason 首个非 null 即锁定（kimi-k2.6 会在 tool_use 后再发带
@@ -217,6 +219,8 @@ pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError
     // 进程（C1）。BTreeMap 既免去无界分配，又天然保持 index 有序输出。
     let mut tool_calls: std::collections::BTreeMap<usize, Value> =
         std::collections::BTreeMap::new();
+    // 最近写入的 tool 槽位：缺 index 的续传分片（数组首项）按它续接
+    let mut last_touched_slot: Option<usize> = None;
     let mut finish_reason = Value::Null;
     let mut usage = Value::Null;
     let mut saw_choice = false;
@@ -320,6 +324,7 @@ pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError
                 content.clear();
                 reasoning_content.clear();
                 tool_calls.clear();
+                last_touched_slot = None;
             }
             match payload.get("content") {
                 Some(Value::String(text)) => content.push_str(text),
@@ -346,8 +351,25 @@ pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError
                 reasoning_content.push_str(&text);
             }
             if let Some(deltas) = payload.get("tool_calls").and_then(|t| t.as_array()) {
+                // message 快照的每一项都是独立调用，不续接此前的槽位
                 for (pos, tc) in deltas.iter().enumerate() {
-                    merge_tool_call_delta(&mut tool_calls, tc, pos);
+                    let slot = resolve_chat_tool_slot(
+                        tool_calls
+                            .iter()
+                            .map(|(slot, call)| (*slot, call["id"].as_str().unwrap_or(""))),
+                        tc.get("index")
+                            .and_then(Value::as_u64)
+                            .map(|index| index as usize),
+                        tc.get("id").and_then(Value::as_str),
+                        pos,
+                        if is_full_message {
+                            None
+                        } else {
+                            last_touched_slot
+                        },
+                    );
+                    last_touched_slot = Some(slot);
+                    merge_tool_call_delta(&mut tool_calls, tc, slot);
                 }
             } else if let Some(fc) = payload.get("function_call").filter(|v| !v.is_null()) {
                 // legacy function_call（2023 弃用但仍有中转回传）→ 当单个 tool_call。
@@ -390,9 +412,9 @@ pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError
     }
 
     // tool_calls 终结化：全空壳（index 空洞或未收到任何字段）直接丢弃（避免幽灵
-    // tool_use）；缺 id/name 的按原始 index 回填合成值（对齐 streaming.rs 的
-    // tool_call_{idx}/unknown_tool）——空 id 会破坏 Claude 的 tool_use_id ↔
-    // tool_result 回程
+    // tool_use）；缺 id/name 的按槽位（有 index 即原始 index）回填合成值（对齐
+    // streaming.rs 的 tool_call_{idx}/unknown_tool）——空 id 会破坏 Claude 的
+    // tool_use_id ↔ tool_result 回程
     let tool_calls: Vec<Value> = tool_calls
         .into_iter()
         .filter(|(_, tc)| {
@@ -461,20 +483,15 @@ fn envelope_value_meaningful(v: &Value) -> bool {
     }
 }
 
-/// 合并单条 tool_calls 增量到按 index 聚合的 BTreeMap：OpenAI 流式把 id/name 放
-/// 首个增量、arguments 分片下发，按 delta.index 定位目标；缺 index 时退到所在数组
-/// 中的位置（message 形态的完整 tool_calls 常不带 index，按 0 会互相覆盖）。
+/// 合并单条 tool_calls 增量到 BTreeMap 的 `slot` 槽位：OpenAI 流式把 id/name 放
+/// 首个增量、arguments 分片下发。槽位由调用方经 resolve_chat_tool_slot 解析
+/// （缺 index 的中转按 id / 位置推断，与两个流式转换器同一规则）。
 fn merge_tool_call_delta(
     tool_calls: &mut std::collections::BTreeMap<usize, Value>,
     delta: &Value,
-    fallback_index: usize,
+    slot: usize,
 ) {
-    let index = delta
-        .get("index")
-        .and_then(|i| i.as_u64())
-        .map(|i| i as usize)
-        .unwrap_or(fallback_index);
-    let target = tool_calls.entry(index).or_insert_with(|| {
+    let target = tool_calls.entry(slot).or_insert_with(|| {
         json!({
             "id": "",
             "type": "function",
@@ -885,6 +902,135 @@ data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" there\"
         let tc = &response["choices"][0]["message"]["tool_calls"][0];
         assert_eq!(tc["function"]["name"], "get_weather");
         assert_eq!(tc["function"]["arguments"], "{\"city\":\"SF\"}");
+    }
+
+    /// `(id, name, arguments)` of every aggregated tool call, in output order.
+    fn aggregated_tool_calls(response: &Value) -> Vec<(String, String, String)> {
+        response["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .map(|calls| {
+                calls
+                    .iter()
+                    .map(|call| {
+                        (
+                            call["id"].as_str().unwrap_or_default().to_string(),
+                            call["function"]["name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            call["function"]["arguments"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn tool_call(id: &str, name: &str, arguments: &str) -> (String, String, String) {
+        (id.to_string(), name.to_string(), arguments.to_string())
+    }
+
+    #[test]
+    fn chat_sse_index_less_tool_calls_by_id_across_deltas() {
+        // 缺 index 的中转：两个调用分处不同 delta，按 id 分槽（与流式转换器同一规则），
+        // 不能把 call_a 覆盖成 call_b、参数拼成非法 JSON
+        let sse = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"function\":{\"name\":\"first\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"function\":{\"name\":\"second\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_b\",\"function\":{\"arguments\":\"{\\\"b\\\":2}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let aggregated = chat_sse_to_response_value(sse).unwrap();
+        assert_eq!(
+            aggregated_tool_calls(&aggregated),
+            vec![
+                tool_call("call_a", "first", "{\"a\":1}"),
+                tool_call("call_b", "second", "{\"b\":2}"),
+            ]
+        );
+
+        let anthropic = transform::openai_to_anthropic(aggregated).unwrap();
+        let tool_uses: Vec<(&str, &Value)> = anthropic["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "tool_use")
+            .map(|block| (block["id"].as_str().unwrap(), &block["input"]))
+            .collect();
+        assert_eq!(
+            tool_uses,
+            vec![("call_a", &json!({"a": 1})), ("call_b", &json!({"b": 2}))]
+        );
+    }
+
+    #[test]
+    fn chat_sse_index_less_continuation_extends_last_touched() {
+        // 同一 delta 里两个缺 index 的调用后，无 id 的续传分片接到最后写入的
+        // call_b，而不是按数组位置 0 拼到 call_a
+        let sse = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"p\\\":1}\"}},{\"id\":\"call_b\",\"function\":{\"name\":\"second\",\"arguments\":\"{\\\"d\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"2}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let aggregated = chat_sse_to_response_value(sse).unwrap();
+        assert_eq!(
+            aggregated_tool_calls(&aggregated),
+            vec![
+                tool_call("call_a", "first", "{\"p\":1}"),
+                tool_call("call_b", "second", "{\"d\":2}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn chat_sse_index_less_parallel_in_one_delta() {
+        let sse = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[",
+            "{\"id\":\"\",\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"a\\\":1}\"}},",
+            "{\"id\":\"\",\"function\":{\"name\":\"second\",\"arguments\":\"{\\\"b\\\":2}\"}}",
+            "]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let aggregated = chat_sse_to_response_value(sse).unwrap();
+        assert_eq!(
+            aggregated_tool_calls(&aggregated),
+            vec![
+                tool_call("tool_call_0", "first", "{\"a\":1}"),
+                tool_call("tool_call_1", "second", "{\"b\":2}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn chat_sse_index_less_message_snapshot_does_not_continue_earlier_deltas() {
+        // 快照覆盖此前增量；快照里每一项都是独立调用，即使此前有续接槽位
+        let sse = concat!(
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_x\",\"function\":{\"name\":\"draft\",\"arguments\":\"{\"}}]}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":[",
+            "{\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"a\\\":1}\"}},",
+            "{\"id\":\"call_b\",\"function\":{\"name\":\"second\",\"arguments\":\"{\\\"b\\\":2}\"}}",
+            "]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let aggregated = chat_sse_to_response_value(sse).unwrap();
+        assert_eq!(
+            aggregated_tool_calls(&aggregated),
+            vec![
+                tool_call("tool_call_0", "first", "{\"a\":1}"),
+                tool_call("call_b", "second", "{\"b\":2}"),
+            ]
+        );
     }
 
     #[test]
