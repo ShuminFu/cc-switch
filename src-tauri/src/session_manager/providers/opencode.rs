@@ -5,7 +5,10 @@ use serde_json::Value;
 
 use crate::session_manager::{SessionMessage, SessionMeta};
 
-use super::utils::{parse_timestamp_to_ms, path_basename, truncate_summary};
+use super::utils::{
+    collect_files, has_extension, parse_timestamp_to_ms, path_basename, truncate_summary,
+    SESSION_WALK_MAX_DEPTH,
+};
 
 const PROVIDER_ID: &str = "opencode";
 
@@ -68,8 +71,9 @@ fn scan_sessions_json() -> Vec<SessionMeta> {
         return Vec::new();
     }
 
-    let mut json_files = Vec::new();
-    collect_json_files(&session_dir, &mut json_files);
+    let json_files = collect_files(&session_dir, SESSION_WALK_MAX_DEPTH, |p| {
+        has_extension(p, "json")
+    });
 
     let mut sessions = Vec::new();
     for path in json_files {
@@ -166,8 +170,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
         .and_then(|p| p.parent())
         .ok_or_else(|| "Cannot determine storage root from message path".to_string())?;
 
-    let mut msg_files = Vec::new();
-    collect_json_files(path, &mut msg_files);
+    let msg_files = collect_files(path, SESSION_WALK_MAX_DEPTH, |p| has_extension(p, "json"));
 
     // Parse all messages and collect (created_ts, message_id, role, parts_text)
     let mut entries: Vec<(i64, String, String, String)> = Vec::new();
@@ -321,8 +324,7 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
         ));
     }
 
-    let mut message_files = Vec::new();
-    collect_json_files(path, &mut message_files);
+    let message_files = collect_files(path, SESSION_WALK_MAX_DEPTH, |p| has_extension(p, "json"));
 
     let mut message_ids = Vec::new();
     for message_path in &message_files {
@@ -484,8 +486,9 @@ fn get_first_user_summary(storage: &Path, session_id: &str) -> Option<String> {
         return None;
     }
 
-    let mut msg_files = Vec::new();
-    collect_json_files(&msg_dir, &mut msg_files);
+    let msg_files = collect_files(&msg_dir, SESSION_WALK_MAX_DEPTH, |p| {
+        has_extension(p, "json")
+    });
 
     // Collect user messages with timestamps for ordering
     let mut user_msgs: Vec<(i64, String)> = Vec::new();
@@ -553,8 +556,9 @@ fn collect_parts_text(part_dir: &Path) -> String {
         return String::new();
     }
 
-    let mut parts = Vec::new();
-    collect_json_files(part_dir, &mut parts);
+    let parts = collect_files(part_dir, SESSION_WALK_MAX_DEPTH, |p| {
+        has_extension(p, "json")
+    });
 
     let mut texts = Vec::new();
     for part_path in &parts {
@@ -575,30 +579,11 @@ fn collect_parts_text(part_dir: &Path) -> String {
     texts.join("\n")
 }
 
-fn collect_json_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_json_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            files.push(path);
-        }
-    }
-}
-
 fn find_session_file(storage: &Path, session_id: &str) -> Option<PathBuf> {
     let session_root = storage.join("session");
-    let mut files = Vec::new();
-    collect_json_files(&session_root, &mut files);
+    let files = collect_files(&session_root, SESSION_WALK_MAX_DEPTH, |p| {
+        has_extension(p, "json")
+    });
     let expected = format!("{session_id}.json");
 
     files

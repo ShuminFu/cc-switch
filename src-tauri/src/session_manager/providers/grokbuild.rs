@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -7,7 +8,10 @@ use serde_json::Value;
 
 use crate::session_manager::{SessionMessage, SessionMeta};
 
-use super::utils::{extract_text, parse_timestamp_to_ms, truncate_summary, TITLE_MAX_CHARS};
+use super::utils::{
+    collect_files, extract_text, parse_timestamp_to_ms, truncate_summary, SESSION_WALK_MAX_DEPTH,
+    TITLE_MAX_CHARS,
+};
 
 #[derive(Debug, Deserialize)]
 struct GrokSessionInfo {
@@ -42,7 +46,11 @@ pub fn session_roots() -> Vec<PathBuf> {
 pub fn scan_sessions() -> Vec<SessionMeta> {
     let mut summaries = Vec::new();
     for root in session_roots() {
-        collect_summary_files(&root, &mut summaries);
+        summaries.extend(collect_files(
+            &root,
+            SESSION_WALK_MAX_DEPTH,
+            is_summary_file,
+        ));
     }
     summaries
         .into_iter()
@@ -133,18 +141,8 @@ pub fn delete_session(root: &Path, path: &Path, session_id: &str) -> Result<bool
     Ok(true)
 }
 
-fn collect_summary_files(root: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_summary_files(&path, files);
-        } else if path.file_name().and_then(|name| name.to_str()) == Some("summary.json") {
-            files.push(path);
-        }
-    }
+fn is_summary_file(path: &Path) -> bool {
+    path.file_name() == Some(OsStr::new("summary.json"))
 }
 
 fn read_summary(path: &Path) -> Result<GrokSessionSummary, String> {
@@ -212,8 +210,7 @@ mod tests {
             ),
         )
         .expect("write summary");
-        let mut files = Vec::new();
-        collect_summary_files(&sessions_dir, &mut files);
+        let files = collect_files(&sessions_dir, SESSION_WALK_MAX_DEPTH, is_summary_file);
         let sessions = files
             .iter()
             .filter_map(|path| parse_summary(path))

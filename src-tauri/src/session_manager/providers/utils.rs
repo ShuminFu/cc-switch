@@ -1,6 +1,7 @@
-use std::fs::File;
+use std::collections::HashSet;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
@@ -13,6 +14,82 @@ const TAIL_WINDOW_BYTES: u64 = 16 * 1024;
 
 /// Upper bound for the tail window when the final line alone exceeds it.
 const MAX_TAIL_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum directory depth (below the scan root) that session walkers descend into.
+pub(crate) const SESSION_WALK_MAX_DEPTH: usize = 16;
+
+/// Recursively collect files under `root` for which `keep` returns true.
+///
+/// Directory symlinks are followed, but every directory (identified by its
+/// canonical path) is visited at most once, so symlink loops terminate and a
+/// directory reachable through several links is listed once. Directories more
+/// than `max_depth` levels below `root` are not read. Unreadable entries are
+/// skipped. The result is sorted by path so callers get a stable order.
+pub(crate) fn collect_files(
+    root: &Path,
+    max_depth: usize,
+    keep: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let Ok(canonical_root) = fs::canonicalize(root) else {
+        return Vec::new();
+    };
+
+    let mut files = Vec::new();
+    let mut visited = HashSet::from([canonical_root.clone()]);
+    // (path as reached from `root`, canonical path, depth below `root`)
+    let mut stack = vec![(root.to_path_buf(), canonical_root, 0usize)];
+
+    while let Some((dir, canonical_dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+
+            let canonical = if file_type.is_symlink() {
+                let Ok(target) = fs::metadata(&path) else {
+                    continue;
+                };
+                if target.is_file() {
+                    if keep(&path) {
+                        files.push(path);
+                    }
+                    continue;
+                }
+                if !target.is_dir() || depth >= max_depth {
+                    continue;
+                }
+                let Ok(canonical) = fs::canonicalize(&path) else {
+                    continue;
+                };
+                canonical
+            } else if file_type.is_dir() {
+                canonical_dir.join(entry.file_name())
+            } else {
+                if file_type.is_file() && keep(&path) {
+                    files.push(path);
+                }
+                continue;
+            };
+
+            if depth < max_depth && visited.insert(canonical.clone()) {
+                stack.push((path, canonical, depth + 1));
+            }
+        }
+    }
+
+    files.sort();
+    files
+}
+
+/// Whether `path` has exactly the extension `ext` (case-sensitive, without the dot).
+pub(crate) fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some(ext)
+}
 
 /// Read the first `head_n` lines and last `tail_n` lines from a file.
 ///
@@ -211,8 +288,9 @@ pub fn path_basename(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::ffi::OsStr;
     use std::io::Write;
-    use tempfile::NamedTempFile;
+    use tempfile::{tempdir, NamedTempFile};
 
     fn write_temp(bytes: &[u8]) -> NamedTempFile {
         let mut file = NamedTempFile::new().expect("create temp file");
@@ -352,6 +430,138 @@ mod tests {
         let (head, tail) = read_head_tail_lines(empty.path(), 3, 3).expect("read");
         assert!(head.is_empty());
         assert!(tail.is_empty());
+    }
+
+    fn touch(path: &Path) {
+        fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+        fs::write(path, "{}").expect("write file");
+    }
+
+    fn relative(root: &Path, files: &[PathBuf]) -> Vec<String> {
+        files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(root)
+                    .expect("path under root")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn collect_files_nested_matching_ext() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        touch(&root.join("top.jsonl"));
+        touch(&root.join("a/one.jsonl"));
+        touch(&root.join("a/b/c/two.jsonl"));
+        touch(&root.join("a/notes.txt"));
+        touch(&root.join("a/b/three.json"));
+        fs::create_dir_all(root.join("dir.jsonl")).expect("dir named like a file");
+
+        let files = collect_files(root, SESSION_WALK_MAX_DEPTH, |p| has_extension(p, "jsonl"));
+
+        assert_eq!(
+            relative(root, &files),
+            vec!["a/b/c/two.jsonl", "a/one.jsonl", "top.jsonl"]
+        );
+    }
+
+    #[test]
+    fn collect_files_missing_root_is_empty() {
+        let temp = tempdir().expect("tempdir");
+        let files = collect_files(&temp.path().join("missing"), SESSION_WALK_MAX_DEPTH, |_| {
+            true
+        });
+        assert!(files.is_empty());
+    }
+
+    #[test]
+    fn collect_files_respects_max_depth() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        touch(&root.join("d0.json"));
+        touch(&root.join("a/d1.json"));
+        touch(&root.join("a/b/d2.json"));
+        touch(&root.join("a/b/c/d3.json"));
+
+        let files = collect_files(root, 0, |p| has_extension(p, "json"));
+        assert_eq!(relative(root, &files), vec!["d0.json"]);
+
+        let files = collect_files(root, 2, |p| has_extension(p, "json"));
+        assert_eq!(
+            relative(root, &files),
+            vec!["a/b/d2.json", "a/d1.json", "d0.json"]
+        );
+    }
+
+    #[test]
+    fn collect_files_by_file_name_predicate() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        touch(&root.join("s1/summary.json"));
+        touch(&root.join("s1/chat_history.jsonl"));
+        touch(&root.join("nested/s2/summary.json"));
+        touch(&root.join("nested/s2/other.json"));
+
+        let files = collect_files(root, SESSION_WALK_MAX_DEPTH, |p| {
+            p.file_name() == Some(OsStr::new("summary.json"))
+        });
+
+        assert_eq!(
+            relative(root, &files),
+            vec!["nested/s2/summary.json", "s1/summary.json"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_files_symlink_loop_terminates_without_duplicates() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        touch(&root.join("top.jsonl"));
+        touch(&root.join("a/inner.jsonl"));
+        symlink(root, root.join("a/loop")).expect("symlink to root");
+        symlink(root.join("a"), root.join("a/self")).expect("symlink to parent");
+
+        let files = collect_files(root, SESSION_WALK_MAX_DEPTH, |p| has_extension(p, "jsonl"));
+
+        assert_eq!(relative(root, &files), vec!["a/inner.jsonl", "top.jsonl"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_files_symlinked_dir_followed_once() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("root");
+        let external = temp.path().join("external");
+        touch(&external.join("shared.jsonl"));
+        touch(&temp.path().join("loose.jsonl"));
+        fs::create_dir_all(&root).expect("root");
+        symlink(&external, root.join("link-a")).expect("first link");
+        symlink(&external, root.join("link-b")).expect("second link");
+        symlink(
+            temp.path().join("loose.jsonl"),
+            root.join("file-link.jsonl"),
+        )
+        .expect("file link");
+        symlink(temp.path().join("gone"), root.join("dangling.jsonl")).expect("dangling link");
+
+        let files = collect_files(&root, SESSION_WALK_MAX_DEPTH, |p| has_extension(p, "jsonl"));
+        let names = relative(&root, &files);
+
+        assert_eq!(names.len(), 2, "unexpected files: {names:?}");
+        assert!(names.contains(&"file-link.jsonl".to_string()));
+        assert!(
+            names == ["file-link.jsonl", "link-a/shared.jsonl"]
+                || names == ["file-link.jsonl", "link-b/shared.jsonl"],
+            "unexpected files: {names:?}"
+        );
     }
 
     #[test]
