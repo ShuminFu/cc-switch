@@ -12,7 +12,7 @@ use super::{
     server::ProxyState,
     sse::{strip_sse_field, take_sse_block},
     types::AppProxyConfig,
-    usage::parser::TokenUsage,
+    usage::{logger::UsageLogger, parser::TokenUsage},
     ProxyError,
 };
 use crate::database::PRICING_SOURCE_REQUEST;
@@ -643,12 +643,7 @@ fn create_usage_collector(
     status_code: u16,
     parser_config: &UsageParserConfig,
 ) -> Option<SseUsageCollector> {
-    let logging_enabled = state
-        .config
-        .try_read()
-        .map(|c| c.enable_logging)
-        .unwrap_or(true);
-    if !logging_enabled {
+    if !usage_logging_enabled(state) {
         return None;
     }
 
@@ -744,11 +739,8 @@ fn spawn_log_usage(
     status_code: u16,
     is_streaming: bool,
 ) {
-    // Check enable_logging before spawning the log task
-    if let Ok(config) = state.config.try_read() {
-        if !config.enable_logging {
-            return;
-        }
+    if !usage_logging_enabled(state) {
+        return;
     }
 
     let state = state.clone();
@@ -791,14 +783,14 @@ pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
         .unwrap_or(true)
 }
 
-/// 内部使用量记录函数
+/// 写入一行请求日志（成功请求，含 usage 与计费）。关闭 usage logging 时不写。
 ///
 /// `outbound_model` 是「按请求计价」模式的锚点：实际发往上游的模型
 /// （路由接管映射后的真值，无映射时等于 request_model）。该模式的语义是
 /// 「按代理发出的请求计价、不信任上游回显」，接管场景下发出的请求模型是
 /// 映射后的 Y 而非客户端别名 X，按 X 计价会用错定价表行。
 #[allow(clippy::too_many_arguments)]
-async fn log_usage_internal(
+pub(crate) async fn log_usage_internal(
     state: &ProxyState,
     provider_id: &str,
     app_type: &str,
@@ -812,11 +804,13 @@ async fn log_usage_internal(
     status_code: u16,
     session_id: Option<String>,
 ) {
-    use super::usage::logger::UsageLogger;
+    if !usage_logging_enabled(state) {
+        return;
+    }
 
-    let logger = UsageLogger::new(&state.db);
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
+    let (multiplier, pricing_model_source) = UsageLogger::new(&state.db)
+        .resolve_pricing_config(provider_id, app_type)
+        .await;
     let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
         outbound_model
     } else {
@@ -834,24 +828,96 @@ async fn log_usage_internal(
         usage.cache_creation_tokens
     );
 
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
-        usage,
-        multiplier,
-        latency_ms,
-        first_token_ms,
-        status_code,
-        session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
+    let db = state.db.clone();
+    let provider_id = provider_id.to_string();
+    let app_type = app_type.to_string();
+    let model = model.to_string();
+    let request_model = request_model.to_string();
+    let pricing_model = pricing_model.to_string();
+    // 定价查询与 INSERT 是持全局连接锁的同步 SQLite IO，放到阻塞线程池执行，
+    // 不占用 tokio worker。
+    let write = tokio::task::spawn_blocking(move || {
+        UsageLogger::new(&db).log_with_calculation(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            request_model,
+            pricing_model,
+            usage,
+            multiplier,
+            latency_ms,
+            first_token_ms,
+            status_code,
+            session_id,
+            None, // provider_type
+            is_streaming,
+        )
+    });
+    match write.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::warn!("[USG-001] 记录使用量失败: {e}"),
+        Err(e) => log::warn!("[USG-001] 记录使用量任务异常退出: {e}"),
     }
+}
+
+/// 落库的错误信息上限。上游错误体最多 64 KiB 原样进入错误信息，故障期间
+/// 每个失败请求都整段落库会让数据库迅速膨胀。
+pub(crate) const MAX_LOGGED_ERROR_MESSAGE_BYTES: usize = 4096;
+
+/// 按字节上限截断错误信息：截断点落在 UTF-8 字符边界上，并追加截断标记。
+/// 未超限时原样返回。
+pub(crate) fn truncate_error_message(mut msg: String, max_bytes: usize) -> String {
+    if msg.len() <= max_bytes {
+        return msg;
+    }
+    let mut end = max_bytes;
+    while !msg.is_char_boundary(end) {
+        end -= 1;
+    }
+    msg.truncate(end);
+    msg.push_str("…(truncated)");
+    msg
+}
+
+/// 没有上游 usage 可记的失败请求（如转发失败）的请求日志行。
+pub(crate) struct ErrorLogRow {
+    pub provider_id: String,
+    pub app_type: String,
+    pub model: String,
+    pub status_code: u16,
+    pub error_message: String,
+    pub latency_ms: u64,
+    pub is_streaming: bool,
+    pub session_id: Option<String>,
+}
+
+/// 写入一行失败请求日志，不等待写入完成。关闭 usage logging 时不写；
+/// 错误信息按 [`MAX_LOGGED_ERROR_MESSAGE_BYTES`] 截断。
+pub(crate) fn spawn_log_error_row(state: &ProxyState, row: ErrorLogRow) {
+    if !usage_logging_enabled(state) {
+        return;
+    }
+
+    let db = state.db.clone();
+    let error_message = truncate_error_message(row.error_message, MAX_LOGGED_ERROR_MESSAGE_BYTES);
+    let request_id = uuid::Uuid::new_v4().to_string();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = UsageLogger::new(&db).log_error_with_context(
+            request_id,
+            row.provider_id,
+            row.app_type,
+            row.model,
+            row.status_code,
+            error_message,
+            row.latency_ms,
+            row.is_streaming,
+            row.session_id,
+            None,
+        ) {
+            log::warn!("记录失败请求日志失败: {e}");
+        }
+    });
 }
 
 /// 创建带日志记录和超时控制的透传流
@@ -1652,8 +1718,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_claude_desktop_inherits_claude_global_defaults() -> Result<(), AppError> {
-        use crate::proxy::usage::logger::UsageLogger;
-
         let db = Arc::new(Database::memory()?);
 
         // 全局计费配置只有 claude/codex/gemini 三行；claude-desktop 的
@@ -1728,5 +1792,177 @@ mod tests {
             Decimal::from_str("1.5").unwrap()
         );
         Ok(())
+    }
+
+    // ===== 请求日志写入 =====
+
+    const TRUNCATION_MARKER: &str = "…(truncated)";
+
+    fn request_log_rows(db: &Database, provider_id: &str) -> Vec<Option<String>> {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT error_message FROM proxy_request_logs WHERE provider_id = ?1")
+            .unwrap();
+        stmt.query_map([provider_id], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// 失败请求日志在阻塞线程池里异步写入：最多等 2 秒，直到出现至少一行。
+    async fn settled_request_log_rows(db: &Database, provider_id: &str) -> Vec<Option<String>> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let rows = request_log_rows(db, provider_id);
+            if !rows.is_empty() || tokio::time::Instant::now() >= deadline {
+                return rows;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn error_row(provider_id: &str, error_message: String) -> ErrorLogRow {
+        ErrorLogRow {
+            provider_id: provider_id.to_string(),
+            app_type: "claude".to_string(),
+            model: "req-model".to_string(),
+            status_code: 502,
+            error_message,
+            latency_ms: 7,
+            is_streaming: true,
+            session_id: Some("session-1".to_string()),
+        }
+    }
+
+    #[test]
+    fn truncate_error_message_keeps_short_messages_unchanged() {
+        assert_eq!(truncate_error_message("boom".to_string(), 4096), "boom");
+        let exact = "a".repeat(4096);
+        assert_eq!(truncate_error_message(exact.clone(), 4096), exact);
+    }
+
+    #[test]
+    fn truncate_error_message_cuts_ascii_at_the_limit() {
+        let truncated = truncate_error_message("a".repeat(10_000), 4096);
+        assert_eq!(truncated.len(), 4096 + TRUNCATION_MARKER.len());
+        assert_eq!(
+            truncated.strip_suffix(TRUNCATION_MARKER),
+            Some(&*"a".repeat(4096))
+        );
+    }
+
+    #[test]
+    fn truncate_error_message_cuts_cjk_on_a_char_boundary() {
+        // "错" 占 3 字节：4096 不是字符边界，截断点必须退到 4095。
+        let truncated = truncate_error_message("错".repeat(5_000), 4096);
+        let kept = truncated
+            .strip_suffix(TRUNCATION_MARKER)
+            .expect("truncation marker");
+        assert_eq!(kept.len(), 4095);
+        assert!(kept.chars().all(|c| c == '错'));
+        assert!(truncated.len() <= 4096 + TRUNCATION_MARKER.len());
+    }
+
+    #[tokio::test]
+    async fn error_row_is_not_written_when_logging_is_disabled() {
+        let db = Arc::new(Database::memory().unwrap());
+        let state = build_state(db.clone());
+        state.config.write().await.enable_logging = false;
+
+        spawn_log_error_row(&state, error_row("disabled-provider", "boom".to_string()));
+
+        // 用一行开启日志后写入的行确认阻塞线程池已经跑过，再断言关闭时那行不存在。
+        state.config.write().await.enable_logging = true;
+        spawn_log_error_row(&state, error_row("enabled-provider", "boom".to_string()));
+        assert_eq!(
+            settled_request_log_rows(&db, "enabled-provider")
+                .await
+                .len(),
+            1
+        );
+        assert!(request_log_rows(&db, "disabled-provider").is_empty());
+    }
+
+    #[tokio::test]
+    async fn error_row_stores_a_truncated_message() {
+        let db = Arc::new(Database::memory().unwrap());
+        let state = build_state(db.clone());
+
+        spawn_log_error_row(&state, error_row("provider-err", "x".repeat(100 * 1024)));
+
+        let rows = settled_request_log_rows(&db, "provider-err").await;
+        assert_eq!(rows.len(), 1);
+        let message = rows[0].as_deref().expect("error_message");
+        assert_eq!(
+            message.len(),
+            MAX_LOGGED_ERROR_MESSAGE_BYTES + TRUNCATION_MARKER.len()
+        );
+        assert!(message.ends_with(TRUNCATION_MARKER));
+
+        let conn = db.conn.lock().unwrap();
+        let (app_type, model, status, latency, streaming, session): (
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT app_type, model, status_code, latency_ms, is_streaming, session_id
+                 FROM proxy_request_logs WHERE provider_id = 'provider-err'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                app_type.as_str(),
+                model.as_str(),
+                status,
+                latency,
+                streaming
+            ),
+            ("claude", "req-model", 502, 7, 1)
+        );
+        assert_eq!(session.as_deref(), Some("session-1"));
+    }
+
+    #[tokio::test]
+    async fn log_usage_internal_writes_nothing_when_logging_is_disabled() {
+        let db = Arc::new(Database::memory().unwrap());
+        let state = build_state(db.clone());
+        state.config.write().await.enable_logging = false;
+
+        log_usage_internal(
+            &state,
+            "provider-off",
+            "claude",
+            "resp-model",
+            "req-model",
+            "req-model",
+            TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..TokenUsage::default()
+            },
+            10,
+            None,
+            false,
+            200,
+            None,
+        )
+        .await;
+
+        assert!(request_log_rows(&db, "provider-off").is_empty());
     }
 }
