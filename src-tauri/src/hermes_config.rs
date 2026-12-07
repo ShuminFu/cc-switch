@@ -200,8 +200,10 @@ fn deduplicate_top_level_keys(raw: &str) -> String {
 
     // Pass 2: re-emit, dropping every section that has a later occurrence of
     // the same key. A section spans from its key line to the next top-level
-    // key line (or EOF), matching find_yaml_section_range. Content before the
-    // first section (comments, document markers) is always kept.
+    // key line (or EOF), minus the trailing detached block (comments and blank
+    // lines that head the next section or trail the file), matching
+    // find_yaml_section_range: a dropped section keeps that block. Content
+    // before the first section (comments, document markers) is always kept.
     let mut result = String::with_capacity(raw.len());
     let head_end = sections
         .first()
@@ -220,6 +222,7 @@ fn deduplicate_top_level_keys(raw: &str) -> String {
             log::warn!(
                 "Hermes config: dropped duplicate top-level section '{key}' (keeping the last occurrence)"
             );
+            result.push_str(&raw[trim_trailing_detached_block(raw, start, end)..end]);
             continue;
         }
         result.push_str(&raw[start..end]);
@@ -261,10 +264,72 @@ fn is_top_level_key_line(line: &str) -> bool {
     }
 }
 
+/// End of the section `raw[start..end]` without its trailing "detached" block.
+///
+/// Walking back line by line from `end`, skips lines that are empty,
+/// whitespace-only (including a lone `\r`) or whose first non-whitespace
+/// character is `#`, at any indentation, and stops at the first content line.
+/// Such lines usually head the next section (a comment banner and its blank
+/// separator) or trail the file; re-serialized YAML carries no comments, so
+/// they must stay outside the range that gets replaced or dropped.
+///
+/// Returns a line start (or `end` itself), never a position before the end of
+/// the section's key line. If dropping the block would change the section's
+/// parsed value (the lines are block-scalar content, e.g. a `|` string whose
+/// last line starts with `#`, or the trailing blank lines of a `|+` string),
+/// `end` is returned unchanged, so data never ends up outside the range.
+fn trim_trailing_detached_block(raw: &str, start: usize, end: usize) -> usize {
+    let Some(key_line_len) = raw[start..end].find('\n') else {
+        return end;
+    };
+    let key_line_end = start + key_line_len + 1;
+
+    let mut boundary = end;
+    while boundary > key_line_end {
+        let before = &raw[key_line_end..boundary];
+        let line_body = before.strip_suffix('\n').unwrap_or(before);
+        let line_start = line_body
+            .rfind('\n')
+            .map_or(key_line_end, |pos| key_line_end + pos + 1);
+        let line = &raw[line_start..key_line_end + line_body.len()];
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            boundary = line_start;
+        } else {
+            break;
+        }
+    }
+
+    if boundary == end || detached_block_is_data(&raw[start..end], &raw[start..boundary]) {
+        end
+    } else {
+        boundary
+    }
+}
+
+/// Whether cutting `section` down to its prefix `trimmed` changes what it
+/// parses to. Comment and blank lines never do; block-scalar content does. A
+/// section that does not parse on its own (e.g. it uses an alias anchored in
+/// another section) cannot be checked and is trimmed by line shape alone.
+fn detached_block_is_data(section: &str, trimmed: &str) -> bool {
+    match serde_yaml::from_str::<serde_yaml::Value>(section) {
+        Ok(full) => match serde_yaml::from_str::<serde_yaml::Value>(trimmed) {
+            Ok(without_block) => without_block != full,
+            Err(_) => true,
+        },
+        Err(_) => false,
+    }
+}
+
 /// Find the byte range of a top-level YAML section.
 ///
 /// A YAML top-level key is a line that starts at column 0 (no leading
 /// whitespace), is not a comment, and contains `:` after the key name.
+///
+/// The section ends at the next top-level key line (or EOF), minus the
+/// comments and blank lines right before it (see
+/// [`trim_trailing_detached_block`]): those belong to the next section or the
+/// end of the file and survive a replacement of this one.
 ///
 /// Returns `(start_byte_inclusive, end_byte_exclusive)` or `None` if not found.
 fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize)> {
@@ -285,13 +350,14 @@ fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize
             }
         } else if section_start.is_some() && is_top_level_key_line(line) {
             // Found the next top-level key — this is the end of our section
-            return Some((section_start.unwrap(), offset));
+            let start = section_start.unwrap();
+            return Some((start, trim_trailing_detached_block(raw, start, offset)));
         }
         offset += line.len() + 1; // +1 for the \n
     }
 
     // Section extends to end of file
-    section_start.map(|start| (start, raw.len()))
+    section_start.map(|start| (start, trim_trailing_detached_block(raw, start, raw.len())))
 }
 
 /// Serialize a section key + value into a YAML fragment like:
@@ -325,6 +391,11 @@ fn remove_all_sections(raw: &str, section_key: &str) -> String {
 }
 
 /// Replace a YAML section in raw text, or append it if not found.
+///
+/// Comments and blank lines after the section's last content line (usually the
+/// header of the next section) are kept. Known limitation: comments between
+/// content lines inside the replaced section are dropped, because the
+/// re-serialized YAML carries no comments.
 fn replace_yaml_section(
     raw: &str,
     section_key: &str,
@@ -1312,12 +1383,44 @@ model:
 agent:
   max_turns: 10
 ";
-        // model section should span from start to "agent:"
+        // The model section ends at its last content line: the comments and
+        // blank lines before "agent:" (at any indentation) head the next section.
         let (start, end) = find_yaml_section_range(yaml, "model").unwrap();
-        let section = &yaml[start..end];
-        assert!(section.starts_with("model:"));
-        // Comments and blank lines between sections are included in the prior section
-        assert!(section.contains("# This is a comment"));
+        assert_eq!(&yaml[start..end], "model:\n  default: gpt-4\n");
+        assert!(yaml[end..].starts_with("\n# This is a comment\n  # indented comment\n\nagent:"));
+    }
+
+    #[test]
+    fn find_section_keeps_block_scalar_lines_that_look_like_comments() {
+        // `# Rules` is string content here, not a comment: it must stay inside
+        // the section, or a replacement would leave it behind after the
+        // re-serialized block scalar, which would swallow it again.
+        let yaml = "\
+model:
+  default: a
+  prompt: |
+    Be brief.
+    # Rules
+agent:
+  max_turns: 1
+";
+        let (start, end) = find_yaml_section_range(yaml, "model").unwrap();
+        assert_eq!(start, 0);
+        assert_eq!(end, yaml.find("agent:").unwrap());
+
+        // `|+` keeps trailing blank lines as content.
+        let keep = "model:\n  note: |+\n    x\n\nagent:\n  max_turns: 1\n";
+        let (_, end) = find_yaml_section_range(keep, "model").unwrap();
+        assert_eq!(end, keep.find("agent:").unwrap());
+
+        // Replacing with the parsed value is a fixed point (no growth).
+        let parsed: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+        let model = parsed.get("model").unwrap();
+        let once = replace_yaml_section(yaml, "model", model).unwrap();
+        let twice = replace_yaml_section(&once, "model", model).unwrap();
+        assert_eq!(once, twice);
+        let reparsed: serde_yaml::Value = serde_yaml::from_str(&twice).unwrap();
+        assert_eq!(reparsed, parsed);
     }
 
     #[test]
@@ -1439,6 +1542,35 @@ custom_providers:
     // ---- remove_all_sections tests ----
 
     #[test]
+    fn remove_duplicate_section_keeps_following_header() {
+        let yaml = "\
+model:
+  default: old
+
+# Agent settings
+agent:
+  max_turns: 1
+model:
+  default: new
+
+# Trailing note
+";
+        let healed = deduplicate_top_level_keys(yaml);
+        assert_eq!(
+            healed,
+            "\n# Agent settings\nagent:\n  max_turns: 1\nmodel:\n  default: new\n\n# Trailing note\n"
+        );
+        let value: serde_yaml::Value = serde_yaml::from_str(&healed).unwrap();
+        assert_eq!(value["model"]["default"].as_str(), Some("new"));
+
+        // remove_all_sections shares the boundary.
+        assert_eq!(
+            remove_all_sections(yaml, "model"),
+            "\n# Agent settings\nagent:\n  max_turns: 1\n\n# Trailing note\n"
+        );
+    }
+
+    #[test]
     fn remove_all_sections_strips_every_occurrence() {
         let yaml = "\
 model:
@@ -1545,6 +1677,74 @@ model:
         // The healed output must be valid YAML again
         let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(&result);
         assert!(parsed.is_ok());
+    }
+
+    fn default_model(name: &str) -> serde_yaml::Value {
+        let mut m = serde_yaml::Mapping::new();
+        m.insert(
+            serde_yaml::Value::String("default".to_string()),
+            serde_yaml::Value::String(name.to_string()),
+        );
+        serde_yaml::Value::Mapping(m)
+    }
+
+    #[test]
+    fn replace_section_keeps_next_section_header_comment() {
+        let yaml = "model:\n  default: a\n\n# Agent settings\nagent:\n  max_turns: 1\n";
+        let result = replace_yaml_section(yaml, "model", &default_model("b")).unwrap();
+        assert_eq!(
+            result,
+            "model:\n  default: b\n\n# Agent settings\nagent:\n  max_turns: 1\n"
+        );
+    }
+
+    #[test]
+    fn replace_section_keeps_blank_line_separator() {
+        let yaml = "model:\n  default: a\n\n\nagent:\n  max_turns: 1\n";
+        let result = replace_yaml_section(yaml, "model", &default_model("b")).unwrap();
+        assert_eq!(result, "model:\n  default: b\n\n\nagent:\n  max_turns: 1\n");
+    }
+
+    #[test]
+    fn replace_section_crlf_keeps_header_comment() {
+        let yaml = "model:\r\n  default: a\r\n\r\n# Agent settings\r\nagent:\r\n  max_turns: 1\r\n";
+        let result = replace_yaml_section(yaml, "model", &default_model("b")).unwrap();
+        assert!(
+            result.contains("\r\n# Agent settings\r\nagent:"),
+            "header comment lost: {result:?}"
+        );
+        assert_eq!(result.lines().filter(|l| l.trim() == "model:").count(), 1);
+        assert!(!result.contains("default: a"));
+        let value: serde_yaml::Value = serde_yaml::from_str(&result).unwrap();
+        assert_eq!(value["model"]["default"].as_str(), Some("b"));
+        assert_eq!(value["agent"]["max_turns"].as_i64(), Some(1));
+    }
+
+    #[test]
+    fn replace_last_section_keeps_trailing_comment() {
+        let yaml = "model:\n  default: a\n\n# Trailing note\n  # indented note\n";
+        let result = replace_yaml_section(yaml, "model", &default_model("b")).unwrap();
+        assert_eq!(
+            result,
+            "model:\n  default: b\n\n# Trailing note\n  # indented note\n"
+        );
+
+        // Also without a final newline.
+        let yaml = "model:\n  default: a\n# Trailing note";
+        let result = replace_yaml_section(yaml, "model", &default_model("b")).unwrap();
+        assert_eq!(result, "model:\n  default: b\n# Trailing note");
+    }
+
+    #[test]
+    fn replace_section_still_drops_comment_between_content_lines() {
+        // Known limitation: re-serialized YAML has no comments, so a comment
+        // between two content lines of the replaced section is dropped.
+        let yaml = "model:\n  default: a\n  # inner note\n  provider: x\n# Agent settings\nagent:\n  max_turns: 1\n";
+        let result = replace_yaml_section(yaml, "model", &default_model("b")).unwrap();
+        assert_eq!(
+            result,
+            "model:\n  default: b\n# Agent settings\nagent:\n  max_turns: 1\n"
+        );
     }
 
     #[test]
