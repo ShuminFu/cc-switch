@@ -965,6 +965,11 @@
     "projectDirCopied": "Directory copied",
     "copySourcePath": "Copy source file",
     "sourcePathCopied": "Source file copied",
+    "usage": {
+      "summary_one": "{{requests}} request · {{tokens}} tokens · {{cost}}",
+      "summary_other": "{{requests}} requests · {{tokens}} tokens · {{cost}}",
+      "hint": "Usage recorded for this session through the proxy and imported session logs over the last 30 days. Older history is kept only as daily totals. History copied into a forked session counts toward the original session."
+    },
     "delete": "Delete session",
     "deleting": "Deleting...",
     "deleteTooltip": "Permanently delete this local session record",

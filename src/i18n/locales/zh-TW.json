@@ -965,6 +965,10 @@
     "projectDirCopied": "目錄已複製",
     "copySourcePath": "複製原始檔案",
     "sourcePathCopied": "原始檔案已複製",
+    "usage": {
+      "summary_other": "{{requests}} 次請求 · {{tokens}} tokens · {{cost}}",
+      "hint": "統計最近 30 天內此工作階段經代理記錄及從工作階段日誌匯入的用量。更早的歷史只保留按日彙總。複製到分叉工作階段中的歷史計入原工作階段。"
+    },
     "delete": "刪除工作階段",
     "deleting": "刪除中...",
     "deleteTooltip": "永久刪除此本地工作階段紀錄",

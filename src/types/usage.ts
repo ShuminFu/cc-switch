@@ -85,6 +85,26 @@ export interface UsageSummary {
   cacheHitRate: number;
 }
 
+/**
+ * 单个会话（Claude Code / Codex）的用量汇总。仅统计明细日志（代理 + 导入的
+ * 会话日志，已去重）；超过保留期的历史只保留按日汇总，不含会话归属。
+ */
+export interface SessionUsageSummary {
+  totalRequests: number;
+  totalCost: string;
+  /** cache-normalized fresh input tokens */
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCacheCreationTokens: number;
+  totalCacheReadTokens: number;
+  /** input + output + cache_creation + cache_read */
+  realTotalTokens: number;
+  /** Unix seconds */
+  firstRequestAt: number;
+  /** Unix seconds */
+  lastRequestAt: number;
+}
+
 export interface UsageSummaryByApp {
   appType: string;
   summary: UsageSummary;

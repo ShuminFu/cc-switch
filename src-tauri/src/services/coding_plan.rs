@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── 供应商检测 ──────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodingPlanProvider {
     Kimi,
     ZhipuCn,
@@ -22,21 +23,61 @@ enum CodingPlanProvider {
     Volcengine,
 }
 
+/// 把 base_url 解析为小写的 `(host, path)`，供应商识别只看主机名（及必要的路径前缀），
+/// 不再对整串 URL 做子串匹配——否则中转站 URL 若在 path/query 里嵌入官方域名
+/// （如 `https://relay.example.com/openrouter.ai/v1`），会把中转站的 key 发往官方主机。
+///
+/// 无 `://` 时补 `https://`（兼容 `open.bigmodel.cn/api/anthropic` 这类无 scheme 写法）；
+/// 无法解析或没有主机名时返回 `None`。`balance` 模块复用此函数。
+pub(crate) fn parse_base_url_host_path(base_url: &str) -> Option<(String, String)> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = if trimmed.contains("://") {
+        url::Url::parse(trimmed)
+    } else {
+        url::Url::parse(&format!("https://{trimmed}"))
+    }
+    .ok()?;
+    let host = parsed.host_str()?.to_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, parsed.path().to_lowercase()))
+}
+
+/// `host` 等于 `domain`，或是其子域（要求点号边界：`evilbigmodel.cn` 不匹配 `bigmodel.cn`）。
+pub(crate) fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
 fn detect_provider(base_url: &str) -> Option<CodingPlanProvider> {
-    let url = base_url.to_lowercase();
-    if url.contains("api.kimi.com/coding") {
+    // ZenMux 保持整串子串匹配：它查询的是用户自己配置的 base_url（`query_zenmux`），
+    // 不会把 key 发往别的主机，且 loopback 测试使用 `http://127.0.0.1:{port}/zenmux`。
+    let zenmux = base_url.to_lowercase().contains("zenmux");
+    let parsed = parse_base_url_host_path(base_url);
+    let (host, path) = match &parsed {
+        Some((host, path)) => (host.as_str(), path.as_str()),
+        None => ("", ""),
+    };
+
+    if host == "api.kimi.com" && path.starts_with("/coding") {
         Some(CodingPlanProvider::Kimi)
-    } else if url.contains("open.bigmodel.cn") || url.contains("bigmodel.cn") {
+    } else if host_matches(host, "bigmodel.cn") {
         Some(CodingPlanProvider::ZhipuCn)
-    } else if url.contains("api.z.ai") {
+    } else if host_matches(host, "api.z.ai") {
         Some(CodingPlanProvider::ZhipuEn)
-    } else if url.contains("api.minimaxi.com") {
+    } else if host == "api.minimaxi.com" {
         Some(CodingPlanProvider::MiniMaxCn)
-    } else if url.contains("api.minimax.io") {
+    } else if host == "api.minimax.io" {
         Some(CodingPlanProvider::MiniMaxEn)
-    } else if url.contains("zenmux") {
+    } else if zenmux {
         Some(CodingPlanProvider::ZenMux)
-    } else if url.contains("volces.com/api/coding") {
+    } else if host_matches(host, "volces.com") && path.starts_with("/api/coding") {
         // 仅匹配 Coding/Agent Plan 入口；DouBaoSeed 按量付费走 /api/v3 与
         // /api/compatible，没有套餐额度，不在此命中。
         Some(CodingPlanProvider::Volcengine)
@@ -306,10 +347,9 @@ fn parse_zhipu_token_tiers(data: &serde_json::Value) -> Vec<QuotaTier> {
 /// (they're already using this host to run coding) determine success — no
 /// cross-host fallback, no auth-error heuristics.
 fn zhipu_quota_base(base_url: &str) -> &'static str {
-    if base_url.to_lowercase().contains("bigmodel.cn") {
-        "https://open.bigmodel.cn"
-    } else {
-        "https://api.z.ai"
+    match parse_base_url_host_path(base_url) {
+        Some((host, _)) if host_matches(&host, "bigmodel.cn") => "https://open.bigmodel.cn",
+        _ => "https://api.z.ai",
     }
 }
 
@@ -1337,12 +1377,158 @@ pub async fn get_coding_plan_quota(
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_afp_tiers, parse_coding_plan_tiers, parse_minimax_tiers, parse_zhipu_token_tiers,
-        query_zhipu_team_at, volcengine_canonical_query, volcengine_is_auth_error_code,
-        volcengine_region, volcengine_response_error, volcengine_sign, zhipu_quota_base,
+        detect_provider, host_matches, parse_afp_tiers, parse_base_url_host_path,
+        parse_coding_plan_tiers, parse_minimax_tiers, parse_zhipu_token_tiers, query_zhipu_team_at,
+        volcengine_canonical_query, volcengine_is_auth_error_code, volcengine_region,
+        volcengine_response_error, volcengine_sign, zhipu_quota_base, CodingPlanProvider,
         TIER_FIVE_HOUR, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
     };
     use serde_json::json;
+
+    // ── 供应商识别（按主机名，而非整串子串）──────────────────
+
+    #[test]
+    fn detect_provider_matches_builtin_preset_urls() {
+        // 取自 src/config/*ProviderPresets.ts 中所有命中旧子串规则的 base URL。
+        let cases = [
+            ("https://api.kimi.com/coding/", CodingPlanProvider::Kimi),
+            ("https://api.kimi.com/coding/v1", CodingPlanProvider::Kimi),
+            ("https://open.bigmodel.cn", CodingPlanProvider::ZhipuCn),
+            (
+                "https://open.bigmodel.cn/api/anthropic",
+                CodingPlanProvider::ZhipuCn,
+            ),
+            (
+                "https://open.bigmodel.cn/api/coding/paas/v4",
+                CodingPlanProvider::ZhipuCn,
+            ),
+            (
+                "https://api.z.ai/api/anthropic",
+                CodingPlanProvider::ZhipuEn,
+            ),
+            (
+                "https://api.z.ai/api/coding/paas/v4",
+                CodingPlanProvider::ZhipuEn,
+            ),
+            (
+                "https://api.minimaxi.com/anthropic",
+                CodingPlanProvider::MiniMaxCn,
+            ),
+            ("https://api.minimaxi.com/v1", CodingPlanProvider::MiniMaxCn),
+            (
+                "https://api.minimax.io/anthropic",
+                CodingPlanProvider::MiniMaxEn,
+            ),
+            ("https://api.minimax.io/v1", CodingPlanProvider::MiniMaxEn),
+            (
+                "https://ark.cn-beijing.volces.com/api/coding",
+                CodingPlanProvider::Volcengine,
+            ),
+            (
+                "https://ark.cn-beijing.volces.com/api/coding/v3",
+                CodingPlanProvider::Volcengine,
+            ),
+            (
+                "https://api.zenmux.com/anthropic",
+                CodingPlanProvider::ZenMux,
+            ),
+            ("http://127.0.0.1:8080/zenmux", CodingPlanProvider::ZenMux),
+            // 大小写不敏感
+            (
+                "HTTPS://OPEN.BIGMODEL.CN/api/anthropic",
+                CodingPlanProvider::ZhipuCn,
+            ),
+            ("https://API.KIMI.COM/Coding/v1", CodingPlanProvider::Kimi),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(detect_provider(url), Some(expected), "{url}");
+        }
+
+        // 同主机但非套餐入口：保持不命中（与旧规则一致）
+        for url in [
+            "https://api.kimi.com/v1",
+            "https://ark.cn-beijing.volces.com/api/v3",
+            "https://ark.cn-beijing.volces.com/api/compatible",
+        ] {
+            assert_eq!(detect_provider(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn detect_provider_ignores_substring_in_path_or_query() {
+        for url in [
+            "https://gw.example.com/bigmodel.cn/anthropic",
+            "https://relay.example.com/open.bigmodel.cn/api/anthropic",
+            "https://relay.example.com/api.kimi.com/coding/v1",
+            "https://relay.example.com/v1?upstream=api.z.ai",
+            "https://relay.example.com/api.minimaxi.com/anthropic",
+            "https://relay.example.com/x?u=https://api.minimax.io/v1",
+            "https://relay.example.com/volces.com/api/coding",
+            "https://relay.example.com/#open.bigmodel.cn",
+            // userinfo 段里的官方域名不是主机名
+            "https://open.bigmodel.cn@relay.example.com/api/anthropic",
+            // 无点号边界的后缀
+            "https://evilbigmodel.cn/api/anthropic",
+            "https://notapi.z.ai/api/anthropic",
+            // 官方域名作为前缀的其他主机
+            "https://open.bigmodel.cn.evil.com/api/anthropic",
+            "https://api.kimi.com.relay.example.com/coding/v1",
+        ] {
+            assert_eq!(detect_provider(url), None, "{url}");
+        }
+        // 无法解析的输入不 panic，直接返回 None
+        for url in ["", "   ", "https://", "not a url", "http://[::1"] {
+            assert_eq!(detect_provider(url), None, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn detect_provider_accepts_scheme_less_urls() {
+        assert_eq!(
+            detect_provider("open.bigmodel.cn/api/anthropic"),
+            Some(CodingPlanProvider::ZhipuCn)
+        );
+        assert_eq!(
+            detect_provider("  api.z.ai/api/anthropic  "),
+            Some(CodingPlanProvider::ZhipuEn)
+        );
+        assert_eq!(
+            detect_provider("api.kimi.com/coding/"),
+            Some(CodingPlanProvider::Kimi)
+        );
+        assert_eq!(
+            detect_provider("ark.cn-beijing.volces.com/api/coding/v3"),
+            Some(CodingPlanProvider::Volcengine)
+        );
+        assert_eq!(
+            parse_base_url_host_path("Open.BigModel.cn/API/Anthropic"),
+            Some(("open.bigmodel.cn".to_string(), "/api/anthropic".to_string()))
+        );
+    }
+
+    #[test]
+    fn host_matches_requires_dot_boundary() {
+        assert!(host_matches("bigmodel.cn", "bigmodel.cn"));
+        assert!(host_matches("open.bigmodel.cn", "bigmodel.cn"));
+        assert!(host_matches("www.bigmodel.cn", "bigmodel.cn"));
+        assert!(host_matches("ark.cn-beijing.volces.com", "volces.com"));
+        assert!(!host_matches("evilbigmodel.cn", "bigmodel.cn"));
+        assert!(!host_matches("bigmodel.cn.evil.com", "bigmodel.cn"));
+        assert!(!host_matches("notapi.z.ai", "api.z.ai"));
+        assert!(!host_matches("", "bigmodel.cn"));
+    }
+
+    #[test]
+    fn zhipu_quota_base_ignores_bigmodel_in_path() {
+        assert_eq!(
+            zhipu_quota_base("https://gw.example.com/bigmodel.cn/anthropic"),
+            "https://api.z.ai"
+        );
+        assert_eq!(
+            zhipu_quota_base("open.bigmodel.cn/api/anthropic"),
+            "https://open.bigmodel.cn"
+        );
+    }
 
     #[test]
     fn zhipu_new_plan_two_tiers_sorted_by_reset_time() {

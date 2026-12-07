@@ -45,3 +45,20 @@ export function readRepoJson<T>(...segments: string[]): T {
     fs.readFileSync(path.join(REPO_ROOT, ...segments), "utf8"),
   ) as T;
 }
+
+/**
+ * Every `http(s)://` literal in the built-in provider preset modules
+ * (`src/config/*ProviderPresets.ts`), de-duplicated and sorted.
+ */
+export function listPresetUrls(): string[] {
+  const configDir = path.join(SRC_DIR, "config");
+  const urls = new Set<string>();
+  for (const name of fs.readdirSync(configDir)) {
+    if (!/ProviderPresets\.ts$/.test(name)) continue;
+    const content = fs.readFileSync(path.join(configDir, name), "utf8");
+    for (const match of content.matchAll(/https?:\/\/[^\s"'`)<>\\\]]+/g)) {
+      urls.add(match[0]);
+    }
+  }
+  return [...urls].sort();
+}

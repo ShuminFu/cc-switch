@@ -1455,6 +1455,7 @@ pub fn run() {
             commands::get_request_logs,
             commands::get_request_detail,
             commands::export_request_logs_csv,
+            commands::get_session_usage,
             commands::get_model_pricing,
             commands::update_model_pricing,
             commands::delete_model_pricing,

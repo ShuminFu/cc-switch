@@ -9,11 +9,13 @@
 //! - `Ok(success:false)` = 确定性失败（空 key/未知供应商/鉴权/非 2xx/响应体非法 JSON），
 //!   立即透出错误文案。判定按 reqwest 错误种类在折叠点完成，不依赖错误文案匹配。
 
+use super::coding_plan::{host_matches, parse_base_url_host_path};
 use crate::provider::{UsageData, UsageResult};
 use std::time::Duration;
 
 // ── 供应商检测 ──────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BalanceProvider {
     DeepSeek,
     StepFun,
@@ -23,22 +25,18 @@ enum BalanceProvider {
     NovitaAI,
 }
 
+/// 按 base_url 的主机名识别余额供应商。只看主机名：path/query 中嵌入官方域名的
+/// 中转站 URL 不会命中（否则会把中转站的 key 发往官方余额接口）。
 fn detect_provider(base_url: &str) -> Option<BalanceProvider> {
-    let url = base_url.to_lowercase();
-    if url.contains("api.deepseek.com") {
-        Some(BalanceProvider::DeepSeek)
-    } else if url.contains("api.stepfun.ai") || url.contains("api.stepfun.com") {
-        Some(BalanceProvider::StepFun)
-    } else if url.contains("api.siliconflow.cn") {
-        Some(BalanceProvider::SiliconFlow)
-    } else if url.contains("api.siliconflow.com") {
-        Some(BalanceProvider::SiliconFlowEn)
-    } else if url.contains("openrouter.ai") {
-        Some(BalanceProvider::OpenRouter)
-    } else if url.contains("api.novita.ai") {
-        Some(BalanceProvider::NovitaAI)
-    } else {
-        None
+    let (host, _path) = parse_base_url_host_path(base_url)?;
+    match host.as_str() {
+        "api.deepseek.com" => Some(BalanceProvider::DeepSeek),
+        "api.stepfun.ai" | "api.stepfun.com" => Some(BalanceProvider::StepFun),
+        "api.siliconflow.cn" => Some(BalanceProvider::SiliconFlow),
+        "api.siliconflow.com" => Some(BalanceProvider::SiliconFlowEn),
+        "api.novita.ai" => Some(BalanceProvider::NovitaAI),
+        h if host_matches(h, "openrouter.ai") => Some(BalanceProvider::OpenRouter),
+        _ => None,
     }
 }
 
@@ -450,5 +448,112 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
         BalanceProvider::SiliconFlowEn => query_siliconflow(api_key, false).await,
         BalanceProvider::OpenRouter => query_openrouter(api_key).await,
         BalanceProvider::NovitaAI => query_novita(api_key).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_provider, host_matches, BalanceProvider};
+
+    #[test]
+    fn detect_provider_matches_builtin_preset_urls() {
+        // 取自 src/config/*ProviderPresets.ts 中所有命中旧子串规则的 base URL。
+        let cases = [
+            ("https://api.deepseek.com", BalanceProvider::DeepSeek),
+            ("https://api.deepseek.com/v1", BalanceProvider::DeepSeek),
+            (
+                "https://api.deepseek.com/anthropic",
+                BalanceProvider::DeepSeek,
+            ),
+            ("https://api.stepfun.ai/v1", BalanceProvider::StepFun),
+            ("https://api.stepfun.ai/step_plan", BalanceProvider::StepFun),
+            (
+                "https://api.stepfun.ai/step_plan/v1",
+                BalanceProvider::StepFun,
+            ),
+            (
+                "https://api.stepfun.com/step_plan",
+                BalanceProvider::StepFun,
+            ),
+            (
+                "https://api.stepfun.com/step_plan/v1",
+                BalanceProvider::StepFun,
+            ),
+            ("https://api.siliconflow.cn", BalanceProvider::SiliconFlow),
+            (
+                "https://api.siliconflow.cn/v1",
+                BalanceProvider::SiliconFlow,
+            ),
+            (
+                "https://api.siliconflow.com",
+                BalanceProvider::SiliconFlowEn,
+            ),
+            (
+                "https://api.siliconflow.com/v1",
+                BalanceProvider::SiliconFlowEn,
+            ),
+            ("https://openrouter.ai/api", BalanceProvider::OpenRouter),
+            ("https://openrouter.ai/api/v1", BalanceProvider::OpenRouter),
+            ("https://api.novita.ai/anthropic", BalanceProvider::NovitaAI),
+            ("https://api.novita.ai/openai", BalanceProvider::NovitaAI),
+            ("https://api.novita.ai/openai/v1", BalanceProvider::NovitaAI),
+            ("https://api.novita.ai/v3/openai", BalanceProvider::NovitaAI),
+            // 大小写不敏感
+            ("HTTPS://API.DEEPSEEK.COM/v1", BalanceProvider::DeepSeek),
+            ("https://OpenRouter.ai/api/v1", BalanceProvider::OpenRouter),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(detect_provider(url), Some(expected), "{url}");
+        }
+    }
+
+    #[test]
+    fn detect_provider_ignores_substring_in_path_or_query() {
+        for url in [
+            "https://relay.example.com/openrouter.ai/v1",
+            "https://relay.example.com/api.deepseek.com/v1",
+            "https://relay.example.com/v1?upstream=api.stepfun.ai",
+            "https://relay.example.com/api.siliconflow.cn/v1",
+            "https://relay.example.com/x?u=https://api.novita.ai/openai",
+            "https://relay.example.com/#api.siliconflow.com",
+            // userinfo 段里的官方域名不是主机名
+            "https://api.deepseek.com@relay.example.com/v1",
+            // 无点号边界的后缀 / 官方域名作为前缀的其他主机
+            "https://evilopenrouter.ai/api/v1",
+            "https://openrouter.ai.evil.com/api/v1",
+            "https://api.deepseek.com.relay.example.com/v1",
+            "https://cn.api.deepseek.com/v1",
+        ] {
+            assert_eq!(detect_provider(url), None, "{url}");
+        }
+        // 无法解析的输入不 panic，直接返回 None
+        for url in ["", "   ", "https://", "not a url", "http://[::1"] {
+            assert_eq!(detect_provider(url), None, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn detect_provider_accepts_scheme_less_urls() {
+        assert_eq!(
+            detect_provider("api.deepseek.com/anthropic"),
+            Some(BalanceProvider::DeepSeek)
+        );
+        assert_eq!(
+            detect_provider("  openrouter.ai/api/v1 "),
+            Some(BalanceProvider::OpenRouter)
+        );
+        assert_eq!(
+            detect_provider("api.siliconflow.cn"),
+            Some(BalanceProvider::SiliconFlow)
+        );
+    }
+
+    #[test]
+    fn host_matches_requires_dot_boundary() {
+        assert!(host_matches("openrouter.ai", "openrouter.ai"));
+        assert!(host_matches("api.openrouter.ai", "openrouter.ai"));
+        assert!(!host_matches("evilopenrouter.ai", "openrouter.ai"));
+        assert!(!host_matches("openrouter.ai.evil.com", "openrouter.ai"));
+        assert!(!host_matches("", "openrouter.ai"));
     }
 }
