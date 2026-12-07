@@ -708,178 +708,183 @@ fn collect_log_pages(
     panic!("{cell}: still getting rows after {max_page} pages");
 }
 
+/// Checks one cell: get_usage_summary against the oracle, and get_provider_stats,
+/// get_model_stats, get_daily_trends and get_usage_summary_by_app against the oracle and
+/// against the summary.
+fn assert_aggregates_match_oracle(fx: &Fixture, scope: &Scope) -> Result<(), AppError> {
+    let db = &fx.db;
+    let cell = scope.label();
+    let (start, end) = (Some(scope.window.start), Some(scope.window.end));
+    let hits = hits(fx, scope);
+    let expected = expected_totals(&hits).rounded();
+
+    // get_usage_summary == oracle.
+    let summary = db.get_usage_summary(start, end, scope.app, scope.provider, scope.model)?;
+    let actual = Totals::from_summary(&summary);
+    assert_eq!(actual, expected, "{cell}: get_usage_summary");
+    assert_eq!(
+        summary.real_total_tokens,
+        expected.input + expected.output + expected.cache_read + expected.cache_creation,
+        "{cell}: real_total_tokens"
+    );
+
+    // get_provider_stats: per (provider_id, display name) == oracle, sum == summary.
+    let provider_stats =
+        db.get_provider_stats(start, end, scope.app, scope.provider, scope.model)?;
+    let mut provider_groups: BTreeMap<(String, String), Group> = BTreeMap::new();
+    let mut provider_sum = Group::default();
+    let mut provider_success = 0;
+    for stat in &provider_stats {
+        let cost = dec(&stat.total_cost);
+        provider_groups
+            .entry((stat.provider_id.clone(), stat.provider_name.clone()))
+            .or_default()
+            .add(stat.request_count, stat.total_tokens, cost);
+        provider_sum.add(stat.request_count, stat.total_tokens, cost);
+        provider_success += success_count(stat.success_rate, stat.request_count);
+    }
+    let mut expected_provider_groups: BTreeMap<(String, String), Group> = BTreeMap::new();
+    for hit in &hits {
+        let group = hit.totals.group();
+        expected_provider_groups
+            .entry((hit.provider_id.to_string(), hit.provider_name.clone()))
+            .or_default()
+            .add(group.requests, group.tokens, group.cost);
+    }
+    let expected_provider_groups: BTreeMap<_, _> = expected_provider_groups
+        .into_iter()
+        .map(|(key, group)| (key, group.rounded()))
+        .collect();
+    assert_eq!(
+        provider_groups, expected_provider_groups,
+        "{cell}: get_provider_stats groups"
+    );
+    assert_eq!(
+        provider_sum,
+        actual.group(),
+        "{cell}: sum(get_provider_stats) != summary"
+    );
+    assert_eq!(
+        provider_success, actual.success,
+        "{cell}: provider success counts != summary"
+    );
+
+    // get_model_stats: per effective model == oracle, sum == summary.
+    let model_stats = db.get_model_stats(start, end, scope.app, scope.provider, scope.model)?;
+    let mut model_groups: BTreeMap<String, Group> = BTreeMap::new();
+    for stat in &model_stats {
+        let previous = model_groups.insert(
+            stat.model.clone(),
+            Group {
+                requests: stat.request_count,
+                tokens: stat.total_tokens,
+                cost: dec(&stat.total_cost),
+            },
+        );
+        assert!(
+            previous.is_none(),
+            "{cell}: model {} listed twice",
+            stat.model
+        );
+    }
+    let mut expected_model_groups: BTreeMap<String, Group> = BTreeMap::new();
+    for hit in &hits {
+        let group = hit.totals.group();
+        expected_model_groups
+            .entry(hit.model.to_string())
+            .or_default()
+            .add(group.requests, group.tokens, group.cost);
+    }
+    let expected_model_groups: BTreeMap<_, _> = expected_model_groups
+        .into_iter()
+        .map(|(key, group)| (key, group.rounded()))
+        .collect();
+    assert_eq!(
+        model_groups, expected_model_groups,
+        "{cell}: get_model_stats groups"
+    );
+    let model_sum = model_groups.values().fold(Group::default(), |mut acc, g| {
+        acc.add(g.requests, g.tokens, g.cost);
+        acc
+    });
+    assert_eq!(
+        model_sum,
+        actual.group(),
+        "{cell}: sum(get_model_stats) != summary"
+    );
+
+    // get_daily_trends: buckets sum to the summary (rollups included on day buckets).
+    let trends = db.get_daily_trends(start, end, scope.app, scope.provider, scope.model)?;
+    let mut trend_sum = Totals::default();
+    for bucket in &trends {
+        assert_eq!(
+            bucket.total_tokens,
+            bucket.total_input_tokens + bucket.total_output_tokens,
+            "{cell}: bucket {} total_tokens",
+            bucket.date
+        );
+        trend_sum.add(&Totals {
+            requests: bucket.request_count,
+            success: 0,
+            input: bucket.total_input_tokens,
+            output: bucket.total_output_tokens,
+            cache_read: bucket.total_cache_read_tokens,
+            cache_creation: bucket.total_cache_creation_tokens,
+            cost: dec(&bucket.total_cost),
+        });
+    }
+    assert_eq!(
+        trend_sum,
+        actual.clone().without_success(),
+        "{cell}: sum(get_daily_trends) != summary"
+    );
+
+    // get_usage_summary_by_app has no app filter: for app=None every entry matches the
+    // oracle of its (folded) app and the entries add up to the summary; for app=Some(a)
+    // the entry of `a` is the summary.
+    let by_app = db.get_usage_summary_by_app(start, end, scope.provider, scope.model)?;
+    let mut actual_by_app: BTreeMap<&str, Totals> = BTreeMap::new();
+    for entry in &by_app {
+        let previous = actual_by_app.insert(&entry.app_type, Totals::from_summary(&entry.summary));
+        assert!(
+            previous.is_none(),
+            "{cell}: app {} listed twice",
+            entry.app_type
+        );
+    }
+    match scope.app {
+        None => {
+            let mut expected_by_app: BTreeMap<&str, Totals> = BTreeMap::new();
+            for hit in &hits {
+                expected_by_app.entry(hit.app).or_default().add(&hit.totals);
+            }
+            let expected_by_app: BTreeMap<_, _> = expected_by_app
+                .into_iter()
+                .map(|(app, totals)| (app, totals.rounded()))
+                .collect();
+            assert_eq!(actual_by_app, expected_by_app, "{cell}: by_app entries");
+            let mut by_app_sum = Totals::default();
+            for totals in actual_by_app.values() {
+                by_app_sum.add(totals);
+            }
+            assert_eq!(by_app_sum, actual, "{cell}: sum(by_app) != summary");
+        }
+        Some(app) => {
+            let entry = actual_by_app.get(app).cloned().unwrap_or_default();
+            assert_eq!(entry, actual, "{cell}: by_app[{app}] != summary");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn summary_and_breakdowns_agree_with_oracle_across_filter_matrix() -> Result<(), AppError> {
     let fx = Fixture::new()?;
-    let db = &fx.db;
     let cells = matrix(&fx);
     assert_eq!(cells.len(), 90);
-
     for scope in &cells {
-        let cell = scope.label();
-        let (start, end) = (Some(scope.window.start), Some(scope.window.end));
-        let hits = hits(&fx, scope);
-        let expected = expected_totals(&hits).rounded();
-
-        // get_usage_summary == oracle.
-        let summary = db.get_usage_summary(start, end, scope.app, scope.provider, scope.model)?;
-        let actual = Totals::from_summary(&summary);
-        assert_eq!(actual, expected, "{cell}: get_usage_summary");
-        assert_eq!(
-            summary.real_total_tokens,
-            expected.input + expected.output + expected.cache_read + expected.cache_creation,
-            "{cell}: real_total_tokens"
-        );
-
-        // get_provider_stats: per (provider_id, display name) == oracle, sum == summary.
-        let provider_stats =
-            db.get_provider_stats(start, end, scope.app, scope.provider, scope.model)?;
-        let mut provider_groups: BTreeMap<(String, String), Group> = BTreeMap::new();
-        let mut provider_sum = Group::default();
-        let mut provider_success = 0;
-        for stat in &provider_stats {
-            let cost = dec(&stat.total_cost);
-            provider_groups
-                .entry((stat.provider_id.clone(), stat.provider_name.clone()))
-                .or_default()
-                .add(stat.request_count, stat.total_tokens, cost);
-            provider_sum.add(stat.request_count, stat.total_tokens, cost);
-            provider_success += success_count(stat.success_rate, stat.request_count);
-        }
-        let mut expected_provider_groups: BTreeMap<(String, String), Group> = BTreeMap::new();
-        for hit in &hits {
-            let group = hit.totals.group();
-            expected_provider_groups
-                .entry((hit.provider_id.to_string(), hit.provider_name.clone()))
-                .or_default()
-                .add(group.requests, group.tokens, group.cost);
-        }
-        let expected_provider_groups: BTreeMap<_, _> = expected_provider_groups
-            .into_iter()
-            .map(|(key, group)| (key, group.rounded()))
-            .collect();
-        assert_eq!(
-            provider_groups, expected_provider_groups,
-            "{cell}: get_provider_stats groups"
-        );
-        assert_eq!(
-            provider_sum,
-            actual.group(),
-            "{cell}: sum(get_provider_stats) != summary"
-        );
-        assert_eq!(
-            provider_success, actual.success,
-            "{cell}: provider success counts != summary"
-        );
-
-        // get_model_stats: per effective model == oracle, sum == summary.
-        let model_stats = db.get_model_stats(start, end, scope.app, scope.provider, scope.model)?;
-        let mut model_groups: BTreeMap<String, Group> = BTreeMap::new();
-        for stat in &model_stats {
-            let previous = model_groups.insert(
-                stat.model.clone(),
-                Group {
-                    requests: stat.request_count,
-                    tokens: stat.total_tokens,
-                    cost: dec(&stat.total_cost),
-                },
-            );
-            assert!(
-                previous.is_none(),
-                "{cell}: model {} listed twice",
-                stat.model
-            );
-        }
-        let mut expected_model_groups: BTreeMap<String, Group> = BTreeMap::new();
-        for hit in &hits {
-            let group = hit.totals.group();
-            expected_model_groups
-                .entry(hit.model.to_string())
-                .or_default()
-                .add(group.requests, group.tokens, group.cost);
-        }
-        let expected_model_groups: BTreeMap<_, _> = expected_model_groups
-            .into_iter()
-            .map(|(key, group)| (key, group.rounded()))
-            .collect();
-        assert_eq!(
-            model_groups, expected_model_groups,
-            "{cell}: get_model_stats groups"
-        );
-        let model_sum = model_groups.values().fold(Group::default(), |mut acc, g| {
-            acc.add(g.requests, g.tokens, g.cost);
-            acc
-        });
-        assert_eq!(
-            model_sum,
-            actual.group(),
-            "{cell}: sum(get_model_stats) != summary"
-        );
-
-        // get_daily_trends: buckets sum to the summary (rollups included on day buckets).
-        let trends = db.get_daily_trends(start, end, scope.app, scope.provider, scope.model)?;
-        let mut trend_sum = Totals::default();
-        for bucket in &trends {
-            assert_eq!(
-                bucket.total_tokens,
-                bucket.total_input_tokens + bucket.total_output_tokens,
-                "{cell}: bucket {} total_tokens",
-                bucket.date
-            );
-            trend_sum.add(&Totals {
-                requests: bucket.request_count,
-                success: 0,
-                input: bucket.total_input_tokens,
-                output: bucket.total_output_tokens,
-                cache_read: bucket.total_cache_read_tokens,
-                cache_creation: bucket.total_cache_creation_tokens,
-                cost: dec(&bucket.total_cost),
-            });
-        }
-        assert_eq!(
-            trend_sum,
-            actual.clone().without_success(),
-            "{cell}: sum(get_daily_trends) != summary"
-        );
-
-        // get_usage_summary_by_app has no app filter: for app=None every entry matches the
-        // oracle of its (folded) app and the entries add up to the summary; for app=Some(a)
-        // the entry of `a` is the summary.
-        let by_app = db.get_usage_summary_by_app(start, end, scope.provider, scope.model)?;
-        let mut actual_by_app: BTreeMap<&str, Totals> = BTreeMap::new();
-        for entry in &by_app {
-            let previous =
-                actual_by_app.insert(&entry.app_type, Totals::from_summary(&entry.summary));
-            assert!(
-                previous.is_none(),
-                "{cell}: app {} listed twice",
-                entry.app_type
-            );
-        }
-        match scope.app {
-            None => {
-                let mut expected_by_app: BTreeMap<&str, Totals> = BTreeMap::new();
-                for hit in &hits {
-                    expected_by_app.entry(hit.app).or_default().add(&hit.totals);
-                }
-                let expected_by_app: BTreeMap<_, _> = expected_by_app
-                    .into_iter()
-                    .map(|(app, totals)| (app, totals.rounded()))
-                    .collect();
-                assert_eq!(actual_by_app, expected_by_app, "{cell}: by_app entries");
-                let mut by_app_sum = Totals::default();
-                for totals in actual_by_app.values() {
-                    by_app_sum.add(totals);
-                }
-                assert_eq!(by_app_sum, actual, "{cell}: sum(by_app) != summary");
-            }
-            Some(app) => {
-                let entry = actual_by_app.get(app).cloned().unwrap_or_default();
-                assert_eq!(entry, actual, "{cell}: by_app[{app}] != summary");
-            }
-        }
+        assert_aggregates_match_oracle(&fx, scope)?;
     }
-
     Ok(())
 }
 
@@ -946,12 +951,7 @@ fn request_logs_filter_by_status_and_keep_inclusive_bounds() -> Result<(), AppEr
         let ids: Vec<&str> = logs.data.iter().map(|r| r.request_id.as_str()).collect();
         assert_eq!(ids.contains(&"c06"), included, "{label}: {ids:?}");
         assert_eq!(ids, expected_log_ids(&fx, &scope, None), "{label}");
-
-        let summary = fx
-            .db
-            .get_usage_summary(Some(start), Some(end), None, None, None)?;
-        let expected = expected_totals(&hits(&fx, &scope)).rounded();
-        assert_eq!(Totals::from_summary(&summary), expected, "{label}");
+        assert_aggregates_match_oracle(&fx, &scope)?;
     }
     Ok(())
 }
