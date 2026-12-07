@@ -1325,7 +1325,12 @@
     "pricingModelSourceInherit": "繼承全域預設",
     "pricingModelSourceRequest": "請求模型",
     "pricingModelSourceResponse": "回傳模型",
-    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對"
+    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對",
+    "spendLimits": "花費上限",
+    "spendLimitDaily": "每日上限（USD）",
+    "spendLimitMonthly": "每月上限（USD）",
+    "spendLimitHint": "留空表示不設上限。僅在供應商卡片上顯示，不會攔截請求。",
+    "spendLimitInvalid": "花費上限必須為非負數"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

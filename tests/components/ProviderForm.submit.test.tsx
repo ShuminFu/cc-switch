@@ -3,6 +3,7 @@ import { parse as parseToml } from "smol-toml";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 import { providerPresets } from "@/config/claudeProviderPresets";
+import type { ProviderMeta } from "@/types";
 import { setLiveProviderIds } from "../msw/state";
 import {
   byId,
@@ -201,6 +202,133 @@ describe("ProviderForm submit payloads", () => {
         apiFormat: "anthropic",
       });
     });
+  });
+
+  describe("spend limits", () => {
+    const claudeSettings = {
+      env: {
+        ANTHROPIC_AUTH_TOKEN: "sk-old",
+        ANTHROPIC_BASE_URL: "https://old.example.com",
+      },
+    };
+    const renderClaudeEdit = (meta: ProviderMeta) =>
+      renderProviderForm({
+        appId: "claude",
+        providerId: "claude-existing",
+        initialData: {
+          name: "Existing",
+          settingsConfig: claudeSettings,
+          category: "third_party",
+          meta,
+        },
+      });
+    // What the backend receives: undefined keys are dropped by JSON.
+    const serializedMeta = (meta: ProviderMeta | undefined) =>
+      JSON.parse(JSON.stringify(meta ?? {})) as Record<string, unknown>;
+
+    it("new provider: saves the entered daily and monthly limits", async () => {
+      const { container, user, onSubmit, waitForReady } = renderProviderForm({
+        appId: "claude",
+      });
+      await waitForReady();
+
+      changeValue(nameInput(container), "Limited Relay");
+      changeValue(byId(container, "apiKey"), "sk-claude");
+      changeValue(byId(container, "baseUrl"), "https://relay.example.com");
+      changeValue(byId(container, "spend-limit-daily"), "5");
+      changeValue(byId(container, "spend-limit-monthly"), " 100 ");
+      await clickSubmit(user);
+
+      const { payload } = await getSubmittedPayload(onSubmit);
+      expect(serializedMeta(payload.meta)).toEqual({
+        commonConfigEnabled: true,
+        endpointAutoSelect: true,
+        apiFormat: "anthropic",
+        limitDailyUsd: "5",
+        limitMonthlyUsd: "100",
+      });
+    });
+
+    it("edit: shows the stored limits", async () => {
+      const { container, waitForReady } = renderClaudeEdit({
+        limitDailyUsd: "5",
+        limitMonthlyUsd: "100",
+      });
+      await waitForReady();
+
+      expect(byId(container, "spend-limit-daily")).toHaveValue("5");
+      expect(byId(container, "spend-limit-monthly")).toHaveValue("100");
+    });
+
+    it("edit: clearing a limit removes its key and keeps the other meta", async () => {
+      const existingMeta: ProviderMeta = {
+        custom_endpoints: {
+          "https://old.example.com": {
+            url: "https://old.example.com",
+            addedAt: 1,
+          },
+        },
+        costMultiplier: "2",
+        apiFormat: "openai_chat",
+        limitDailyUsd: "3",
+      };
+      const { container, user, onSubmit, waitForReady } =
+        renderClaudeEdit(existingMeta);
+      await waitForReady();
+
+      changeValue(byId(container, "spend-limit-monthly"), "50");
+      changeValue(byId(container, "spend-limit-daily"), "");
+      await clickSubmit(user);
+
+      const { payload } = await getSubmittedPayload(onSubmit);
+      const meta = serializedMeta(payload.meta);
+      expect(meta).not.toHaveProperty("limitDailyUsd");
+      expect(meta).toMatchObject({
+        custom_endpoints: existingMeta.custom_endpoints,
+        costMultiplier: "2",
+        apiFormat: "openai_chat",
+        limitMonthlyUsd: "50",
+      });
+    });
+
+    it.each(["abc", "-1"])(
+      "invalid limit %j: blocks the save",
+      async (limit) => {
+        const { container, user, onSubmit, waitForReady } = renderClaudeEdit({
+          costMultiplier: "2",
+        });
+        await waitForReady();
+
+        changeValue(byId(container, "spend-limit-daily"), limit);
+        await clickSubmit(user);
+
+        expect(toast.error).toHaveBeenCalledWith("消费限额必须为非负数");
+        expect(onSubmit).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["codex", "gemini"] as const)(
+      "%s: offers the limit inputs",
+      async (appId) => {
+        const { container, waitForReady } = renderProviderForm({ appId });
+        await waitForReady();
+
+        expect(byId(container, "spend-limit-daily")).toHaveValue("");
+        expect(byId(container, "spend-limit-monthly")).toHaveValue("");
+      },
+    );
+
+    it.each(["opencode", "openclaw", "hermes"] as const)(
+      "%s: has no limit inputs",
+      async (appId) => {
+        const { container, waitForReady } = renderProviderForm({ appId });
+        await waitForReady();
+
+        expect(
+          container.querySelector('[id="spend-limit-daily"]'),
+        ).not.toBeInTheDocument();
+      },
+    );
   });
 
   describe("codex", () => {

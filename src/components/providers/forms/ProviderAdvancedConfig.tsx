@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useState, useEffect } from "react";
-import { ChevronDown, ChevronRight, Coins } from "lucide-react";
+import { ChevronDown, ChevronRight, Coins, Wallet } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -20,23 +20,42 @@ interface ProviderPricingConfig {
   pricingModelSource: PricingModelSourceOption;
 }
 
+export interface ProviderSpendLimits {
+  daily: string;
+  monthly: string;
+}
+
 interface ProviderAdvancedConfigProps {
   pricingConfig: ProviderPricingConfig;
   onPricingConfigChange: (config: ProviderPricingConfig) => void;
+  spendLimits?: ProviderSpendLimits;
+  onSpendLimitsChange?: (limits: ProviderSpendLimits) => void;
 }
 
 export function ProviderAdvancedConfig({
   pricingConfig,
   onPricingConfigChange,
+  spendLimits,
+  onSpendLimitsChange,
 }: ProviderAdvancedConfigProps) {
   const { t } = useTranslation();
   const [isPricingConfigOpen, setIsPricingConfigOpen] = useState(
     pricingConfig.enabled,
   );
+  const hasSpendLimits = Boolean(
+    spendLimits?.daily.trim() || spendLimits?.monthly.trim(),
+  );
+  const [isSpendLimitsOpen, setIsSpendLimitsOpen] = useState(hasSpendLimits);
 
   useEffect(() => {
     setIsPricingConfigOpen(pricingConfig.enabled);
   }, [pricingConfig.enabled]);
+
+  // Open (never auto-close) when limits appear, e.g. after the form resets to
+  // another provider; clearing a field while typing keeps the section open.
+  useEffect(() => {
+    if (hasSpendLimits) setIsSpendLimitsOpen(true);
+  }, [hasSpendLimits]);
 
   return (
     <div className="space-y-4">
@@ -177,6 +196,92 @@ export function ProviderAdvancedConfig({
           </div>
         </div>
       </div>
+
+      {spendLimits && onSpendLimitsChange && (
+        <div className="rounded-lg border border-border/50 bg-muted/20">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between p-4 hover:bg-muted/30 transition-colors"
+            aria-expanded={isSpendLimitsOpen}
+            onClick={() => setIsSpendLimitsOpen(!isSpendLimitsOpen)}
+          >
+            <div className="flex items-center gap-3">
+              <Wallet className="h-4 w-4 text-muted-foreground" />
+              <span className="font-medium">
+                {t("providerAdvanced.spendLimits", {
+                  defaultValue: "消费限额",
+                })}
+              </span>
+            </div>
+            {isSpendLimitsOpen ? (
+              <ChevronDown className="h-4 w-4 text-muted-foreground" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-muted-foreground" />
+            )}
+          </button>
+          <div
+            className={cn(
+              "overflow-hidden transition-all duration-200",
+              isSpendLimitsOpen
+                ? "max-h-[500px] opacity-100"
+                : "max-h-0 opacity-0",
+            )}
+          >
+            <div className="border-t border-border/50 p-4 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="spend-limit-daily">
+                    {t("providerAdvanced.spendLimitDaily", {
+                      defaultValue: "每日限额（USD）",
+                    })}
+                  </Label>
+                  <Input
+                    id="spend-limit-daily"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={spendLimits.daily}
+                    onChange={(e) =>
+                      onSpendLimitsChange({
+                        ...spendLimits,
+                        daily: e.target.value,
+                      })
+                    }
+                    placeholder="0.00"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="spend-limit-monthly">
+                    {t("providerAdvanced.spendLimitMonthly", {
+                      defaultValue: "每月限额（USD）",
+                    })}
+                  </Label>
+                  <Input
+                    id="spend-limit-monthly"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={spendLimits.monthly}
+                    onChange={(e) =>
+                      onSpendLimitsChange({
+                        ...spendLimits,
+                        monthly: e.target.value,
+                      })
+                    }
+                    placeholder="0.00"
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("providerAdvanced.spendLimitHint", {
+                  defaultValue:
+                    "留空表示不限额。仅在供应商卡片上显示，不会拦截请求。",
+                })}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

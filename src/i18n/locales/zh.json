@@ -1324,7 +1324,12 @@
     "pricingModelSourceInherit": "继承全局默认",
     "pricingModelSourceRequest": "请求模型",
     "pricingModelSourceResponse": "返回模型",
-    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配"
+    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配",
+    "spendLimits": "消费限额",
+    "spendLimitDaily": "每日限额（USD）",
+    "spendLimitMonthly": "每月限额（USD）",
+    "spendLimitHint": "留空表示不限额。仅在供应商卡片上显示，不会拦截请求。",
+    "spendLimitInvalid": "消费限额必须为非负数"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

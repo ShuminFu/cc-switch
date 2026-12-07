@@ -1324,7 +1324,12 @@
     "pricingModelSourceInherit": "Inherit global default",
     "pricingModelSourceRequest": "Request model",
     "pricingModelSourceResponse": "Response model",
-    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model"
+    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model",
+    "spendLimits": "Spend Limits",
+    "spendLimitDaily": "Daily limit (USD)",
+    "spendLimitMonthly": "Monthly limit (USD)",
+    "spendLimitHint": "Leave empty for no limit. Shown on the provider card; requests are never blocked.",
+    "spendLimitInvalid": "Spend limits must be non-negative numbers"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
