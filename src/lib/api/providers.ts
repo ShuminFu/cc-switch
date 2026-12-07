@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Provider,
   UniversalProvider,
@@ -141,15 +140,6 @@ export const providersApi = {
     appId: AppId,
   ): Promise<boolean> {
     return await invoke("update_providers_sort_order", { updates, app: appId });
-  },
-
-  async onSwitched(
-    handler: (event: ProviderSwitchEvent) => void,
-  ): Promise<UnlistenFn> {
-    return await listen("provider-switched", (event) => {
-      const payload = event.payload as ProviderSwitchEvent;
-      handler(payload);
-    });
   },
 
   /**
