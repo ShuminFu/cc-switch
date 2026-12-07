@@ -13,21 +13,36 @@ export function formatJSON(value: string): string {
   return JSON.stringify(parsed, null, 2);
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
 /**
- * 智能解析 MCP JSON 配置
- * 支持两种格式：
- * 1. 纯配置对象：{ "command": "npx", "args": [...], ... }
- * 2. 带键名包装：  "server-name": { "command": "npx", ... }  或  { "server-name": {...} }
- *
- * @param jsonText - JSON 字符串
- * @returns { id?: string, config: object, formattedConfig: string }
- * @throws 如果 JSON 格式无效
+ * 粘贴内容是 `{"mcpServers": {...}}` 包装、但其中不是恰好一个服务器时返回的标记。
+ * 以类型化字段而非异常返回，便于表单保留原文供用户继续编辑。
  */
-export function parseSmartMcpJson(jsonText: string): {
+export type McpWrapperError = "notSingleServer";
+
+export interface SmartMcpJsonResult {
   id?: string;
   config: any;
   formattedConfig: string;
-} {
+  wrapperError?: McpWrapperError;
+}
+
+/**
+ * 智能解析 MCP JSON 配置
+ * 支持以下格式：
+ * 1. 纯配置对象：{ "command": "npx", "args": [...], ... }
+ * 2. 带键名包装：  "server-name": { "command": "npx", ... }  或  { "server-name": {...} }
+ * 3. 客户端配置包装：{ "mcpServers": { "server-name": {...} } }（忽略同级的其他键）
+ *    - 恰好一个服务器：解包为 id + 配置
+ *    - 零个或多个服务器：返回 wrapperError = "notSingleServer"
+ *
+ * @param jsonText - JSON 字符串
+ * @returns { id?: string, config: object, formattedConfig: string, wrapperError? }
+ * @throws 如果 JSON 格式无效
+ */
+export function parseSmartMcpJson(jsonText: string): SmartMcpJsonResult {
   let trimmed = jsonText.trim();
   if (!trimmed) {
     return { config: {}, formattedConfig: "" };
@@ -39,6 +54,25 @@ export function parseSmartMcpJson(jsonText: string): {
   }
 
   const parsed = JSON.parse(trimmed);
+
+  // 先识别 {"mcpServers": {...}} 包装（不论是否存在其他同级键）
+  if (isPlainObject(parsed) && isPlainObject(parsed.mcpServers)) {
+    const entries = Object.keys(parsed.mcpServers);
+    if (entries.length === 1) {
+      const id = entries[0];
+      const config = parsed.mcpServers[id];
+      return {
+        id,
+        config,
+        formattedConfig: JSON.stringify(config, null, 2),
+      };
+    }
+    return {
+      config: parsed,
+      formattedConfig: JSON.stringify(parsed, null, 2),
+      wrapperError: "notSingleServer",
+    };
+  }
 
   // 如果是单键对象且值是对象，提取键名和配置
   const keys = Object.keys(parsed);

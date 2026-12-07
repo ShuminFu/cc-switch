@@ -242,6 +242,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     } else {
       try {
         const result = parseSmartMcpJson(value);
+        if (result.wrapperError) {
+          setConfigError(t("mcp.error.singleServerObjectRequired"));
+          return;
+        }
         const configJson = JSON.stringify(result.config);
         const validationErr = validateJsonConfig(configJson);
 
@@ -335,6 +339,12 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       } else {
         try {
           const result = parseSmartMcpJson(formConfig);
+          if (result.wrapperError) {
+            const message = t("mcp.error.singleServerObjectRequired");
+            setConfigError(message);
+            toast.error(message, { duration: 4000 });
+            return;
+          }
           serverSpec = result.config as McpServerSpec;
         } catch (e: any) {
           const errorMessage = e?.message || String(e);

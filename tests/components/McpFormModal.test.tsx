@@ -271,6 +271,89 @@ describe("McpFormModal", () => {
     expect(message).toBe("mcp.error.commandRequired");
   });
 
+  it("pasting an mcpServers wrapper fills id fetch and saves the inner spec", async () => {
+    const { onSave } = renderForm();
+
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.jsonPlaceholder"), {
+      target: {
+        value:
+          '{"mcpServers":{"fetch":{"command":"uvx","args":["mcp-server-fetch"]}},"inputs":[]}',
+      },
+    });
+
+    const idInput = screen.getByPlaceholderText(
+      "mcp.form.titlePlaceholder",
+    ) as HTMLInputElement;
+    expect(idInput.value).toBe("fetch");
+    const nameInput = screen.getByPlaceholderText(
+      "mcp.form.namePlaceholder",
+    ) as HTMLInputElement;
+    expect(nameInput.value).toBe("fetch");
+    expect(
+      screen.queryByText("mcp.error.singleServerObjectRequired"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("common.add"));
+
+    await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
+    const [entry] = upsertMock.mock.calls.at(-1) ?? [];
+    expect(entry.id).toBe("fetch");
+    expect(entry.server).toEqual({
+      command: "uvx",
+      args: ["mcp-server-fetch"],
+    });
+    expect(entry.server).not.toHaveProperty("mcpServers");
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("mcpServers with two servers blocks submit", async () => {
+    renderForm();
+
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.titlePlaceholder"), {
+      target: { value: "multi" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.jsonPlaceholder"), {
+      target: {
+        value: '{"mcpServers":{"a":{"command":"x"},"b":{"command":"y"}}}',
+      },
+    });
+
+    expect(
+      screen.getByText("mcp.error.singleServerObjectRequired"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("common.add"));
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "mcp.error.singleServerObjectRequired",
+        expect.anything(),
+      ),
+    );
+    expect(upsertMock).not.toHaveBeenCalled();
+  });
+
+  it("mcpServers with zero servers blocks submit", async () => {
+    renderForm();
+
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.titlePlaceholder"), {
+      target: { value: "empty" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("mcp.form.jsonPlaceholder"), {
+      target: { value: '{"mcpServers":{}}' },
+    });
+
+    expect(
+      screen.getByText("mcp.error.singleServerObjectRequired"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("common.add"));
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
+    expect(upsertMock).not.toHaveBeenCalled();
+  });
+
   it("支持向导生成配置并自动填充 ID", async () => {
     renderForm();
     fireEvent.click(screen.getByText("mcp.form.useWizard"));
