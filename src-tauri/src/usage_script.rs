@@ -13,6 +13,11 @@ const JS_EXEC_TIMEOUT: Duration = Duration::from_secs(5);
 const JS_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 /// Largest response body handed to the extractor.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Native stack budget for each QuickJS runtime. This is the default of the
+/// QuickJS bundled with rquickjs 0.8; the engine bundled with 0.11 defaults
+/// to 1 MiB, so the limit is set explicitly. Deep recursion fails with a
+/// RangeError and most of the 2 MiB blocking-thread stack stays free.
+const JS_STACK_LIMIT: usize = 256 * 1024;
 
 /// 执行用量查询脚本
 pub async fn execute_usage_script(
@@ -108,9 +113,8 @@ where
     }
 }
 
-/// Create a QuickJS runtime with a heap limit and an interrupt handler that
-/// aborts execution once `deadline` has passed. The default 256 KiB stack
-/// limit is kept as is.
+/// Create a QuickJS runtime with heap and stack limits and an interrupt
+/// handler that aborts execution once `deadline` has passed.
 fn sandboxed_runtime(deadline: Instant) -> Result<Runtime, AppError> {
     let runtime = Runtime::new().map_err(|e| {
         AppError::localized(
@@ -120,6 +124,7 @@ fn sandboxed_runtime(deadline: Instant) -> Result<Runtime, AppError> {
         )
     })?;
     runtime.set_memory_limit(JS_MEMORY_LIMIT);
+    runtime.set_max_stack_size(JS_STACK_LIMIT);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     Ok(runtime)
 }
@@ -911,6 +916,44 @@ mod tests {
             deadline_in(5_000),
         )
         .expect_err("throwing extractor");
+        assert_eq!(error_key(&err), Some("usage_script.extractor_exec_failed"));
+    }
+
+    /// Deepest recursion `runtime` allows before QuickJS throws a RangeError.
+    fn max_recursion_depth(runtime: &Runtime) -> i32 {
+        let context = create_context(runtime).expect("context");
+        context.with(|ctx| {
+            ctx.eval::<i32, _>("var d = 0; function f() { d++; f(); } try { f(); } catch (e) {} d")
+                .expect("recursion probe")
+        })
+    }
+
+    #[test]
+    fn sandboxed_runtime_keeps_the_256_kib_stack_limit() {
+        let sandboxed =
+            max_recursion_depth(&sandboxed_runtime(deadline_in(5_000)).expect("runtime"));
+        let engine_default = max_recursion_depth(&Runtime::new().expect("runtime"));
+        assert!(sandboxed > 0);
+        // The engine's own default (1 MiB in rquickjs 0.11) allows about four
+        // times the depth of JS_STACK_LIMIT.
+        assert!(
+            sandboxed * 2 < engine_default,
+            "sandboxed depth {sandboxed} vs engine default {engine_default}"
+        );
+    }
+
+    #[test]
+    fn runaway_recursion_fails_without_crashing() {
+        let err = eval_request_config("function f() { return f() + 1; } f()", deadline_in(5_000))
+            .expect_err("runaway recursion must fail");
+        assert_eq!(error_key(&err), Some("usage_script.config_parse_failed"));
+
+        let err = run_extractor(
+            r#"({ request: {}, extractor: function () { function f() { return f() + 1; } return f(); } })"#,
+            "{}",
+            deadline_in(5_000),
+        )
+        .expect_err("runaway recursion must fail");
         assert_eq!(error_key(&err), Some("usage_script.extractor_exec_failed"));
     }
 
