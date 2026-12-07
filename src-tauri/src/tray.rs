@@ -64,25 +64,9 @@ pub struct TrayTexts {
 /// （`settings.language` 尚未写入）时托盘语言与界面语言一致：
 /// 繁中系统（zh-TW/HK/MO/Hant）→ `zh-TW`，其余 zh → `zh`，
 /// 日文 → `ja`，英文 → `en`，未知区域回退到 `zh`（与前端默认一致）。
+/// 具体映射由共享的 [`crate::ui_language::map_locale_to_ui_language`] 完成。
 fn map_locale_to_tray_language(locale: &str) -> &'static str {
-    let locale = locale.to_lowercase();
-    if locale == "zh" {
-        "zh"
-    } else if locale.starts_with("zh-tw")
-        || locale.starts_with("zh-hk")
-        || locale.starts_with("zh-mo")
-        || locale.starts_with("zh-hant")
-    {
-        "zh-TW"
-    } else if locale.starts_with("zh") {
-        "zh"
-    } else if locale.starts_with("ja") {
-        "ja"
-    } else if locale.starts_with("en") {
-        "en"
-    } else {
-        "zh"
-    }
+    crate::ui_language::map_locale_to_ui_language(locale).unwrap_or("zh")
 }
 
 /// 读取系统区域并映射为托盘语言码；取不到区域时回退到 `zh`。
