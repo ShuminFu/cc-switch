@@ -37,10 +37,11 @@ use super::{
         transform_responses,
     },
     response_processor::{
-        create_logged_passthrough_stream, non_streaming_body_timeout, observe_upstream_errors,
-        process_response, read_decoded_body, strip_entity_headers_for_rebuilt_body,
-        strip_hop_by_hop_response_headers, usage_logging_enabled, SseUsageCollector,
-        StreamHealthReporter,
+        create_logged_passthrough_stream, log_usage_internal, non_streaming_body_timeout,
+        observe_upstream_errors, process_response, read_decoded_body, spawn_log_error_row,
+        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
+        truncate_error_message, usage_logging_enabled, ErrorLogRow, SseUsageCollector,
+        StreamHealthReporter, UsageRetention,
     },
     server::ProxyState,
     types::*,
@@ -48,7 +49,6 @@ use super::{
     ProxyError,
 };
 use crate::app_config::AppType;
-use crate::database::PRICING_SOURCE_REQUEST;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -334,7 +334,7 @@ fn prepare_claude_usage_log(
 }
 
 async fn write_claude_usage_log(state: &ProxyState, log: ClaudeUsageLog) {
-    log_usage(
+    log_usage_internal(
         state,
         &log.provider_id,
         log.app_type,
@@ -448,6 +448,7 @@ async fn handle_claude_transform(
             Some(SseUsageCollector::new(
                 start_time,
                 Some(claude_stream_usage_event_filter),
+                UsageRetention::All,
                 move |events, first_token_ms| {
                     if let Some(usage) = TokenUsage::from_claude_stream_events(&events) {
                         let model = usage
@@ -463,7 +464,7 @@ async fn handle_claude_transform(
                         let outbound_model = fallback_model.clone();
 
                         tokio::spawn(async move {
-                            log_usage(
+                            log_usage_internal(
                                 &state,
                                 &provider_id,
                                 app_type_str,
@@ -1009,6 +1010,7 @@ async fn handle_codex_chat_to_responses_transform(
             Some(SseUsageCollector::new(
                 start_time,
                 Some(codex_stream_usage_event_filter),
+                UsageRetention::FirstAndLast,
                 move |events, first_token_ms| {
                     let usage =
                         TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
@@ -1035,7 +1037,7 @@ async fn handle_codex_chat_to_responses_transform(
                     let session_id = session_id.clone();
 
                     tokio::spawn(async move {
-                        log_usage(
+                        log_usage_internal(
                             &state,
                             &provider_id,
                             app_type_str,
@@ -1136,7 +1138,7 @@ async fn handle_codex_chat_to_responses_transform(
             let session_id = ctx.session_id.clone();
             let latency_ms = ctx.latency_ms();
             async move {
-                log_usage(
+                log_usage_internal(
                     &state,
                     &provider_id,
                     app_type_str,
@@ -1274,7 +1276,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             let session_id = ctx.session_id.clone();
             let latency_ms = ctx.latency_ms();
             async move {
-                log_usage(
+                log_usage_internal(
                     &state,
                     &provider_id,
                     app_type_str,
@@ -1319,6 +1321,7 @@ fn build_codex_anthropic_sse_response(
         Some(SseUsageCollector::new(
             start_time,
             Some(codex_stream_usage_event_filter),
+            UsageRetention::FirstAndLast,
             move |events, first_token_ms| {
                 let usage = TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
                 if !usage.has_billable_tokens() {
@@ -1339,7 +1342,7 @@ fn build_codex_anthropic_sse_response(
                 let session_id = session_id.clone();
 
                 tokio::spawn(async move {
-                    log_usage(
+                    log_usage_internal(
                         &state,
                         &provider_id,
                         app_type_str,
@@ -1395,16 +1398,10 @@ async fn handle_codex_chat_error_response(
         Ok(value) => value,
         Err(_) => {
             const MAX_RAW_ERROR_BYTES: usize = 1024;
-            let lossy = String::from_utf8_lossy(&body_bytes);
-            let truncated = if lossy.len() > MAX_RAW_ERROR_BYTES {
-                let mut end = MAX_RAW_ERROR_BYTES;
-                while end > 0 && !lossy.is_char_boundary(end) {
-                    end -= 1;
-                }
-                format!("{}…(truncated)", &lossy[..end])
-            } else {
-                lossy.into_owned()
-            };
+            let truncated = truncate_error_message(
+                String::from_utf8_lossy(&body_bytes).into_owned(),
+                MAX_RAW_ERROR_BYTES,
+            );
             log::warn!("[Codex] Chat 错误响应不是合法 JSON，按文本透传: {truncated}");
             Value::String(truncated)
         }
@@ -1752,7 +1749,7 @@ fn body_snippet(body: &str, max_chars: usize) -> String {
 }
 
 // ============================================================================
-// 使用量记录（保留用于 Claude 转换逻辑）
+// 失败请求日志
 // ============================================================================
 
 fn log_forward_error(
@@ -1761,84 +1758,23 @@ fn log_forward_error(
     is_streaming: bool,
     error: &ProxyError,
 ) {
-    use super::usage::logger::UsageLogger;
-
-    let logger = UsageLogger::new(&state.db);
-    let status_code = map_proxy_error_to_status(error);
-    let error_message = get_error_message(error);
-    let request_id = uuid::Uuid::new_v4().to_string();
-
-    if let Err(e) = logger.log_error_with_context(
-        request_id,
-        ctx.provider.id.clone(),
-        ctx.app_type_str.to_string(),
-        ctx.request_model.clone(),
-        status_code,
-        error_message,
-        ctx.latency_ms(),
-        is_streaming,
-        Some(ctx.session_id.clone()),
-        None,
-    ) {
-        log::warn!("记录失败请求日志失败: {e}");
-    }
-}
-
-/// 记录请求使用量
-///
-/// `outbound_model` 是「按请求计价」模式的锚点：实际发往上游的模型
-/// （路由接管映射后的真值，无映射时等于 request_model）。
-#[allow(clippy::too_many_arguments)]
-async fn log_usage(
-    state: &ProxyState,
-    provider_id: &str,
-    app_type: &str,
-    model: &str,
-    request_model: &str,
-    outbound_model: &str,
-    usage: TokenUsage,
-    latency_ms: u64,
-    first_token_ms: Option<u64>,
-    is_streaming: bool,
-    status_code: u16,
-    session_id: Option<String>,
-) {
-    use super::usage::logger::UsageLogger;
-
+    // 日志关闭时连错误信息（可含最多 64 KiB 上游响应体）都不必构造
     if !usage_logging_enabled(state) {
         return;
     }
-
-    let logger = UsageLogger::new(&state.db);
-
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
-    let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
-        outbound_model
-    } else {
-        model
-    };
-
-    let request_id = usage.dedup_request_id();
-
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
-        usage,
-        multiplier,
-        latency_ms,
-        first_token_ms,
-        status_code,
-        session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
-    }
+    spawn_log_error_row(
+        state,
+        ErrorLogRow {
+            provider_id: ctx.provider.id.clone(),
+            app_type: ctx.app_type_str.to_string(),
+            model: ctx.request_model.clone(),
+            status_code: map_proxy_error_to_status(error),
+            error_message: get_error_message(error),
+            latency_ms: ctx.latency_ms(),
+            is_streaming,
+            session_id: Some(ctx.session_id.clone()),
+        },
+    );
 }
 
 #[cfg(test)]
