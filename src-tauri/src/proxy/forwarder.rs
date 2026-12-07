@@ -1606,8 +1606,10 @@ impl RequestForwarder {
 
         // 发送请求
         let response = if is_socks_proxy || !preserve_exact_header_case {
-            // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
-            // 连接池，避免 raw TCP/TLS path 每次请求都重新握手。SOCKS5 也只能走 reqwest。
+            // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写，走共享的 reqwest
+            // 客户端（自带连接池）；SOCKS5 代理也只能走 reqwest（raw path 只支持 HTTP
+            // CONNECT 隧道）。需要保持 header 大小写的请求走下方 raw path，它在
+            // hyper_client.rs 中有自己按 (scheme, host, port, proxy) 复用的 keep-alive 连接池。
             log::debug!(
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
             );
