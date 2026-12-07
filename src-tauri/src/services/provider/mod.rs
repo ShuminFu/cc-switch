@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::app_config::AppType;
 use crate::database::{validate_cost_multiplier, validate_pricing_source, Database};
 use crate::error::AppError;
-use crate::provider::{Provider, UsageResult};
+use crate::provider::{Provider, ProviderMeta, UsageResult};
 use crate::services::mcp::McpService;
 use crate::settings::CustomEndpoint;
 use crate::store::AppState;
@@ -115,9 +115,9 @@ mod tests {
     use crate::claude_desktop_config::PROFILE_ID;
     use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
     use crate::database::Database;
+    use crate::provider::UsageScript;
     #[cfg(any(target_os = "macos", windows))]
     use crate::provider::{ClaudeDesktopMode, ClaudeDesktopModelRoute};
-    use crate::provider::{ProviderMeta, UsageScript};
     use crate::proxy::types::ProxyConfig;
     use crate::store::AppState;
     use serde_json::json;
@@ -2640,6 +2640,59 @@ requires_openai_auth = true
             );
         });
     }
+
+    #[test]
+    fn merge_universal_child_meta_handles_missing_sides() {
+        assert!(ProviderService::merge_universal_child_meta(None, None).is_none());
+
+        let existing = ProviderMeta {
+            api_format: Some("openai_chat".to_string()),
+            ..ProviderMeta::default()
+        };
+        let kept = ProviderService::merge_universal_child_meta(Some(existing), None)
+            .expect("existing meta kept");
+        assert_eq!(kept.api_format.as_deref(), Some("openai_chat"));
+
+        let universal = ProviderMeta {
+            cost_multiplier: Some("2".to_string()),
+            ..ProviderMeta::default()
+        };
+        let taken = ProviderService::merge_universal_child_meta(None, Some(universal))
+            .expect("universal meta used");
+        assert_eq!(taken.cost_multiplier.as_deref(), Some("2"));
+        assert!(taken.api_format.is_none());
+    }
+
+    #[test]
+    fn merge_universal_child_meta_merges_field_wise() {
+        let existing = ProviderMeta {
+            api_format: Some("openai_chat".to_string()),
+            cost_multiplier: Some("1.5".to_string()),
+            limit_daily_usd: Some("10".to_string()),
+            limit_monthly_usd: Some("200".to_string()),
+            usage_script: Some(usage_script_with_credentials(
+                Some("usage-key"),
+                Some("https://usage.example"),
+                Some("custom"),
+            )),
+            ..ProviderMeta::default()
+        };
+        let universal = ProviderMeta {
+            cost_multiplier: Some("3".to_string()),
+            ..ProviderMeta::default()
+        };
+
+        let merged = ProviderService::merge_universal_child_meta(Some(existing), Some(universal))
+            .expect("merged meta");
+
+        assert_eq!(merged.cost_multiplier.as_deref(), Some("3"));
+        assert_eq!(merged.api_format.as_deref(), Some("openai_chat"));
+        assert_eq!(merged.limit_daily_usd.as_deref(), Some("10"));
+        assert_eq!(merged.limit_monthly_usd.as_deref(), Some("200"));
+        let script = merged.usage_script.expect("usage script kept");
+        assert_eq!(script.api_key.as_deref(), Some("usage-key"));
+        assert_eq!(script.base_url.as_deref(), Some("https://usage.example"));
+    }
 }
 
 impl ProviderService {
@@ -4418,11 +4471,8 @@ impl ProviderService {
                 continue;
             };
 
-            // 合并已有配置
             if let Some(existing) = state.db.get_provider_by_id(&child_id, app.as_str())? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &child.settings_config);
-                child.settings_config = merged;
+                Self::merge_existing_universal_child(&mut child, existing);
             }
             state.db.save_provider(app.as_str(), &child)?;
 
@@ -4452,6 +4502,56 @@ impl ProviderService {
         }
 
         Ok(true)
+    }
+
+    /// 将重新生成的子供应商与数据库中已有的同 id 子供应商合并。
+    ///
+    /// 子供应商在各应用列表中是可编辑、可拖拽排序的普通供应商：重新同步时 settings_config
+    /// 以已有配置为底叠加统一供应商的值，并保留用户的排序位置、创建时间与 per-app meta
+    /// （API 格式、成本倍数、每日/每月消费限额、用量脚本等），meta 只让统一供应商实际
+    /// 设置的字段覆盖。
+    fn merge_existing_universal_child(child: &mut Provider, existing: Provider) {
+        let mut merged = existing.settings_config;
+        Self::merge_json(&mut merged, &child.settings_config);
+        child.settings_config = merged;
+        child.sort_index = existing.sort_index;
+        child.created_at = existing.created_at.or(child.created_at);
+        child.meta = Self::merge_universal_child_meta(existing.meta, child.meta.take());
+    }
+
+    /// 字段级合并子供应商 meta：以已有 meta 为底，统一供应商 meta 中已设置的字段覆盖。
+    ///
+    /// ProviderMeta 序列化时跳过未设置（None / 空）的字段，因此统一供应商未设置的字段
+    /// 不会覆盖子供应商上的值。
+    fn merge_universal_child_meta(
+        existing: Option<ProviderMeta>,
+        universal: Option<ProviderMeta>,
+    ) -> Option<ProviderMeta> {
+        let (existing, universal) = match (existing, universal) {
+            (existing, None) => return existing,
+            (None, universal) => return universal,
+            (Some(existing), Some(universal)) => (existing, universal),
+        };
+
+        let (mut merged, patch) = match (
+            serde_json::to_value(&existing),
+            serde_json::to_value(&universal),
+        ) {
+            (Ok(merged), Ok(patch)) => (merged, patch),
+            (Err(e), _) | (_, Err(e)) => {
+                log::warn!("序列化统一供应商子供应商 meta 失败，保留已有 meta: {e}");
+                return Some(existing);
+            }
+        };
+        Self::merge_json(&mut merged, &patch);
+
+        match serde_json::from_value(merged) {
+            Ok(meta) => Some(meta),
+            Err(e) => {
+                log::warn!("合并统一供应商子供应商 meta 失败，保留已有 meta: {e}");
+                Some(existing)
+            }
+        }
     }
 
     /// 与 `ProviderService::delete` 相同的规则：本地或数据库任一端正在使用该子供应商时拒绝删除。
