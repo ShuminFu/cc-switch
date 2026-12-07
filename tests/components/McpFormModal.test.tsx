@@ -102,14 +102,6 @@ vi.mock("@/components/ui/checkbox", () => ({
   ),
 }));
 
-vi.mock("@/components/ui/dialog", () => ({
-  Dialog: ({ children }: any) => <div>{children}</div>,
-  DialogContent: ({ children }: any) => <div>{children}</div>,
-  DialogHeader: ({ children }: any) => <div>{children}</div>,
-  DialogTitle: ({ children }: any) => <div>{children}</div>,
-  DialogFooter: ({ children }: any) => <div>{children}</div>,
-}));
-
 vi.mock("@/components/mcp/McpWizardModal", () => ({
   default: ({ isOpen, onApply }: any) =>
     isOpen ? (
@@ -552,5 +544,192 @@ type = "stdio"
 
     const addButton = screen.getByText("common.add") as HTMLButtonElement;
     expect(addButton.disabled).toBe(false);
+  });
+
+  describe("unsaved changes guard", () => {
+    const discardTitle = "common.unsavedChangesTitle";
+    const editingData: McpServer = {
+      id: "existing",
+      name: "Existing",
+      server: { type: "stdio", command: "old" },
+      apps: { claude: true, codex: false, gemini: false },
+    } as McpServer;
+
+    it("closes an untouched form without asking", () => {
+      const { onClose } = renderForm();
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole("dialog", { name: discardTitle }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("asks before discarding a changed form", async () => {
+      const { onClose } = renderForm();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.namePlaceholder"),
+        { target: { value: "Draft" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+
+      expect(
+        await screen.findByRole("dialog", { name: discardTitle }),
+      ).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // 继续编辑：保留修改
+      fireEvent.click(
+        screen.getByRole("button", { name: "common.keepEditing" }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: discardTitle }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(onClose).not.toHaveBeenCalled();
+      expect(
+        (
+          screen.getByPlaceholderText(
+            "mcp.form.namePlaceholder",
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("Draft");
+
+      // 放弃修改：关闭
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "common.discardChanges" }),
+      );
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("treats toggling an app as an edit", async () => {
+      const { onClose } = renderForm();
+
+      fireEvent.click(screen.getByLabelText("mcp.unifiedPanel.apps.codex"));
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+
+      expect(
+        await screen.findByRole("dialog", { name: discardTitle }),
+      ).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("reverting an edit, including CRLF line endings, clears the dirty state", () => {
+      const { onClose } = renderForm({
+        editingId: "existing",
+        initialData: editingData,
+      });
+
+      const config = screen.getByPlaceholderText(
+        "mcp.form.jsonPlaceholder",
+      ) as HTMLTextAreaElement;
+      const original = config.value;
+      fireEvent.change(config, {
+        target: { value: '{"type":"stdio","command":"new"}' },
+      });
+      fireEvent.change(config, {
+        target: { value: original.replace(/\n/g, "\r\n") },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("normalises TOML quotes on both sides before comparing", () => {
+      const { onClose } = renderForm({
+        editingId: "existing",
+        // 已保存的参数本身含弯引号：输入框里的文本会被 normalizeTomlText 改写，
+        // 快照也必须做同样的归一化，撤销修改后才会恢复为未修改
+        initialData: {
+          ...editingData,
+          server: { type: "stdio", command: "old", args: ["\u201chi\u201d"] },
+        } as McpServer,
+        defaultFormat: "toml",
+      });
+
+      const config = screen.getByPlaceholderText(
+        "mcp.form.tomlPlaceholder",
+      ) as HTMLTextAreaElement;
+      const original = config.value;
+      expect(original).toContain("\u201chi\u201d");
+      fireEvent.change(config, {
+        target: { value: original.replace("old", "new") },
+      });
+      fireEvent.change(config, { target: { value: original } });
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("typing curly quotes that normalise back to the original is not an edit", () => {
+      const { onClose } = renderForm({
+        editingId: "existing",
+        initialData: editingData,
+        defaultFormat: "toml",
+      });
+
+      const config = screen.getByPlaceholderText(
+        "mcp.form.tomlPlaceholder",
+      ) as HTMLTextAreaElement;
+      const original = config.value;
+      fireEvent.change(config, {
+        target: { value: original.replace(/"/g, "\u201c") },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("Mod+S saves", async () => {
+      const { onSave } = renderForm();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.titlePlaceholder"),
+        { target: { value: "shortcut" } },
+      );
+      const config = screen.getByPlaceholderText("mcp.form.jsonPlaceholder");
+      fireEvent.change(config, {
+        target: { value: '{"type":"stdio","command":"run"}' },
+      });
+
+      fireEvent.keyDown(config, { key: "s", ctrlKey: true });
+
+      await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
+      const [entry] = upsertMock.mock.calls.at(-1) ?? [];
+      expect(entry).toMatchObject({
+        id: "shortcut",
+        server: { type: "stdio", command: "run" },
+      });
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    });
+
+    it("Mod+S is blocked by a duplicate id", async () => {
+      renderForm({ existingIds: ["dup"] });
+
+      const idInput = screen.getByPlaceholderText("mcp.form.titlePlaceholder");
+      fireEvent.change(idInput, { target: { value: "dup" } });
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.jsonPlaceholder"),
+        {
+          target: { value: '{"type":"stdio","command":"run"}' },
+        },
+      );
+      expect(screen.getByText("mcp.error.idExists")).toBeInTheDocument();
+      expect(
+        (screen.getByText("common.add") as HTMLButtonElement).disabled,
+      ).toBe(true);
+
+      fireEvent.keyDown(idInput, { key: "s", metaKey: true });
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(upsertMock).not.toHaveBeenCalled();
+      expect(toastErrorMock).not.toHaveBeenCalled();
+    });
   });
 });
