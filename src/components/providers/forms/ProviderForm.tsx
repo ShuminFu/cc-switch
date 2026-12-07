@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -59,6 +59,7 @@ import {
   validateProviderKey,
   type ProviderKeyValidationCode,
 } from "./helpers/validateProviderKey";
+import { suggestProviderKey } from "./helpers/suggestProviderKey";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import {
   applyTemplateValues,
@@ -889,8 +890,11 @@ function ProviderFormFull({
     isLoading: isHermesLiveProviderIdsLoading,
   } = useHermesLiveProviderIds(appId === "hermes");
 
+  // Keys used by the app's other providers. For OpenCode this is also
+  // computed while an OMO preset is active (OMO keys are generated), so a key
+  // suggested when switching back to a regular preset is still deduplicated.
   const additiveExistingProviderKeys = useMemo(() => {
-    if (appId === "opencode" && !isAnyOmoCategory) {
+    if (appId === "opencode") {
       return Array.from(
         new Set(
           [...existingOpencodeKeys, ...opencodeLiveProviderIds].filter(
@@ -927,7 +931,6 @@ function ProviderFormFull({
     existingOpencodeKeys,
     hermesForm.existingHermesKeys,
     hermesLiveProviderIds,
-    isAnyOmoCategory,
     openclawForm.existingOpenclawKeys,
     openclawLiveProviderIds,
     opencodeLiveProviderIds,
@@ -1670,6 +1673,36 @@ function ProviderFormFull({
     initialData,
   });
 
+  // Add mode (OpenCode / OpenClaw / Hermes): the provider key last filled in
+  // by a preset suggestion, so a later preset may replace it.
+  const lastSuggestedKeyRef = useRef("");
+
+  // Runs after a preset reset cleared the provider key: a key the user typed
+  // is restored unchanged; otherwise the key is suggested from the untranslated
+  // preset name, or left empty for "custom" / custom-template presets.
+  const applyPresetProviderKey = (
+    previousKey: string,
+    setKey: (key: string) => void,
+    presetName?: string,
+  ) => {
+    if (isEditMode) return;
+    if (previousKey !== "" && previousKey !== lastSuggestedKeyRef.current) {
+      lastSuggestedKeyRef.current = "";
+      setKey(previousKey);
+      return;
+    }
+    if (!presetName) {
+      lastSuggestedKeyRef.current = "";
+      return;
+    }
+    const suggestion = suggestProviderKey(
+      presetName,
+      additiveExistingProviderKeys,
+    );
+    lastSuggestedKeyRef.current = suggestion;
+    setKey(suggestion);
+  };
+
   const handlePresetChange = (value: string) => {
     setSelectedPresetId(value);
     if (value === "custom") {
@@ -1690,15 +1723,27 @@ function ProviderFormFull({
         resetGeminiConfig({}, {});
       }
       if (appId === "opencode") {
+        const previousKey = opencodeForm.opencodeProviderKey;
         opencodeForm.resetOpencodeState();
         omoDraft.resetOmoDraftState();
+        applyPresetProviderKey(
+          previousKey,
+          opencodeForm.setOpencodeProviderKey,
+        );
       }
       // OpenClaw 自定义模式：重置为空配置
       if (appId === "openclaw") {
+        const previousKey = openclawForm.openclawProviderKey;
         openclawForm.resetOpenclawState();
+        applyPresetProviderKey(
+          previousKey,
+          openclawForm.setOpenclawProviderKey,
+        );
       }
       if (appId === "hermes") {
+        const previousKey = hermesForm.hermesProviderKey;
         hermesForm.resetHermesState();
+        applyPresetProviderKey(previousKey, hermesForm.setHermesProviderKey);
       }
       return;
     }
@@ -1772,7 +1817,13 @@ function ProviderFormFull({
         return;
       }
 
+      const previousKey = opencodeForm.opencodeProviderKey;
       opencodeForm.resetOpencodeState(config);
+      applyPresetProviderKey(
+        previousKey,
+        opencodeForm.setOpencodeProviderKey,
+        preset.isCustomTemplate ? undefined : preset.name,
+      );
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -1798,7 +1849,13 @@ function ProviderFormFull({
         suggestedDefaults: preset.suggestedDefaults,
       });
 
+      const previousKey = openclawForm.openclawProviderKey;
       openclawForm.resetOpenclawState(config);
+      applyPresetProviderKey(
+        previousKey,
+        openclawForm.setOpenclawProviderKey,
+        preset.isCustomTemplate ? undefined : preset.name,
+      );
 
       // Update form fields
       form.reset({
@@ -1816,7 +1873,13 @@ function ProviderFormFull({
       const preset = entry.preset as HermesProviderPreset;
       const config = preset.settingsConfig;
 
+      const previousKey = hermesForm.hermesProviderKey;
       hermesForm.resetHermesState(config);
+      applyPresetProviderKey(
+        previousKey,
+        hermesForm.setHermesProviderKey,
+        preset.isCustomTemplate ? undefined : preset.name,
+      );
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
