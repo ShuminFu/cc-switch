@@ -3,7 +3,7 @@ import { EditorView, basicSetup } from "codemirror";
 import { json } from "@codemirror/lang-json";
 import { javascript } from "@codemirror/lang-javascript";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction } from "@codemirror/state";
 import { placeholder } from "@codemirror/view";
 import { linter, Diagnostic } from "@codemirror/lint";
 import { useTranslation } from "react-i18next";
@@ -146,6 +146,22 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
         if (update.docChanged) {
           const newValue = update.state.doc.toString();
           onChange(newValue);
+          // CodeMirror applies paste, Enter, Backspace, undo, cut and drop
+          // itself and prevents the browser event, so no native `input` event
+          // reaches ancestors (e.g. ProviderForm's unsaved-changes tracking).
+          // Re-emit one for user edits; programmatic value syncs carry no
+          // userEvent annotation and stay silent.
+          if (
+            update.transactions.some(
+              (tr) =>
+                tr.docChanged &&
+                tr.annotation(Transaction.userEvent) !== undefined,
+            )
+          ) {
+            update.view.dom.dispatchEvent(
+              new Event("input", { bubbles: true }),
+            );
+          }
         }
       }),
     ];
