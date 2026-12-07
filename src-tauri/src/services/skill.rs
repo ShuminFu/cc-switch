@@ -248,6 +248,11 @@ const MAX_SKILL_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 /// ZIP 中符号链接目标路径的最大长度（PATH_MAX）
 const MAX_SYMLINK_TARGET_LEN: u64 = 4096;
 
+/// CC Switch 写入应用目录复制副本中的所有权标记，内容为写入时副本的内容哈希。
+/// 隐藏文件不参与 [`SkillService::compute_dir_hash`]，也不会被打包进同步归档；
+/// [`SkillService::copy_dir_recursive`] 从不复制它，因此它不会流入 SSOT。
+const APP_COPY_MARKER: &str = ".cc-switch-managed";
+
 /// 解压 Skill 归档时的资源上限
 #[derive(Debug, Clone, Copy)]
 struct ExtractLimits {
@@ -1863,7 +1868,25 @@ impl SkillService {
 
     fn replace_dest_with_copy(source: &Path, dest: &Path, directory: &str) -> Result<()> {
         Self::validate_sync_source_dir(source, directory)?;
-        Self::install_dir_atomically(source, dest)
+        Self::install_dir_atomically_with(source, dest, |source, staging| {
+            Self::copy_dir_recursive(source, staging)?;
+            Self::write_app_copy_marker(staging)
+        })
+    }
+
+    /// 在应用目录的复制副本中记录 CC Switch 的所有权（见 [`APP_COPY_MARKER`]）。
+    fn write_app_copy_marker(dir: &Path) -> Result<()> {
+        let hash = Self::compute_dir_hash(dir)?;
+        let marker = dir.join(APP_COPY_MARKER);
+        fs::write(&marker, hash)
+            .with_context(|| format!("写入 Skill 所有权标记失败: {}", marker.display()))
+    }
+
+    /// 副本中记录的内容哈希；标记不存在或不可读时为 `None`。
+    fn read_app_copy_marker(dir: &Path) -> Option<String> {
+        fs::read_to_string(dir.join(APP_COPY_MARKER))
+            .ok()
+            .map(|hash| hash.trim().to_string())
     }
 
     /// 以原子替换的方式把 Skill 目录安装到 `dest`。
@@ -2010,8 +2033,11 @@ impl SkillService {
     ///   悬空链接可删；
     /// - 符号链接 / junction：始终可删（只删链接本身，不触及任何内容，
     ///   也覆盖存储位置迁移后仍指向旧 SSOT 的链接）；
-    /// - 真实目录：仅当内容哈希与 SSOT 中的同名副本一致时才算（Copy 模式或 Auto
-    ///   回退复制产生的副本）；SSOT 副本缺失、目录内含符号链接或哈希失败时一律视为外部内容；
+    /// - 真实目录（Copy 模式或 Auto 回退复制产生的副本）：内容哈希与 CC Switch 复制时
+    ///   记录在 [`APP_COPY_MARKER`] 中的哈希一致（复制后未被修改，即使 SSOT 内容已经
+    ///   变化，例如云同步下载了其他设备更新过的版本），或与 SSOT 中的同名副本一致
+    ///   （兼容标记出现之前的副本）。被用户修改过的副本、目录内含符号链接或哈希失败时
+    ///   一律视为外部内容；
     /// - 其他（普通文件等）：CC Switch 从不创建，视为外部内容。
     fn is_owned_app_entry(path: &Path, ssot_dir: &Path, directory: &str, app: &AppType) -> bool {
         if !Self::app_can_enable_skills(app) {
@@ -2024,11 +2050,6 @@ impl SkillService {
             return false;
         }
 
-        let ssot_path = ssot_dir.join(directory);
-        if !ssot_path.is_dir() {
-            return false;
-        }
-
         // CC Switch 的复制副本由 copy_dir_recursive 生成，内部链接都已展开为真实内容；
         // 含链接的目录必然不是它的副本。先排除这类目录，也避免 compute_dir_hash 跟随
         // 外部目录里指向祖先的链接（如两个 `x -> .`）陷入指数级遍历。
@@ -2036,13 +2057,51 @@ impl SkillService {
             return false;
         }
 
-        match (
-            Self::compute_dir_hash(path),
-            Self::compute_dir_hash(&ssot_path),
-        ) {
-            (Ok(entry_hash), Ok(ssot_hash)) => entry_hash == ssot_hash,
-            _ => false,
+        let Ok(entry_hash) = Self::compute_dir_hash(path) else {
+            return false;
+        };
+        if Self::read_app_copy_marker(path).as_deref() == Some(entry_hash.as_str()) {
+            return true;
         }
+
+        let ssot_path = ssot_dir.join(directory);
+        ssot_path.is_dir()
+            && matches!(Self::compute_dir_hash(&ssot_path), Ok(ssot_hash) if ssot_hash == entry_hash)
+    }
+
+    /// 为没有所有权标记、但内容与 SSOT 副本一致（因而可证明由 CC Switch 放置，
+    /// 见 [`Self::is_owned_app_entry`]）的应用目录复制副本补写标记。
+    ///
+    /// 在 SSOT 内容即将被替换（云同步下载）之前调用：标记出现之前创建的副本此后
+    /// 即使与新的 SSOT 内容不同，仍能被识别为 CC Switch 的副本并在禁用后清理。
+    /// 单个副本写入失败只记录警告。
+    pub(crate) fn mark_legacy_app_copies(db: &Database) -> Result<()> {
+        let skills = db.get_all_installed_skills()?;
+        let ssot_dir = Self::get_ssot_dir()?;
+
+        for app in AppType::all() {
+            if !Self::app_can_enable_skills(&app) {
+                continue;
+            }
+            let Ok(app_dir) = Self::get_app_skills_dir(&app) else {
+                continue;
+            };
+            for skill in skills.values() {
+                let path = app_dir.join(&skill.directory);
+                if Self::is_symlink(&path)
+                    || !path.is_dir()
+                    || fs::symlink_metadata(path.join(APP_COPY_MARKER)).is_ok()
+                    || !Self::is_owned_app_entry(&path, &ssot_dir, &skill.directory, &app)
+                {
+                    continue;
+                }
+                if let Err(err) = Self::write_app_copy_marker(&path) {
+                    log::warn!("记录 Skill 副本所有权失败 {}: {err:#}", path.display());
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// 目录树中是否含有符号链接 / junction（遍历时不跟随链接）。
@@ -2683,12 +2742,15 @@ impl SkillService {
         Ok(symlinks)
     }
 
-    /// 递归复制目录
+    /// 递归复制目录（不复制 [`APP_COPY_MARKER`]：所有权只属于 CC Switch 写入的那个副本）
     fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
         fs::create_dir_all(dest)?;
 
         for entry in fs::read_dir(src)? {
             let entry = entry?;
+            if entry.file_name() == APP_COPY_MARKER {
+                continue;
+            }
             let path = entry.path();
             let dest_path = dest.join(entry.file_name());
 
