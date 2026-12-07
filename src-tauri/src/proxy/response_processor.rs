@@ -24,11 +24,10 @@ use serde_json::Value;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio::sync::Mutex;
 
 // ============================================================================
 // 响应头处理
@@ -376,6 +375,17 @@ pub async fn process_response(
 
 type UsageCallbackWithTiming = Arc<dyn Fn(Vec<Value>, Option<u64>) + Send + Sync + 'static>;
 
+/// SSE 使用量收集器保留哪些已解析的事件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsageRetention {
+    /// 保留全部命中的事件（Claude：用量分散在 message_start 与 message_delta 中）。
+    All,
+    /// 只保留首个与最近一个命中的事件。用量取自最后一个带 usage 的事件（OpenAI
+    /// 末尾 chunk、Responses 终止事件、Gemini 累计 usageMetadata），模型名可能
+    /// 取自首个事件（Gemini modelVersion、模型提取器的回退），中间事件都用不到。
+    FirstAndLast,
+}
+
 /// SSE 使用量收集器
 #[derive(Clone)]
 pub struct SseUsageCollector {
@@ -384,27 +394,29 @@ pub struct SseUsageCollector {
 
 struct SseUsageCollectorInner {
     events: Mutex<Vec<Value>>,
-    first_event_time: Mutex<Option<std::time::Instant>>,
-    first_event_set: AtomicBool,
-    start_time: std::time::Instant,
+    retention: UsageRetention,
+    first_data_event_time: OnceLock<Instant>,
+    start_time: Instant,
     on_complete: UsageCallbackWithTiming,
     should_collect: Option<StreamUsageEventFilter>,
     finished: AtomicBool,
 }
 
 impl SseUsageCollector {
-    /// 创建使用量收集器；`should_collect` 用来在 hot path 跳过与 usage 无关的事件。
+    /// 创建使用量收集器；`should_collect` 用来在 hot path 跳过与 usage 无关的事件，
+    /// `retention` 决定命中的事件保留多少。
     pub fn new(
-        start_time: std::time::Instant,
+        start_time: Instant,
         should_collect: Option<StreamUsageEventFilter>,
+        retention: UsageRetention,
         callback: impl Fn(Vec<Value>, Option<u64>) + Send + Sync + 'static,
     ) -> Self {
         let on_complete: UsageCallbackWithTiming = Arc::new(callback);
         Self {
             inner: Arc::new(SseUsageCollectorInner {
                 events: Mutex::new(Vec::new()),
-                first_event_time: Mutex::new(None),
-                first_event_set: AtomicBool::new(false),
+                retention,
+                first_data_event_time: OnceLock::new(),
                 start_time,
                 on_complete,
                 should_collect,
@@ -420,40 +432,43 @@ impl SseUsageCollector {
             .unwrap_or(true)
     }
 
-    /// 标记首个被收集的 SSE 事件时间，沿用 `first_token_ms` 的既有近似语义。
-    async fn mark_first_collected_event_time(&self) {
-        if self.inner.first_event_set.load(Ordering::Acquire) {
-            return;
-        }
-        let mut first_time = self.inner.first_event_time.lock().await;
-        if first_time.is_none() {
-            *first_time = Some(std::time::Instant::now());
-            self.inner.first_event_set.store(true, Ordering::Release);
-        }
+    /// 记录首个 SSE data 事件的到达时间（`first_token_ms` 的来源），与该事件是否
+    /// 携带 usage 无关；只有第一次调用生效。
+    pub(crate) fn mark_first_data_event(&self) {
+        self.inner.first_data_event_time.get_or_init(Instant::now);
+    }
+
+    fn events(&self) -> MutexGuard<'_, Vec<Value>> {
+        self.inner
+            .events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 推送 SSE 事件
-    pub async fn push(&self, event: Value) {
-        self.mark_first_collected_event_time().await;
-        let mut events = self.inner.events.lock().await;
-        events.push(event);
+    pub fn push(&self, event: Value) {
+        let mut events = self.events();
+        match self.inner.retention {
+            UsageRetention::FirstAndLast if events.len() >= 2 => {
+                let last = events.len() - 1;
+                events[last] = event;
+            }
+            _ => events.push(event),
+        }
     }
 
     /// 完成收集并触发回调
-    pub async fn finish(&self) {
+    pub fn finish(&self) {
         if self.inner.finished.swap(true, Ordering::SeqCst) {
             return;
         }
 
-        let events = {
-            let mut guard = self.inner.events.lock().await;
-            std::mem::take(&mut *guard)
-        };
-
-        let first_token_ms = {
-            let first_time = self.inner.first_event_time.lock().await;
-            first_time.map(|t| (t - self.inner.start_time).as_millis() as u64)
-        };
+        let events = std::mem::take(&mut *self.events());
+        let first_token_ms = self
+            .inner
+            .first_data_event_time
+            .get()
+            .map(|t| t.duration_since(self.inner.start_time).as_millis() as u64);
 
         (self.inner.on_complete)(events, first_token_ms);
     }
@@ -478,12 +493,11 @@ impl SseUsageFinishGuard {
 impl Drop for SseUsageFinishGuard {
     fn drop(&mut self) {
         if let Some(collector) = self.collector.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    collector.finish().await;
-                });
+            // 用量回调会 tokio::spawn 写库任务，需要 runtime 上下文
+            if tokio::runtime::Handle::try_current().is_ok() {
+                collector.finish();
             } else {
-                log::warn!("SSE 用量收尾保护触发时 Tokio runtime 不可用，跳过异步 finish");
+                log::warn!("SSE 用量收尾保护触发时 Tokio runtime 不可用，跳过 finish");
             }
         }
     }
@@ -669,6 +683,7 @@ fn create_usage_collector(
     Some(SseUsageCollector::new(
         start_time,
         parser_config.stream_event_filter,
+        parser_config.usage_retention,
         move |events, first_token_ms| {
             if let Some(usage) = stream_parser(&events) {
                 let model = model_extractor(&events, &fallback_model);
@@ -1009,18 +1024,19 @@ pub fn create_logged_passthrough_stream(
                                 // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
                                 for line in event_text.lines() {
                                     if let Some(data) = strip_sse_field(line, "data") {
-                                        if data.trim() != "[DONE]" {
+                                        let data_trimmed = data.trim();
+                                        if data_trimmed != "[DONE]" {
                                             let collected = match &collector {
-                                                Some(c) if c.should_collect(data) => {
-                                                    match serde_json::from_str::<Value>(data) {
-                                                        Ok(json_value) => {
-                                                            c.push(json_value).await;
-                                                            true
-                                                        }
-                                                        Err(_) => false,
+                                                Some(c) => {
+                                                    if !data_trimmed.is_empty() {
+                                                        c.mark_first_data_event();
                                                     }
+                                                    c.should_collect(data)
+                                                        && serde_json::from_str::<Value>(data)
+                                                            .map(|json_value| c.push(json_value))
+                                                            .is_ok()
                                                 }
-                                                _ => false,
+                                                None => false,
                                             };
                                             if collected {
                                                 log::debug!("[{tag}] <<< SSE 事件: {data}");
@@ -1057,7 +1073,7 @@ pub fn create_logged_passthrough_stream(
         }
 
         if let Some(c) = collector.take() {
-            c.finish().await;
+            c.finish();
         }
         if let Some(guard) = &mut finish_guard {
             guard.disarm();
@@ -1964,5 +1980,270 @@ mod tests {
         .await;
 
         assert!(request_log_rows(&db, "provider-off").is_empty());
+    }
+
+    // ===== SSE usage 收集 =====
+
+    const CLAUDE_STREAM_FIXTURE: &str = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01FixtureClaude\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5-20250929\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":2095,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":12800,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: ping\n",
+        "data: {\"type\": \"ping\"}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" world\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":503}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+
+    /// OpenAI 兼容上游（stream_options.include_usage）在每个 chunk 都带 `"usage":null`。
+    const OPENAI_STREAM_WITH_NULL_USAGE_FIXTURE: &str = concat!(
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"system_fingerprint\":\"fp_fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null},\"logprobs\":null,\"finish_reason\":null}],\"usage\":null}\n\n",
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"system_fingerprint\":\"fp_fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"},\"logprobs\":null,\"finish_reason\":null}],\"usage\":null}\n\n",
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"system_fingerprint\":\"fp_fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"logprobs\":null,\"finish_reason\":null}],\"usage\":null}\n\n",
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"system_fingerprint\":\"fp_fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":null}\n\n",
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"system_fingerprint\":\"fp_fixture\",\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":85,\"total_tokens\":1285,\"prompt_tokens_details\":{\"cached_tokens\":1024,\"audio_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":0,\"audio_tokens\":0}}}\n\n",
+        "data: [DONE]\n\n",
+    );
+
+    const OPENAI_STREAM_FIXTURE: &str = concat!(
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"created\":1735689600,\"model\":\"gpt-4o-2024-08-06\",\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":85,\"total_tokens\":1285,\"prompt_tokens_details\":{\"cached_tokens\":1024}}}\n\n",
+        "data: [DONE]\n\n",
+    );
+
+    const CODEX_RESPONSES_STREAM_FIXTURE: &str = concat!(
+        "event: response.created\n",
+        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"created_at\":1735689600,\"status\":\"in_progress\",\"model\":\"gpt-5-codex\",\"output\":[],\"usage\":null}}\n\n",
+        "event: response.in_progress\n",
+        "data: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"created_at\":1735689600,\"status\":\"in_progress\",\"model\":\"gpt-5-codex\",\"output\":[],\"usage\":null}}\n\n",
+        "event: response.output_item.added\n",
+        "data: {\"type\":\"response.output_item.added\",\"sequence_number\":2,\"output_index\":0,\"item\":{\"id\":\"msg_fixture\",\"type\":\"message\",\"status\":\"in_progress\",\"content\":[],\"role\":\"assistant\"}}\n\n",
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":3,\"item_id\":\"msg_fixture\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hi\"}\n\n",
+        "event: response.output_text.done\n",
+        "data: {\"type\":\"response.output_text.done\",\"sequence_number\":4,\"item_id\":\"msg_fixture\",\"output_index\":0,\"content_index\":0,\"text\":\"Hi\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":5,\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"created_at\":1735689600,\"status\":\"completed\",\"model\":\"gpt-5-codex\",\"output\":[{\"id\":\"msg_fixture\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi\",\"annotations\":[]}],\"role\":\"assistant\"}],\"usage\":{\"input_tokens\":5000,\"input_tokens_details\":{\"cached_tokens\":4096},\"output_tokens\":300,\"output_tokens_details\":{\"reasoning_tokens\":128},\"total_tokens\":5300}}}\n\n",
+    );
+
+    /// Gemini 每个 chunk 都带累计的 usageMetadata。
+    const GEMINI_STREAM_FIXTURE: &str = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hel\"}],\"role\":\"model\"},\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":812,\"candidatesTokenCount\":3,\"totalTokenCount\":915,\"cachedContentTokenCount\":512,\"thoughtsTokenCount\":100},\"modelVersion\":\"gemini-2.5-pro\",\"responseId\":\"resp-gemini-fixture\"}\r\n\r\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"lo\"}],\"role\":\"model\"},\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":812,\"candidatesTokenCount\":40,\"totalTokenCount\":952,\"cachedContentTokenCount\":512,\"thoughtsTokenCount\":100},\"modelVersion\":\"gemini-2.5-pro\",\"responseId\":\"resp-gemini-fixture\"}\r\n\r\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"!\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":812,\"candidatesTokenCount\":120,\"totalTokenCount\":1032,\"cachedContentTokenCount\":512,\"thoughtsTokenCount\":100},\"modelVersion\":\"gemini-2.5-pro\",\"responseId\":\"resp-gemini-fixture\"}\r\n\r\n",
+    );
+
+    #[test]
+    fn first_and_last_retention_keeps_only_the_first_and_latest_event() {
+        let collector = SseUsageCollector::new(
+            Instant::now(),
+            None,
+            UsageRetention::FirstAndLast,
+            |_, _| {},
+        );
+        for n in 0..5 {
+            collector.push(serde_json::json!({ "n": n }));
+        }
+        assert_eq!(
+            *collector.events(),
+            [serde_json::json!({ "n": 0 }), serde_json::json!({ "n": 4 })]
+        );
+    }
+
+    struct CollectedUsage {
+        events: Vec<Value>,
+        first_token_ms: Option<u64>,
+        latency_ms: u64,
+    }
+
+    impl CollectedUsage {
+        /// (input, output, cache_read, cache_creation, usage.model, 归因模型)
+        fn parsed(
+            &self,
+            config: &UsageParserConfig,
+        ) -> (u32, u32, u32, u32, Option<String>, String) {
+            let usage = (config.stream_parser)(&self.events).expect("usage");
+            let model = (config.model_extractor)(&self.events, "fallback-model");
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens,
+                usage.cache_creation_tokens,
+                usage.model,
+                model,
+            )
+        }
+    }
+
+    /// 把 SSE 夹具切成 37 字节的小块，模拟跨行、跨事件边界的网络分包。
+    fn sse_chunks(sse: &'static str) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        futures::stream::iter(
+            sse.as_bytes()
+                .chunks(37)
+                .map(|chunk| Ok(Bytes::from_static(chunk)))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    async fn collect_usage(
+        stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+        config: &UsageParserConfig,
+    ) -> CollectedUsage {
+        let start_time = Instant::now();
+        let sink = Arc::new(Mutex::new(None));
+        let collector = {
+            let sink = sink.clone();
+            SseUsageCollector::new(
+                start_time,
+                config.stream_event_filter,
+                config.usage_retention,
+                move |events, first_token_ms| {
+                    *sink.lock().unwrap() = Some(CollectedUsage {
+                        events,
+                        first_token_ms,
+                        latency_ms: start_time.elapsed().as_millis() as u64,
+                    });
+                },
+            )
+        };
+        let items: Vec<_> = create_logged_passthrough_stream(
+            stream,
+            "Test",
+            Some(collector),
+            no_timeouts(),
+            None,
+            None,
+        )
+        .collect()
+        .await;
+        assert!(items.iter().all(Result::is_ok));
+        let collected = sink.lock().unwrap().take();
+        collected.expect("collector finished")
+    }
+
+    #[tokio::test]
+    async fn claude_stream_usage_matches_recorded_values() {
+        use crate::proxy::handler_config::CLAUDE_PARSER_CONFIG;
+
+        let collected =
+            collect_usage(sse_chunks(CLAUDE_STREAM_FIXTURE), &CLAUDE_PARSER_CONFIG).await;
+
+        assert_eq!(
+            collected.parsed(&CLAUDE_PARSER_CONFIG),
+            (
+                2095,
+                503,
+                12800,
+                0,
+                Some("claude-sonnet-4-5-20250929".to_string()),
+                "claude-sonnet-4-5-20250929".to_string()
+            )
+        );
+        // Claude 需要 message_start 与 message_delta 两个事件
+        assert_eq!(collected.events.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn openai_stream_usage_matches_recorded_values_with_and_without_null_usage_noise() {
+        use crate::proxy::handler_config::OPENAI_PARSER_CONFIG;
+
+        for fixture in [OPENAI_STREAM_WITH_NULL_USAGE_FIXTURE, OPENAI_STREAM_FIXTURE] {
+            let collected = collect_usage(sse_chunks(fixture), &OPENAI_PARSER_CONFIG).await;
+            assert_eq!(
+                collected.parsed(&OPENAI_PARSER_CONFIG),
+                (
+                    1200,
+                    85,
+                    1024,
+                    0,
+                    Some("gpt-4o-2024-08-06".to_string()),
+                    "gpt-4o-2024-08-06".to_string()
+                )
+            );
+            // `"usage":null` 的 chunk 不解析，只留下末尾的 usage chunk
+            assert_eq!(collected.events.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_responses_stream_usage_matches_recorded_values() {
+        use crate::proxy::handler_config::CODEX_PARSER_CONFIG;
+
+        let collected = collect_usage(
+            sse_chunks(CODEX_RESPONSES_STREAM_FIXTURE),
+            &CODEX_PARSER_CONFIG,
+        )
+        .await;
+
+        assert_eq!(
+            collected.parsed(&CODEX_PARSER_CONFIG),
+            (
+                5000,
+                300,
+                4096,
+                0,
+                Some("gpt-5-codex".to_string()),
+                "gpt-5-codex".to_string()
+            )
+        );
+        assert_eq!(collected.events.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn gemini_stream_usage_matches_recorded_values() {
+        use crate::proxy::handler_config::GEMINI_PARSER_CONFIG;
+
+        let collected =
+            collect_usage(sse_chunks(GEMINI_STREAM_FIXTURE), &GEMINI_PARSER_CONFIG).await;
+
+        assert_eq!(
+            collected.parsed(&GEMINI_PARSER_CONFIG),
+            (
+                812,
+                220,
+                512,
+                0,
+                Some("gemini-2.5-pro".to_string()),
+                "gemini-2.5-pro".to_string()
+            )
+        );
+        // 每个 chunk 都带累计 usage：只保留首尾两个
+        let totals: Vec<_> = collected
+            .events
+            .iter()
+            .map(|event| event["usageMetadata"]["totalTokenCount"].as_u64())
+            .collect();
+        assert_eq!(totals, [Some(915), Some(1032)]);
+    }
+
+    #[tokio::test]
+    async fn first_token_ms_comes_from_the_first_data_event() {
+        use crate::proxy::handler_config::OPENAI_PARSER_CONFIG;
+
+        let events: Vec<&'static str> = OPENAI_STREAM_FIXTURE.split_inclusive("\n\n").collect();
+        let delayed = futures::stream::iter(events).then(|event| async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(Bytes::from_static(event.as_bytes()))
+        });
+
+        let collected = collect_usage(delayed, &OPENAI_PARSER_CONFIG).await;
+
+        // 用量只在最后一个 chunk 出现，但首包时间应取第一个 data 事件
+        let first_token_ms = collected.first_token_ms.expect("first_token_ms");
+        assert!(
+            first_token_ms + 150 <= collected.latency_ms,
+            "first_token_ms={first_token_ms}, latency_ms={}",
+            collected.latency_ms
+        );
     }
 }

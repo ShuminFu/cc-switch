@@ -41,7 +41,7 @@ use super::{
         observe_upstream_errors, process_response, read_decoded_body, spawn_log_error_row,
         strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
         truncate_error_message, usage_logging_enabled, ErrorLogRow, SseUsageCollector,
-        StreamHealthReporter,
+        StreamHealthReporter, UsageRetention,
     },
     server::ProxyState,
     types::*,
@@ -448,6 +448,7 @@ async fn handle_claude_transform(
             Some(SseUsageCollector::new(
                 start_time,
                 Some(claude_stream_usage_event_filter),
+                UsageRetention::All,
                 move |events, first_token_ms| {
                     if let Some(usage) = TokenUsage::from_claude_stream_events(&events) {
                         let model = usage
@@ -1009,6 +1010,7 @@ async fn handle_codex_chat_to_responses_transform(
             Some(SseUsageCollector::new(
                 start_time,
                 Some(codex_stream_usage_event_filter),
+                UsageRetention::FirstAndLast,
                 move |events, first_token_ms| {
                     let usage =
                         TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
@@ -1319,6 +1321,7 @@ fn build_codex_anthropic_sse_response(
         Some(SseUsageCollector::new(
             start_time,
             Some(codex_stream_usage_event_filter),
+            UsageRetention::FirstAndLast,
             move |events, first_token_ms| {
                 let usage = TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
                 if !usage.has_billable_tokens() {
