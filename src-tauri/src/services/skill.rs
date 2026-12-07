@@ -2004,18 +2004,23 @@ impl SkillService {
 
     /// 判断应用目录中的同名条目是否可视为 CC Switch 放置的（因而可以删除）。
     ///
+    /// - 无法启用 Skill 的应用（OpenClaw）：CC Switch 从不为其持久同步 Skill，
+    ///   其中的同名真实目录或链接通常正是"从应用导入"时的来源（例如 `skills` CLI
+    ///   创建的指向 `~/.agents/skills` 等处的链接），一律保留；只有目标已不存在的
+    ///   悬空链接可删；
     /// - 符号链接 / junction：始终可删（只删链接本身，不触及任何内容，
     ///   也覆盖存储位置迁移后仍指向旧 SSOT 的链接）；
-    /// - 真实目录：仅当该应用可以启用 Skill、且内容哈希与 SSOT 中的同名副本一致时才算
-    ///   （Copy 模式或 Auto 回退复制产生的副本）；SSOT 副本缺失、目录内含符号链接
-    ///   或哈希失败时一律视为外部内容。无法启用 Skill 的应用（OpenClaw）中不会有 CC Switch 的副本，其中与 SSOT 一致的
-    ///   真实目录通常正是"从应用导入"时的来源目录；
+    /// - 真实目录：仅当内容哈希与 SSOT 中的同名副本一致时才算（Copy 模式或 Auto
+    ///   回退复制产生的副本）；SSOT 副本缺失、目录内含符号链接或哈希失败时一律视为外部内容；
     /// - 其他（普通文件等）：CC Switch 从不创建，视为外部内容。
     fn is_owned_app_entry(path: &Path, ssot_dir: &Path, directory: &str, app: &AppType) -> bool {
+        if !Self::app_can_enable_skills(app) {
+            return Self::is_symlink(path) && !path.exists();
+        }
         if Self::is_symlink(path) {
             return true;
         }
-        if !Self::app_can_enable_skills(app) || !path.is_dir() {
+        if !path.is_dir() {
             return false;
         }
 
@@ -2085,9 +2090,9 @@ impl SkillService {
     ///
     /// 应用目录中的清理遵循 SSOT 所有权规则：
     /// - 数据库中已知、但未对该应用启用的 Skill：仅移除 CC Switch 放置的条目
-    ///   （符号链接，或可启用 Skill 的应用中与 SSOT 副本内容一致的复制目录，
-    ///   见 [`Self::is_owned_app_entry`]）；其他同名真实目录属于用户或其他工具，
-    ///   保留并记录警告；
+    ///   （可启用 Skill 的应用中的符号链接或与 SSOT 副本内容一致的复制目录，
+    ///   见 [`Self::is_owned_app_entry`]）；其他同名条目属于用户或其他工具，
+    ///   保留并记录警告。无法启用 Skill 的应用（OpenClaw）中只移除悬空链接；
     /// - 指向 SSOT 但数据库中没有记录的符号链接：CcSwitch 模式下 SSOT
     ///   (`~/.cc-switch/skills`) 归 CC Switch 独占，直接移除；Unified 模式下 SSOT
     ///   (`~/.agents/skills`) 与 `skills` CLI 等其他工具共享，仅移除目标已不存在的悬空链接。

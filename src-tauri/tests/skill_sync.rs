@@ -282,6 +282,95 @@ fn imported_openclaw_original_survives_sync_and_uninstall() {
 }
 
 #[test]
+fn imported_openclaw_symlink_original_survives_sync_and_uninstall() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    // The `skills` CLI layout: the real skill lives elsewhere, OpenClaw only links to it.
+    let real_foo = home.join("my-skills").join("foo");
+    write_skill(&real_foo, "Foo");
+    let openclaw_skills = home.join(".openclaw").join("skills");
+    fs::create_dir_all(&openclaw_skills).expect("create openclaw skills dir");
+    let openclaw_link = openclaw_skills.join("foo");
+    symlink_dir(&real_foo, &openclaw_link);
+
+    let state = create_test_state().expect("create test state");
+    let imported = SkillService::import_from_apps(
+        &state.db,
+        vec![ImportSkillSelection {
+            directory: "foo".to_string(),
+            apps: SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .expect("import skills");
+    assert_eq!(imported.len(), 1, "expected exactly one imported skill");
+
+    SkillService::sync_to_app(&state.db, &AppType::OpenClaw).expect("reconcile openclaw skills");
+    let metadata = fs::symlink_metadata(&openclaw_link)
+        .expect("the OpenClaw link must survive a sync of an app that cannot enable skills");
+    assert!(
+        metadata.file_type().is_symlink(),
+        "the link must stay a link"
+    );
+    assert!(
+        openclaw_link.join("SKILL.md").is_file(),
+        "the OpenClaw link must still resolve to the skill"
+    );
+
+    SkillService::uninstall(&state.db, &imported[0].id).expect("uninstall skill");
+    assert!(
+        fs::symlink_metadata(&openclaw_link).is_ok(),
+        "the OpenClaw link must survive uninstalling the imported skill"
+    );
+    assert!(
+        real_foo.join("SKILL.md").is_file(),
+        "the link target must never be touched"
+    );
+
+    reset_test_fs();
+}
+
+#[test]
+fn sync_to_app_removes_dangling_openclaw_link_of_managed_skill() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let ssot_foo = home.join(".cc-switch").join("skills").join("foo");
+    write_skill(&ssot_foo, "Foo");
+    let openclaw_skills = home.join(".openclaw").join("skills");
+    fs::create_dir_all(&openclaw_skills).expect("create openclaw skills dir");
+    let dangling = openclaw_skills.join("foo");
+    symlink_dir(&home.join("gone").join("foo"), &dangling);
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&local_skill(
+            "foo",
+            "Foo",
+            SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+        ))
+        .expect("save managed skill");
+
+    SkillService::sync_to_app(&state.db, &AppType::OpenClaw).expect("reconcile openclaw skills");
+    assert!(
+        fs::symlink_metadata(&dangling).is_err(),
+        "a dangling link in an app that cannot enable skills is still cleaned up"
+    );
+    assert!(ssot_foo.join("SKILL.md").is_file(), "SSOT copy is kept");
+
+    reset_test_fs();
+}
+
+#[test]
 fn sync_to_app_removes_disabled_and_orphaned_ssot_symlinks() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
