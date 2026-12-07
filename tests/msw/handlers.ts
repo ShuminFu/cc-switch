@@ -377,6 +377,9 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_unpriced_models`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_session_usage`, () => success(null)),
 
+  // Spend badges on provider cards (one overview query per ProviderList)
+  http.post(`${TAURI_ENDPOINT}/get_provider_spend_overview`, () => success([])),
+
   // Skills / project profiles (queried by the settings page and header)
   http.post(`${TAURI_ENDPOINT}/get_installed_skills`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/list_profiles`, () =>

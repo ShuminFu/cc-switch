@@ -15,6 +15,8 @@ import {
 } from "@/types/usage";
 
 const DEFAULT_REFETCH_INTERVAL_MS = 30000;
+const PROVIDER_SPEND_STALE_MS = 30_000;
+const PROVIDER_SPEND_REFETCH_MS = 60_000;
 
 type UsageQueryOptions = {
   refetchInterval?: number | false;
@@ -38,6 +40,8 @@ type RequestLogsKey = {
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusClass?: LogFilters["statusClass"];
+  search?: string;
 };
 
 // Query keys
@@ -126,6 +130,8 @@ export const usageKeys = {
       key.providerName ?? "",
       key.model ?? "",
       key.statusCode ?? -1,
+      key.statusClass ?? "",
+      key.search ?? "",
       page,
       pageSize,
     ] as const,
@@ -135,6 +141,8 @@ export const usageKeys = {
   unpricedModels: () => [...usageKeys.all, "unpriced-models"] as const,
   session: (providerId: string, sessionId: string) =>
     [...usageKeys.all, "session", providerId, sessionId] as const,
+  providerSpend: (appId: string) =>
+    [...usageKeys.all, "provider-spend", appId] as const,
   /** 供应商用量脚本结果（请求第三方端点），不属于 Dashboard 数据。 */
   script: (providerId: string, appType: string) =>
     [...usageKeys.all, "script", providerId, appType] as const,
@@ -296,6 +304,8 @@ export function useRequestLogs({
     providerName: filters.providerName,
     model: filters.model,
     statusCode: filters.statusCode,
+    statusClass: filters.statusClass,
+    search: filters.search,
   };
 
   return useQuery({
@@ -315,6 +325,23 @@ export function useRequestDetail(requestId: string, placeholder?: RequestLog) {
     queryFn: () => usageApi.getRequestDetail(requestId),
     enabled: !!requestId,
     placeholderData: placeholder,
+  });
+}
+
+/**
+ * 当前应用全部供应商的今日 / 本月本地花费（供应商列表一次查询，卡片按 providerId 取用）。
+ * key 位于 `usageKeys.all` 之下，Dashboard 的 usage-log-recorded 桥接也会刷新它。
+ */
+export function useProviderSpendOverview(
+  appId: string,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
+  return useQuery({
+    queryKey: usageKeys.providerSpend(appId),
+    queryFn: () => usageApi.getProviderSpendOverview(appId),
+    enabled,
+    staleTime: PROVIDER_SPEND_STALE_MS,
+    refetchInterval: enabled ? PROVIDER_SPEND_REFETCH_MS : false,
   });
 }
 

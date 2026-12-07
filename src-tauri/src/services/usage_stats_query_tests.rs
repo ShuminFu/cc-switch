@@ -479,6 +479,8 @@ impl Scope {
             provider_name: self.provider.map(str::to_string),
             model: self.model.map(str::to_string),
             status_code,
+            status_class: None,
+            search: None,
             start_date: Some(self.window.start),
             end_date: Some(self.window.end),
         }
@@ -632,6 +634,17 @@ fn expected_totals(hits: &[Hit]) -> Totals {
 
 /// Oracle for get_request_logs: counted detail rows only, newest first.
 fn expected_log_ids(fx: &Fixture, scope: &Scope, status: Option<u16>) -> Vec<&'static str> {
+    expected_log_ids_where(fx, scope, |row| {
+        status.is_none_or(|s| row.status == i64::from(s))
+    })
+}
+
+/// [`expected_log_ids`] with an arbitrary log-only filter in place of the status code.
+fn expected_log_ids_where(
+    fx: &Fixture,
+    scope: &Scope,
+    keep: impl Fn(&FixtureRow) -> bool,
+) -> Vec<&'static str> {
     let mut rows: Vec<&FixtureRow> = fx
         .rows
         .iter()
@@ -639,7 +652,7 @@ fn expected_log_ids(fx: &Fixture, scope: &Scope, status: Option<u16>) -> Vec<&'s
             row.counted
                 && row.created_at >= scope.window.start
                 && row.created_at <= scope.window.end
-                && status.is_none_or(|s| row.status == i64::from(s))
+                && keep(row)
                 && scope.selects(
                     row.app_type,
                     &display_name(row.provider_id, row.app_type),
@@ -952,6 +965,114 @@ fn request_logs_filter_by_status_and_keep_inclusive_bounds() -> Result<(), AppEr
         assert_eq!(ids.contains(&"c06"), included, "{label}: {ids:?}");
         assert_eq!(ids, expected_log_ids(&fx, &scope, None), "{label}");
         assert_aggregates_match_oracle(&fx, &scope)?;
+    }
+    Ok(())
+}
+
+type StatusClassSpec = (&'static str, fn(i64) -> bool);
+
+const STATUS_CLASSES: [StatusClassSpec; 4] = [
+    ("success", |status| (200..300).contains(&status)),
+    ("error", |status| !(200..300).contains(&status)),
+    ("client_error", |status| (400..500).contains(&status)),
+    ("server_error", |status| status >= 500),
+];
+
+#[test]
+fn request_logs_filter_by_status_class_across_filter_matrix() -> Result<(), AppError> {
+    let fx = Fixture::new()?;
+    for scope in &matrix(&fx) {
+        let unfiltered = fx
+            .db
+            .get_request_logs(&scope.log_filters(None), 0, 1000)?
+            .total;
+        let mut totals = BTreeMap::new();
+        for (class, keep) in STATUS_CLASSES {
+            let cell = format!("{} class={class}", scope.label());
+            let filters = LogFilters {
+                status_class: Some(class.to_string()),
+                ..scope.log_filters(None)
+            };
+            let expected = expected_log_ids_where(&fx, scope, |row| keep(row.status));
+            let (total, rows) = collect_log_pages(&fx.db, &filters, 7, &cell)?;
+            assert_eq!(total as usize, expected.len(), "{cell}: total");
+            let ids: Vec<&str> = rows.iter().map(|row| row.request_id.as_str()).collect();
+            assert_eq!(ids, expected, "{cell}: pages concatenated newest first");
+            totals.insert(class, total);
+        }
+        assert_eq!(
+            totals["success"] + totals["error"],
+            unfiltered,
+            "{}: success + error",
+            scope.label()
+        );
+    }
+
+    let mut filters = LogFilters {
+        status_class: Some("teapot".to_string()),
+        ..LogFilters::default()
+    };
+    assert!(matches!(
+        fx.db.get_request_logs(&filters, 0, 10),
+        Err(AppError::InvalidInput(_))
+    ));
+    filters.status_class = Some("ERROR".to_string());
+    assert!(fx.db.get_request_logs(&filters, 0, 10).is_err());
+    Ok(())
+}
+
+#[test]
+fn request_logs_search_is_a_literal_case_insensitive_substring() -> Result<(), AppError> {
+    let fx = Fixture::new()?;
+    let all_time = fx.windows()[2];
+    // The fixture has no error messages and stores request_model = model, so the oracle
+    // only needs request_id and model.
+    let matches = |row: &FixtureRow, term: &str| {
+        let term = term.to_lowercase();
+        row.request_id.to_lowercase().contains(&term) || row.model.to_lowercase().contains(&term)
+    };
+    for app in [None, Some("claude"), Some("codex")] {
+        let scope = Scope {
+            app,
+            provider: None,
+            model: None,
+            window: all_time,
+        };
+        for term in ["alias", "GPT", "c1", " sonnet ", "%", "_", "5%5", "4_6"] {
+            for class in [None, Some("success"), Some("error")] {
+                let keep = |status: i64| {
+                    class.is_none_or(|class| {
+                        let (_, keep) = STATUS_CLASSES
+                            .iter()
+                            .find(|(name, _)| *name == class)
+                            .expect("known status class");
+                        keep(status)
+                    })
+                };
+                let cell = format!("{} search={term:?} class={class:?}", scope.label());
+                let filters = LogFilters {
+                    search: Some(term.to_string()),
+                    status_class: class.map(str::to_string),
+                    ..scope.log_filters(None)
+                };
+                let expected = expected_log_ids_where(&fx, &scope, |row| {
+                    keep(row.status) && matches(row, term.trim())
+                });
+                let (total, rows) = collect_log_pages(&fx.db, &filters, 3, &cell)?;
+                assert_eq!(total as usize, expected.len(), "{cell}: total");
+                let ids: Vec<&str> = rows.iter().map(|row| row.request_id.as_str()).collect();
+                assert_eq!(ids, expected, "{cell}: rows");
+            }
+        }
+    }
+
+    // LIKE wildcards in the term are literal: nothing in the fixture contains them.
+    for term in ["%", "_", "5%5", "4_6"] {
+        let filters = LogFilters {
+            search: Some(term.to_string()),
+            ..LogFilters::default()
+        };
+        assert_eq!(fx.db.get_request_logs(&filters, 0, 10)?.total, 0, "{term}");
     }
     Ok(())
 }

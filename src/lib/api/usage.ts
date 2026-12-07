@@ -10,7 +10,7 @@ import type {
   ModelPricing,
   UnpricedModel,
   SessionUsageSummary,
-  ProviderLimitStatus,
+  ProviderSpendStatus,
   PaginatedLogs,
   SessionSyncResult,
   DataSourceSummary,
@@ -193,11 +193,10 @@ export const usageApi = {
     return invoke("get_session_usage", { appType, sessionId });
   },
 
-  checkProviderLimits: async (
-    providerId: string,
+  getProviderSpendOverview: async (
     appType: string,
-  ): Promise<ProviderLimitStatus> => {
-    return invoke("check_provider_limits", { providerId, appType });
+  ): Promise<ProviderSpendStatus[]> => {
+    return invoke("get_provider_spend_overview", { appType });
   },
 
   // Session usage sync

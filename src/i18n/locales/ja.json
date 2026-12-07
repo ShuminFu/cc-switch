@@ -180,6 +180,13 @@
         "oauthHint": "Google 公式は OAuth 個人認証を使用するため API Key は不要です。初回利用時にブラウザが開きます。",
         "apiKeyPlaceholder": "Gemini API Key を入力"
       }
+    },
+    "spend": {
+      "today": "今日 {{amount}}",
+      "month": "今月 {{amount}}",
+      "ofLimit": "{{used}} / {{limit}}",
+      "tooltip": "本日のリクエスト: {{count}} 件 · 最終使用: {{lastUsed}}",
+      "exceeded": "利用上限に達しました"
     }
   },
   "claudeCode": {
@@ -1661,6 +1668,13 @@
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
     "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
+    "searchLogsPlaceholder": "モデル・リクエスト ID・エラーを検索…",
+    "statusFilter": {
+      "success": "成功 (2xx)",
+      "error": "すべてのエラー",
+      "clientError": "クライアントエラー (4xx)",
+      "serverError": "サーバーエラー (5xx)"
+    },
     "unpricedModels": {
       "title": "{{count}} 個のモデルに料金が設定されていません（コストは $0 として表示）",
       "hint": "料金を追加すると、これらのリクエストがコスト集計に含まれます。保存時に過去のリクエストのコストも再計算されます。",

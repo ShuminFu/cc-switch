@@ -180,6 +180,13 @@
         "oauthHint": "Google official uses OAuth personal authentication, no need to fill in API Key. The browser will automatically open for login on first use.",
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
+    },
+    "spend": {
+      "today": "Today {{amount}}",
+      "month": "Month {{amount}}",
+      "ofLimit": "{{used}} / {{limit}}",
+      "tooltip": "Requests today: {{count}} · Last used: {{lastUsed}}",
+      "exceeded": "Spending limit reached"
     }
   },
   "claudeCode": {
@@ -1661,6 +1668,13 @@
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
     "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
+    "searchLogsPlaceholder": "Search model, request ID, error…",
+    "statusFilter": {
+      "success": "Success (2xx)",
+      "error": "Errors (all)",
+      "clientError": "Client errors (4xx)",
+      "serverError": "Server errors (5xx)"
+    },
     "unpricedModels": {
       "title": "{{count}} model(s) used without pricing — their costs show as $0",
       "hint": "Add a price to include these requests in your cost totals. Past requests are recalculated when you save.",

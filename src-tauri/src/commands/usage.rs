@@ -306,15 +306,14 @@ pub async fn get_session_usage(
     .await
 }
 
-/// 检查 Provider 使用限额
+/// 获取某个应用下各供应商今日 / 本月的本地花费与限额状态
 #[tauri::command]
-pub async fn check_provider_limits(
+pub async fn get_provider_spend_overview(
     state: State<'_, AppState>,
-    provider_id: String,
     app_type: String,
-) -> Result<crate::services::usage_stats::ProviderLimitStatus, AppError> {
+) -> Result<Vec<ProviderSpendStatus>, AppError> {
     run_db(state.db.clone(), move |db| {
-        db.check_provider_limits(&provider_id, &app_type)
+        db.get_provider_spend_overview(&app_type)
     })
     .await
 }

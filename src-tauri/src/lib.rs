@@ -1542,7 +1542,7 @@ pub fn run() {
             commands::delete_model_pricing,
             commands::get_unpriced_models,
             commands::get_session_usage,
-            commands::check_provider_limits,
+            commands::get_provider_spend_overview,
             // Session usage sync
             commands::sync_session_usage,
             commands::get_usage_data_sources,

@@ -26,11 +26,18 @@ import {
   getFreshInputTokens,
   isUnpricedUsage,
   type LogFilters,
+  type LogStatusClass,
   type RequestLog,
   type UsageRangeSelection,
 } from "@/types/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { ChevronLeft, ChevronRight, Download, Loader2 } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Loader2,
+  Search,
+} from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { RequestDetailPanel } from "./RequestDetailPanel";
 import {
@@ -39,6 +46,45 @@ import {
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+
+const SEARCH_DEBOUNCE_MS = 300;
+/** 与后端 LOG_SEARCH_MAX_CHARS 一致 */
+const SEARCH_MAX_LENGTH = 200;
+
+const STATUS_CLASS_PREFIX = "class:";
+const STATUS_CLASS_OPTIONS: ReadonlyArray<{
+  value: LogStatusClass;
+  labelKey: string;
+}> = [
+  { value: "success", labelKey: "usage.statusFilter.success" },
+  { value: "error", labelKey: "usage.statusFilter.error" },
+  { value: "client_error", labelKey: "usage.statusFilter.clientError" },
+  { value: "server_error", labelKey: "usage.statusFilter.serverError" },
+];
+const STATUS_CODE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "200", label: "200 OK" },
+  { value: "400", label: "400" },
+  { value: "401", label: "401" },
+  { value: "429", label: "429" },
+  { value: "500", label: "500" },
+];
+
+/**
+ * 状态下拉框的取值（"all" / "class:<类别>" / 精确状态码）映射为过滤条件；
+ * 类别与精确状态码互斥，永远不会同时出现。
+ */
+function statusFilterToLogFilters(
+  value: string,
+): Pick<LogFilters, "statusClass" | "statusCode"> {
+  if (value.startsWith(STATUS_CLASS_PREFIX)) {
+    const option = STATUS_CLASS_OPTIONS.find(
+      (o) => STATUS_CLASS_PREFIX + o.value === value,
+    );
+    return option ? { statusClass: option.value } : {};
+  }
+  const code = Number.parseInt(value, 10);
+  return Number.isFinite(code) ? { statusCode: code } : {};
+}
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -62,14 +108,27 @@ export function RequestLogTable({
   const { t, i18n } = useTranslation();
 
   // 应用/Provider/模型筛选已上移到 Dashboard 顶栏（全局生效）；
-  // 这里只保留日志特有的状态码筛选。
-  const [statusCode, setStatusCode] = useState<number | undefined>(undefined);
+  // 这里只保留日志特有的状态筛选与文本搜索。
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [pageInput, setPageInput] = useState("");
   const pageSize = 20;
   const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
   const activeRowRef = useRef<HTMLTableRowElement | null>(null);
   const [exporting, setExporting] = useState(false);
+
+  // 输入停顿后才把搜索词交给查询，并回到第一页。
+  useEffect(() => {
+    const next = searchInput.trim();
+    if (next === search) return;
+    const timer = setTimeout(() => {
+      setSearch(next);
+      setPage(0);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchInput, search]);
 
   const effectiveFilters: LogFilters = {
     appType:
@@ -78,7 +137,8 @@ export function RequestLogTable({
         : undefined,
     providerName,
     model,
-    statusCode,
+    ...statusFilterToLogFilters(statusFilter),
+    search: search || undefined,
   };
 
   const {
@@ -181,29 +241,47 @@ export function RequestLogTable({
     <div className="space-y-4">
       <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-sm">
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Status code */}
+          {/* Status class or exact status code */}
           <Select
-            value={statusCode?.toString() || "all"}
+            value={statusFilter}
             onValueChange={(v) => {
-              const parsed = Number.parseInt(v, 10);
-              setStatusCode(
-                v === "all" || !Number.isFinite(parsed) ? undefined : parsed,
-              );
+              setStatusFilter(v);
               setPage(0);
             }}
           >
-            <SelectTrigger className="h-8 w-[100px] bg-background text-xs">
+            {/* Grows with the label: "クライアントエラー (4xx)" is wider than 150px. */}
+            <SelectTrigger className="h-8 w-auto min-w-[150px] gap-2 bg-background text-xs">
               <SelectValue placeholder={t("usage.statusCode")} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("common.all")}</SelectItem>
-              <SelectItem value="200">200 OK</SelectItem>
-              <SelectItem value="400">400</SelectItem>
-              <SelectItem value="401">401</SelectItem>
-              <SelectItem value="429">429</SelectItem>
-              <SelectItem value="500">500</SelectItem>
+              {STATUS_CLASS_OPTIONS.map((option) => (
+                <SelectItem
+                  key={option.value}
+                  value={STATUS_CLASS_PREFIX + option.value}
+                >
+                  {t(option.labelKey)}
+                </SelectItem>
+              ))}
+              {STATUS_CODE_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={t("usage.searchLogsPlaceholder")}
+              aria-label={t("usage.searchLogsPlaceholder")}
+              maxLength={SEARCH_MAX_LENGTH}
+              className="h-8 w-[180px] bg-background pl-7 text-xs"
+            />
+          </div>
 
           {onRangeChange && (
             <UsageDateRangePicker

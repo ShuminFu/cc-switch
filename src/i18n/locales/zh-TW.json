@@ -180,6 +180,13 @@
         "oauthHint": "Google 官方使用 OAuth 個人驗證，無需填寫 API Key。首次使用時會自動開啟瀏覽器進行登入。",
         "apiKeyPlaceholder": "請輸入 Gemini API Key"
       }
+    },
+    "spend": {
+      "today": "今日 {{amount}}",
+      "month": "本月 {{amount}}",
+      "ofLimit": "{{used}} / {{limit}}",
+      "tooltip": "今日請求：{{count}} 次 · 最近使用：{{lastUsed}}",
+      "exceeded": "已達到花費上限"
     }
   },
   "claudeCode": {
@@ -1662,6 +1669,13 @@
     "modelsDevDefaultHint": "預設展示最新發布的 {{shown}} 個模型（共 {{total}} 個），輸入關鍵字可全量搜尋",
     "cacheReadCostPerMillion": "快取讀取成本 (每百萬 tokens, USD)",
     "cacheCreationCostPerMillion": "快取寫入成本 (每百萬 tokens, USD)",
+    "searchLogsPlaceholder": "搜尋模型、請求 ID、錯誤訊息…",
+    "statusFilter": {
+      "success": "成功 (2xx)",
+      "error": "全部錯誤",
+      "clientError": "用戶端錯誤 (4xx)",
+      "serverError": "伺服器錯誤 (5xx)"
+    },
     "unpricedModels": {
       "title": "{{count}} 個模型未設定定價，其費用以 $0 計算",
       "hint": "新增定價後這些請求會計入費用統計，儲存時會重新計算歷史請求的費用。",

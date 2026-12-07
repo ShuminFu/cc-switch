@@ -157,11 +157,21 @@ export interface ModelStats {
   avgCostPerRequest: string;
 }
 
+/** 请求日志的状态码类别：2xx / 非 2xx / 4xx / >= 500 */
+export type LogStatusClass =
+  | "success"
+  | "error"
+  | "client_error"
+  | "server_error";
+
 export interface LogFilters {
   appType?: string;
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusClass?: LogStatusClass;
+  /** 在 request id / 模型 / 错误信息中做不区分大小写的字面子串搜索（最多 200 字符） */
+  search?: string;
   startDate?: number;
   endDate?: number;
 }
@@ -180,13 +190,20 @@ export interface UsageScopeFilters {
   model?: string;
 }
 
-export interface ProviderLimitStatus {
+/**
+ * 供应商卡片上的本地花费：今日 / 本月成本（6 位小数的 USD 字符串）与
+ * provider meta 中配置的限额。后端只返回本月有用量、今日有请求或设置了限额的供应商。
+ */
+export interface ProviderSpendStatus {
   providerId: string;
-  dailyUsage: string;
-  dailyLimit?: string;
+  todayUsd: string;
+  monthUsd: string;
+  todayRequests: number;
+  /** 本月最后一条明细请求的时间（Unix 秒） */
+  lastUsedAt?: number | null;
+  dailyLimitUsd?: string | null;
+  monthlyLimitUsd?: string | null;
   dailyExceeded: boolean;
-  monthlyUsage: string;
-  monthlyLimit?: string;
   monthlyExceeded: boolean;
 }
 
