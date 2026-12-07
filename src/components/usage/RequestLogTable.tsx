@@ -249,7 +249,8 @@ export function RequestLogTable({
               setPage(0);
             }}
           >
-            <SelectTrigger className="h-8 w-[150px] bg-background text-xs">
+            {/* Grows with the label: "クライアントエラー (4xx)" is wider than 150px. */}
+            <SelectTrigger className="h-8 w-auto min-w-[150px] gap-2 bg-background text-xs">
               <SelectValue placeholder={t("usage.statusCode")} />
             </SelectTrigger>
             <SelectContent>
