@@ -667,6 +667,7 @@ mod tests {
     use super::{replace_ssot_root, resolve_ssot_root};
     use crate::app_config::{AppType, InstalledSkill, SkillApps};
     use crate::database::Database;
+    #[cfg(unix)]
     use crate::error::AppError;
     use crate::provider::Provider;
     use crate::services::skill::{SkillService, SyncMethod};
