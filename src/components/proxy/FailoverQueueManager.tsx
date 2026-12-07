@@ -9,7 +9,14 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Plus, Trash2, Loader2, Info, AlertTriangle } from "lucide-react";
+import {
+  Plus,
+  Trash2,
+  Loader2,
+  Info,
+  AlertTriangle,
+  RotateCcw,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -21,6 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import type { FailoverQueueItem } from "@/types/proxy";
 import type { AppId } from "@/lib/api";
 import {
@@ -30,6 +38,9 @@ import {
   useRemoveFromFailoverQueue,
   useAutoFailoverEnabled,
   useSetAutoFailoverEnabled,
+  useProviderHealth,
+  useCircuitBreakerStats,
+  useResetCircuitBreaker,
 } from "@/lib/query/failover";
 
 interface FailoverQueueManagerProps {
@@ -204,6 +215,8 @@ export function FailoverQueueManager({
           disabled={disabled || !selectedProviderId || addToQueue.isPending}
           size="icon"
           variant="outline"
+          aria-label={t("common.add", "添加")}
+          title={t("common.add", "添加")}
         >
           {addToQueue.isPending ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -230,6 +243,7 @@ export function FailoverQueueManager({
               key={item.providerId}
               item={item}
               index={index}
+              appType={appType}
               disabled={disabled}
               onRemove={handleRemoveProvider}
               isRemoving={removeFromQueue.isPending}
@@ -254,6 +268,8 @@ export function FailoverQueueManager({
 interface QueueItemProps {
   item: FailoverQueueItem;
   index: number;
+  appType: AppId;
+  /** 代理未运行或该应用未接管：既不显示健康状态，也不允许操作 */
   disabled: boolean;
   onRemove: (providerId: string) => void;
   isRemoving: boolean;
@@ -262,11 +278,28 @@ interface QueueItemProps {
 function QueueItem({
   item,
   index,
+  appType,
   disabled,
   onRemove,
   isRemoving,
 }: QueueItemProps) {
   const { t } = useTranslation();
+  const monitoring = !disabled;
+  const { data: health } = useProviderHealth(item.providerId, appType, {
+    enabled: monitoring,
+  });
+  const { data: stats } = useCircuitBreakerStats(
+    item.providerId,
+    appType,
+    monitoring,
+  );
+  const resetBreaker = useResetCircuitBreaker();
+
+  // stats 为 null 表示该供应商尚未创建熔断器
+  const needsReset =
+    (!!health && (!health.is_healthy || health.consecutive_failures > 0)) ||
+    (!!stats && stats.state !== "closed");
+  const resetLabel = t("proxy.failoverQueue.resetBreaker");
 
   return (
     <div
@@ -290,6 +323,38 @@ function QueueItem({
           )}
         </span>
       </div>
+
+      {monitoring && health && (
+        <ProviderHealthBadge
+          consecutiveFailures={health.consecutive_failures}
+          isHealthy={health.is_healthy}
+          stats={stats}
+        />
+      )}
+
+      {monitoring && needsReset && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 text-muted-foreground"
+          onClick={() =>
+            resetBreaker.mutate({
+              providerId: item.providerId,
+              appType,
+              providerName: item.providerName,
+            })
+          }
+          disabled={resetBreaker.isPending}
+          aria-label={resetLabel}
+          title={resetLabel}
+        >
+          {resetBreaker.isPending ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <RotateCcw className="h-4 w-4" />
+          )}
+        </Button>
+      )}
 
       {/* 删除按钮 */}
       <Button

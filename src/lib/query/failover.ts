@@ -3,6 +3,7 @@ import { failoverApi } from "@/lib/api/failover";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { getAppLabel } from "@/utils/appLabel";
 
 // ========== 熔断器 Hooks ==========
 
@@ -43,6 +44,65 @@ export function useCircuitBreakerStats(
     enabled: active,
     refetchInterval: active ? 10000 : false, // 每 10 秒刷新一次
     retry: false,
+  });
+}
+
+/**
+ * 重置熔断器（健康记录 + 内存熔断器）
+ *
+ * 接管且开启自动故障转移时，后端可能切回优先级更高的供应商，
+ * 因此同时刷新队列、供应商列表与代理状态。
+ */
+export function useResetCircuitBreaker() {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation({
+    mutationFn: ({
+      providerId,
+      appType,
+    }: {
+      providerId: string;
+      appType: string;
+      providerName: string;
+    }) => failoverApi.resetCircuitBreaker(providerId, appType),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: ["providerHealth", variables.providerId, variables.appType],
+      });
+      queryClient.invalidateQueries({
+        queryKey: [
+          "circuitBreakerStats",
+          variables.providerId,
+          variables.appType,
+        ],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["failoverQueue", variables.appType],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["providers", variables.appType],
+      });
+      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+
+      toast.success(
+        t("proxy.failoverQueue.resetBreakerSuccess", {
+          name: variables.providerName,
+          defaultValue: "{{name}}：熔断器已重置",
+        }),
+        { closeButton: true },
+      );
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        t("proxy.failoverQueue.resetBreakerFailed", {
+          error:
+            extractErrorMessage(error) ||
+            t("common.unknown", { defaultValue: "未知错误" }),
+          defaultValue: "重置熔断器失败：{{error}}",
+        }),
+      );
+    },
   });
 }
 
@@ -179,14 +239,7 @@ export function useSetAutoFailoverEnabled() {
     },
 
     onSuccess: (_data, variables) => {
-      const appLabel =
-        variables.appType === "claude"
-          ? "Claude"
-          : variables.appType === "codex"
-            ? "Codex"
-            : variables.appType === "grokbuild"
-              ? "Grok Build"
-              : "Gemini";
+      const appLabel = getAppLabel(variables.appType, t);
 
       toast.success(
         variables.enabled

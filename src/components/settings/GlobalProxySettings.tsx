@@ -101,19 +101,30 @@ export function GlobalProxySettings() {
   }, [savedUrl]);
 
   const handleSave = async () => {
-    await setMutation.mutateAsync(fullUrl);
-    setDirty(false);
+    try {
+      await setMutation.mutateAsync(fullUrl);
+      setDirty(false);
+    } catch {
+      // useSetGlobalProxyUrl already toasted; stay dirty so the user can retry.
+    }
   };
 
   const handleTest = async () => {
-    if (fullUrl) {
+    if (!fullUrl) return;
+    try {
       await testMutation.mutateAsync(fullUrl);
+    } catch {
+      // useTestProxy already toasted the failure.
     }
   };
 
   const handleScan = async () => {
-    const result = await scanMutation.mutateAsync();
-    setDetected(result);
+    try {
+      const result = await scanMutation.mutateAsync();
+      setDetected(result);
+    } catch {
+      // useScanProxies already toasted the failure.
+    }
   };
 
   const handleSelect = (proxyUrl: string) => {
@@ -134,7 +145,7 @@ export function GlobalProxySettings() {
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && dirty && !setMutation.isPending) {
-      handleSave();
+      void handleSave();
     }
   };
 

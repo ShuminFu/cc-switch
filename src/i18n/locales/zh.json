@@ -2686,7 +2686,10 @@
       "removeFailed": "移除失败",
       "reorderSuccess": "队列顺序已更新",
       "reorderFailed": "更新顺序失败",
-      "toggleFailed": "状态更新失败"
+      "toggleFailed": "状态更新失败",
+      "resetBreaker": "重置熔断器",
+      "resetBreakerSuccess": "{{name}}：熔断器已重置",
+      "resetBreakerFailed": "重置熔断器失败：{{error}}"
     },
     "autoFailover": {
       "info": "当故障转移队列中配置了多个供应商时，系统会在请求失败时按优先级顺序依次尝试。当某个供应商连续失败达到阈值时，熔断器会打开并在一段时间内跳过该供应商。",

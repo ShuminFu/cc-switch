@@ -2686,7 +2686,10 @@
       "removeFailed": "削除に失敗しました",
       "reorderSuccess": "キュー順序を更新しました",
       "reorderFailed": "順序の更新に失敗しました",
-      "toggleFailed": "状態の更新に失敗しました"
+      "toggleFailed": "状態の更新に失敗しました",
+      "resetBreaker": "サーキットブレーカーをリセット",
+      "resetBreakerSuccess": "{{name}}：サーキットブレーカーをリセットしました",
+      "resetBreakerFailed": "サーキットブレーカーのリセットに失敗しました：{{error}}"
     },
     "autoFailover": {
       "info": "フェイルオーバーキューに複数のプロバイダーが設定されている場合、リクエストが失敗すると優先度順に試行します。プロバイダーが連続失敗のしきい値に達すると、サーキットブレーカーが開き、一時的にスキップされます。",

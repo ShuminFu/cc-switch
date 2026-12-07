@@ -42,7 +42,10 @@ import { useProviderActions } from "@/hooks/useProviderActions";
 import { openclawKeys, useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
 import { hermesApi } from "@/lib/api/hermes";
-import { useProxyStatus } from "@/hooks/useProxyStatus";
+import {
+  useProxyRuntime,
+  useProxyTakeoverStatus,
+} from "@/hooks/useProxyStatus";
 import { useAutoCompact } from "@/hooks/useAutoCompact";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
@@ -299,18 +302,18 @@ function App() {
   const addActionButtonClass =
     "bg-orange-500 hover:bg-orange-600 dark:bg-orange-500 dark:hover:bg-orange-600 text-white shadow-lg shadow-orange-500/30 dark:shadow-orange-500/40 rounded-full w-8 h-8";
 
-  const {
-    isRunning: isProxyRunning,
-    takeoverStatus,
-    status: proxyStatus,
-  } = useProxyStatus();
+  // Read only `data`: the runtime selection keeps its identity across the
+  // 2 s status polls, so App does not re-render on every counter update.
+  const { data: proxyRuntime } = useProxyRuntime();
+  const { data: takeoverStatus } = useProxyTakeoverStatus();
+  const isProxyRunning = proxyRuntime?.running ?? false;
   const isCurrentAppTakeoverActive = takeoverStatus?.[activeApp] || false;
   const activeProviderId = useMemo(() => {
-    const target = proxyStatus?.active_targets?.find(
+    const target = proxyRuntime?.activeTargets.find(
       (t) => t.app_type === activeApp,
     );
     return target?.provider_id;
-  }, [proxyStatus?.active_targets, activeApp]);
+  }, [proxyRuntime?.activeTargets, activeApp]);
 
   const {
     data,
