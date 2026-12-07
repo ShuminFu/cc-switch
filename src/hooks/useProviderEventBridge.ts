@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { ProviderSwitchEvent } from "@/lib/api/providers";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { useFailoverNotifications } from "@/hooks/useFailoverNotifications";
 
 /** Payload of the backend `proxy-flags-changed` event (tray provider click). */
 export interface ProxyFlagsChangedEvent {
@@ -16,7 +17,8 @@ export interface ProxyFlagsChangedEvent {
  * - `provider-switched` (tray, failover, profile apply, failover enable):
  *   invalidates the event app's provider list, whether or not that app is
  *   the one currently shown (the active query refetches immediately; the
- *   others refetch when shown).
+ *   others refetch when shown). Failover switches also show a toast
+ *   (`useFailoverNotifications`), from this same subscription.
  * - `proxy-flags-changed` (tray click turns auto-failover off): invalidates
  *   that app's failover flag and proxy config plus the proxy status, so the
  *   FailoverToggle and provider actions reflect the change without a focus
@@ -29,6 +31,7 @@ export interface ProxyFlagsChangedEvent {
  */
 export function useProviderEventBridge(): void {
   const queryClient = useQueryClient();
+  const notifyFailover = useFailoverNotifications();
 
   useTauriEvent<ProviderSwitchEvent | null | undefined>(
     "provider-switched",
@@ -37,6 +40,7 @@ export function useProviderEventBridge(): void {
       void queryClient.invalidateQueries({
         queryKey: ["providers", event.appType],
       });
+      notifyFailover(event);
     },
   );
 

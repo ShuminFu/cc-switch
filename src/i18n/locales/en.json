@@ -2524,6 +2524,7 @@
     "enabled": "{{app}} failover enabled",
     "disabled": "{{app}} failover disabled",
     "toggleFailed": "Operation failed: {{detail}}",
+    "switchedToast": "Auto-failover switched {{app}} to provider {{name}}",
     "inQueue": "In queue",
     "addQueue": "Add",
     "priority": {

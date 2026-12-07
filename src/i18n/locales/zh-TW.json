@@ -2525,6 +2525,7 @@
     "enabled": "{{app}} 故障轉移已啟用",
     "disabled": "{{app}} 故障轉移已關閉",
     "toggleFailed": "操作失敗：{{detail}}",
+    "switchedToast": "{{app}} 自動故障轉移已切換到供應商 {{name}}",
     "inQueue": "已加入",
     "addQueue": "加入",
     "priority": {

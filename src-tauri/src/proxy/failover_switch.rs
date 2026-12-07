@@ -132,17 +132,76 @@ impl FailoverSwitchManager {
                 }
             }
 
-            // 发射事件到前端
-            let event_data = serde_json::json!({
-                "appType": app_type,
-                "providerId": provider_id,
-                "source": "failover"  // 标识来源是故障转移
-            });
+            // 发射事件到前端（前端据 source=failover 提示用户）
+            let event_data = failover_event_payload(
+                app_type,
+                provider_id,
+                provider_name,
+                Some(expected_current),
+            );
             if let Err(e) = app.emit("provider-switched", event_data) {
                 log::error!("[Failover] 发射事件失败: {e}");
             }
         }
 
         Ok(switched)
+    }
+}
+
+/// Build the `provider-switched` payload for a failover switch.
+///
+/// `source: "failover"` lets the frontend tell the user. `previousProviderId`
+/// is present only when the previous provider is known (the expected current
+/// id can be empty, e.g. for the recovery path). All keys beyond `appType` /
+/// `providerId` are additive; existing listeners ignore them.
+fn failover_event_payload(
+    app_type: &str,
+    provider_id: &str,
+    provider_name: &str,
+    previous: Option<&str>,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "appType": app_type,
+        "providerId": provider_id,
+        "providerName": provider_name,
+        "source": "failover",
+    });
+    if let Some(previous) = previous.filter(|id| !id.is_empty()) {
+        payload["previousProviderId"] = serde_json::Value::String(previous.to_string());
+    }
+    payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failover_event_payload;
+    use serde_json::json;
+
+    #[test]
+    fn failover_event_payload_contains_source_name_and_previous() {
+        let payload = failover_event_payload("codex", "relay-b", "Relay B", Some("relay-a"));
+        assert_eq!(
+            payload,
+            json!({
+                "appType": "codex",
+                "providerId": "relay-b",
+                "providerName": "Relay B",
+                "source": "failover",
+                "previousProviderId": "relay-a",
+            })
+        );
+    }
+
+    #[test]
+    fn failover_event_payload_omits_empty_previous() {
+        for previous in [Some(""), None] {
+            let payload = failover_event_payload("claude", "p2", "Provider 2", previous);
+            assert!(
+                payload.get("previousProviderId").is_none(),
+                "previousProviderId must be absent for {previous:?}: {payload}"
+            );
+            assert_eq!(payload["source"], json!("failover"));
+            assert_eq!(payload["providerName"], json!("Provider 2"));
+        }
     }
 }

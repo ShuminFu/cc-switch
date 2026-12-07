@@ -12,9 +12,16 @@ export interface ProviderSortUpdate {
   sortIndex: number;
 }
 
+/** Payload of the backend `provider-switched` event. */
 export interface ProviderSwitchEvent {
   appType: AppId;
   providerId: string;
+  /** Who switched: "failover", "failoverEnabled", or absent (tray, profile). */
+  source?: string;
+  /** Display name of the new provider (failover events). */
+  providerName?: string;
+  /** Provider that was current before a failover switch, when known. */
+  previousProviderId?: string;
 }
 
 export interface SwitchResult {
