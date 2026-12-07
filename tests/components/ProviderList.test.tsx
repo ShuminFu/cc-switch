@@ -1,13 +1,37 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
+import { server } from "../msw/server";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { ReactElement } from "react";
 import type { Provider } from "@/types";
+import type { AppId } from "@/lib/api";
+import type { ProviderSpendStatus } from "@/types/usage";
 import { ProviderList } from "@/components/providers/ProviderList";
 
 const useDragSortMock = vi.fn();
 const useSortableMock = vi.fn();
 const providerCardRenderSpy = vi.fn();
+const useProviderSpendOverviewMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/query/usage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/usage")>()),
+  useProviderSpendOverview: (...args: unknown[]) =>
+    useProviderSpendOverviewMock(...args),
+}));
+
+// Hermes / OMO live-config lookups would hit commands without default MSW handlers.
+vi.mock("@/hooks/useHermes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useHermes")>()),
+  useHermesLiveProviderIds: () => ({ data: [] }),
+  useHermesModelConfig: () => ({ data: undefined }),
+}));
+
+vi.mock("@/lib/query/omo", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/omo")>()),
+  useCurrentOmoProviderId: () => ({ data: undefined }),
+  useCurrentOmoSlimProviderId: () => ({ data: undefined }),
+}));
 
 vi.mock("@/hooks/useDragSort", () => ({
   useDragSort: (...args: unknown[]) => useDragSortMock(...args),
@@ -124,6 +148,8 @@ beforeEach(() => {
   useDragSortMock.mockReset();
   useSortableMock.mockReset();
   providerCardRenderSpy.mockClear();
+  useProviderSpendOverviewMock.mockReset();
+  useProviderSpendOverviewMock.mockReturnValue({ data: undefined });
 
   useSortableMock.mockImplementation(({ id }: { id: string }) => ({
     setNodeRef: vi.fn(),
@@ -557,5 +583,119 @@ describe("ProviderList Component", () => {
       ).not.toBeInTheDocument();
       expect(screen.getByText("1 of 2")).toBeInTheDocument();
     });
+  });
+
+  describe("spend overview", () => {
+    const providers = ["a", "b", "c"].map((id) =>
+      createProvider({ id, name: id.toUpperCase() }),
+    );
+
+    const spendFor = (providerId: string): ProviderSpendStatus => ({
+      providerId,
+      todayUsd: "0.500000",
+      monthUsd: "3.000000",
+      todayRequests: 2,
+      lastUsedAt: 1_773_576_000,
+      dailyLimitUsd: null,
+      monthlyLimitUsd: null,
+      dailyExceeded: false,
+      monthlyExceeded: false,
+    });
+
+    const renderList = (appId: AppId) => {
+      useDragSortMock.mockReturnValue({
+        sortedProviders: providers,
+        sensors: [],
+        handleDragEnd: vi.fn(),
+      });
+      renderWithQueryClient(
+        <ProviderList
+          providers={Object.fromEntries(providers.map((p) => [p.id, p]))}
+          currentProviderId="a"
+          appId={appId}
+          onSwitch={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onDuplicate={vi.fn()}
+          onOpenWebsite={vi.fn()}
+        />,
+      );
+    };
+
+    const lastSpendProp = (id: string) =>
+      providerCardRenderSpy.mock.calls
+        .filter(([props]) => props.provider.id === id)
+        .at(-1)?.[0].spend;
+
+    it("queries once per list render and hands each card only its own spend", () => {
+      useProviderSpendOverviewMock.mockReturnValue({
+        data: [spendFor("a"), spendFor("c"), spendFor("deleted")],
+      });
+
+      renderList("codex");
+
+      expect(useProviderSpendOverviewMock).toHaveBeenCalledWith("codex", {
+        enabled: true,
+      });
+      expect(
+        useProviderSpendOverviewMock.mock.calls.every(
+          ([appId]) => appId === "codex",
+        ),
+      ).toBe(true);
+      // Every list render renders all three cards but queries the overview once.
+      expect(providerCardRenderSpy.mock.calls.length).toBe(
+        3 * useProviderSpendOverviewMock.mock.calls.length,
+      );
+      expect(lastSpendProp("a")).toEqual(spendFor("a"));
+      expect(lastSpendProp("b")).toBeUndefined();
+      expect(lastSpendProp("c")).toEqual(spendFor("c"));
+    });
+
+    it.each<AppId>([
+      "claude",
+      "claude-desktop",
+      "codex",
+      "gemini",
+      "grokbuild",
+    ])("enables the overview for %s", async (appId) => {
+      let desktopStatusRequests = 0;
+      server.use(
+        http.post("http://tauri.local/get_claude_desktop_status", () => {
+          desktopStatusRequests += 1;
+          return HttpResponse.json({ supported: true });
+        }),
+      );
+
+      renderList(appId);
+
+      expect(useProviderSpendOverviewMock).toHaveBeenCalledWith(appId, {
+        enabled: true,
+      });
+      if (appId === "claude-desktop") {
+        // Let the status query settle before its handler is reset.
+        await waitFor(() => expect(desktopStatusRequests).toBe(1));
+      }
+    });
+
+    it.each<AppId>(["opencode", "openclaw", "hermes"])(
+      "does not query or show spend for %s",
+      (appId) => {
+        useProviderSpendOverviewMock.mockReturnValue({
+          data: [spendFor("a")],
+        });
+
+        renderList(appId);
+
+        expect(useProviderSpendOverviewMock).toHaveBeenCalledWith(appId, {
+          enabled: false,
+        });
+        expect(
+          useProviderSpendOverviewMock.mock.calls.some(
+            ([, options]) => options.enabled,
+          ),
+        ).toBe(false);
+        expect(lastSpendProp("a")).toBeUndefined();
+      },
+    );
   });
 });

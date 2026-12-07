@@ -2,14 +2,14 @@
 //!
 //! 提供使用量数据的聚合查询功能
 
-use crate::database::{lock_conn, Database};
+use crate::database::{local_midnight_ts, lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostBreakdown, ModelPricing};
 use crate::services::sql_helpers::{billable_input_tokens, fresh_input_sql};
-use chrono::{Local, NaiveDate, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
 /// 使用量汇总
@@ -293,7 +293,7 @@ fn data_source_expr(log_alias: &str) -> String {
 ///
 /// 注意：包裹后该列上的索引在此比较中失效，但这些都是已带时间过滤的聚合扫描，
 /// app_type 本就不是主访问路径，可接受。仅用于读侧；去重匹配（`has_matching_
-/// proxy_usage_log`）与额度检查（`check_provider_limits`）必须保留原始精确比较。
+/// proxy_usage_log`）与供应商花费概览（`get_provider_spend_overview`）必须保留原始精确比较。
 fn folded_app_type_sql(column: &str) -> String {
     format!("CASE WHEN {column} = 'claude-desktop' THEN 'claude' ELSE {column} END")
 }
@@ -1694,107 +1694,164 @@ impl Database {
         }
     }
 
-    /// 检查 Provider 使用限额
-    pub fn check_provider_limits(
+    /// 一个应用下所有供应商今日 / 本月的本地花费与限额状态（供应商卡片用）。
+    pub fn get_provider_spend_overview(
         &self,
-        provider_id: &str,
         app_type: &str,
-    ) -> Result<ProviderLimitStatus, AppError> {
+    ) -> Result<Vec<ProviderSpendStatus>, AppError> {
         let conn = lock_conn!(self.conn);
-
-        // 获取 provider 的限额设置
-        let (limit_daily, limit_monthly) = conn
-            .query_row(
-                "SELECT meta FROM providers WHERE id = ? AND app_type = ?",
-                params![provider_id, app_type],
-                |row| {
-                    let meta_str: String = row.get(0)?;
-                    Ok(meta_str)
-                },
-            )
-            .ok()
-            .and_then(|meta_str| serde_json::from_str::<serde_json::Value>(&meta_str).ok())
-            .map(|meta| {
-                let daily = meta
-                    .get("limitDailyUsd")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<f64>().ok());
-                let monthly = meta
-                    .get("limitMonthlyUsd")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<f64>().ok());
-                (daily, monthly)
-            })
-            .unwrap_or((None, None));
-
-        // 计算今日使用量 (detail logs + rollup)
-        let daily_usage: f64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
-                    FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date(datetime(created_at, 'unixepoch', 'localtime')) = date('now', 'localtime')
-                    UNION ALL
-                    SELECT CAST(total_cost_usd AS REAL)
-                    FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date = date('now', 'localtime')
-                )",
-                params![provider_id, app_type, provider_id, app_type],
-                |row| row.get(0),
-            )
-            .unwrap_or(0.0);
-
-        // 计算本月使用量 (detail logs + rollup)
-        let monthly_usage: f64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
-                    FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', datetime(created_at, 'unixepoch', 'localtime')) = strftime('%Y-%m', 'now', 'localtime')
-                    UNION ALL
-                    SELECT CAST(total_cost_usd AS REAL)
-                    FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', date) = strftime('%Y-%m', 'now', 'localtime')
-                )",
-                params![provider_id, app_type, provider_id, app_type],
-                |row| row.get(0),
-            )
-            .unwrap_or(0.0);
-
-        let daily_exceeded = limit_daily
-            .map(|limit| daily_usage >= limit)
-            .unwrap_or(false);
-        let monthly_exceeded = limit_monthly
-            .map(|limit| monthly_usage >= limit)
-            .unwrap_or(false);
-
-        Ok(ProviderLimitStatus {
-            provider_id: provider_id.to_string(),
-            daily_usage: format!("{daily_usage:.6}"),
-            daily_limit: limit_daily.map(|l| format!("{l:.2}")),
-            daily_exceeded,
-            monthly_usage: format!("{monthly_usage:.6}"),
-            monthly_limit: limit_monthly.map(|l| format!("{l:.2}")),
-            monthly_exceeded,
-        })
+        provider_spend_overview_at(&conn, app_type, Local::now())
     }
 }
 
-/// Provider 限额状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 供应商卡片上的本地花费：今日 / 本月成本，以及 provider meta 中配置的限额。
+///
+/// 金额均为 6 位小数的 USD 字符串；只返回本月有用量、今日有请求或设置了限额的供应商。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderLimitStatus {
+pub struct ProviderSpendStatus {
     pub provider_id: String,
-    pub daily_usage: String,
-    pub daily_limit: Option<String>,
+    pub today_usd: String,
+    pub month_usd: String,
+    pub today_requests: u64,
+    /// 本月最后一条明细请求的时间（Unix 秒）；只有 rollup 用量时为 None。
+    pub last_used_at: Option<i64>,
+    pub daily_limit_usd: Option<String>,
+    pub monthly_limit_usd: Option<String>,
     pub daily_exceeded: bool,
-    pub monthly_usage: String,
-    pub monthly_limit: Option<String>,
     pub monthly_exceeded: bool,
+}
+
+#[derive(Debug, Default)]
+struct SpendTotals {
+    today: f64,
+    month: f64,
+    today_requests: u64,
+    last_used_at: Option<i64>,
+    daily_limit: Option<f64>,
+    monthly_limit: Option<f64>,
+}
+
+/// 解析 provider meta 中的 `limitDailyUsd` / `limitMonthlyUsd`。空串、非数字、
+/// 非有限值和 <= 0 都视为未设置限额。
+fn parse_limit_usd(value: Option<&serde_json::Value>) -> Option<f64> {
+    let limit = match value? {
+        serde_json::Value::String(text) => text.trim().parse::<f64>().ok()?,
+        serde_json::Value::Number(number) => number.as_f64()?,
+        _ => return None,
+    };
+    (limit.is_finite() && limit > 0.0).then_some(limit)
+}
+
+/// 按展示精度（6 位小数）比较：浮点累加的误差不能让刚好用满的限额判为未超出。
+fn reaches_limit(usage: f64, limit: Option<f64>) -> bool {
+    limit.is_some_and(|limit| (usage * 1e6).round() >= (limit * 1e6).round())
+}
+
+/// [`Database::get_provider_spend_overview`] 的实现，`now` 可注入以便测试。
+///
+/// app_type 精确匹配（不折叠 claude-desktop：它的供应商是独立的一组卡片）。明细与
+/// rollup 都内连接 providers，会话导入的占位供应商（`_session` 等）因此不会出现。
+fn provider_spend_overview_at(
+    conn: &Connection,
+    app_type: &str,
+    now: DateTime<Local>,
+) -> Result<Vec<ProviderSpendStatus>, AppError> {
+    let today = now.date_naive();
+    let month_first = today
+        .with_day(1)
+        .ok_or_else(|| AppError::Database(format!("无法计算月初: {today}")))?;
+    let day_start = local_midnight_ts(today)?;
+    let month_start = local_midnight_ts(month_first)?;
+
+    let mut totals: BTreeMap<String, SpendTotals> = BTreeMap::new();
+
+    let mut detail_stmt = conn.prepare(
+        "SELECT l.provider_id,
+                COALESCE(SUM(CASE WHEN l.created_at >= ?2
+                    THEN CAST(l.total_cost_usd AS REAL) ELSE 0 END), 0),
+                COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0),
+                SUM(CASE WHEN l.created_at >= ?2 THEN 1 ELSE 0 END),
+                MAX(l.created_at)
+         FROM proxy_request_logs l
+         JOIN providers p ON p.id = l.provider_id AND p.app_type = l.app_type
+         WHERE l.app_type = ?1 AND l.created_at >= ?3
+         GROUP BY l.provider_id",
+    )?;
+    let detail_rows = detail_stmt.query_map(params![app_type, day_start, month_start], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, f64>(1)?,
+            row.get::<_, f64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+        ))
+    })?;
+    for row in detail_rows {
+        let (provider_id, today_cost, month_cost, today_requests, last_used_at) = row?;
+        let entry = totals.entry(provider_id).or_default();
+        entry.today += today_cost;
+        entry.month += month_cost;
+        entry.today_requests += today_requests.max(0) as u64;
+        entry.last_used_at = last_used_at;
+    }
+
+    // rollup_and_prune 删除它聚合过的明细行，且保留期至少 30 天，所以 rollup 与明细
+    // 不会覆盖同一天；`date < today` 只是防御性边界。
+    let mut rollup_stmt = conn.prepare(
+        "SELECT r.provider_id, COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0)
+         FROM usage_daily_rollups r
+         JOIN providers p ON p.id = r.provider_id AND p.app_type = r.app_type
+         WHERE r.app_type = ?1 AND r.date >= ?2 AND r.date < ?3
+         GROUP BY r.provider_id",
+    )?;
+    let rollup_rows = rollup_stmt.query_map(
+        params![
+            app_type,
+            month_first.format("%Y-%m-%d").to_string(),
+            today.format("%Y-%m-%d").to_string()
+        ],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
+    )?;
+    for row in rollup_rows {
+        let (provider_id, month_cost) = row?;
+        totals.entry(provider_id).or_default().month += month_cost;
+    }
+
+    let mut meta_stmt = conn.prepare("SELECT id, meta FROM providers WHERE app_type = ?1")?;
+    let meta_rows = meta_stmt.query_map(params![app_type], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+    for row in meta_rows {
+        let (provider_id, meta) = row?;
+        let Some(meta) = meta.and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
+        else {
+            continue;
+        };
+        let daily_limit = parse_limit_usd(meta.get("limitDailyUsd"));
+        let monthly_limit = parse_limit_usd(meta.get("limitMonthlyUsd"));
+        if daily_limit.is_none() && monthly_limit.is_none() {
+            continue;
+        }
+        let entry = totals.entry(provider_id).or_default();
+        entry.daily_limit = daily_limit;
+        entry.monthly_limit = monthly_limit;
+    }
+
+    Ok(totals
+        .into_iter()
+        .map(|(provider_id, t)| ProviderSpendStatus {
+            provider_id,
+            today_usd: format!("{:.6}", t.today),
+            month_usd: format!("{:.6}", t.month),
+            today_requests: t.today_requests,
+            last_used_at: t.last_used_at,
+            daily_limit_usd: t.daily_limit.map(|limit| format!("{limit:.6}")),
+            monthly_limit_usd: t.monthly_limit.map(|limit| format!("{limit:.6}")),
+            daily_exceeded: reaches_limit(t.today, t.daily_limit),
+            monthly_exceeded: reaches_limit(t.month, t.monthly_limit),
+        })
+        .collect())
 }
 
 /// 每百万 tokens 的单价（USD）。
@@ -4442,6 +4499,233 @@ mod tests {
         assert_eq!(stats[0].total_tokens, 1200);
 
         Ok(())
+    }
+
+    fn insert_provider_with_meta(
+        conn: &Connection,
+        id: &str,
+        app_type: &str,
+        meta: &str,
+    ) -> Result<(), AppError> {
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES (?1, ?2, ?1, '{}', ?3)",
+            params![id, app_type, meta],
+        )?;
+        Ok(())
+    }
+
+    fn insert_cost_rollup(
+        conn: &Connection,
+        date: &str,
+        app_type: &str,
+        provider_id: &str,
+        cost: &str,
+    ) -> Result<(), AppError> {
+        conn.execute(
+            "INSERT INTO usage_daily_rollups (
+                date, app_type, provider_id, model, request_count, success_count, total_cost_usd
+             ) VALUES (?1, ?2, ?3, 'claude-3', 1, 1, ?4)",
+            params![date, app_type, provider_id, cost],
+        )?;
+        Ok(())
+    }
+
+    /// 2026-03-15 12:00 local.
+    fn spend_now() -> DateTime<Local> {
+        Local
+            .timestamp_opt(local_ts(2026, 3, 15, 12, 0, 0), 0)
+            .single()
+            .expect("valid local time")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_spend_log(
+        conn: &Connection,
+        request_id: &str,
+        app_type: &str,
+        provider_id: &str,
+        data_source: &str,
+        created_at: i64,
+        status_code: i64,
+        cost: &str,
+    ) -> Result<(), AppError> {
+        insert_usage_log(
+            conn,
+            request_id,
+            app_type,
+            provider_id,
+            "claude-3",
+            data_source,
+            created_at,
+            100,
+            50,
+            0,
+            0,
+            status_code,
+            cost,
+        )
+    }
+
+    #[test]
+    fn provider_spend_overview_splits_today_and_month() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        insert_provider_with_meta(
+            &conn,
+            "p1",
+            "claude",
+            r#"{"limitDailyUsd":"5","limitMonthlyUsd":"10"}"#,
+        )?;
+        insert_provider_with_meta(&conn, "p1", "claude-desktop", "{}")?;
+        insert_provider_with_meta(&conn, "p2", "claude", "{}")?;
+        insert_provider_with_meta(&conn, "idle", "claude", "{}")?;
+
+        // `month-start` is the first second of the month; `last-month` the second before it.
+        #[rustfmt::skip]
+        let rows: [(&str, &str, &str, &str, i64, i64, &str); 9] = [
+            ("today-early", "claude", "p1", "proxy", local_ts(2026, 3, 15, 0, 30, 0), 200, "2.5"),
+            ("today-late", "claude", "p1", "proxy", local_ts(2026, 3, 15, 11, 0, 0), 200, "2.5"),
+            ("yesterday", "claude", "p1", "proxy", local_ts(2026, 3, 14, 23, 30, 0), 200, "1.0"),
+            ("month-start", "claude", "p1", "proxy", local_ts(2026, 3, 1, 0, 0, 0), 200, "0.25"),
+            ("last-month", "claude", "p1", "proxy", local_ts(2026, 2, 28, 23, 59, 59), 200, "100"),
+            ("failed-today", "claude", "p2", "proxy", local_ts(2026, 3, 15, 9, 0, 0), 500, "0"),
+            ("desktop", "claude-desktop", "p1", "proxy", local_ts(2026, 3, 15, 10, 0, 0), 200, "7"),
+            ("session", "claude", "_session", "session_log", local_ts(2026, 3, 15, 10, 0, 0), 200, "3"),
+            ("deleted", "claude", "gone", "proxy", local_ts(2026, 3, 15, 10, 0, 0), 200, "8"),
+        ];
+        for (id, app, provider, source, at, status, cost) in rows {
+            insert_spend_log(&conn, id, app, provider, source, at, status, cost)?;
+        }
+        insert_cost_rollup(&conn, "2026-03-10", "claude", "p1", "4.0")?;
+        insert_cost_rollup(&conn, "2026-02-20", "claude", "p1", "50")?;
+        // Defensive bound: a rollup never covers today, and one that did must not count.
+        insert_cost_rollup(&conn, "2026-03-15", "claude", "p1", "11")?;
+        insert_cost_rollup(&conn, "2026-03-05", "claude", "_session", "9")?;
+        insert_cost_rollup(&conn, "2026-03-05", "claude-desktop", "p1", "6")?;
+
+        let overview = provider_spend_overview_at(&conn, "claude", spend_now())?;
+        assert_eq!(
+            overview,
+            vec![
+                ProviderSpendStatus {
+                    provider_id: "p1".to_string(),
+                    today_usd: "5.000000".to_string(),
+                    month_usd: "10.250000".to_string(),
+                    today_requests: 2,
+                    last_used_at: Some(local_ts(2026, 3, 15, 11, 0, 0)),
+                    daily_limit_usd: Some("5.000000".to_string()),
+                    monthly_limit_usd: Some("10.000000".to_string()),
+                    daily_exceeded: true,
+                    monthly_exceeded: true,
+                },
+                ProviderSpendStatus {
+                    provider_id: "p2".to_string(),
+                    today_usd: "0.000000".to_string(),
+                    month_usd: "0.000000".to_string(),
+                    today_requests: 1,
+                    last_used_at: Some(local_ts(2026, 3, 15, 9, 0, 0)),
+                    daily_limit_usd: None,
+                    monthly_limit_usd: None,
+                    daily_exceeded: false,
+                    monthly_exceeded: false,
+                },
+            ]
+        );
+
+        let desktop = provider_spend_overview_at(&conn, "claude-desktop", spend_now())?;
+        assert_eq!(desktop.len(), 1);
+        assert_eq!(desktop[0].provider_id, "p1");
+        assert_eq!(desktop[0].today_usd, "7.000000");
+        assert_eq!(desktop[0].month_usd, "13.000000");
+        assert_eq!(desktop[0].today_requests, 1);
+        assert_eq!(desktop[0].daily_limit_usd, None);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_spend_overview_reads_limits_from_meta() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        let providers = [
+            ("limit-only", r#"{"limitMonthlyUsd":"20"}"#),
+            (
+                "blank-and-zero",
+                r#"{"limitDailyUsd":"","limitMonthlyUsd":"0"}"#,
+            ),
+            (
+                "text-and-negative",
+                r#"{"limitDailyUsd":"abc","limitMonthlyUsd":"-1"}"#,
+            ),
+            ("broken-meta", "not json"),
+            (
+                "used",
+                r#"{"limitDailyUsd":"abc","limitMonthlyUsd":" 7.5 "}"#,
+            ),
+        ];
+        for (id, meta) in providers {
+            insert_provider_with_meta(&conn, id, "codex", meta)?;
+        }
+        insert_spend_log(
+            &conn,
+            "used-today",
+            "codex",
+            "used",
+            "proxy",
+            local_ts(2026, 3, 15, 10, 0, 0),
+            200,
+            "1.5",
+        )?;
+
+        let overview = provider_spend_overview_at(&conn, "codex", spend_now())?;
+        let ids: Vec<&str> = overview.iter().map(|s| s.provider_id.as_str()).collect();
+        assert_eq!(ids, ["limit-only", "used"]);
+
+        let limit_only = &overview[0];
+        assert_eq!(limit_only.today_usd, "0.000000");
+        assert_eq!(limit_only.month_usd, "0.000000");
+        assert_eq!(limit_only.today_requests, 0);
+        assert_eq!(limit_only.last_used_at, None);
+        assert_eq!(limit_only.daily_limit_usd, None);
+        assert_eq!(limit_only.monthly_limit_usd.as_deref(), Some("20.000000"));
+        assert!(!limit_only.monthly_exceeded);
+
+        let used = &overview[1];
+        assert_eq!(used.daily_limit_usd, None);
+        assert_eq!(used.monthly_limit_usd.as_deref(), Some("7.500000"));
+        assert!(!used.daily_exceeded);
+        assert!(!used.monthly_exceeded);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_limit_usd_accepts_only_positive_finite_amounts() {
+        use serde_json::json;
+        let cases = [
+            (json!("5"), Some(5.0)),
+            (json!(" 7.5 "), Some(7.5)),
+            (json!(3), Some(3.0)),
+            (json!(""), None),
+            (json!("abc"), None),
+            (json!("0"), None),
+            (json!("-1"), None),
+            (json!("inf"), None),
+            (json!("NaN"), None),
+            (json!(null), None),
+            (json!(true), None),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(parse_limit_usd(Some(&value)), expected, "{value}");
+        }
+        assert_eq!(parse_limit_usd(None), None);
+    }
+
+    #[test]
+    fn reaches_limit_compares_at_display_precision() {
+        assert!(reaches_limit(5.0, Some(5.0)));
+        assert!(reaches_limit(0.1 + 0.7, Some(0.8)));
+        assert!(!reaches_limit(0.799_999, Some(0.8)));
+        assert!(!reaches_limit(100.0, None));
     }
 
     #[test]

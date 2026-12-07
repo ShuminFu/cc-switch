@@ -9,6 +9,8 @@ import type {
 } from "@/types/usage";
 
 const DEFAULT_REFETCH_INTERVAL_MS = 30000;
+const PROVIDER_SPEND_STALE_MS = 30_000;
+const PROVIDER_SPEND_REFETCH_MS = 60_000;
 
 type UsageQueryOptions = {
   refetchInterval?: number | false;
@@ -126,6 +128,8 @@ export const usageKeys = {
   detail: (requestId: string) =>
     [...usageKeys.all, "detail", requestId] as const,
   pricing: () => [...usageKeys.all, "pricing"] as const,
+  providerSpend: (appId: string) =>
+    [...usageKeys.all, "provider-spend", appId] as const,
   script: (providerId: string, appType: string) =>
     [...usageKeys.all, providerId, appType] as const,
 };
@@ -289,6 +293,23 @@ export function useRequestDetail(requestId: string, placeholder?: RequestLog) {
     queryFn: () => usageApi.getRequestDetail(requestId),
     enabled: !!requestId,
     placeholderData: placeholder,
+  });
+}
+
+/**
+ * 当前应用全部供应商的今日 / 本月本地花费（供应商列表一次查询，卡片按 providerId 取用）。
+ * key 位于 `usageKeys.all` 之下，Dashboard 的 usage-log-recorded 桥接也会刷新它。
+ */
+export function useProviderSpendOverview(
+  appId: string,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
+  return useQuery({
+    queryKey: usageKeys.providerSpend(appId),
+    queryFn: () => usageApi.getProviderSpendOverview(appId),
+    enabled,
+    staleTime: PROVIDER_SPEND_STALE_MS,
+    refetchInterval: enabled ? PROVIDER_SPEND_REFETCH_MS : false,
   });
 }
 

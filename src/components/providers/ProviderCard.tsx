@@ -6,6 +6,7 @@ import type {
   DraggableSyntheticListeners,
 } from "@dnd-kit/core";
 import type { Provider } from "@/types";
+import type { ProviderSpendStatus } from "@/types/usage";
 import type { AppId } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ProviderActions } from "@/components/providers/ProviderActions";
@@ -17,6 +18,7 @@ import CodexOauthQuotaFooter from "@/components/CodexOauthQuotaFooter";
 import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
+import { ProviderSpendBadge } from "@/components/providers/ProviderSpendBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
 import {
   extractCodexBaseUrl,
@@ -69,6 +71,8 @@ interface ProviderCardProps {
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: () => void;
+  /** 今日 / 本月本地花费；无用量且无限额时不传 */
+  spend?: ProviderSpendStatus;
 }
 
 /** 判断是否为官方供应商（无自定义 base URL / API key，直连官方 API） */
@@ -168,6 +172,7 @@ export function ProviderCard({
   // OpenClaw: default model
   isDefaultModel,
   onSetAsDefault,
+  spend,
 }: ProviderCardProps) {
   const { t } = useTranslation();
 
@@ -449,6 +454,8 @@ export function ProviderCard({
                     })}
                   </span>
                 )}
+
+              <ProviderSpendBadge spend={spend} />
 
               {isHealthMonitored && health && (
                 <ProviderHealthBadge

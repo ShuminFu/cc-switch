@@ -180,6 +180,13 @@
         "oauthHint": "Google 官方使用 OAuth 個人驗證，無需填寫 API Key。首次使用時會自動開啟瀏覽器進行登入。",
         "apiKeyPlaceholder": "請輸入 Gemini API Key"
       }
+    },
+    "spend": {
+      "today": "今日 {{amount}}",
+      "month": "本月 {{amount}}",
+      "ofLimit": "{{used}} / {{limit}}",
+      "tooltip": "今日請求：{{count}} 次 · 最近使用：{{lastUsed}}",
+      "exceeded": "已達到花費上限"
     }
   },
   "claudeCode": {

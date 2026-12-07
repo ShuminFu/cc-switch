@@ -8,7 +8,7 @@ import type {
   RequestLog,
   LogFilters,
   ModelPricing,
-  ProviderLimitStatus,
+  ProviderSpendStatus,
   PaginatedLogs,
   SessionSyncResult,
   DataSourceSummary,
@@ -176,11 +176,10 @@ export const usageApi = {
     return invoke("delete_model_pricing", { modelId });
   },
 
-  checkProviderLimits: async (
-    providerId: string,
+  getProviderSpendOverview: async (
     appType: string,
-  ): Promise<ProviderLimitStatus> => {
-    return invoke("check_provider_limits", { providerId, appType });
+  ): Promise<ProviderSpendStatus[]> => {
+    return invoke("get_provider_spend_overview", { appType });
   },
 
   // Session usage sync

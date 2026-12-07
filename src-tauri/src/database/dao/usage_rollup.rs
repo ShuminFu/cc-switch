@@ -6,7 +6,7 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::sql_helpers::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH};
 use crate::services::usage_stats::effective_usage_log_filter;
-use chrono::{Duration, Local, TimeZone};
+use chrono::{Duration, Local, NaiveDate, TimeZone};
 
 /// Compute the rollup/prune cutoff aligned to a local-day boundary.
 ///
@@ -30,9 +30,17 @@ fn compute_local_midnight_cutoff(
     let next_day = target_day
         .succ_opt()
         .ok_or_else(|| AppError::Database("rollup cutoff next-day overflow".to_string()))?;
-    let naive_midnight = next_day
+    local_midnight_ts(next_day)
+}
+
+/// Unix timestamp of the start of `date` in local time.
+///
+/// An ambiguous midnight (clocks turned back) resolves to the earlier instant. When a DST
+/// change skips midnight, the day starts one hour later, which always exists.
+pub(crate) fn local_midnight_ts(date: NaiveDate) -> Result<i64, AppError> {
+    let naive_midnight = date
         .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| AppError::Database("rollup cutoff midnight overflow".to_string()))?;
+        .ok_or_else(|| AppError::Database("local midnight overflow".to_string()))?;
 
     let local_dt = match Local.from_local_datetime(&naive_midnight) {
         chrono::LocalResult::Single(dt) => dt,
@@ -45,7 +53,7 @@ fn compute_local_midnight_cutoff(
                 chrono::LocalResult::Ambiguous(earliest, _) => earliest,
                 chrono::LocalResult::None => {
                     return Err(AppError::Database(
-                        "rollup cutoff fell into DST gap".to_string(),
+                        "local midnight fell into DST gap".to_string(),
                     ))
                 }
             }
@@ -185,10 +193,10 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_local_midnight_cutoff;
+    use super::{compute_local_midnight_cutoff, local_midnight_ts};
     use crate::database::Database;
     use crate::error::AppError;
-    use chrono::{Local, TimeZone};
+    use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 
     fn local_dt(
         year: i32,
@@ -226,6 +234,52 @@ mod tests {
         // (2026-04-16 - 7d) = 2026-04-09; cutoff = 2026-04-10 00:00 local.
         let expected = local_dt(2026, 4, 10, 0, 0, 0);
         assert_eq!(cutoff_dt, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn local_midnight_ts_starts_the_first_of_a_month() -> Result<(), AppError> {
+        let first = NaiveDate::from_ymd_opt(2026, 3, 1).expect("valid date");
+        let ts = local_midnight_ts(first)?;
+        assert_eq!(ts, local_dt(2026, 3, 1, 0, 0, 0).timestamp());
+        let last_second_of_february = Local.timestamp_opt(ts - 1, 0).single().unwrap();
+        assert_eq!(
+            last_second_of_february.date_naive(),
+            NaiveDate::from_ymd_opt(2026, 2, 28).expect("valid date")
+        );
+        Ok(())
+    }
+
+    /// Holds in every time zone: the result is the first second whose local date is the
+    /// given day. Where a DST change skips midnight (e.g. `TZ=America/Santiago`, where
+    /// 2010-10-10 starts at 01:00), that second is 01:00, as in the rollup cutoff.
+    #[test]
+    fn local_midnight_ts_is_the_first_second_of_the_local_day() -> Result<(), AppError> {
+        let midnight = NaiveTime::from_hms_opt(0, 0, 0).expect("valid time");
+        let one_am = NaiveTime::from_hms_opt(1, 0, 0).expect("valid time");
+        let mut day = NaiveDate::from_ymd_opt(2010, 1, 1).expect("valid date");
+        let last = NaiveDate::from_ymd_opt(2035, 12, 31).expect("valid date");
+        while day <= last {
+            let ts = local_midnight_ts(day)?;
+            let start = Local.timestamp_opt(ts, 0).single().unwrap();
+            let before = Local.timestamp_opt(ts - 1, 0).single().unwrap();
+            assert_eq!(start.date_naive(), day, "{day}");
+            assert_eq!(before.date_naive(), day.pred_opt().unwrap(), "{day}");
+            assert!(
+                start.time() == midnight || start.time() == one_am,
+                "{day} starts at {}",
+                start.time()
+            );
+
+            // The cutoff for "keep 1 day" at noon is the start of that same day.
+            let noon = local_dt(day.year(), day.month(), day.day(), 12, 0, 0);
+            assert_eq!(
+                compute_local_midnight_cutoff(noon, 1)?,
+                ts,
+                "rollup cutoff for {day}"
+            );
+            day = day.succ_opt().unwrap();
+        }
         Ok(())
     }
 

@@ -180,6 +180,13 @@
         "oauthHint": "Google 公式は OAuth 個人認証を使用するため API Key は不要です。初回利用時にブラウザが開きます。",
         "apiKeyPlaceholder": "Gemini API Key を入力"
       }
+    },
+    "spend": {
+      "today": "今日 {{amount}}",
+      "month": "今月 {{amount}}",
+      "ofLimit": "{{used}} / {{limit}}",
+      "tooltip": "本日のリクエスト: {{count}} 件 · 最終使用: {{lastUsed}}",
+      "exceeded": "利用上限に達しました"
     }
   },
   "claudeCode": {

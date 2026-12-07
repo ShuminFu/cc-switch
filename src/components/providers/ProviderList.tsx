@@ -42,11 +42,22 @@ import {
   useCurrentOmoProviderId,
   useCurrentOmoSlimProviderId,
 } from "@/lib/query/omo";
+import { useProviderSpendOverview } from "@/lib/query/usage";
+import type { ProviderSpendStatus } from "@/types/usage";
 import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { buildProviderSearchText } from "@/utils/providerSearch";
+
+/** 流量经过代理用量记录器的应用：只有它们的供应商卡片显示本地花费。 */
+const SPEND_APPS: ReadonlySet<AppId> = new Set<AppId>([
+  "claude",
+  "claude-desktop",
+  "codex",
+  "gemini",
+  "grokbuild",
+]);
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -154,6 +165,21 @@ export function ProviderList({
 
   const isFailoverModeActive =
     isProxyTakeover === true && isAutoFailoverEnabled === true;
+
+  // 一次查询当前应用全部供应商的花费，卡片按 providerId 取用
+  const isSpendTracked = SPEND_APPS.has(appId);
+  const { data: spendOverview } = useProviderSpendOverview(appId, {
+    enabled: isSpendTracked,
+  });
+  const spendByProvider = useMemo(
+    () =>
+      new Map<string, ProviderSpendStatus>(
+        isSpendTracked
+          ? (spendOverview ?? []).map((spend) => [spend.providerId, spend])
+          : [],
+      ),
+    [isSpendTracked, spendOverview],
+  );
 
   const isOpenCode = appId === "opencode";
   const { data: currentOmoId } = useCurrentOmoProviderId(isOpenCode);
@@ -449,6 +475,7 @@ export function ProviderList({
                 onSetAsDefault={
                   onSetAsDefault ? () => onSetAsDefault(provider) : undefined
                 }
+                spend={spendByProvider.get(provider.id)}
               />
             );
           })}
@@ -599,6 +626,7 @@ interface SortableProviderCardProps {
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: () => void;
+  spend?: ProviderSpendStatus;
 }
 
 function SortableProviderCard({
@@ -630,6 +658,7 @@ function SortableProviderCard({
   activeProviderId,
   isDefaultModel,
   onSetAsDefault,
+  spend,
 }: SortableProviderCardProps) {
   const {
     setNodeRef,
@@ -683,6 +712,7 @@ function SortableProviderCard({
         // OpenClaw: default model
         isDefaultModel={isDefaultModel}
         onSetAsDefault={onSetAsDefault}
+        spend={spend}
       />
     </div>
   );

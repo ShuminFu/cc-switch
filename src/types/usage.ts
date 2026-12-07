@@ -136,13 +136,20 @@ export interface UsageScopeFilters {
   model?: string;
 }
 
-export interface ProviderLimitStatus {
+/**
+ * 供应商卡片上的本地花费：今日 / 本月成本（6 位小数的 USD 字符串）与
+ * provider meta 中配置的限额。后端只返回本月有用量、今日有请求或设置了限额的供应商。
+ */
+export interface ProviderSpendStatus {
   providerId: string;
-  dailyUsage: string;
-  dailyLimit?: string;
+  todayUsd: string;
+  monthUsd: string;
+  todayRequests: number;
+  /** 本月最后一条明细请求的时间（Unix 秒） */
+  lastUsedAt?: number | null;
+  dailyLimitUsd?: string | null;
+  monthlyLimitUsd?: string | null;
   dailyExceeded: boolean;
-  monthlyUsage: string;
-  monthlyLimit?: string;
   monthlyExceeded: boolean;
 }
 
