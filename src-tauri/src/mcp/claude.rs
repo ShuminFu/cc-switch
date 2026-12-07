@@ -113,37 +113,30 @@ pub fn import_from_claude(config: &mut MultiAppConfig) -> Result<usize, AppError
     Ok(changed)
 }
 
+/// 以一次读-改-写把一批 MCP 变更投影到 Claude live 配置（~/.claude.json）。
+///
+/// `upserts` 为 CC Switch 管理的 (id, spec)，`removals` 为需要移除的 id。
+/// Claude 未安装时跳过；仅在内容确有变化时写文件，返回是否写入。
+pub fn apply_changes_to_claude(
+    upserts: &[(String, Value)],
+    removals: &[String],
+) -> Result<bool, AppError> {
+    if !should_sync_claude_mcp() {
+        return Ok(false);
+    }
+    crate::claude_mcp::apply_mcp_changes(upserts, removals)
+}
+
 /// 将单个 MCP 服务器同步到 Claude live 配置
 pub fn sync_single_server_to_claude(
     _config: &MultiAppConfig,
     id: &str,
     server_spec: &Value,
 ) -> Result<(), AppError> {
-    if !should_sync_claude_mcp() {
-        return Ok(());
-    }
-    // 读取现有的 MCP 配置
-    let current = crate::claude_mcp::read_mcp_servers_map()?;
-
-    // 创建新的 HashMap，包含现有的所有服务器 + 当前要同步的服务器
-    let mut updated = current;
-    updated.insert(id.to_string(), server_spec.clone());
-
-    // 写回
-    crate::claude_mcp::set_mcp_servers_map(&updated)
+    apply_changes_to_claude(&[(id.to_string(), server_spec.clone())], &[]).map(|_| ())
 }
 
 /// 从 Claude live 配置中移除单个 MCP 服务器
 pub fn remove_server_from_claude(id: &str) -> Result<(), AppError> {
-    if !should_sync_claude_mcp() {
-        return Ok(());
-    }
-    // 读取现有的 MCP 配置
-    let mut current = crate::claude_mcp::read_mcp_servers_map()?;
-
-    // 移除指定服务器
-    current.remove(id);
-
-    // 写回
-    crate::claude_mcp::set_mcp_servers_map(&current)
+    apply_changes_to_claude(&[], &[id.to_string()]).map(|_| ())
 }

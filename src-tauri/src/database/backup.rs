@@ -105,6 +105,31 @@ fn forbidden_import_statement_error() -> AppError {
     )
 }
 
+/// Create the DB backups dir `dir` and restrict it to the owner (`0700`):
+/// backups hold every provider API key.
+///
+/// - `strict` (the default config dir): a failed chmod is fatal.
+/// - not `strict` (a user-chosen config-dir override, which may sit on a file
+///   system without unix permissions such as SMB/vfat/FUSE mounts): the dir is
+///   restricted best effort and a failure is logged, mirroring how
+///   `Database::init` treats the data dir. Otherwise every SQL import and sync
+///   download (both back up first) would fail there.
+///
+/// The backup files themselves are created `0600` at open time and need no chmod.
+fn ensure_backup_dir(dir: &Path, strict: bool) -> Result<(), AppError> {
+    if strict {
+        return crate::config::create_private_dir_all(dir);
+    }
+    fs::create_dir_all(dir).map_err(|e| AppError::io(dir, e))?;
+    if let Err(e) = crate::config::set_unix_mode(dir, 0o700) {
+        log::warn!(
+            "无法将备份目录 {} 的权限设置为 700（自定义配置目录所在的文件系统可能不支持 unix 权限）: {e}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,12 +164,15 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        // The dump contains every provider API key: always owner-only. The mode
-        // is set on the temp file before the rename, so there is no 0644 window.
+        // The dump contains every provider API key: owner-only. The mode is set
+        // on the temp file (created 0600) before the rename, so there is no 0644
+        // window. The target is user-chosen and may sit on a file system without
+        // unix permissions (GVFS SMB/MTP mounts, vfat), where chmod always fails:
+        // there the export still succeeds and the failed chmod is logged.
         crate::config::atomic_write_with_options(
             target_path,
             dump.as_bytes(),
-            crate::config::OWNER_ONLY_FILE,
+            crate::config::PREFER_OWNER_ONLY_FILE,
         )
     }
 
@@ -198,6 +226,15 @@ impl Database {
         let temp_path = temp_file.path().to_path_buf();
         let temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
+        // The scratch DB is thrown away; durability comes from the final `Backup`
+        // into the main DB. Without these, every autocommitted statement creates,
+        // fsyncs and deletes a rollback journal.
+        temp_conn
+            .pragma_update(None, "journal_mode", "MEMORY")
+            .map_err(|e| AppError::Database(format!("设置临时数据库 journal_mode 失败: {e}")))?;
+        temp_conn
+            .pragma_update(None, "synchronous", "OFF")
+            .map_err(|e| AppError::Database(format!("设置临时数据库 synchronous 失败: {e}")))?;
 
         // Sandbox the untrusted SQL text. Any connection pragmas this import needs
         // must be applied above this line, or the authorizer will deny them.
@@ -298,11 +335,18 @@ impl Database {
     /// table and only swapping rows would let a crafted snapshot decide what
     /// happens to the local rows (e.g. a `NOT NULL ON CONFLICT IGNORE` column
     /// silently drops every restored row).
+    ///
+    /// All tables are restored in one transaction with one prepared insert per
+    /// table. On error the transaction is rolled back (dropped) and the error
+    /// aborts the import before the main DB is touched.
     fn restore_tables(
         source_conn: &Connection,
         target_conn: &Connection,
         tables: &[&str],
     ) -> Result<(), AppError> {
+        let tx = target_conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("开启恢复本地表事务失败: {e}")))?;
         for table in tables {
             if !Self::table_exists(source_conn, table)? {
                 continue;
@@ -314,12 +358,10 @@ impl Database {
             }
             let schema_sql = Self::table_schema_sql(source_conn, table)?;
 
-            target_conn
-                .execute(&format!("DROP TABLE IF EXISTS main.\"{table}\""), [])
+            tx.execute(&format!("DROP TABLE IF EXISTS main.\"{table}\""), [])
                 .map_err(|e| AppError::Database(format!("删除导入的表 {table} 失败: {e}")))?;
             for sql in &schema_sql {
-                target_conn
-                    .execute(sql, [])
+                tx.execute(sql, [])
                     .map_err(|e| AppError::Database(format!("重建表 {table} 失败: {e}")))?;
             }
 
@@ -334,6 +376,9 @@ impl Database {
                 .join(", ");
             let insert_sql =
                 format!("INSERT INTO main.\"{table}\" ({cols}) VALUES ({placeholders})");
+            let mut insert = tx
+                .prepare(&insert_sql)
+                .map_err(|e| AppError::Database(format!("准备恢复表 {table} 的语句失败: {e}")))?;
 
             let mut stmt = source_conn
                 .prepare(&format!("SELECT * FROM \"{table}\""))
@@ -351,13 +396,14 @@ impl Database {
                     );
                 }
 
-                target_conn
-                    .execute(&insert_sql, rusqlite::params_from_iter(values.iter()))
+                insert
+                    .execute(rusqlite::params_from_iter(values.iter()))
                     .map_err(|e| AppError::Database(format!("恢复表 {table} 数据失败: {e}")))?;
             }
         }
 
-        Ok(())
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交恢复本地表事务失败: {e}")))
     }
 
     /// `CREATE TABLE` (first) and `CREATE INDEX` statements of `table` in `conn`'s
@@ -464,7 +510,8 @@ impl Database {
             .join("backups");
 
         // Backups hold every provider API key: owner-only dir and files.
-        crate::config::create_private_dir_all(&backup_dir)?;
+        let strict = crate::app_store::get_app_config_dir_override().is_none();
+        ensure_backup_dir(&backup_dir, strict)?;
 
         let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
         let backup_path = Self::create_owner_only_backup_file(&backup_dir, &base_id)?;
@@ -1855,6 +1902,126 @@ mod tests {
         Ok(())
     }
 
+    /// Dump lines without the generation timestamp, which differs per export.
+    #[cfg(unix)]
+    fn dump_lines_without_timestamp(dump: &str) -> Vec<&str> {
+        dump.lines()
+            .filter(|line| !line.starts_with("-- 生成时间"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn export_sql_succeeds_when_final_chmod_fails() -> Result<(), AppError> {
+        use std::os::unix::fs::PermissionsExt;
+        let env = BackupTestHome::new();
+        let db = Database::memory()?;
+        insert_provider(&db, "exported-provider")?;
+        let exports = env.dir.path().join("exports");
+        std::fs::create_dir_all(&exports).expect("create exports dir");
+        let fresh = exports.join("fresh.sql");
+        let existing = exports.join("existing.sql");
+        std::fs::write(&existing, "old").expect("seed existing export");
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen existing export");
+
+        // A chmod-less file system (GVFS SMB/MTP mount, vfat) picked as target.
+        crate::config::with_failing_final_chmod(|| -> Result<(), AppError> {
+            db.export_sql(&fresh)?;
+            db.export_sql(&existing)
+        })?;
+
+        let expected = db.export_sql_string()?;
+        for path in [&fresh, &existing] {
+            let written = std::fs::read_to_string(path).expect("read export");
+            assert_eq!(
+                dump_lines_without_timestamp(&written),
+                dump_lines_without_timestamp(&expected),
+                "{} must hold the full dump",
+                path.display()
+            );
+            assert!(written.contains("exported-provider"));
+            // The temp file was created 0600 before the (failed) chmod.
+            assert_eq!(mode_of(path) & 0o077, 0);
+        }
+        Ok(())
+    }
+
+    /// Clears the test-only config-dir override on drop.
+    #[cfg(unix)]
+    struct ConfigDirOverrideGuard;
+
+    #[cfg(unix)]
+    impl ConfigDirOverrideGuard {
+        fn set(dir: PathBuf) -> Self {
+            crate::app_store::set_app_config_dir_override_for_test(Some(dir));
+            Self
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ConfigDirOverrideGuard {
+        fn drop(&mut self) {
+            crate::app_store::set_app_config_dir_override_for_test(None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn backup_dir_chmod_failure_is_not_fatal_for_override() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let plain = env.dir.path().join("plain").join("backups");
+        crate::config::with_failing_dir_chmod(|| super::ensure_backup_dir(&plain, false))?;
+        assert!(plain.is_dir());
+
+        // End to end: with a config-dir override on a chmod-less file system, a
+        // sync download apply (which backs up first) still succeeds.
+        let remote_db = Database::memory()?;
+        insert_provider(&remote_db, "remote-provider")?;
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+        let local_db = Database::memory()?;
+
+        let backup_id = {
+            let _override = ConfigDirOverrideGuard::set(env.dir.path().join(".cc-switch"));
+            crate::config::with_failing_dir_chmod(|| {
+                local_db.import_sql_string_for_sync(&remote_sql)
+            })?
+        };
+
+        assert_eq!(
+            provider_ids(&local_db)?,
+            vec!["remote-provider".to_string()]
+        );
+        assert!(!backup_id.is_empty(), "a pre-import backup was written");
+        let backup = env.backups_dir().join(format!("{backup_id}.db"));
+        assert_eq!(mode_of(&backup), 0o600, "backup files need no chmod");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn backup_dir_chmod_failure_is_fatal_by_default() -> Result<(), AppError> {
+        let env = BackupTestHome::new();
+        let plain = env.dir.path().join("plain").join("backups");
+        assert!(
+            crate::config::with_failing_dir_chmod(|| super::ensure_backup_dir(&plain, true))
+                .is_err()
+        );
+
+        // The default config dir (no override) keeps the 0700 requirement.
+        let db = Database::memory()?;
+        let result = crate::config::with_failing_dir_chmod(|| db.backup_database_file());
+        assert!(result.is_err(), "a failed chmod must stay fatal by default");
+        assert!(
+            env.backup_files().is_empty(),
+            "no backup without an owner-only dir"
+        );
+        Ok(())
+    }
+
     #[test]
     #[serial]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
@@ -1941,6 +2108,163 @@ mod tests {
             "local stream check logs should be preserved"
         );
 
+        Ok(())
+    }
+
+    /// (rows, input tokens, output tokens, total cost) of `proxy_request_logs`.
+    fn request_log_totals(db: &Database) -> Result<(i64, i64, i64, String), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let totals = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                    printf('%.6f', TOTAL(CAST(total_cost_usd AS REAL)))
+             FROM proxy_request_logs",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        Ok(totals)
+    }
+
+    #[test]
+    #[serial]
+    fn sync_import_preserves_large_local_log_table() -> Result<(), AppError> {
+        const ROWS: i64 = 20_000;
+        let _env = BackupTestHome::new();
+        let remote_db = Database::memory()?;
+        insert_provider(&remote_db, "remote-provider")?;
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+
+        let local_db = Database::memory()?;
+        {
+            let mut conn = crate::database::lock_conn!(local_db.conn);
+            let tx = conn.transaction()?;
+            {
+                let mut insert = tx.prepare(
+                    "INSERT INTO proxy_request_logs (
+                        request_id, provider_id, app_type, model,
+                        input_tokens, output_tokens, total_cost_usd,
+                        latency_ms, status_code, created_at
+                    ) VALUES (?1, 'local-provider', 'claude', 'claude-3', ?2, ?3, ?4, 120, 200, ?5)",
+                )?;
+                for i in 0..ROWS {
+                    insert.execute(rusqlite::params![
+                        format!("req-{i}"),
+                        i % 1000,
+                        (i * 7) % 500,
+                        format!("0.{:06}", i % 997),
+                        1_000 + i,
+                    ])?;
+                }
+            }
+            tx.commit()?;
+        }
+        let before = request_log_totals(&local_db)?;
+        assert_eq!(before.0, ROWS);
+
+        local_db.import_sql_string_for_sync(&remote_sql)?;
+
+        assert_eq!(request_log_totals(&local_db)?, before);
+        assert_eq!(
+            provider_ids(&local_db)?,
+            vec!["remote-provider".to_string()]
+        );
+        Ok(())
+    }
+
+    fn seed_preserved_tables(db: &Database, request_logs: i64) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        for i in 0..request_logs {
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model,
+                    input_tokens, output_tokens, total_cost_usd,
+                    latency_ms, status_code, created_at
+                ) VALUES (?1, 'local-provider', 'claude', 'claude-3', 10, 5, '0.01', 120, 200, ?2)",
+                rusqlite::params![format!("req-{i}"), 1_000 + i],
+            )?;
+        }
+        conn.execute(
+            "INSERT INTO stream_check_logs (
+                provider_id, provider_name, app_type, status, success, message,
+                response_time_ms, http_status, model_used, retry_count, tested_at
+            ) VALUES ('local-provider', 'Local Provider', 'claude', 'operational', 1, 'ok', 42, 200, 'claude-3', 0, 1000)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn restore_tables_commits_once() -> Result<(), AppError> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let local_db = Database::memory()?;
+        seed_preserved_tables(&local_db, 50)?;
+        let source = local_db.snapshot_to_memory()?;
+
+        let target = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&target)?;
+        let commits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&commits);
+        target.commit_hook(Some(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+
+        Database::restore_tables(&source, &target, super::SYNC_PRESERVE_TABLES)?;
+        target.commit_hook(None::<fn() -> bool>);
+
+        assert_eq!(
+            commits.load(Ordering::SeqCst),
+            1,
+            "all preserved tables must be restored in one transaction"
+        );
+        let (request_logs, stream_logs): (i64, i64) = target.query_row(
+            "SELECT (SELECT COUNT(*) FROM proxy_request_logs),
+                    (SELECT COUNT(*) FROM stream_check_logs)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!((request_logs, stream_logs), (50, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_tables_rolls_back_every_table_on_error() -> Result<(), AppError> {
+        let local_db = Database::memory()?;
+        seed_preserved_tables(&local_db, 3)?;
+        let source = local_db.snapshot_to_memory()?;
+
+        // Imported state: `stream_check_logs` is restored first and succeeds;
+        // `proxy_request_logs` then fails because one of its index names is
+        // already taken by another table.
+        let target = Connection::open_in_memory()?;
+        target.execute_batch(
+            "CREATE TABLE stream_check_logs (id INTEGER PRIMARY KEY, imported TEXT);
+             INSERT INTO stream_check_logs (imported) VALUES ('remote');
+             CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, imported TEXT);
+             INSERT INTO proxy_request_logs VALUES ('remote-req', 'remote');
+             CREATE TABLE other (a TEXT);
+             CREATE INDEX idx_request_logs_created_at ON other(a);",
+        )?;
+
+        let result = Database::restore_tables(
+            &source,
+            &target,
+            &["stream_check_logs", "proxy_request_logs"],
+        );
+        assert!(result.is_err(), "the index name clash must surface");
+
+        // Both tables are back to their imported state.
+        let (stream_imported, request_imported): (String, String) = target.query_row(
+            "SELECT (SELECT imported FROM stream_check_logs),
+                    (SELECT imported FROM proxy_request_logs)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(
+            (stream_imported.as_str(), request_imported.as_str()),
+            ("remote", "remote")
+        );
         Ok(())
     }
 

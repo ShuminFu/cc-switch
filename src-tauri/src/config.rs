@@ -326,6 +326,16 @@ pub const OWNER_ONLY_FILE: AtomicWriteOptions = AtomicWriteOptions {
     durable: true,
 };
 
+/// Write options for secret-bearing files written to a **user-chosen** target
+/// outside the app config dir (e.g. "Export SQL"): owner-only (`0600`), new
+/// or existing, but a failed final chmod is only logged. Such targets may sit
+/// on file systems without unix permissions (SMB/MTP/GVFS FUSE mounts, vfat),
+/// where `chmod` always fails. The temp file is still created `0600`.
+pub const PREFER_OWNER_ONLY_FILE: AtomicWriteOptions = AtomicWriteOptions {
+    mode: FileMode::PreferPrivate(0o600),
+    durable: true,
+};
+
 /// Like [`write_json_file`], but a newly created file is owner-only (`0600`).
 ///
 /// Use for live files that hold credentials. Existing files keep their mode.
@@ -345,6 +355,16 @@ pub fn set_unix_mode(path: &Path, mode: u32) -> Result<(), AppError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        #[cfg(test)]
+        if FAIL_DIR_CHMOD.with(std::cell::Cell::get) && path.is_dir() {
+            return Err(AppError::io(
+                path,
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated chmod failure",
+                ),
+            ));
+        }
         fs::set_permissions(path, fs::Permissions::from_mode(mode))
             .map_err(|e| AppError::io(path, e))?;
     }
@@ -376,6 +396,11 @@ pub enum FileMode {
     NewFile(u32),
     /// Always exactly this mode, for new and existing files.
     Force(u32),
+    /// Like `Force`, but best effort: the temp file is created owner-only and
+    /// the final chmod is attempted, but a failure is logged instead of
+    /// aborting the write. For user-chosen targets that may sit on a file
+    /// system without unix permissions.
+    PreferPrivate(u32),
 }
 
 /// Options for [`atomic_write_with_options`].
@@ -538,7 +563,7 @@ fn temp_create_mode(mode: FileMode, existing: Option<u32>) -> u32 {
 #[cfg(unix)]
 fn final_file_mode(mode: FileMode, existing: Option<u32>) -> Option<u32> {
     match (mode, existing) {
-        (FileMode::Force(m), _) => Some(m),
+        (FileMode::Force(m), _) | (FileMode::PreferPrivate(m), _) => Some(m),
         (_, Some(existing)) => Some(existing),
         (FileMode::NewFile(m), None) => Some(m),
         (FileMode::Default, None) => None,
@@ -552,11 +577,14 @@ fn final_file_mode(mode: FileMode, existing: Option<u32>) -> Option<u32> {
 /// mode (`Default`, or `NewFile` on an existing target) is best effort, as it
 /// always was: file systems without unix permissions (SMB/CIFS, vfat, some
 /// FUSE mounts) reject chmod, and every write to them would fail otherwise.
+/// `PreferPrivate(_)` is best effort by definition.
 #[cfg(unix)]
 fn chmod_failure_is_fatal(mode: FileMode, existing: Option<u32>) -> bool {
     match (mode, existing) {
         (FileMode::Force(_), _) | (FileMode::NewFile(_), None) => true,
-        (FileMode::NewFile(_), Some(_)) | (FileMode::Default, _) => false,
+        (FileMode::NewFile(_), Some(_))
+        | (FileMode::Default, _)
+        | (FileMode::PreferPrivate(_), _) => false,
     }
 }
 
@@ -565,6 +593,20 @@ thread_local! {
     /// Test hook: make the final chmod fail the way it does on file systems
     /// without unix permissions.
     static FAIL_FINAL_CHMOD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test hook: make [`set_unix_mode`] fail for directories the way it does
+    /// on file systems without unix permissions.
+    static FAIL_DIR_CHMOD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every [`set_unix_mode`] call on a directory on this thread
+/// failing with `PermissionDenied` (test-only). Independent of
+/// [`with_failing_final_chmod`].
+#[cfg(all(unix, test))]
+pub(crate) fn with_failing_dir_chmod<T>(f: impl FnOnce() -> T) -> T {
+    FAIL_DIR_CHMOD.with(|fail| fail.set(true));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    FAIL_DIR_CHMOD.with(|fail| fail.set(false));
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Run `f` with every final chmod of an atomic write on this thread failing
@@ -661,19 +703,27 @@ fn write_via_temp_file(
     if let Some(mode) = final_file_mode(opts.mode, existing_mode) {
         if let Err(err) = set_final_mode(tmp.as_file(), mode) {
             // Keeping an existing file's mode (`Default`, or `NewFile` on an
-            // existing target) is best effort, as it always was: file systems
-            // without unix permissions reject chmod. The temp file was created
-            // 0600 in that case, so it is never looser than intended. `Force`,
-            // and `NewFile` creating the file, are security requirements and
-            // must apply.
+            // existing target) and `PreferPrivate` are best effort: file
+            // systems without unix permissions reject chmod. The temp file was
+            // created 0600 in those cases, so it is never looser than the file
+            // system allows. `Force`, and `NewFile` creating the file, are
+            // security requirements and must apply.
             if chmod_failure_is_fatal(opts.mode, existing_mode) {
                 return Err(io_err(err));
             }
-            log::warn!(
-                "无法保留原文件权限 {:o}: {} ({err})",
-                mode,
-                target.display()
-            );
+            if matches!(opts.mode, FileMode::PreferPrivate(_)) {
+                log::warn!(
+                    "无法将 {} 的权限设置为 {:o}（文件系统可能不支持 unix 权限），文件可能对其他用户可读 ({err})",
+                    target.display(),
+                    mode
+                );
+            } else {
+                log::warn!(
+                    "无法保留原文件权限 {:o}: {} ({err})",
+                    mode,
+                    target.display()
+                );
+            }
         }
     }
 
@@ -1157,6 +1207,23 @@ mod tests {
             Some(0o600)
         );
         assert_eq!(final_file_mode(FileMode::Force(0o600), None), Some(0o600));
+
+        assert_eq!(
+            temp_create_mode(FileMode::PreferPrivate(0o600), None),
+            0o600
+        );
+        assert_eq!(
+            temp_create_mode(FileMode::PreferPrivate(0o600), Some(0o644)),
+            0o600
+        );
+        assert_eq!(
+            final_file_mode(FileMode::PreferPrivate(0o600), None),
+            Some(0o600)
+        );
+        assert_eq!(
+            final_file_mode(FileMode::PreferPrivate(0o600), Some(0o644)),
+            Some(0o600)
+        );
     }
 
     #[cfg(unix)]
@@ -1172,6 +1239,15 @@ mod tests {
         ));
         assert!(!chmod_failure_is_fatal(FileMode::Default, Some(0o644)));
         assert!(!chmod_failure_is_fatal(FileMode::Default, None));
+        // User-chosen targets (SQL export): owner-only when possible.
+        assert!(!chmod_failure_is_fatal(
+            FileMode::PreferPrivate(0o600),
+            None
+        ));
+        assert!(!chmod_failure_is_fatal(
+            FileMode::PreferPrivate(0o600),
+            Some(0o644)
+        ));
     }
 
     #[cfg(unix)]
@@ -1225,6 +1301,52 @@ mod tests {
             leftovers.is_empty(),
             "temp files left behind: {leftovers:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefer_private_write_survives_failed_chmod() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("export.sql");
+        let existing = dir.path().join("existing.sql");
+        fs::write(&existing, "old").unwrap();
+        set_mode(&existing, 0o644);
+
+        with_failing_final_chmod(|| {
+            atomic_write_with_options(&fresh, b"dump", PREFER_OWNER_ONLY_FILE)
+                .expect("PreferPrivate on a new file is best effort");
+            atomic_write_with_options(&existing, b"dump", PREFER_OWNER_ONLY_FILE)
+                .expect("PreferPrivate on an existing file is best effort");
+        });
+        assert_eq!(fs::read_to_string(&fresh).unwrap(), "dump");
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "dump");
+        // The temp file was created 0600, so a failed chmod is never looser.
+        assert_eq!(mode_of(&fresh) & 0o077, 0);
+        assert_eq!(mode_of(&existing) & 0o077, 0);
+
+        // With a working chmod it is exactly owner-only, like `Force`.
+        set_mode(&existing, 0o644);
+        atomic_write_with_options(&existing, b"again", PREFER_OWNER_ONLY_FILE).unwrap();
+        assert_eq!(mode_of(&existing), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failing_dir_chmod_hook_only_affects_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("backups");
+        let file = dir.path().join("file");
+        fs::write(&file, "x").unwrap();
+
+        with_failing_dir_chmod(|| {
+            assert!(create_private_dir_all(&sub).is_err());
+            assert!(sub.is_dir(), "the dir itself is still created");
+            set_unix_mode(&file, 0o600).expect("files are not affected");
+            // The final-chmod hook of atomic writes is independent.
+            atomic_write_with_options(&file, b"y", OWNER_ONLY_FILE).unwrap();
+        });
+        create_private_dir_all(&sub).unwrap();
+        assert_eq!(mode_of(&sub), 0o700);
     }
 
     #[test]
