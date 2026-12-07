@@ -13,6 +13,7 @@
 //! [`regression_fixtures_keep_their_outcome`] when the lifecycle checkers alone
 //! would accept the regressed output.
 
+use super::sse_aggregate::chat_sse_to_response_value;
 use super::streaming::create_anthropic_sse_stream;
 use super::streaming_codex_anthropic::create_responses_sse_stream_from_anthropic;
 use super::streaming_codex_chat::create_responses_sse_stream_from_chat;
@@ -720,6 +721,22 @@ const CHAT_MULTI_TOOL_FIXTURES: &[Fixture] = &[
             "data: [DONE]\n\n",
         ),
     },
+    // PXT-01: index-less calls in separate deltas, each continued by id or by an
+    // id-less fragment, stay separate in the stream and in the non-stream fallback.
+    Fixture {
+        name: "chat_index_less_tools_across_deltas",
+        body: concat!(
+            r#"data: {"id":"chatcmpl_ix","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_ix","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\"a\"}"}}]}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_ix","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_b","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"b\"}"}}]}}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl_ix","model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    },
 ];
 
 const RESPONSES_FIXTURES: &[Fixture] = &[
@@ -1328,6 +1345,74 @@ fn responses_outcome(output: &str) -> String {
     format!("[{items}] {ending}")
 }
 
+/// `(call id, name, arguments)` of every function call in the
+/// `response.completed` output of a Responses stream.
+fn responses_function_calls(output: &str) -> Vec<(String, String, String)> {
+    let events = parse_sse_events(output).expect("well-formed SSE output");
+    let completed = events
+        .iter()
+        .find(|event| event_type(event) == "response.completed")
+        .expect("response.completed");
+    completed["response"]["output"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "function_call")
+        .map(|item| {
+            let field = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+            (field("call_id"), field("name"), field("arguments"))
+        })
+        .collect()
+}
+
+/// `(id, name, arguments)` of every tool call in an aggregated chat.completion.
+fn chat_completion_tool_calls(response: &Value) -> Vec<(String, String, String)> {
+    response["choices"][0]["message"]["tool_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|call| {
+            let field = |pointer: &str| {
+                call.pointer(pointer)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (
+                field("/id"),
+                field("/function/name"),
+                field("/function/arguments"),
+            )
+        })
+        .collect()
+}
+
+/// The non-stream SSE fallback (`chat_sse_to_response_value`, #2234) places
+/// tool calls with the same slot rule as the stream converters, so a body
+/// yields the same calls whether the client asked for `stream:true` or not.
+#[test]
+fn chat_sse_aggregator_matches_streamed_tool_calls() {
+    for fixture in CHAT_MULTI_TOOL_FIXTURES {
+        let aggregated = chat_sse_to_response_value(fixture.body)
+            .unwrap_or_else(|error| panic!("{}: {error}", fixture.name));
+        let aggregated_calls = chat_completion_tool_calls(&aggregated);
+        let streamed_calls =
+            responses_function_calls(&chat_to_responses(vec![Bytes::from_static(
+                fixture.body.as_bytes(),
+            )]));
+
+        assert_eq!(aggregated_calls, streamed_calls, "{}", fixture.name);
+        assert!(aggregated_calls.len() >= 2, "{}", fixture.name);
+        for (id, _, arguments) in &aggregated_calls {
+            assert!(
+                serde_json::from_str::<Value>(arguments).is_ok(),
+                "{} / {id}: arguments are not JSON: {arguments}",
+                fixture.name
+            );
+        }
+    }
+}
+
 fn fixture_body(name: &str) -> &'static str {
     [
         CHAT_FIXTURES,
@@ -1392,6 +1477,10 @@ fn regression_fixtures_keep_their_outcome() {
                 "chat_index_less_parallel_tools",
                 "[text+tool_use+tool_use] stop:tool_use",
             ),
+            (
+                "chat_index_less_tools_across_deltas",
+                "[tool_use+tool_use] stop:tool_use",
+            ),
         ],
     );
     assert_outcomes(
@@ -1426,6 +1515,10 @@ fn regression_fixtures_keep_their_outcome() {
             (
                 "chat_index_less_parallel_tools",
                 "[message+function_call+function_call] response.completed",
+            ),
+            (
+                "chat_index_less_tools_across_deltas",
+                "[function_call+function_call] response.completed",
             ),
         ],
     );
