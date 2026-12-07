@@ -8,14 +8,13 @@ mod live;
 mod usage;
 
 use indexmap::IndexMap;
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::app_config::AppType;
 use crate::database::{validate_cost_multiplier, validate_pricing_source, Database};
 use crate::error::AppError;
-use crate::provider::{Provider, UsageResult};
+use crate::provider::{Provider, ProviderMeta, UsageResult};
 use crate::services::mcp::McpService;
 use crate::settings::CustomEndpoint;
 use crate::store::AppState;
@@ -116,9 +115,9 @@ mod tests {
     use crate::claude_desktop_config::PROFILE_ID;
     use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
     use crate::database::Database;
+    use crate::provider::UsageScript;
     #[cfg(any(target_os = "macos", windows))]
     use crate::provider::{ClaudeDesktopMode, ClaudeDesktopModelRoute};
-    use crate::provider::{ProviderMeta, UsageScript};
     use crate::proxy::types::ProxyConfig;
     use crate::store::AppState;
     use serde_json::json;
@@ -862,25 +861,6 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    #[test]
-    fn extract_credentials_returns_expected_values() {
-        let provider = Provider::with_id(
-            "claude".into(),
-            "Claude".into(),
-            json!({
-                "env": {
-                    "ANTHROPIC_AUTH_TOKEN": "token",
-                    "ANTHROPIC_BASE_URL": "https://claude.example"
-                }
-            }),
-            None,
-        );
-        let (api_key, base_url) =
-            ProviderService::extract_credentials(&provider, &AppType::Claude).unwrap();
-        assert_eq!(api_key, "token");
-        assert_eq!(base_url, "https://claude.example");
     }
 
     #[test]
@@ -2660,6 +2640,95 @@ requires_openai_auth = true
             );
         });
     }
+
+    #[test]
+    fn merge_universal_child_meta_handles_missing_sides() {
+        assert!(ProviderService::merge_universal_child_meta(None, None).is_none());
+
+        let existing = ProviderMeta {
+            api_format: Some("openai_chat".to_string()),
+            ..ProviderMeta::default()
+        };
+        let kept = ProviderService::merge_universal_child_meta(Some(existing), None)
+            .expect("existing meta kept");
+        assert_eq!(kept.api_format.as_deref(), Some("openai_chat"));
+
+        let universal = ProviderMeta {
+            cost_multiplier: Some("2".to_string()),
+            ..ProviderMeta::default()
+        };
+        let taken = ProviderService::merge_universal_child_meta(None, Some(universal))
+            .expect("universal meta used");
+        assert_eq!(taken.cost_multiplier.as_deref(), Some("2"));
+        assert!(taken.api_format.is_none());
+    }
+
+    #[test]
+    fn merge_universal_child_meta_merges_field_wise() {
+        let existing = ProviderMeta {
+            api_format: Some("openai_chat".to_string()),
+            cost_multiplier: Some("1.5".to_string()),
+            limit_daily_usd: Some("10".to_string()),
+            limit_monthly_usd: Some("200".to_string()),
+            usage_script: Some(usage_script_with_credentials(
+                Some("usage-key"),
+                Some("https://usage.example"),
+                Some("custom"),
+            )),
+            ..ProviderMeta::default()
+        };
+        let universal = ProviderMeta {
+            cost_multiplier: Some("3".to_string()),
+            ..ProviderMeta::default()
+        };
+
+        let merged = ProviderService::merge_universal_child_meta(Some(existing), Some(universal))
+            .expect("merged meta");
+
+        assert_eq!(merged.cost_multiplier.as_deref(), Some("3"));
+        assert_eq!(merged.api_format.as_deref(), Some("openai_chat"));
+        assert_eq!(merged.limit_daily_usd.as_deref(), Some("10"));
+        assert_eq!(merged.limit_monthly_usd.as_deref(), Some("200"));
+        let script = merged.usage_script.expect("usage script kept");
+        assert_eq!(script.api_key.as_deref(), Some("usage-key"));
+        assert_eq!(script.base_url.as_deref(), Some("https://usage.example"));
+    }
+
+    #[test]
+    fn update_sort_order_applies_new_order() {
+        let state = AppState::new(Arc::new(Database::memory().expect("in-memory database")));
+        for id in ["first", "second", "third"] {
+            let provider = Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                json!({ "env": { "ANTHROPIC_AUTH_TOKEN": format!("key-{id}") } }),
+                None,
+            );
+            state
+                .db
+                .save_provider(AppType::Claude.as_str(), &provider)
+                .expect("save provider");
+        }
+
+        let updates = [("third", 0), ("first", 1), ("second", 2), ("unknown", 3)]
+            .into_iter()
+            .map(|(id, sort_index)| ProviderSortUpdate {
+                id: id.to_string(),
+                sort_index,
+            })
+            .collect();
+        let result = ProviderService::update_sort_order(&state, AppType::Claude, updates)
+            .expect("update sort order");
+        assert!(result);
+
+        let providers = ProviderService::list(&state, AppType::Claude).expect("list providers");
+        let order: Vec<&str> = providers.keys().map(String::as_str).collect();
+        assert_eq!(order, vec!["third", "first", "second"]);
+        assert_eq!(
+            providers["first"].settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!("key-first")
+        );
+    }
 }
 
 impl ProviderService {
@@ -3972,31 +4041,17 @@ impl ProviderService {
         endpoints::remove_custom_endpoint(state, app_type, provider_id, url)
     }
 
-    /// Update endpoint last used timestamp (re-export)
-    pub fn update_endpoint_last_used(
-        state: &AppState,
-        app_type: AppType,
-        provider_id: &str,
-        url: String,
-    ) -> Result<(), AppError> {
-        endpoints::update_endpoint_last_used(state, app_type, provider_id, url)
-    }
-
     /// Update provider sort order
     pub fn update_sort_order(
         state: &AppState,
         app_type: AppType,
         updates: Vec<ProviderSortUpdate>,
     ) -> Result<bool, AppError> {
-        let mut providers = state.db.get_all_providers(app_type.as_str())?;
-
-        for update in updates {
-            if let Some(provider) = providers.get_mut(&update.id) {
-                provider.sort_index = Some(update.sort_index);
-                state.db.save_provider(app_type.as_str(), provider)?;
-            }
-        }
-
+        let updates: Vec<(String, usize)> = updates
+            .into_iter()
+            .map(|update| (update.id, update.sort_index))
+            .collect();
+        state.db.update_sort_indices(app_type.as_str(), &updates)?;
         Ok(true)
     }
 
@@ -4168,219 +4223,6 @@ impl ProviderService {
         }
 
         Ok(())
-    }
-
-    #[allow(dead_code)]
-    fn extract_credentials(
-        provider: &Provider,
-        app_type: &AppType,
-    ) -> Result<(String, String), AppError> {
-        match app_type {
-            AppType::Claude => {
-                let env = provider
-                    .settings_config
-                    .get("env")
-                    .and_then(|v| v.as_object())
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.claude.env.missing",
-                            "配置格式错误: 缺少 env",
-                            "Invalid configuration: missing env section",
-                        )
-                    })?;
-
-                let api_key = env
-                    .get("ANTHROPIC_AUTH_TOKEN")
-                    .or_else(|| env.get("ANTHROPIC_API_KEY"))
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.claude.api_key.missing",
-                            "缺少 API Key",
-                            "API key is missing",
-                        )
-                    })?
-                    .to_string();
-
-                let base_url = env
-                    .get("ANTHROPIC_BASE_URL")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.claude.base_url.missing",
-                            "缺少 ANTHROPIC_BASE_URL 配置",
-                            "Missing ANTHROPIC_BASE_URL configuration",
-                        )
-                    })?
-                    .to_string();
-
-                Ok((api_key, base_url))
-            }
-            AppType::GrokBuild => {
-                let config_toml = provider
-                    .settings_config
-                    .get("config")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.grokbuild.config.missing",
-                            "Grok Build 配置缺少 config 字段",
-                            "Grok Build configuration is missing the config field",
-                        )
-                    })?;
-                let (base_url, api_key) = crate::grok_config::extract_credentials(config_toml)
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.grokbuild.credentials.missing",
-                            "Grok Build 配置缺少 Base URL 或 API Key",
-                            "Grok Build configuration is missing the base URL or API key",
-                        )
-                    })?;
-                Ok((api_key, base_url))
-            }
-            AppType::ClaudeDesktop => {
-                let credentials =
-                    crate::claude_desktop_config::direct_gateway_credentials(provider)?;
-                Ok((credentials.api_key, credentials.base_url))
-            }
-            AppType::Codex => {
-                let _auth = provider
-                    .settings_config
-                    .get("auth")
-                    .and_then(|v| v.as_object())
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.codex.auth.missing",
-                            "配置格式错误: 缺少 auth",
-                            "Invalid configuration: missing auth section",
-                        )
-                    })?;
-
-                let config_toml = provider
-                    .settings_config
-                    .get("config")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-
-                let api_key = crate::codex_config::extract_codex_api_key(
-                    provider.settings_config.get("auth"),
-                    Some(config_toml),
-                )
-                .ok_or_else(|| {
-                    AppError::localized(
-                        "provider.codex.api_key.missing",
-                        "缺少 API Key",
-                        "API key is missing",
-                    )
-                })?;
-
-                let base_url = if config_toml.contains("base_url") {
-                    let re = Regex::new(r#"base_url\s*=\s*["']([^"']+)["']"#).map_err(|e| {
-                        AppError::localized(
-                            "provider.regex_init_failed",
-                            format!("正则初始化失败: {e}"),
-                            format!("Failed to initialize regex: {e}"),
-                        )
-                    })?;
-                    re.captures(config_toml)
-                        .and_then(|caps| caps.get(1))
-                        .map(|m| m.as_str().to_string())
-                        .ok_or_else(|| {
-                            AppError::localized(
-                                "provider.codex.base_url.invalid",
-                                "config.toml 中 base_url 格式错误",
-                                "base_url in config.toml has invalid format",
-                            )
-                        })?
-                } else {
-                    return Err(AppError::localized(
-                        "provider.codex.base_url.missing",
-                        "config.toml 中缺少 base_url 配置",
-                        "base_url is missing from config.toml",
-                    ));
-                };
-
-                Ok((api_key, base_url))
-            }
-            AppType::Gemini => {
-                use crate::gemini_config::json_to_env;
-
-                let env_map = json_to_env(&provider.settings_config)?;
-
-                let api_key = env_map.get("GEMINI_API_KEY").cloned().ok_or_else(|| {
-                    AppError::localized(
-                        "gemini.missing_api_key",
-                        "缺少 GEMINI_API_KEY",
-                        "Missing GEMINI_API_KEY",
-                    )
-                })?;
-
-                let base_url = env_map
-                    .get("GOOGLE_GEMINI_BASE_URL")
-                    .cloned()
-                    .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
-
-                Ok((api_key, base_url))
-            }
-            AppType::OpenCode => {
-                // OpenCode uses options.apiKey and options.baseURL
-                let options = provider
-                    .settings_config
-                    .get("options")
-                    .and_then(|v| v.as_object())
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.opencode.options.missing",
-                            "配置格式错误: 缺少 options",
-                            "Invalid configuration: missing options section",
-                        )
-                    })?;
-
-                let api_key = options
-                    .get("apiKey")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.opencode.api_key.missing",
-                            "缺少 API Key",
-                            "API key is missing",
-                        )
-                    })?
-                    .to_string();
-
-                let base_url = options
-                    .get("baseURL")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-
-                Ok((api_key, base_url))
-            }
-            AppType::OpenClaw | AppType::Hermes => {
-                // OpenClaw/Hermes use apiKey and baseUrl directly on the object
-                let api_key = provider
-                    .settings_config
-                    .get("apiKey")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.openclaw.api_key.missing",
-                            "缺少 API Key",
-                            "API key is missing",
-                        )
-                    })?
-                    .to_string();
-
-                let base_url = provider
-                    .settings_config
-                    .get("baseUrl")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-
-                Ok((api_key, base_url))
-            }
-        }
     }
 }
 
@@ -4661,11 +4503,8 @@ impl ProviderService {
                 continue;
             };
 
-            // 合并已有配置
             if let Some(existing) = state.db.get_provider_by_id(&child_id, app.as_str())? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &child.settings_config);
-                child.settings_config = merged;
+                Self::merge_existing_universal_child(&mut child, existing);
             }
             state.db.save_provider(app.as_str(), &child)?;
 
@@ -4695,6 +4534,56 @@ impl ProviderService {
         }
 
         Ok(true)
+    }
+
+    /// 将重新生成的子供应商与数据库中已有的同 id 子供应商合并。
+    ///
+    /// 子供应商在各应用列表中是可编辑、可拖拽排序的普通供应商：重新同步时 settings_config
+    /// 以已有配置为底叠加统一供应商的值，并保留用户的排序位置、创建时间与 per-app meta
+    /// （API 格式、成本倍数、每日/每月消费限额、用量脚本等），meta 只让统一供应商实际
+    /// 设置的字段覆盖。
+    fn merge_existing_universal_child(child: &mut Provider, existing: Provider) {
+        let mut merged = existing.settings_config;
+        Self::merge_json(&mut merged, &child.settings_config);
+        child.settings_config = merged;
+        child.sort_index = existing.sort_index;
+        child.created_at = existing.created_at.or(child.created_at);
+        child.meta = Self::merge_universal_child_meta(existing.meta, child.meta.take());
+    }
+
+    /// 字段级合并子供应商 meta：以已有 meta 为底，统一供应商 meta 中已设置的字段覆盖。
+    ///
+    /// ProviderMeta 序列化时跳过未设置（None / 空）的字段，因此统一供应商未设置的字段
+    /// 不会覆盖子供应商上的值。
+    fn merge_universal_child_meta(
+        existing: Option<ProviderMeta>,
+        universal: Option<ProviderMeta>,
+    ) -> Option<ProviderMeta> {
+        let (existing, universal) = match (existing, universal) {
+            (existing, None) => return existing,
+            (None, universal) => return universal,
+            (Some(existing), Some(universal)) => (existing, universal),
+        };
+
+        let (mut merged, patch) = match (
+            serde_json::to_value(&existing),
+            serde_json::to_value(&universal),
+        ) {
+            (Ok(merged), Ok(patch)) => (merged, patch),
+            (Err(e), _) | (_, Err(e)) => {
+                log::warn!("序列化统一供应商子供应商 meta 失败，保留已有 meta: {e}");
+                return Some(existing);
+            }
+        };
+        Self::merge_json(&mut merged, &patch);
+
+        match serde_json::from_value(merged) {
+            Ok(meta) => Some(meta),
+            Err(e) => {
+                log::warn!("合并统一供应商子供应商 meta 失败，保留已有 meta: {e}");
+                Some(existing)
+            }
+        }
     }
 
     /// 与 `ProviderService::delete` 相同的规则：本地或数据库任一端正在使用该子供应商时拒绝删除。

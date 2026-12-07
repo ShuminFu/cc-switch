@@ -1135,3 +1135,110 @@ fn db_permissions_leave_override_dir_mode_alone() {
     assert_eq!(mode_of(&data_dir), 0o755);
     assert_eq!(mode_of(&db_path), 0o600);
 }
+
+fn save_sort_test_provider(db: &Database, app_type: &str, id: &str) {
+    let provider = Provider::with_id(
+        id.to_string(),
+        format!("Provider {id}"),
+        json!({ "env": { "ANTHROPIC_BASE_URL": format!("https://{id}.example") } }),
+        None,
+    );
+    db.save_provider(app_type, &provider)
+        .expect("save sort test provider");
+}
+
+fn raw_provider_columns(db: &Database, app_type: &str, id: &str) -> (String, String) {
+    let conn = db.conn.lock().expect("lock conn");
+    conn.query_row(
+        "SELECT settings_config, meta FROM providers WHERE id = ?1 AND app_type = ?2",
+        params![id, app_type],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .expect("read raw provider columns")
+}
+
+fn raw_sort_index(db: &Database, app_type: &str, id: &str) -> Option<i64> {
+    let conn = db.conn.lock().expect("lock conn");
+    conn.query_row(
+        "SELECT sort_index FROM providers WHERE id = ?1 AND app_type = ?2",
+        params![id, app_type],
+        |row| row.get(0),
+    )
+    .expect("read raw sort_index")
+}
+
+#[test]
+fn update_sort_indices_applies_order() {
+    let db = Database::memory().expect("create memory db");
+    for id in ["a", "b", "c"] {
+        save_sort_test_provider(&db, "claude", id);
+    }
+
+    db.update_sort_indices(
+        "claude",
+        &[
+            ("c".to_string(), 0),
+            ("a".to_string(), 1),
+            ("b".to_string(), 2),
+        ],
+    )
+    .expect("update sort indices");
+
+    let providers = db.get_all_providers("claude").expect("get providers");
+    let order: Vec<&str> = providers.keys().map(String::as_str).collect();
+    assert_eq!(order, vec!["c", "a", "b"]);
+    assert_eq!(providers["c"].sort_index, Some(0));
+    assert_eq!(providers["a"].sort_index, Some(1));
+    assert_eq!(providers["b"].sort_index, Some(2));
+}
+
+#[test]
+fn update_sort_indices_keeps_row_bytes() {
+    let db = Database::memory().expect("create memory db");
+    save_sort_test_provider(&db, "claude", "valid");
+    save_sort_test_provider(&db, "claude", "broken");
+    {
+        let conn = db.conn.lock().expect("lock conn");
+        conn.execute(
+            "UPDATE providers SET settings_config = ?1, meta = ?2 WHERE id = 'broken' AND app_type = 'claude'",
+            params![
+                "{ not valid json",
+                r#"{"apiFormat":"openai_chat","unknownFutureField":1}"#
+            ],
+        )
+        .expect("corrupt provider row");
+    }
+    let valid_before = raw_provider_columns(&db, "claude", "valid");
+    let broken_before = raw_provider_columns(&db, "claude", "broken");
+
+    db.update_sort_indices(
+        "claude",
+        &[("broken".to_string(), 0), ("valid".to_string(), 1)],
+    )
+    .expect("update sort indices");
+
+    assert_eq!(raw_provider_columns(&db, "claude", "valid"), valid_before);
+    assert_eq!(raw_provider_columns(&db, "claude", "broken"), broken_before);
+    assert_eq!(raw_sort_index(&db, "claude", "broken"), Some(0));
+    assert_eq!(raw_sort_index(&db, "claude", "valid"), Some(1));
+}
+
+#[test]
+fn update_sort_indices_ignores_unknown_and_other_app() {
+    let db = Database::memory().expect("create memory db");
+    save_sort_test_provider(&db, "claude", "shared");
+    save_sort_test_provider(&db, "codex", "shared");
+
+    db.update_sort_indices(
+        "claude",
+        &[("missing".to_string(), 0), ("shared".to_string(), 5)],
+    )
+    .expect("unknown ids must be ignored");
+
+    assert_eq!(raw_sort_index(&db, "claude", "shared"), Some(5));
+    assert_eq!(raw_sort_index(&db, "codex", "shared"), None);
+    assert!(db
+        .get_provider_by_id("missing", "claude")
+        .expect("query missing provider")
+        .is_none());
+}

@@ -10,6 +10,7 @@ use crate::services::{
 };
 use crate::store::AppState;
 use std::str::FromStr;
+use std::sync::{Mutex, PoisonError};
 
 // 常量定义
 const TEMPLATE_TYPE_GITHUB_COPILOT: &str = "github_copilot";
@@ -17,6 +18,31 @@ const TEMPLATE_TYPE_TOKEN_PLAN: &str = "token_plan";
 const TEMPLATE_TYPE_BALANCE: &str = "balance";
 const TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION: &str = "official_subscription";
 const COPILOT_UNIT_PREMIUM: &str = "requests";
+
+/// 串行化供应商写命令。
+///
+/// 这些命令原本以同步命令的形式跑在主线程上，天然互斥；移到阻塞线程池后用此锁保持
+/// 互斥，避免并发的读-改-写（整行保存、累加模式应用的 live 配置文件）互相覆盖。
+/// 锁顺序：PROVIDER_COMMAND_LOCK -> 各应用切换锁；服务层从不获取此锁，因此不会反转。
+static PROVIDER_COMMAND_LOCK: Mutex<()> = Mutex::new(());
+
+/// 在阻塞线程池上执行供应商写操作，避免文件 I/O 与切换锁等待卡住 UI 主线程。
+async fn run_provider_blocking<T, F>(state: &AppState, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&AppState) -> Result<T, AppError> + Send + 'static,
+{
+    let state = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = PROVIDER_COMMAND_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        f(&state)
+    })
+    .await
+    .map_err(|e| format!("后台任务失败: {e}"))?
+    .map_err(|e| e.to_string())
+}
 
 /// 获取所有供应商
 #[tauri::command]
@@ -35,51 +61,58 @@ pub fn get_current_provider(state: State<'_, AppState>, app: String) -> Result<S
 }
 
 #[tauri::command]
-pub fn add_provider(
+pub async fn add_provider(
     state: State<'_, AppState>,
     app: String,
     provider: Provider,
     #[allow(non_snake_case)] addToLive: Option<bool>,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::add(state.inner(), app_type, provider, addToLive.unwrap_or(true))
-        .map_err(|e| e.to_string())
+    let add_to_live = addToLive.unwrap_or(true);
+    run_provider_blocking(state.inner(), move |state| {
+        ProviderService::add(state, app_type, provider, add_to_live)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn update_provider(
+pub async fn update_provider(
     state: State<'_, AppState>,
     app: String,
     provider: Provider,
     #[allow(non_snake_case)] originalId: Option<String>,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
-        .map_err(|e| e.to_string())
+    run_provider_blocking(state.inner(), move |state| {
+        ProviderService::update(state, app_type, originalId.as_deref(), provider)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_provider(
+pub async fn delete_provider(
     state: State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::delete(state.inner(), app_type, &id)
-        .map(|_| true)
-        .map_err(|e| e.to_string())
+    run_provider_blocking(state.inner(), move |state| {
+        ProviderService::delete(state, app_type, &id).map(|_| true)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn remove_provider_from_live_config(
+pub async fn remove_provider_from_live_config(
     state: tauri::State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::remove_from_live_config(state.inner(), app_type, &id)
-        .map(|_| true)
-        .map_err(|e| e.to_string())
+    run_provider_blocking(state.inner(), move |state| {
+        ProviderService::remove_from_live_config(state, app_type, &id).map(|_| true)
+    })
+    .await
 }
 
 fn switch_provider_internal(
@@ -100,13 +133,16 @@ pub fn switch_provider_test_hook(
 }
 
 #[tauri::command]
-pub fn switch_provider(
+pub async fn switch_provider(
     state: State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<SwitchResult, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
+    run_provider_blocking(state.inner(), move |state| {
+        switch_provider_internal(state, app_type, &id)
+    })
+    .await
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
@@ -146,9 +182,15 @@ pub fn import_default_config_test_hook(
 }
 
 #[tauri::command]
-pub fn import_default_config(state: State<'_, AppState>, app: String) -> Result<bool, String> {
+pub async fn import_default_config(
+    state: State<'_, AppState>,
+    app: String,
+) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    import_default_config_internal(&state, app_type).map_err(Into::into)
+    run_provider_blocking(state.inner(), move |state| {
+        import_default_config_internal(state, app_type)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -755,25 +797,16 @@ pub fn remove_custom_endpoint(
 }
 
 #[tauri::command]
-pub fn update_endpoint_last_used(
-    state: State<'_, AppState>,
-    app: String,
-    #[allow(non_snake_case)] providerId: String,
-    url: String,
-) -> Result<(), String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update_endpoint_last_used(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn update_providers_sort_order(
+pub async fn update_providers_sort_order(
     state: State<'_, AppState>,
     app: String,
     updates: Vec<ProviderSortUpdate>,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update_sort_order(state.inner(), app_type, updates).map_err(|e| e.to_string())
+    run_provider_blocking(state.inner(), move |state| {
+        ProviderService::update_sort_order(state, app_type, updates)
+    })
+    .await
 }
 
 use crate::provider::UniversalProvider;
@@ -812,14 +845,16 @@ pub fn get_universal_provider(
 }
 
 #[tauri::command]
-pub fn upsert_universal_provider(
+pub async fn upsert_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: UniversalProvider,
 ) -> Result<bool, String> {
     let id = provider.id.clone();
-    let result =
-        ProviderService::upsert_universal(state.inner(), provider).map_err(|e| e.to_string())?;
+    let result = run_provider_blocking(state.inner(), move |state| {
+        ProviderService::upsert_universal(state, provider)
+    })
+    .await?;
 
     emit_universal_provider_synced(&app, "upsert", &id);
 
@@ -827,13 +862,16 @@ pub fn upsert_universal_provider(
 }
 
 #[tauri::command]
-pub fn delete_universal_provider(
+pub async fn delete_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let result =
-        ProviderService::delete_universal(state.inner(), &id).map_err(|e| e.to_string())?;
+    let target_id = id.clone();
+    let result = run_provider_blocking(state.inner(), move |state| {
+        ProviderService::delete_universal(state, &target_id)
+    })
+    .await?;
 
     emit_universal_provider_synced(&app, "delete", &id);
 
@@ -841,24 +879,33 @@ pub fn delete_universal_provider(
 }
 
 #[tauri::command]
-pub fn sync_universal_provider(
+pub async fn sync_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let result = ProviderService::sync_universal_to_apps(state.inner(), &id);
+    let target_id = id.clone();
+    let result = run_provider_blocking(state.inner(), move |state| {
+        ProviderService::sync_universal_to_apps(state, &target_id)
+    })
+    .await;
 
     // Child providers may already be saved when only the live refresh failed, so the
     // provider lists must be refreshed either way.
     emit_universal_provider_synced(&app, "sync", &id);
 
-    result.map_err(|e| e.to_string())
+    result
 }
 
 #[tauri::command]
-pub fn import_opencode_providers_from_live(state: State<'_, AppState>) -> Result<usize, String> {
-    crate::services::provider::import_opencode_providers_from_live(state.inner())
-        .map_err(|e| e.to_string())
+pub async fn import_opencode_providers_from_live(
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    run_provider_blocking(
+        state.inner(),
+        crate::services::provider::import_opencode_providers_from_live,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1172,5 +1219,78 @@ mod native_query_credentials_tests {
 
         assert_eq!(base_url, "https://provider.zenmux.example/v1");
         assert_eq!(api_key, "sk-provider");
+    }
+}
+
+#[cfg(test)]
+mod run_provider_blocking_tests {
+    use super::run_provider_blocking;
+    use crate::database::Database;
+    use crate::error::AppError;
+    use crate::store::AppState;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn test_state() -> AppState {
+        AppState::new(Arc::new(Database::memory().expect("in-memory database")))
+    }
+
+    #[test]
+    fn run_provider_blocking_returns_value_and_maps_error() {
+        let state = test_state();
+
+        let ok = tauri::async_runtime::block_on(run_provider_blocking(&state, |_| Ok(42)));
+        assert_eq!(ok, Ok(42));
+
+        let err = tauri::async_runtime::block_on(run_provider_blocking(&state, |_| {
+            Err::<(), _>(AppError::Message("boom".to_string()))
+        }));
+        assert_eq!(err, Err(AppError::Message("boom".to_string()).to_string()));
+    }
+
+    #[test]
+    fn run_provider_blocking_panic_becomes_err() {
+        let state = test_state();
+
+        let result = tauri::async_runtime::block_on(run_provider_blocking(
+            &state,
+            |_| -> Result<(), AppError> { panic!("provider command panicked") },
+        ));
+        let err = result.expect_err("a panicking closure must surface as Err");
+        assert!(err.starts_with("后台任务失败"), "unexpected error: {err}");
+
+        // The lock poisoned by the panic must not wedge later provider commands.
+        let after = tauri::async_runtime::block_on(run_provider_blocking(&state, |_| Ok(1)));
+        assert_eq!(after, Ok(1));
+    }
+
+    #[test]
+    fn run_provider_blocking_serializes_calls() {
+        let state = test_state();
+        let in_flight = Arc::new(AtomicBool::new(false));
+        let overlapped = Arc::new(AtomicBool::new(false));
+
+        let task = |in_flight: Arc<AtomicBool>, overlapped: Arc<AtomicBool>| {
+            move |_: &AppState| {
+                if in_flight.swap(true, Ordering::SeqCst) {
+                    overlapped.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                in_flight.store(false, Ordering::SeqCst);
+                Ok::<_, AppError>(())
+            }
+        };
+
+        let (first, second) = tauri::async_runtime::block_on(futures::future::join(
+            run_provider_blocking(&state, task(in_flight.clone(), overlapped.clone())),
+            run_provider_blocking(&state, task(in_flight.clone(), overlapped.clone())),
+        ));
+        assert_eq!(first, Ok(()));
+        assert_eq!(second, Ok(()));
+        assert!(
+            !overlapped.load(Ordering::SeqCst),
+            "provider commands must not run concurrently"
+        );
     }
 }

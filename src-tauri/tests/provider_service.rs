@@ -3623,3 +3623,153 @@ fn delete_universal_removes_child_left_by_refused_disable() {
         );
     }
 }
+
+fn child_meta(value: serde_json::Value) -> ProviderMeta {
+    serde_json::from_value(value).expect("parse child meta")
+}
+
+#[test]
+fn universal_resync_preserves_child_sort_index_and_meta() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    upsert_and_sync_universal(&state, universal_test_provider("key"))
+        .expect("initial universal sync");
+
+    let claude_id = "universal-claude-u1";
+    let codex_id = "universal-codex-u1";
+    let mut claude_child = state
+        .db
+        .get_provider_by_id(claude_id, AppType::Claude.as_str())
+        .expect("query claude child")
+        .expect("claude child created");
+    let created_at = claude_child.created_at;
+    claude_child.sort_index = Some(3);
+    claude_child.meta = Some(child_meta(json!({
+        "apiFormat": "openai_chat",
+        "costMultiplier": "1.5",
+        "limitDailyUsd": "10",
+        "limitMonthlyUsd": "250",
+        "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "return { remaining: 1, unit: 'USD' };",
+            "apiKey": "usage-key"
+        }
+    })));
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &claude_child)
+        .expect("customize claude child");
+
+    let mut codex_child = state
+        .db
+        .get_provider_by_id(codex_id, AppType::Codex.as_str())
+        .expect("query codex child")
+        .expect("codex child created");
+    codex_child.sort_index = Some(7);
+    codex_child.created_at = Some(1_234);
+    codex_child.meta = Some(child_meta(json!({ "codexFastMode": true })));
+    state
+        .db
+        .save_provider(AppType::Codex.as_str(), &codex_child)
+        .expect("customize codex child");
+
+    let mut edited = universal_test_provider("key");
+    edited.base_url = "https://new.example".to_string();
+    edited.created_at = Some(9_999);
+    upsert_and_sync_universal(&state, edited).expect("re-sync edited universal provider");
+
+    let claude_after = state
+        .db
+        .get_provider_by_id(claude_id, AppType::Claude.as_str())
+        .expect("query claude child after resync")
+        .expect("claude child still exists");
+    assert_eq!(
+        claude_after.sort_index,
+        Some(3),
+        "drag position must survive"
+    );
+    assert_eq!(
+        claude_after.created_at, created_at,
+        "created_at must be unchanged by re-sync"
+    );
+    assert_eq!(
+        claude_after.settings_config["env"]["ANTHROPIC_BASE_URL"],
+        json!("https://new.example"),
+        "universal edits must still propagate to settings_config"
+    );
+    let meta = claude_after.meta.expect("claude child meta");
+    assert_eq!(meta.api_format.as_deref(), Some("openai_chat"));
+    assert_eq!(meta.cost_multiplier.as_deref(), Some("1.5"));
+    assert_eq!(meta.limit_daily_usd.as_deref(), Some("10"));
+    assert_eq!(meta.limit_monthly_usd.as_deref(), Some("250"));
+    let usage_script = meta.usage_script.expect("usage script must survive");
+    assert!(usage_script.enabled);
+    assert_eq!(usage_script.api_key.as_deref(), Some("usage-key"));
+
+    let codex_after = state
+        .db
+        .get_provider_by_id(codex_id, AppType::Codex.as_str())
+        .expect("query codex child after resync")
+        .expect("codex child still exists");
+    assert_eq!(codex_after.sort_index, Some(7));
+    assert_eq!(codex_after.created_at, Some(1_234));
+    assert_eq!(
+        codex_after.meta.and_then(|meta| meta.codex_fast_mode),
+        Some(true)
+    );
+    assert!(
+        codex_after.settings_config["config"]
+            .as_str()
+            .expect("codex config text")
+            .contains("https://new.example/v1"),
+        "codex child should carry the new base URL"
+    );
+}
+
+#[test]
+fn universal_meta_fields_override_child_meta() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    upsert_and_sync_universal(&state, universal_test_provider("key"))
+        .expect("initial universal sync");
+
+    let claude_id = "universal-claude-u1";
+    let mut child = state
+        .db
+        .get_provider_by_id(claude_id, AppType::Claude.as_str())
+        .expect("query claude child")
+        .expect("claude child created");
+    child.meta = Some(child_meta(json!({
+        "apiFormat": "openai_chat",
+        "costMultiplier": "1.5",
+        "limitDailyUsd": "10",
+        "limitMonthlyUsd": "250"
+    })));
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &child)
+        .expect("customize claude child");
+
+    let mut edited = universal_test_provider("key");
+    edited.meta = Some(child_meta(json!({ "costMultiplier": "2.5" })));
+    upsert_and_sync_universal(&state, edited).expect("re-sync universal provider with meta");
+
+    let meta = state
+        .db
+        .get_provider_by_id(claude_id, AppType::Claude.as_str())
+        .expect("query claude child after resync")
+        .expect("claude child still exists")
+        .meta
+        .expect("claude child meta");
+    assert_eq!(meta.cost_multiplier.as_deref(), Some("2.5"));
+    assert_eq!(meta.api_format.as_deref(), Some("openai_chat"));
+    assert_eq!(meta.limit_daily_usd.as_deref(), Some("10"));
+    assert_eq!(meta.limit_monthly_usd.as_deref(), Some("250"));
+}
