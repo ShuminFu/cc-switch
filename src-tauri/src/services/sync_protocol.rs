@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
@@ -192,6 +193,18 @@ pub(crate) fn build_local_snapshot(
     zip_skills_ssot(&skills_zip_path)?;
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
+    let device_name = detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string());
+    assemble_snapshot(db_sql, skills_zip, &device_name)
+}
+
+/// Build a [`LocalSnapshot`] (artifact hashes, snapshot id, manifest) from the
+/// raw artifact bytes. Pure apart from the `created_at` timestamp, so tests can
+/// build snapshots without a database export or a skills SSOT.
+pub(crate) fn assemble_snapshot(
+    db_sql: Vec<u8>,
+    skills_zip: Vec<u8>,
+    device_name: &str,
+) -> Result<LocalSnapshot, AppError> {
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();
     artifacts.insert(
@@ -214,7 +227,7 @@ pub(crate) fn build_local_snapshot(
         format: PROTOCOL_FORMAT.to_string(),
         version: PROTOCOL_VERSION,
         db_compat_version: Some(DB_COMPAT_VERSION),
-        device_name: detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string()),
+        device_name: device_name.to_string(),
         created_at: Utc::now().to_rfc3339(),
         artifacts,
         snapshot_id: snapshot_id.clone(),
@@ -312,6 +325,182 @@ pub(crate) fn remote_changed_error(device: &str, created_at: &str) -> AppError {
             "Remote sync data was updated by another device ({device}, {created_at}); auto upload was skipped to avoid overwriting it. Download the remote data first, or upload manually to overwrite the remote."
         ),
     )
+}
+
+// ─── Remote store & shared upload orchestration ──────────────
+
+/// The transport operations the shared upload flows need.
+///
+/// Implemented by the WebDAV and S3 transports (and by an in-memory store in
+/// tests). `name` is an artifact file name ([`REMOTE_DB_SQL`],
+/// [`REMOTE_SKILLS_ZIP`], [`REMOTE_MANIFEST`]); each store maps it to its
+/// Current-layout location. Static dispatch only.
+///
+/// Nothing here, nor in the shared flows below, takes the sync lock: the entry
+/// points (Tauri commands, auto-sync workers) already hold it.
+pub(crate) trait RemoteStore {
+    /// Short transport label for log messages (`"WebDAV"`, `"S3"`).
+    fn label(&self) -> &'static str;
+
+    /// Make the remote ready for writes (WebDAV: create the directory chain;
+    /// S3: nothing to do).
+    async fn prepare(&self) -> Result<(), AppError>;
+
+    /// GET an artifact: `Ok(None)` when it does not exist, otherwise the body
+    /// and the ETag the server sent (if any).
+    async fn get(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError>;
+
+    /// PUT an artifact.
+    async fn put(&self, name: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError>;
+
+    /// HEAD an artifact and return its ETag (`Ok(None)` when it does not exist
+    /// or the server sends none).
+    async fn head_etag(&self, name: &str) -> Result<Option<String>, AppError>;
+}
+
+/// What a successful sync (upload, skipped upload or download) records in the
+/// sync status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyncRecord {
+    /// sha256 of the manifest bytes now on the remote.
+    pub manifest_hash: String,
+    /// ETag of that manifest, if the server reported one.
+    pub manifest_etag: Option<String>,
+}
+
+impl SyncRecord {
+    /// The complete status to persist after this sync succeeded. Fields not
+    /// set from the record are cleared, so everything a sync must keep has to
+    /// be part of the record.
+    pub(crate) fn into_status(self, synced_at: i64) -> WebDavSyncStatus {
+        WebDavSyncStatus {
+            last_sync_at: Some(synced_at),
+            last_error: None,
+            last_error_source: None,
+            last_local_manifest_hash: Some(self.manifest_hash.clone()),
+            last_remote_manifest_hash: Some(self.manifest_hash),
+            last_remote_etag: self.manifest_etag,
+        }
+    }
+}
+
+/// Manual upload: prepare the remote, build the snapshot, PUT everything.
+///
+/// `snapshot` is only awaited after `prepare` succeeded, so an unreachable
+/// remote fails before the (expensive) snapshot is built.
+pub(crate) async fn upload_with<S, B, P>(
+    store: &S,
+    snapshot: B,
+    persist: P,
+) -> Result<Value, AppError>
+where
+    S: RemoteStore,
+    B: Future<Output = Result<LocalSnapshot, AppError>>,
+    P: FnOnce(SyncRecord) -> Result<(), AppError>,
+{
+    store.prepare().await?;
+    let snapshot = snapshot.await?;
+    put_snapshot_with(store, snapshot, persist).await
+}
+
+/// Automatic upload with a pull-before-push guard.
+///
+/// Fetches the remote manifest and only uploads when the remote is absent or
+/// is exactly what this device last synced (see [`decide_upload`]). If another
+/// device uploaded in the meantime, nothing is written and a
+/// `sync.remote_changed` error tells the user to download first or upload
+/// manually. When the remote already holds the local snapshot, nothing is
+/// written either, and `persist` records the remote manifest hash.
+///
+/// Known limitation: there is a TOCTOU window between the manifest GET and the
+/// PUTs; another device uploading in that window can still be overwritten.
+/// Conditional (`If-Match`) PUTs are out of scope.
+pub(crate) async fn upload_auto_with<S, B, P>(
+    store: &S,
+    snapshot: B,
+    status: &WebDavSyncStatus,
+    persist: P,
+) -> Result<Value, AppError>
+where
+    S: RemoteStore,
+    B: Future<Output = Result<LocalSnapshot, AppError>>,
+    P: FnOnce(SyncRecord) -> Result<(), AppError>,
+{
+    // Same as `upload_with`: make sure the remote is ready (some WebDAV servers
+    // answer GET below a missing collection with an error, not 404).
+    store.prepare().await?;
+    let snapshot = snapshot.await?;
+
+    let remote = store.get(REMOTE_MANIFEST, MAX_MANIFEST_BYTES).await?;
+    let decision = decide_upload_from_remote_bytes(
+        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+        &snapshot.snapshot_id,
+        status,
+    );
+
+    match decision {
+        UploadDecision::Proceed => put_snapshot_with(store, snapshot, persist).await,
+        UploadDecision::SkipUnchanged { remote_hash } => {
+            let manifest_etag = remote.and_then(|(_, etag)| etag);
+            persist_best_effort(
+                persist,
+                SyncRecord {
+                    manifest_hash: remote_hash,
+                    manifest_etag,
+                },
+            );
+            Ok(serde_json::json!({ "status": "unchanged" }))
+        }
+        UploadDecision::RemoteChanged { device, created_at } => {
+            Err(remote_changed_error(&device, &created_at))
+        }
+    }
+}
+
+/// PUT a built snapshot to the remote and persist the sync status.
+///
+/// Artifacts first, manifest last (best-effort consistency): if any PUT fails,
+/// the manifest is not written and `persist` is not called.
+pub(crate) async fn put_snapshot_with<S, P>(
+    store: &S,
+    snapshot: LocalSnapshot,
+    persist: P,
+) -> Result<Value, AppError>
+where
+    S: RemoteStore,
+    P: FnOnce(SyncRecord) -> Result<(), AppError>,
+{
+    store
+        .put(REMOTE_DB_SQL, snapshot.db_sql, "application/sql")
+        .await?;
+    store
+        .put(REMOTE_SKILLS_ZIP, snapshot.skills_zip, "application/zip")
+        .await?;
+    store
+        .put(REMOTE_MANIFEST, snapshot.manifest_bytes, "application/json")
+        .await?;
+
+    // Fetch etag (best-effort, don't fail the upload)
+    let manifest_etag = match store.head_etag(REMOTE_MANIFEST).await {
+        Ok(etag) => etag,
+        Err(e) => {
+            log::debug!("[{}] Failed to fetch ETag after upload: {e}", store.label());
+            None
+        }
+    };
+
+    persist_best_effort(
+        persist,
+        SyncRecord {
+            manifest_hash: snapshot.manifest_hash,
+            manifest_etag,
+        },
+    );
+    Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -566,14 +755,22 @@ pub(crate) fn normalize_device_name(raw: &str) -> Option<String> {
 
 pub(crate) fn persist_sync_success_best_effort<S, F>(
     settings: &mut S,
-    manifest_hash: String,
-    etag: Option<String>,
+    record: SyncRecord,
     persist_fn: F,
 ) -> bool
 where
-    F: FnOnce(&mut S, String, Option<String>) -> Result<(), AppError>,
+    F: FnOnce(&mut S, SyncRecord) -> Result<(), AppError>,
 {
-    match persist_fn(settings, manifest_hash, etag) {
+    persist_best_effort(|record| persist_fn(settings, record), record)
+}
+
+/// Run `persist`, logging (not returning) a failure: the sync itself already
+/// succeeded, so a failed status write must not turn it into an error.
+fn persist_best_effort<P>(persist: P, record: SyncRecord) -> bool
+where
+    P: FnOnce(SyncRecord) -> Result<(), AppError>,
+{
+    match persist(record) {
         Ok(()) => true,
         Err(err) => {
             log::warn!("[Sync] Persist sync status failed, keep operation success: {err}");
@@ -829,14 +1026,20 @@ mod tests {
         );
     }
 
+    fn record(hash: &str, etag: Option<&str>) -> SyncRecord {
+        SyncRecord {
+            manifest_hash: hash.to_string(),
+            manifest_etag: etag.map(str::to_string),
+        }
+    }
+
     #[test]
     fn persist_best_effort_returns_true_on_success() {
         let mut dummy = ();
         let ok = persist_sync_success_best_effort(
             &mut dummy,
-            "hash".to_string(),
-            Some("etag".to_string()),
-            |_settings, _hash, _etag| Ok(()),
+            record("hash", Some("etag")),
+            |_settings, _record| Ok(()),
         );
         assert!(ok);
     }
@@ -844,13 +1047,323 @@ mod tests {
     #[test]
     fn persist_best_effort_returns_false_on_error() {
         let mut dummy = ();
-        let ok = persist_sync_success_best_effort(
-            &mut dummy,
-            "hash".to_string(),
-            None,
-            |_settings, _hash, _etag| Err(AppError::Config("boom".to_string())),
-        );
+        let ok = persist_sync_success_best_effort(&mut dummy, record("hash", None), |_s, _r| {
+            Err(AppError::Config("boom".to_string()))
+        });
         assert!(!ok);
+    }
+
+    #[test]
+    fn sync_record_into_status_sets_hashes_and_clears_error() {
+        let status = record("hash-1", Some("\"etag-1\"")).into_status(42);
+        assert_eq!(status.last_sync_at, Some(42));
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.last_error_source, None);
+        assert_eq!(status.last_local_manifest_hash.as_deref(), Some("hash-1"));
+        assert_eq!(status.last_remote_manifest_hash.as_deref(), Some("hash-1"));
+        assert_eq!(status.last_remote_etag.as_deref(), Some("\"etag-1\""));
+    }
+
+    // ─── Shared upload orchestration (MemoryStore) ───────────
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum StoreOp {
+        Prepare,
+        Get,
+        Put,
+        Head,
+    }
+
+    /// In-memory [`RemoteStore`]: objects with a per-write ETag, a request log
+    /// and per-(operation, name) failure injection.
+    #[derive(Default)]
+    struct MemoryStore {
+        objects: std::sync::Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
+        failing: std::sync::Mutex<HashSet<(StoreOp, String)>>,
+        requests: std::sync::Mutex<Vec<(StoreOp, String)>>,
+        writes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MemoryStore {
+        fn fail(&self, op: StoreOp, name: &str) {
+            self.failing.lock().unwrap().insert((op, name.to_string()));
+        }
+
+        fn record_request(&self, op: StoreOp, name: &str) -> Result<(), AppError> {
+            self.requests.lock().unwrap().push((op, name.to_string()));
+            if self
+                .failing
+                .lock()
+                .unwrap()
+                .contains(&(op, name.to_string()))
+            {
+                return Err(AppError::Message(format!(
+                    "injected {op:?} failure: {name}"
+                )));
+            }
+            Ok(())
+        }
+
+        fn object(&self, name: &str) -> Option<Vec<u8>> {
+            self.objects
+                .lock()
+                .unwrap()
+                .get(name)
+                .map(|(bytes, _)| bytes.clone())
+        }
+
+        fn take_requests(&self) -> Vec<(StoreOp, String)> {
+            std::mem::take(&mut *self.requests.lock().unwrap())
+        }
+    }
+
+    impl RemoteStore for MemoryStore {
+        fn label(&self) -> &'static str {
+            "Memory"
+        }
+
+        async fn prepare(&self) -> Result<(), AppError> {
+            self.record_request(StoreOp::Prepare, "")
+        }
+
+        async fn get(
+            &self,
+            name: &str,
+            max_bytes: usize,
+        ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+            self.record_request(StoreOp::Get, name)?;
+            let objects = self.objects.lock().unwrap();
+            let Some((bytes, etag)) = objects.get(name) else {
+                return Ok(None);
+            };
+            assert!(bytes.len() <= max_bytes, "{name} exceeds max_bytes");
+            Ok(Some((bytes.clone(), Some(etag.clone()))))
+        }
+
+        async fn put(
+            &self,
+            name: &str,
+            bytes: Vec<u8>,
+            _content_type: &str,
+        ) -> Result<(), AppError> {
+            self.record_request(StoreOp::Put, name)?;
+            // Every write gets a fresh ETag, like servers that derive it from mtime.
+            let version = self
+                .writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(name.to_string(), (bytes, format!("\"v{version}\"")));
+            Ok(())
+        }
+
+        async fn head_etag(&self, name: &str) -> Result<Option<String>, AppError> {
+            self.record_request(StoreOp::Head, name)?;
+            Ok(self
+                .objects
+                .lock()
+                .unwrap()
+                .get(name)
+                .map(|(_, etag)| etag.clone()))
+        }
+    }
+
+    fn snapshot(db_sql: &str, skills_zip: &str, device: &str) -> LocalSnapshot {
+        assemble_snapshot(
+            db_sql.as_bytes().to_vec(),
+            skills_zip.as_bytes().to_vec(),
+            device,
+        )
+        .expect("assemble snapshot")
+    }
+
+    /// Run `upload_with` and return the status its persist closure recorded.
+    async fn manual_upload(store: &MemoryStore, snap: LocalSnapshot) -> WebDavSyncStatus {
+        let mut persisted = None;
+        let result = upload_with(store, async { Ok(snap) }, |record| {
+            persisted = Some(record);
+            Ok(())
+        })
+        .await
+        .expect("manual upload");
+        assert_eq!(result["status"], "uploaded");
+        persisted
+            .expect("manual upload must persist")
+            .into_status(0)
+    }
+
+    /// Run `upload_auto_with`; returns the result and the record it persisted.
+    async fn auto_upload(
+        store: &MemoryStore,
+        snap: LocalSnapshot,
+        status: &WebDavSyncStatus,
+    ) -> (Result<Value, AppError>, Option<SyncRecord>) {
+        let mut persisted = None;
+        let result = upload_auto_with(store, async { Ok(snap) }, status, |record| {
+            persisted = Some(record);
+            Ok(())
+        })
+        .await;
+        (result, persisted)
+    }
+
+    fn puts(requests: &[(StoreOp, String)]) -> Vec<&str> {
+        requests
+            .iter()
+            .filter(|(op, _)| *op == StoreOp::Put)
+            .map(|(_, name)| name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn assemble_snapshot_hashes_artifacts_into_manifest() {
+        let snap = snapshot("sql", "zip", "This Laptop");
+        let manifest: SyncManifest =
+            serde_json::from_slice(&snap.manifest_bytes).expect("parse manifest");
+        assert_eq!(manifest.device_name, "This Laptop");
+        assert_eq!(manifest.snapshot_id, snap.snapshot_id);
+        assert_eq!(manifest.artifacts[REMOTE_DB_SQL].sha256, sha256_hex(b"sql"));
+        assert_eq!(manifest.artifacts[REMOTE_SKILLS_ZIP].size, 3);
+        assert_eq!(snap.manifest_hash, sha256_hex(&snap.manifest_bytes));
+        // The snapshot id depends on the artifacts only, not on device or time.
+        assert_eq!(
+            snapshot("sql", "zip", "Other Laptop").snapshot_id,
+            snap.snapshot_id
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_store_manual_upload_prepares_then_puts_manifest_last() {
+        let store = MemoryStore::default();
+        let snap = snapshot("sql-1", "zip-1", "This Laptop");
+        let manifest_bytes = snap.manifest_bytes.clone();
+        let status = manual_upload(&store, snap).await;
+
+        assert_eq!(
+            store.take_requests(),
+            vec![
+                (StoreOp::Prepare, String::new()),
+                (StoreOp::Put, REMOTE_DB_SQL.to_string()),
+                (StoreOp::Put, REMOTE_SKILLS_ZIP.to_string()),
+                (StoreOp::Put, REMOTE_MANIFEST.to_string()),
+                (StoreOp::Head, REMOTE_MANIFEST.to_string()),
+            ]
+        );
+        assert_eq!(store.object(REMOTE_MANIFEST), Some(manifest_bytes.clone()));
+        assert_eq!(
+            status.last_remote_manifest_hash,
+            Some(sha256_hex(&manifest_bytes))
+        );
+        assert_eq!(status.last_remote_etag.as_deref(), Some("\"v3\""));
+    }
+
+    #[tokio::test]
+    async fn memory_store_upload_auto_unchanged_persists_hash() {
+        let store = MemoryStore::default();
+        let status = manual_upload(&store, snapshot("sql", "zip", "This Laptop")).await;
+        let remote_manifest = store.object(REMOTE_MANIFEST).expect("manifest uploaded");
+        store.take_requests();
+
+        // Same artifacts, rebuilt later (new created_at, so new manifest bytes).
+        let rebuilt = snapshot("sql", "zip", "This Laptop");
+        let (result, persisted) = auto_upload(&store, rebuilt, &status).await;
+
+        assert_eq!(result.expect("unchanged upload")["status"], "unchanged");
+        assert!(puts(&store.take_requests()).is_empty(), "nothing is PUT");
+        let persisted = persisted.expect("the unchanged path must persist");
+        assert_eq!(persisted.manifest_hash, sha256_hex(&remote_manifest));
+        assert_eq!(persisted.manifest_etag.as_deref(), Some("\"v3\""));
+        assert_eq!(store.object(REMOTE_MANIFEST), Some(remote_manifest));
+    }
+
+    #[tokio::test]
+    async fn memory_store_upload_auto_blocks_on_remote_change() {
+        let store = MemoryStore::default();
+        let this_device = manual_upload(&store, snapshot("sql-a", "zip", "This Laptop")).await;
+        // Another device uploads its own snapshot over it.
+        let other = snapshot("sql-b", "zip", "Other Laptop");
+        let other_manifest = other.manifest_bytes.clone();
+        manual_upload(&store, other).await;
+        store.take_requests();
+
+        let (result, persisted) = auto_upload(
+            &store,
+            snapshot("sql-a2", "zip", "This Laptop"),
+            &this_device,
+        )
+        .await;
+
+        let err = result.expect_err("a remote changed by another device blocks auto upload");
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "sync.remote_changed",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+        assert!(err.to_string().contains("Other Laptop"), "{err}");
+        assert!(puts(&store.take_requests()).is_empty(), "nothing is PUT");
+        assert!(persisted.is_none(), "a blocked upload persists nothing");
+        assert_eq!(store.object(REMOTE_MANIFEST), Some(other_manifest));
+    }
+
+    #[tokio::test]
+    async fn memory_store_upload_auto_proceeds_after_recorded_hash() {
+        let store = MemoryStore::default();
+        let status = manual_upload(&store, snapshot("sql-1", "zip", "This Laptop")).await;
+        store.take_requests();
+
+        let next = snapshot("sql-2", "zip", "This Laptop");
+        let next_manifest = next.manifest_bytes.clone();
+        let next_hash = next.manifest_hash.clone();
+        let (result, persisted) = auto_upload(&store, next, &status).await;
+
+        assert_eq!(result.expect("auto upload")["status"], "uploaded");
+        let requests = store.take_requests();
+        assert_eq!(
+            requests.first(),
+            Some(&(StoreOp::Prepare, String::new())),
+            "{requests:?}"
+        );
+        assert_eq!(
+            requests.get(1),
+            Some(&(StoreOp::Get, REMOTE_MANIFEST.to_string())),
+            "the manifest is fetched before anything is written: {requests:?}"
+        );
+        assert_eq!(
+            puts(&requests),
+            vec![REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST]
+        );
+        assert_eq!(store.object(REMOTE_MANIFEST), Some(next_manifest));
+        assert_eq!(store.object(REMOTE_DB_SQL), Some(b"sql-2".to_vec()));
+        let persisted = persisted.expect("a completed upload persists");
+        assert_eq!(persisted.manifest_hash, next_hash);
+    }
+
+    #[tokio::test]
+    async fn memory_store_failed_put_keeps_manifest_and_status() {
+        let store = MemoryStore::default();
+        let status = manual_upload(&store, snapshot("sql-1", "zip-1", "This Laptop")).await;
+        let old_manifest = store.object(REMOTE_MANIFEST);
+        store.fail(StoreOp::Put, REMOTE_SKILLS_ZIP);
+        store.take_requests();
+
+        let (result, persisted) =
+            auto_upload(&store, snapshot("sql-2", "zip-2", "This Laptop"), &status).await;
+
+        assert!(result.is_err(), "a failed PUT fails the upload");
+        let requests = store.take_requests();
+        assert!(
+            !puts(&requests).contains(&REMOTE_MANIFEST),
+            "the manifest must not be written after a failed artifact PUT: {requests:?}"
+        );
+        assert_eq!(store.object(REMOTE_MANIFEST), old_manifest);
+        assert!(persisted.is_none(), "a failed upload persists nothing");
     }
 
     fn manifest_with(format: &str, version: u32, db_compat_version: Option<u32>) -> SyncManifest {

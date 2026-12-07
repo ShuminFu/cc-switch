@@ -12,15 +12,14 @@ use serde_json::Value;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
-use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
+use crate::settings::{update_s3_sync_status, S3SyncSettings};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, decide_upload_from_remote_bytes, localized,
-    persist_sync_success_best_effort, remote_changed_error, run_blocking, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    LocalSnapshot, RemoteLayout, SyncManifest, UploadDecision, DB_COMPAT_VERSION,
-    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
-    REMOTE_SKILLS_ZIP,
+    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort,
+    run_blocking, sha256_hex, upload_auto_with, upload_with, validate_artifact_size_limit,
+    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, RemoteStore,
+    SyncManifest, SyncRecord, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
+    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -44,96 +43,37 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 /// Upload local snapshot (db + skills) to remote S3.
 pub async fn upload(db: Arc<Database>, settings: &mut S3SyncSettings) -> Result<Value, AppError> {
     settings.validate()?;
-    let creds = creds_for(settings);
-
-    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
-
-    put_snapshot(settings, &creds, snapshot).await
+    let store = S3Store::new(settings);
+    let snapshot = run_blocking(move || build_local_snapshot(&db));
+    upload_with(&store, snapshot, |record| {
+        persist_sync_success(settings, record)
+    })
+    .await
 }
 
 /// Automatic upload with a pull-before-push guard.
 ///
 /// Used by the auto-sync worker instead of [`upload`]: it first fetches the
 /// remote manifest and only uploads when the remote is absent or is exactly
-/// what this device last synced (see `sync_protocol::decide_upload`). If another
-/// device uploaded in the meantime, nothing is written and a
-/// `sync.remote_changed` error tells the user to download first or upload
-/// manually. Manual uploads keep using [`upload`].
+/// what this device last synced (see `sync_protocol::decide_upload` and
+/// `sync_protocol::upload_auto_with`). If another device uploaded in the
+/// meantime, nothing is written and a `sync.remote_changed` error tells the
+/// user to download first or upload manually. Manual uploads keep using
+/// [`upload`].
 ///
 /// Must not take the sync lock: the caller (the auto-sync worker) already holds it.
-///
-/// Known limitation: there is a TOCTOU window between the manifest GET and the
-/// PUTs; another device uploading in that window can still be overwritten.
-/// Conditional (`If-Match`) PUTs are out of scope.
 pub async fn upload_auto(
     db: Arc<Database>,
     settings: &mut S3SyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
-    let creds = creds_for(settings);
-
-    let snapshot = run_blocking(move || build_local_snapshot(&db)).await?;
-
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-    let remote = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await?;
-    let decision = decide_upload_from_remote_bytes(
-        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
-        &snapshot.snapshot_id,
-        &settings.status,
-    );
-
-    match decision {
-        UploadDecision::Proceed => put_snapshot(settings, &creds, snapshot).await,
-        UploadDecision::SkipUnchanged { remote_hash } => {
-            let etag = remote.and_then(|(_, etag)| etag);
-            let _persisted =
-                persist_sync_success_best_effort(settings, remote_hash, etag, persist_sync_success);
-            Ok(serde_json::json!({ "status": "unchanged" }))
-        }
-        UploadDecision::RemoteChanged { device, created_at } => {
-            Err(remote_changed_error(&device, &created_at))
-        }
-    }
-}
-
-/// PUT a built snapshot and persist the sync status.
-async fn put_snapshot(
-    settings: &mut S3SyncSettings,
-    creds: &S3Credentials,
-    snapshot: LocalSnapshot,
-) -> Result<Value, AppError> {
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_key = s3_key(settings, REMOTE_DB_SQL);
-    s3::put_object(creds, &db_key, snapshot.db_sql, "application/sql").await?;
-
-    let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
-    s3::put_object(creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
-
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-    s3::put_object(
-        creds,
-        &manifest_key,
-        snapshot.manifest_bytes,
-        "application/json",
-    )
-    .await?;
-
-    // Fetch etag (best-effort, don't fail the upload)
-    let etag = match s3::head_object(creds, &manifest_key).await {
-        Ok(e) => e,
-        Err(e) => {
-            log::debug!("[S3] Failed to fetch ETag after upload: {e}");
-            None
-        }
-    };
-
-    let _persisted = persist_sync_success_best_effort(
-        settings,
-        snapshot.manifest_hash,
-        etag,
-        persist_sync_success,
-    );
-    Ok(serde_json::json!({ "status": "uploaded" }))
+    let store = S3Store::new(settings);
+    let status = settings.status.clone();
+    let snapshot = run_blocking(move || build_local_snapshot(&db));
+    upload_auto_with(&store, snapshot, &status, |record| {
+        persist_sync_success(settings, record)
+    })
+    .await
 }
 
 /// Download remote snapshot and apply to local database + skills.
@@ -169,9 +109,11 @@ pub async fn download(db: Arc<Database>, settings: &mut S3SyncSettings) -> Resul
     // swap is a rename)
     run_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip)).await?;
 
-    let manifest_hash = sha256_hex(&manifest_bytes);
-    let _persisted =
-        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+    let record = SyncRecord {
+        manifest_hash: sha256_hex(&manifest_bytes),
+        manifest_etag: etag,
+    };
+    let _persisted = persist_sync_success_best_effort(settings, record, persist_sync_success);
     Ok(serde_json::json!({ "status": "downloaded" }))
 }
 
@@ -210,19 +152,8 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
 
 // ─── Sync status persistence ─────────────────────────────────
 
-fn persist_sync_success(
-    settings: &mut S3SyncSettings,
-    manifest_hash: String,
-    etag: Option<String>,
-) -> Result<(), AppError> {
-    let status = WebDavSyncStatus {
-        last_sync_at: Some(Utc::now().timestamp()),
-        last_error: None,
-        last_error_source: None,
-        last_local_manifest_hash: Some(manifest_hash.clone()),
-        last_remote_manifest_hash: Some(manifest_hash),
-        last_remote_etag: etag,
-    };
+fn persist_sync_success(settings: &mut S3SyncSettings, record: SyncRecord) -> Result<(), AppError> {
+    let status = record.into_status(Utc::now().timestamp());
     settings.status = status.clone();
     update_s3_sync_status(status)
 }
@@ -257,6 +188,58 @@ async fn download_and_verify(
 
     verify_artifact(&bytes, artifact_name, meta)?;
     Ok(bytes)
+}
+
+// ─── Remote store ────────────────────────────────────────────
+
+/// The sync prefix of an S3 bucket, as a [`RemoteStore`].
+///
+/// Owns copies of what it needs, so the caller can keep `&mut` access to the
+/// settings (the persist closure writes the sync status).
+struct S3Store {
+    creds: S3Credentials,
+    /// `{remote_root}/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/{profile}`
+    key_prefix: String,
+}
+
+impl S3Store {
+    fn new(settings: &S3SyncSettings) -> Self {
+        Self {
+            creds: creds_for(settings),
+            key_prefix: s3_dir_display(settings),
+        }
+    }
+
+    fn key(&self, name: &str) -> String {
+        format!("{}/{name}", self.key_prefix)
+    }
+}
+
+impl RemoteStore for S3Store {
+    fn label(&self) -> &'static str {
+        "S3"
+    }
+
+    /// S3 has no directories: nothing to prepare.
+    async fn prepare(&self) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn get(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+        s3::get_object(&self.creds, &self.key(name), max_bytes).await
+    }
+
+    async fn put(&self, name: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {
+        s3::put_object(&self.creds, &self.key(name), bytes, content_type).await
+    }
+
+    async fn head_etag(&self, name: &str) -> Result<Option<String>, AppError> {
+        s3::head_object(&self.creds, &self.key(name)).await
+    }
 }
 
 // ─── S3 key helpers ──────────────────────────────────────────
@@ -367,6 +350,19 @@ mod tests {
             std::ptr::eq(m1, crate::services::webdav_sync::sync_mutex()),
             "S3 must share the sync lock with WebDAV"
         );
+    }
+
+    #[test]
+    fn store_keys_match_s3_keys() {
+        let settings = S3SyncSettings {
+            remote_root: "my-root".to_string(),
+            profile: "a+b#c".to_string(),
+            ..S3SyncSettings::default()
+        };
+        let store = S3Store::new(&settings);
+        for name in [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST] {
+            assert_eq!(store.key(name), s3_key(&settings, name));
+        }
     }
 
     #[test]
