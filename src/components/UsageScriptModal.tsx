@@ -31,6 +31,10 @@ import {
   CODING_PLAN_PROVIDERS,
   detectCodingPlanProvider,
 } from "@/config/codingPlanProviders";
+import {
+  BALANCE_PROVIDERS,
+  detectBalanceProvider,
+} from "@/config/balanceProviders";
 import { formatUsageDataSummary } from "@/utils/usageDisplay";
 
 /**
@@ -139,25 +143,6 @@ const TEMPLATE_NAME_KEYS: Record<string, string> = {
   [TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION]:
     "usageScript.templateOfficialSubscription",
 };
-
-/** 官方余额查询供应商检测 */
-const BALANCE_PROVIDERS = [
-  { id: "deepseek", label: "DeepSeek", pattern: /api\.deepseek\.com/i },
-  { id: "stepfun", label: "StepFun", pattern: /api\.stepfun\.(ai|com)/i },
-  {
-    id: "siliconflow",
-    label: "SiliconFlow",
-    pattern: /api\.siliconflow\.(cn|com)/i,
-  },
-  { id: "openrouter", label: "OpenRouter", pattern: /openrouter\.ai/i },
-  { id: "novita", label: "Novita AI", pattern: /api\.novita\.ai/i },
-] as const;
-
-/** 根据 Base URL 自动检测余额查询供应商 */
-function detectBalanceProvider(baseUrl: string | undefined): boolean {
-  if (!baseUrl) return false;
-  return BALANCE_PROVIDERS.some((bp) => bp.pattern.test(baseUrl));
-}
 
 function isOfficialSubscriptionProvider(provider: Provider, appId: AppId) {
   if (!["claude", "codex", "gemini"].includes(appId)) return false;
@@ -1009,7 +994,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                 </p>
                 <div className="flex gap-2 flex-wrap">
                   {BALANCE_PROVIDERS.filter((bp) =>
-                    bp.pattern.test(providerCredentials.baseUrl || ""),
+                    bp.matchesBaseUrl(providerCredentials.baseUrl || ""),
                   ).map((bp) => (
                     <span
                       key={bp.id}
