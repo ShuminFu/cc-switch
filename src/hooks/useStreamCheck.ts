@@ -1,11 +1,13 @@
 import { useState, useCallback } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   streamCheckProvider,
   type StreamCheckResult,
 } from "@/lib/api/connectivity-check";
 import type { AppId } from "@/lib/api";
+import { streamCheckKeys } from "@/lib/query/streamCheck";
 
 /**
  * 供应商连通性检查。
@@ -16,6 +18,7 @@ import type { AppId } from "@/lib/api";
  */
 export function useStreamCheck(appId: AppId) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
 
   const checkProvider = useCallback(
@@ -80,9 +83,13 @@ export function useStreamCheck(appId: AppId) {
           next.delete(providerId);
           return next;
         });
+        // 刷新卡片上的"最近一次检查"状态点
+        void queryClient.invalidateQueries({
+          queryKey: streamCheckKeys.latest(appId),
+        });
       }
     },
-    [appId, t],
+    [appId, t, queryClient],
   );
 
   const isChecking = useCallback(

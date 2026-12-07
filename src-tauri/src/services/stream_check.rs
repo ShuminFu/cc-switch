@@ -19,6 +19,7 @@
 use reqwest::header::HeaderValue;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use std::time::Instant;
 
 use crate::app_config::AppType;
@@ -35,9 +36,18 @@ pub enum HealthStatus {
     Failed,
 }
 
+/// 单次探测超时（秒）的允许范围，与设置面板的输入范围一致。
+pub const TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 2..=60;
+/// 超时类失败最大重试次数的允许范围。
+pub const MAX_RETRIES_RANGE: RangeInclusive<u32> = 0..=5;
+/// 降级阈值（毫秒）的允许范围。
+pub const DEGRADED_THRESHOLD_MS_RANGE: RangeInclusive<u64> = 1000..=30000;
+
 /// 连通性检查配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// 结构级 `#[serde(default)]`：缺字段的旧 / 部分 JSON 用 `Default` 补齐，不再报错。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StreamCheckConfig {
     /// 单次探测超时（秒）
     pub timeout_secs: u64,
@@ -60,6 +70,28 @@ impl Default for StreamCheckConfig {
     }
 }
 
+impl StreamCheckConfig {
+    /// 将各字段夹到允许范围内。
+    ///
+    /// 越界值会造成实际危害：`timeout_secs = 0` 让每次请求立即超时并被重试，
+    /// 过大的 `max_retries` 能让一次检查在超时场景下跑上数小时，
+    /// `degraded_threshold_ms = 0` 则把所有供应商都判为"较慢"。
+    pub fn sanitized(self) -> Self {
+        Self {
+            timeout_secs: clamp_to(self.timeout_secs, &TIMEOUT_SECS_RANGE),
+            max_retries: clamp_to(self.max_retries, &MAX_RETRIES_RANGE),
+            degraded_threshold_ms: clamp_to(
+                self.degraded_threshold_ms,
+                &DEGRADED_THRESHOLD_MS_RANGE,
+            ),
+        }
+    }
+}
+
+fn clamp_to<T: Ord + Copy>(value: T, range: &RangeInclusive<T>) -> T {
+    value.clamp(*range.start(), *range.end())
+}
+
 /// 连通性检查结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +108,21 @@ pub struct StreamCheckResult {
     /// 细粒度错误分类；连通性检查不再细分，恒为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_category: Option<String>,
+}
+
+/// 某供应商最近一次连通性检查记录（读自 `stream_check_logs`，供卡片状态点展示）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamCheckLogEntry {
+    pub provider_id: String,
+    /// 存储的小写状态串：`operational` / `degraded` / `failed`
+    pub status: String,
+    pub success: bool,
+    pub message: String,
+    pub response_time_ms: Option<u64>,
+    pub http_status: Option<u16>,
+    /// Unix 秒
+    pub tested_at: i64,
 }
 
 /// 连通性检查服务
@@ -391,6 +438,78 @@ mod tests {
         assert_eq!(config.max_retries, 1);
         // 降级阈值沿用旧尺度，避免把 1 秒多的正常延迟误判为"较慢"
         assert_eq!(config.degraded_threshold_ms, 6000);
+    }
+
+    #[test]
+    fn sanitized_clamps_out_of_range_values() {
+        let low = StreamCheckConfig {
+            timeout_secs: 0,
+            max_retries: 0,
+            degraded_threshold_ms: 0,
+        }
+        .sanitized();
+        assert_eq!(low.timeout_secs, 2);
+        assert_eq!(low.max_retries, 0);
+        assert_eq!(low.degraded_threshold_ms, 1000);
+
+        let high = StreamCheckConfig {
+            timeout_secs: u64::MAX,
+            max_retries: 1000,
+            degraded_threshold_ms: u64::MAX,
+        }
+        .sanitized();
+        assert_eq!(high.timeout_secs, 60);
+        assert_eq!(high.max_retries, 5);
+        assert_eq!(high.degraded_threshold_ms, 30000);
+    }
+
+    #[test]
+    fn sanitized_keeps_in_range_values() {
+        for config in [
+            StreamCheckConfig {
+                timeout_secs: 2,
+                max_retries: 0,
+                degraded_threshold_ms: 1000,
+            },
+            StreamCheckConfig {
+                timeout_secs: 30,
+                max_retries: 3,
+                degraded_threshold_ms: 12345,
+            },
+            StreamCheckConfig {
+                timeout_secs: 60,
+                max_retries: 5,
+                degraded_threshold_ms: 30000,
+            },
+        ] {
+            assert_eq!(config.clone().sanitized(), config);
+        }
+    }
+
+    #[test]
+    fn default_is_already_sanitized() {
+        let config = StreamCheckConfig::default();
+        assert_eq!(config.clone().sanitized(), config);
+    }
+
+    #[test]
+    fn deserializes_partial_legacy_json() {
+        let partial: StreamCheckConfig =
+            serde_json::from_str(r#"{"timeoutSecs": 20}"#).expect("partial json");
+        assert_eq!(partial.timeout_secs, 20);
+        assert_eq!(partial.max_retries, 1);
+        assert_eq!(partial.degraded_threshold_ms, 6000);
+
+        // 旧版本可能写入的未知字段被忽略
+        let legacy: StreamCheckConfig = serde_json::from_str(
+            r#"{"timeoutSecs": 45, "maxRetries": 2, "degradedThresholdMs": 6000, "testModels": {}}"#,
+        )
+        .expect("legacy json");
+        assert_eq!(legacy.timeout_secs, 45);
+        assert_eq!(legacy.max_retries, 2);
+
+        let empty: StreamCheckConfig = serde_json::from_str("{}").expect("empty json");
+        assert_eq!(empty, StreamCheckConfig::default());
     }
 
     #[test]

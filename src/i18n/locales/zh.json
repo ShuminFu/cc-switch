@@ -145,9 +145,9 @@
     "removeFromClaudePlugin": "从 Claude 插件移除",
     "dragToReorder": "拖拽以重新排序",
     "dragHandle": "拖拽排序",
-    "searchPlaceholder": "按名称/备注/网址搜索供应商...",
+    "searchPlaceholder": "按名称/备注/网址/模型搜索供应商...",
     "searchAriaLabel": "搜索供应商",
-    "searchScopeHint": "根据名称、备注和官网链接匹配结果。",
+    "searchScopeHint": "根据名称、备注、官网、接口地址和模型匹配结果。",
     "searchCloseHint": "按 Esc 关闭",
     "searchCloseAriaLabel": "关闭供应商搜索",
     "noSearchResults": "没有符合搜索条件的供应商。",
@@ -1288,7 +1288,19 @@
     "pricingModelSourceInherit": "继承全局默认",
     "pricingModelSourceRequest": "请求模型",
     "pricingModelSourceResponse": "返回模型",
-    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配"
+    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配",
+    "spendLimits": "花费限额",
+    "spendLimitsScope": "仅作提示：只统计本设备经本地代理转发的请求，不会拦截请求。",
+    "dailyLimitUsd": "每日限额（USD）",
+    "monthlyLimitUsd": "每月限额（USD）",
+    "spendLimitPlaceholder": "留空表示不限",
+    "spendLimitInvalid": "花费限额必须为正数（USD）。",
+    "spendBadgeDay": "今日 ${{used}} / ${{limit}}",
+    "spendBadgeMonth": "本月 ${{used}} / ${{limit}}",
+    "spendTitleDay": "今日：${{used}} / ${{limit}}",
+    "spendTitleDayNoLimit": "今日：${{used}}（不限）",
+    "spendTitleMonth": "本月：${{used}} / ${{limit}}",
+    "spendTitleMonthNoLimit": "本月：${{used}}（不限）"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2736,7 +2748,13 @@
     "timeout": "超时时间（秒）",
     "maxRetries": "最大重试次数",
     "degradedThreshold": "较慢阈值（毫秒）",
-    "error": "{{providerName}} 检查出错: {{error}}"
+    "error": "{{providerName}} 检查出错: {{error}}",
+    "lastCheckReachable": "连通正常 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckSlow": "连通但较慢 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckFailed": "无法连通 · {{message}} · {{time}}",
+    "checkAll": "全部检测",
+    "allSummary": "{{ok}} 个连通正常，{{slow}} 个较慢，{{failed}} 个无法连通",
+    "checkAllFailed": "全部检测失败：{{error}}"
   },
   "proxyConfig": {
     "proxyEnabled": "路由总开关",

@@ -346,11 +346,16 @@ export function useModelPricing() {
   });
 }
 
-export function useProviderLimits(providerId: string, appType: string) {
+export function useProviderLimits(
+  providerId: string,
+  appType: string,
+  options?: { refetchInterval?: number | false; enabled?: boolean },
+) {
   return useQuery({
     queryKey: usageKeys.limits(providerId, appType),
     queryFn: () => usageApi.checkProviderLimits(providerId, appType),
-    enabled: !!providerId && !!appType,
+    enabled: (options?.enabled ?? true) && !!providerId && !!appType,
+    refetchInterval: options?.refetchInterval,
   });
 }
 

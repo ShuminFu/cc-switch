@@ -145,9 +145,9 @@
     "removeFromClaudePlugin": "Claude プラグインから解除",
     "dragToReorder": "ドラッグで並べ替え",
     "dragHandle": "ドラッグで並べ替え",
-    "searchPlaceholder": "名前・メモ・URLで検索...",
+    "searchPlaceholder": "名前・メモ・URL・モデルで検索...",
     "searchAriaLabel": "プロバイダーを検索",
-    "searchScopeHint": "名前・メモ・URL を対象に検索します。",
+    "searchScopeHint": "名前・メモ・Web サイト・エンドポイント URL・モデルを対象に検索します。",
     "searchCloseHint": "Esc で閉じる",
     "searchCloseAriaLabel": "検索を閉じる",
     "noSearchResults": "一致するプロバイダーがありません。",
@@ -1288,7 +1288,19 @@
     "pricingModelSourceInherit": "グローバル設定を継承",
     "pricingModelSourceRequest": "リクエストモデル",
     "pricingModelSourceResponse": "レスポンスモデル",
-    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択"
+    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
+    "spendLimits": "利用額の上限",
+    "spendLimitsScope": "参考表示のみ：このデバイスでローカルプロキシ経由のリクエストだけを集計します。リクエストはブロックされません。",
+    "dailyLimitUsd": "1 日の上限（USD）",
+    "monthlyLimitUsd": "月間の上限（USD）",
+    "spendLimitPlaceholder": "空欄 = 上限なし",
+    "spendLimitInvalid": "利用額の上限は正の数（USD）で入力してください。",
+    "spendBadgeDay": "今日 ${{used}} / ${{limit}}",
+    "spendBadgeMonth": "今月 ${{used}} / ${{limit}}",
+    "spendTitleDay": "今日：${{used}} / ${{limit}}",
+    "spendTitleDayNoLimit": "今日：${{used}}（上限なし）",
+    "spendTitleMonth": "今月：${{used}} / ${{limit}}",
+    "spendTitleMonthNoLimit": "今月：${{used}}（上限なし）"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2736,7 +2748,13 @@
     "timeout": "タイムアウト（秒）",
     "maxRetries": "最大リトライ回数",
     "degradedThreshold": "低速判定しきい値（ミリ秒）",
-    "error": "{{providerName}} のチェックでエラーが発生しました: {{error}}"
+    "error": "{{providerName}} のチェックでエラーが発生しました: {{error}}",
+    "lastCheckReachable": "接続可能 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckSlow": "接続可能だが低速 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckFailed": "接続できません · {{message}} · {{time}}",
+    "checkAll": "すべてチェック",
+    "allSummary": "接続可能 {{ok}} 件、低速 {{slow}} 件、接続不可 {{failed}} 件",
+    "checkAllFailed": "一括チェックに失敗しました: {{error}}"
   },
   "proxyConfig": {
     "proxyEnabled": "ルーティング総スイッチ",

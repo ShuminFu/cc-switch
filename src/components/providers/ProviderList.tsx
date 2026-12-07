@@ -13,7 +13,14 @@ import {
   type CSSProperties,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, RefreshCw, Search, X } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  Loader2,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -30,6 +37,11 @@ import {
   useHermesModelConfig,
 } from "@/hooks/useHermes";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
+import {
+  useCheckAllProviders,
+  useLatestStreamChecks,
+} from "@/lib/query/streamCheck";
+import type { StreamCheckLogEntry } from "@/lib/api/connectivity-check";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
 import {
@@ -47,6 +59,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { buildProviderSearchText } from "@/utils/providerSearch";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -98,6 +111,15 @@ export function ProviderList({
 }: ProviderListProps) {
   const { t } = useTranslation();
   const { checkProvider, isChecking } = useStreamCheck(appId);
+  const { data: latestChecks } = useLatestStreamChecks(appId);
+  const lastCheckById = useMemo(() => {
+    const map = new Map<string, StreamCheckLogEntry>();
+    for (const entry of latestChecks ?? []) {
+      map.set(entry.providerId, entry);
+    }
+    return map;
+  }, [latestChecks]);
+  const checkAll = useCheckAllProviders(appId);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
     providers,
     appId,
@@ -283,16 +305,29 @@ export function ProviderList({
     }
   }, [isSearchOpen]);
 
+  // Searchable text per provider (name, notes, website, endpoint URL, model
+  // ids), rebuilt only when the providers or the app change, not per keystroke.
+  const searchTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const provider of sortedProviders) {
+      map.set(provider.id, buildProviderSearchText(provider, appId));
+    }
+    return map;
+  }, [sortedProviders, appId]);
+
   const filteredProviders = useMemo(() => {
     const keyword = searchTerm.trim().toLowerCase();
     if (!keyword) return sortedProviders;
-    return sortedProviders.filter((provider) => {
-      const fields = [provider.name, provider.notes, provider.websiteUrl];
-      return fields.some((field) =>
-        field?.toString().toLowerCase().includes(keyword),
-      );
-    });
-  }, [searchTerm, sortedProviders]);
+    return sortedProviders.filter((provider) =>
+      (searchTextById.get(provider.id) ?? "").includes(keyword),
+    );
+  }, [searchTerm, sortedProviders, searchTextById]);
+
+  // Same rule as the card's test action: official providers are never probed.
+  const hasCheckableProviders = useMemo(
+    () => sortedProviders.some((provider) => provider.category !== "official"),
+    [sortedProviders],
+  );
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -471,6 +506,7 @@ export function ProviderList({
                 onSetAsDefault={
                   onSetAsDefault ? () => onSetAsDefault(provider) : undefined
                 }
+                lastCheck={lastCheckById.get(provider.id)}
               />
             );
           })}
@@ -514,7 +550,7 @@ export function ProviderList({
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
                   placeholder={t("provider.searchPlaceholder", {
-                    defaultValue: "Search name, notes, or URL...",
+                    defaultValue: "Search name, notes, URL, or model...",
                   })}
                   aria-label={t("provider.searchAriaLabel", {
                     defaultValue: "Search providers",
@@ -546,7 +582,8 @@ export function ProviderList({
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                 <span>
                   {t("provider.searchScopeHint", {
-                    defaultValue: "Matches provider name, notes, and URL.",
+                    defaultValue:
+                      "Matches name, notes, website, endpoint URL and model.",
                   })}
                 </span>
                 <span>
@@ -559,6 +596,26 @@ export function ProviderList({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {hasCheckableProviders && (
+        <div className="flex items-center justify-end">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+            onClick={() => checkAll.mutate()}
+            disabled={checkAll.isPending}
+            aria-busy={checkAll.isPending}
+          >
+            {checkAll.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Activity className="h-3.5 w-3.5" />
+            )}
+            {t("streamCheck.checkAll", { defaultValue: "Check all" })}
+          </Button>
+        </div>
+      )}
 
       {filteredProviders.length === 0 ? (
         <div className="px-6 py-8 text-sm text-center border border-dashed rounded-lg border-border text-muted-foreground">
@@ -602,6 +659,7 @@ interface SortableProviderCardProps {
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: () => void;
+  lastCheck?: StreamCheckLogEntry;
 }
 
 function SortableProviderCard({
@@ -632,6 +690,7 @@ function SortableProviderCard({
   activeProviderId,
   isDefaultModel,
   onSetAsDefault,
+  lastCheck,
 }: SortableProviderCardProps) {
   const {
     setNodeRef,
@@ -685,6 +744,7 @@ function SortableProviderCard({
         // OpenClaw: default model
         isDefaultModel={isDefaultModel}
         onSetAsDefault={onSetAsDefault}
+        lastCheck={lastCheck}
       />
     </div>
   );

@@ -7,11 +7,33 @@ use crate::app_config::AppType;
 use crate::commands::copilot::CopilotAuthState;
 use crate::error::AppError;
 use crate::services::stream_check::{
-    HealthStatus, StreamCheckConfig, StreamCheckResult, StreamCheckService,
+    HealthStatus, StreamCheckConfig, StreamCheckLogEntry, StreamCheckResult, StreamCheckService,
 };
 use crate::store::AppState;
+use futures::StreamExt;
 use std::collections::HashSet;
+use std::future::Future;
 use tauri::State;
+
+/// "全部检查"的最大并发探测数：并发能把 N 个超时端点的总耗时从 N 倍降下来，
+/// 但并发过高可能触发中转站的限流，故封顶为 4。
+const STREAM_CHECK_CONCURRENCY: usize = 4;
+
+/// 以最多 `limit` 个并发执行 `f(item)`，结果按输入顺序返回。
+///
+/// `buffered` 保持输入顺序，无需事后重排。futures 由调用方直接轮询（不 spawn），
+/// 因此可以借用命令的 `State<'_, …>`。
+async fn run_bounded<T, R, F, Fut>(items: Vec<T>, limit: usize, f: F) -> Vec<R>
+where
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = R>,
+{
+    futures::stream::iter(items)
+        .map(f)
+        .buffered(limit.max(1))
+        .collect()
+        .await
+}
 
 /// 连通性检查（单个供应商）
 #[tauri::command]
@@ -30,7 +52,7 @@ pub async fn stream_check_provider(
 
     // Copilot 端点是动态的（随 OAuth token 解析），需预先取出 host 再探测；
     // 其余供应商传 None，由服务层从 settings_config 提取 base_url。无需鉴权。
-    let base_url_override = resolve_copilot_base_url_override(provider, &copilot_state).await?;
+    let base_url_override = resolve_copilot_base_url_override(provider, &copilot_state).await;
     let result =
         StreamCheckService::check_with_retry(&app_type, provider, &config, base_url_override)
             .await?;
@@ -70,45 +92,71 @@ pub async fn stream_check_all_providers(
         None
     };
 
-    let mut results = Vec::new();
-    for (id, provider) in providers {
-        // Official OAuth providers intentionally have no user-configured probe
-        // target. Never turn their runtime adapter defaults into unauthenticated
-        // network probes against first-party endpoints.
-        if provider.category.as_deref() == Some("official") {
-            continue;
-        }
-        if let Some(ids) = &allowed_ids {
-            if !ids.contains(&id) {
-                continue;
-            }
-        }
+    // 先按现有规则筛出候选（保持 get_all_providers 的顺序），再有界并发探测。
+    let candidates: Vec<(String, crate::provider::Provider)> = providers
+        .into_iter()
+        .filter(|(id, provider)| {
+            // Official OAuth providers intentionally have no user-configured probe
+            // target. Never turn their runtime adapter defaults into unauthenticated
+            // network probes against first-party endpoints.
+            provider.category.as_deref() != Some("official")
+                && allowed_ids.as_ref().is_none_or(|ids| ids.contains(id))
+        })
+        .collect();
 
-        let base_url_override =
-            resolve_copilot_base_url_override(&provider, &copilot_state).await?;
-        let result =
-            StreamCheckService::check_with_retry(&app_type, &provider, &config, base_url_override)
-                .await
-                .unwrap_or_else(|e| StreamCheckResult {
-                    status: HealthStatus::Failed,
-                    success: false,
-                    message: e.to_string(),
-                    response_time_ms: None,
-                    http_status: None,
-                    model_used: String::new(),
-                    tested_at: chrono::Utc::now().timestamp(),
-                    retry_count: 0,
-                    error_category: None,
-                });
+    // 注意：与单个检查一样，批量检查不重置熔断器、不触碰故障转移队列。
+    let state = &state;
+    let copilot_state = &copilot_state;
+    let config = &config;
+    let app_type = &app_type;
+    let results = run_bounded(
+        candidates,
+        STREAM_CHECK_CONCURRENCY,
+        |(id, provider)| async move {
+            let base_url_override =
+                resolve_copilot_base_url_override(&provider, copilot_state).await;
+            let result = StreamCheckService::check_with_retry(
+                app_type,
+                &provider,
+                config,
+                base_url_override,
+            )
+            .await
+            .unwrap_or_else(|e| StreamCheckResult {
+                status: HealthStatus::Failed,
+                success: false,
+                message: e.to_string(),
+                response_time_ms: None,
+                http_status: None,
+                model_used: String::new(),
+                tested_at: chrono::Utc::now().timestamp(),
+                retry_count: 0,
+                error_category: None,
+            });
 
-        let _ = state
-            .db
-            .save_stream_check_log(&id, &provider.name, app_type.as_str(), &result);
+            let _ = state
+                .db
+                .save_stream_check_log(&id, &provider.name, app_type.as_str(), &result);
 
-        results.push((id, result));
-    }
+            (id, result)
+        },
+    )
+    .await;
 
     Ok(results)
+}
+
+/// 每个供应商最近一次的连通性检查结果（供卡片状态点展示，重启后依然可见）
+#[tauri::command]
+pub async fn get_latest_stream_checks(
+    state: State<'_, AppState>,
+    app_type: AppType,
+) -> Result<Vec<StreamCheckLogEntry>, AppError> {
+    // 读库放到阻塞线程池，避免占用 async worker（与 commands/usage.rs 的 run_db 同理）
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_latest_stream_checks(app_type.as_str()))
+        .await
+        .map_err(|e| AppError::Message(format!("数据库任务执行失败: {e}")))?
 }
 
 /// 获取连通性检查配置
@@ -128,10 +176,12 @@ pub fn save_stream_check_config(
 
 /// Copilot 供应商的 base_url 需要从 OAuth 管理器动态解析（按账号或默认端点）。
 /// `is_full_url` 的供应商已是完整地址，无需解析。
+///
+/// 不会失败：端点解析在拿不到账号信息时回退到默认端点（两者都返回 `String`）。
 async fn resolve_copilot_base_url_override(
     provider: &crate::provider::Provider,
     copilot_state: &State<'_, CopilotAuthState>,
-) -> Result<Option<String>, AppError> {
+) -> Option<String> {
     let is_copilot = is_copilot_provider(provider);
     let is_full_url = provider
         .meta
@@ -140,7 +190,7 @@ async fn resolve_copilot_base_url_override(
         .unwrap_or(false);
 
     if !is_copilot || is_full_url {
-        return Ok(None);
+        return None;
     }
 
     let auth_manager = copilot_state.0.read().await;
@@ -154,7 +204,7 @@ async fn resolve_copilot_base_url_override(
         None => auth_manager.get_default_api_endpoint().await,
     };
 
-    Ok(Some(endpoint))
+    Some(endpoint)
 }
 
 fn is_copilot_provider(provider: &crate::provider::Provider) -> bool {
@@ -173,9 +223,59 @@ fn is_copilot_provider(provider: &crate::provider::Provider) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_copilot_provider;
+    use super::{is_copilot_provider, run_bounded};
     use crate::provider::{Provider, ProviderMeta};
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn run_bounded_preserves_input_order() {
+        // Earlier items sleep longer, so they finish last; the output must
+        // still follow the input order.
+        let items: Vec<u64> = (0..6).collect();
+        let results = run_bounded(items, 4, |i| async move {
+            tokio::time::sleep(Duration::from_millis((6 - i) * 15)).await;
+            i * 10
+        })
+        .await;
+        assert_eq!(results, vec![0, 10, 20, 30, 40, 50]);
+    }
+
+    #[tokio::test]
+    async fn run_bounded_never_exceeds_limit() {
+        let in_flight = AtomicUsize::new(0);
+        let max_seen = AtomicUsize::new(0);
+        let items: Vec<usize> = (0..12).collect();
+
+        let results = run_bounded(items, 4, |i| {
+            let in_flight = &in_flight;
+            let max_seen = &max_seen;
+            async move {
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_seen.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                i
+            }
+        })
+        .await;
+
+        assert_eq!(results, (0..12).collect::<Vec<_>>());
+        let max = max_seen.load(Ordering::SeqCst);
+        assert!(max <= 4, "at most 4 in flight, saw {max}");
+        assert!(
+            max > 1,
+            "checks should actually run concurrently, saw {max}"
+        );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn run_bounded_handles_empty_input() {
+        let results: Vec<u32> = run_bounded(Vec::<u32>::new(), 4, |i| async move { i }).await;
+        assert!(results.is_empty());
+    }
 
     #[test]
     fn copilot_provider_detection_accepts_provider_type_or_base_url() {

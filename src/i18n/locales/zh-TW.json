@@ -145,9 +145,9 @@
     "removeFromClaudePlugin": "從 Claude 外掛程式移除",
     "dragToReorder": "拖曳以重新排序",
     "dragHandle": "拖曳排序",
-    "searchPlaceholder": "依名稱/備註/網址搜尋供應商...",
+    "searchPlaceholder": "依名稱/備註/網址/模型搜尋供應商...",
     "searchAriaLabel": "搜尋供應商",
-    "searchScopeHint": "根據名稱、備註和官網連結比對結果。",
+    "searchScopeHint": "根據名稱、備註、官網、端點網址和模型比對結果。",
     "searchCloseHint": "按 Esc 關閉",
     "searchCloseAriaLabel": "關閉供應商搜尋",
     "noSearchResults": "沒有符合搜尋條件的供應商。",
@@ -1289,7 +1289,19 @@
     "pricingModelSourceInherit": "繼承全域預設",
     "pricingModelSourceRequest": "請求模型",
     "pricingModelSourceResponse": "回傳模型",
-    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對"
+    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對",
+    "spendLimits": "花費限額",
+    "spendLimitsScope": "僅供提示：只統計本裝置經本機代理轉發的請求，不會攔截請求。",
+    "dailyLimitUsd": "每日限額（USD）",
+    "monthlyLimitUsd": "每月限額（USD）",
+    "spendLimitPlaceholder": "留空表示不限",
+    "spendLimitInvalid": "花費限額必須為正數（USD）。",
+    "spendBadgeDay": "今日 ${{used}} / ${{limit}}",
+    "spendBadgeMonth": "本月 ${{used}} / ${{limit}}",
+    "spendTitleDay": "今日：${{used}} / ${{limit}}",
+    "spendTitleDayNoLimit": "今日：${{used}}（不限）",
+    "spendTitleMonth": "本月：${{used}} / ${{limit}}",
+    "spendTitleMonthNoLimit": "本月：${{used}}（不限）"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2737,7 +2749,13 @@
     "timeout": "逾時時間（秒）",
     "maxRetries": "最大重試次數",
     "degradedThreshold": "緩慢閾值（毫秒）",
-    "error": "{{providerName}} 檢查出錯：{{error}}"
+    "error": "{{providerName}} 檢查出錯：{{error}}",
+    "lastCheckReachable": "連通正常 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckSlow": "連通但較慢 · {{responseTimeMs}} ms · {{time}}",
+    "lastCheckFailed": "無法連通 · {{message}} · {{time}}",
+    "checkAll": "全部檢測",
+    "allSummary": "{{ok}} 個連通正常，{{slow}} 個較慢，{{failed}} 個無法連通",
+    "checkAllFailed": "全部檢測失敗：{{error}}"
   },
   "proxyConfig": {
     "proxyEnabled": "路由總開關",

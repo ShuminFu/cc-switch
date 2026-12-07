@@ -1,9 +1,21 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { ReactElement } from "react";
+import { http, HttpResponse } from "msw";
+import { toast } from "sonner";
 import type { Provider } from "@/types";
 import { ProviderList } from "@/components/providers/ProviderList";
+import { server } from "../msw/server";
+
+vi.mock("sonner", () => ({
+  toast: {
+    success: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+  },
+}));
 
 const useDragSortMock = vi.fn();
 const useSortableMock = vi.fn();
@@ -370,7 +382,7 @@ describe("ProviderList Component", () => {
 
     fireEvent.keyDown(window, { key: "f", metaKey: true });
     const searchInput = screen.getByPlaceholderText(
-      "Search name, notes, or URL...",
+      "Search name, notes, URL, or model...",
     );
     // Initially both providers are rendered
     expect(screen.getByTestId("provider-card-alpha")).toBeInTheDocument();
@@ -383,6 +395,180 @@ describe("ProviderList Component", () => {
     fireEvent.change(searchInput, { target: { value: "gamma" } });
     expect(screen.queryByTestId("provider-card-alpha")).not.toBeInTheDocument();
     expect(screen.queryByTestId("provider-card-beta")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("No providers match your search."),
+    ).toBeInTheDocument();
+  });
+
+  it("check all calls the batch command once and shows one summary toast", async () => {
+    const relayA = createProvider({ id: "a", name: "Relay A" });
+    const relayB = createProvider({ id: "b", name: "Relay B" });
+    const official = createProvider({
+      id: "official",
+      name: "Official",
+      category: "official",
+    });
+
+    const batchCalls: unknown[] = [];
+    let latestChecks: unknown[] = [];
+    const result = (status: string, success: boolean) => ({
+      status,
+      success,
+      message: success ? "Reachable" : "Connection failed",
+      responseTimeMs: success ? 120 : undefined,
+      testedAt: 1_765_000_000,
+      retryCount: 0,
+    });
+    server.use(
+      http.post(
+        "http://tauri.local/stream_check_all_providers",
+        async ({ request }) => {
+          batchCalls.push(await request.json());
+          latestChecks = [
+            { providerId: "a", ...result("operational", true) },
+            { providerId: "b", ...result("failed", false) },
+          ];
+          return HttpResponse.json([
+            ["a", result("operational", true)],
+            ["b", result("failed", false)],
+          ]);
+        },
+      ),
+      http.post("http://tauri.local/get_latest_stream_checks", () =>
+        HttpResponse.json(latestChecks),
+      ),
+    );
+
+    useDragSortMock.mockReturnValue({
+      sortedProviders: [relayA, relayB, official],
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+
+    renderWithQueryClient(
+      <ProviderList
+        providers={{ a: relayA, b: relayB, official }}
+        currentProviderId=""
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onDuplicate={vi.fn()}
+        onOpenWebsite={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Check all" }));
+
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1));
+    expect(batchCalls).toEqual([
+      { appType: "claude", proxyTargetsOnly: false },
+    ]);
+    expect(toast.warning).toHaveBeenCalledWith(
+      "1 reachable, 0 slow, 1 unreachable",
+      expect.anything(),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+
+    // The cards receive the refreshed last-check results.
+    const lastCheckFor = (id: string) =>
+      providerCardRenderSpy.mock.calls
+        .map(([props]) => props)
+        .filter((props) => props.provider.id === id)
+        .at(-1)?.lastCheck;
+    await waitFor(() => expect(lastCheckFor("a")?.status).toBe("operational"));
+    expect(lastCheckFor("b")?.status).toBe("failed");
+    expect(lastCheckFor("official")).toBeUndefined();
+  });
+
+  it("hides check all when every provider is official", () => {
+    const official = createProvider({
+      id: "official",
+      name: "Official",
+      category: "official",
+    });
+    useDragSortMock.mockReturnValue({
+      sortedProviders: [official],
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+
+    renderWithQueryClient(
+      <ProviderList
+        providers={{ official }}
+        currentProviderId=""
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onDuplicate={vi.fn()}
+        onOpenWebsite={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Check all" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("search matches the endpoint shown on the card and configured model ids", () => {
+    // No notes / website: the card shows env.ANTHROPIC_BASE_URL as its endpoint.
+    const relay = createProvider({
+      id: "relay",
+      name: "Relay",
+      settingsConfig: {
+        env: {
+          ANTHROPIC_BASE_URL: "https://api.relay-one.example/anthropic",
+          ANTHROPIC_AUTH_TOKEN: "sk-relay-secret-token",
+          ANTHROPIC_MODEL: "glm-5.2",
+        },
+      },
+    });
+    const other = createProvider({
+      id: "other",
+      name: "Other",
+      settingsConfig: {
+        env: { ANTHROPIC_BASE_URL: "https://other.example" },
+      },
+    });
+
+    useDragSortMock.mockReturnValue({
+      sortedProviders: [relay, other],
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+
+    renderWithQueryClient(
+      <ProviderList
+        providers={{ relay, other }}
+        currentProviderId=""
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onDuplicate={vi.fn()}
+        onOpenWebsite={vi.fn()}
+      />,
+    );
+
+    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    const searchInput = screen.getByPlaceholderText(
+      "Search name, notes, URL, or model...",
+    );
+
+    fireEvent.change(searchInput, { target: { value: "relay-one.example" } });
+    expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-card-other")).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "GLM-5.2" } });
+    expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-card-other")).not.toBeInTheDocument();
+
+    // API keys are never searchable.
+    fireEvent.change(searchInput, { target: { value: "secret-token" } });
+    expect(screen.queryByTestId("provider-card-relay")).not.toBeInTheDocument();
     expect(
       screen.getByText("No providers match your search."),
     ).toBeInTheDocument();

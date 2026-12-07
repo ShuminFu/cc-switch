@@ -1600,70 +1600,87 @@ impl Database {
         provider_id: &str,
         app_type: &str,
     ) -> Result<ProviderLimitStatus, AppError> {
+        self.check_provider_limits_at(provider_id, app_type, Local::now())
+    }
+
+    /// `check_provider_limits` 的可注入时钟版本（测试用固定 `now`）。
+    ///
+    /// - 限额只读 provider `meta`（`limitDailyUsd` / `limitMonthlyUsd`），从不读
+    ///   `providers.limit_*` 旧列；非有限值或 ≤ 0 的限额视为未设置。
+    /// - 只统计本设备经本地代理转发、且带本供应商 id 的请求（明细 + 日聚合）。
+    /// - `app_type` 精确比较（不折叠 claude-desktop），见 `folded_app_type_sql` 说明。
+    /// - 时间范围在 Rust 中算好再以区间谓词传入，避免逐行计算日期函数。
+    pub(crate) fn check_provider_limits_at(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        now: chrono::DateTime<Local>,
+    ) -> Result<ProviderLimitStatus, AppError> {
+        let bounds = LimitPeriodBounds::for_local_now(now)?;
         let conn = lock_conn!(self.conn);
 
         // 获取 provider 的限额设置
-        let (limit_daily, limit_monthly) = conn
+        let meta_str: Option<String> = conn
             .query_row(
                 "SELECT meta FROM providers WHERE id = ? AND app_type = ?",
                 params![provider_id, app_type],
-                |row| {
-                    let meta_str: String = row.get(0)?;
-                    Ok(meta_str)
-                },
+                |row| row.get(0),
             )
-            .ok()
+            .optional()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let (limit_daily, limit_monthly) = meta_str
             .and_then(|meta_str| serde_json::from_str::<serde_json::Value>(&meta_str).ok())
             .map(|meta| {
-                let daily = meta
-                    .get("limitDailyUsd")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<f64>().ok());
-                let monthly = meta
-                    .get("limitMonthlyUsd")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<f64>().ok());
-                (daily, monthly)
+                (
+                    parse_spend_limit(meta.get("limitDailyUsd")),
+                    parse_spend_limit(meta.get("limitMonthlyUsd")),
+                )
             })
             .unwrap_or((None, None));
 
-        // 计算今日使用量 (detail logs + rollup)
-        let daily_usage: f64 = conn
-            .query_row(
+        let sum_cost = |detail_start: i64,
+                        detail_end: i64,
+                        rollup_start: &str,
+                        rollup_end: &str|
+         -> Result<f64, AppError> {
+            conn.query_row(
                 "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
+                    SELECT CAST(total_cost_usd AS REAL) AS cost
                     FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date(datetime(created_at, 'unixepoch', 'localtime')) = date('now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2
+                      AND created_at >= ?3 AND created_at < ?4
                     UNION ALL
                     SELECT CAST(total_cost_usd AS REAL)
                     FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date = date('now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2
+                      AND date >= ?5 AND date < ?6
                 )",
-                params![provider_id, app_type, provider_id, app_type],
+                params![
+                    provider_id,
+                    app_type,
+                    detail_start,
+                    detail_end,
+                    rollup_start,
+                    rollup_end
+                ],
                 |row| row.get(0),
             )
-            .unwrap_or(0.0);
+            .map_err(|e| AppError::Database(e.to_string()))
+        };
 
-        // 计算本月使用量 (detail logs + rollup)
-        let monthly_usage: f64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
-                    FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', datetime(created_at, 'unixepoch', 'localtime')) = strftime('%Y-%m', 'now', 'localtime')
-                    UNION ALL
-                    SELECT CAST(total_cost_usd AS REAL)
-                    FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', date) = strftime('%Y-%m', 'now', 'localtime')
-                )",
-                params![provider_id, app_type, provider_id, app_type],
-                |row| row.get(0),
-            )
-            .unwrap_or(0.0);
+        // 计算今日 / 本月使用量 (detail logs + rollup)
+        let daily_usage = sum_cost(
+            bounds.day_start_ts,
+            bounds.next_day_start_ts,
+            &bounds.day,
+            &bounds.next_day,
+        )?;
+        let monthly_usage = sum_cost(
+            bounds.month_start_ts,
+            bounds.next_month_start_ts,
+            &bounds.month_start,
+            &bounds.next_month_start,
+        )?;
 
         let daily_exceeded = limit_daily
             .map(|limit| daily_usage >= limit)
@@ -1680,6 +1697,79 @@ impl Database {
             monthly_usage: format!("{monthly_usage:.6}"),
             monthly_limit: limit_monthly.map(|l| format!("{l:.2}")),
             monthly_exceeded,
+        })
+    }
+}
+
+/// 解析 meta 中的 USD 限额字符串；非有限值（NaN / inf）或 ≤ 0 视为未设置。
+fn parse_spend_limit(value: Option<&serde_json::Value>) -> Option<f64> {
+    value
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// 本地日期 `day` 的起始时刻。
+///
+/// 午夜落在 DST 缺口（`LocalResult::None`，如在 00:00 切换夏令时的时区）时，逐分钟
+/// 向后步进到当天第一个存在的时刻；歧义（回拨）时取较早者。
+fn local_day_start<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> Option<chrono::DateTime<Tz>> {
+    let midnight = day.and_hms_opt(0, 0, 0)?;
+    (0..24 * 60).find_map(|minutes| {
+        match tz.from_local_datetime(&(midnight + chrono::Duration::minutes(minutes))) {
+            chrono::LocalResult::Single(dt) => Some(dt),
+            chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest),
+            chrono::LocalResult::None => None,
+        }
+    })
+}
+
+/// 限额统计用的"今日 / 本月"区间：明细表用本地起始时刻的 Unix 秒，
+/// 日聚合表用 `YYYY-MM-DD` 字符串（左闭右开）。
+#[derive(Debug, Clone, PartialEq)]
+struct LimitPeriodBounds {
+    day_start_ts: i64,
+    next_day_start_ts: i64,
+    month_start_ts: i64,
+    next_month_start_ts: i64,
+    day: String,
+    next_day: String,
+    month_start: String,
+    next_month_start: String,
+}
+
+impl LimitPeriodBounds {
+    fn for_local_now<Tz: TimeZone>(now: chrono::DateTime<Tz>) -> Result<Self, AppError> {
+        use chrono::Datelike;
+
+        let tz = now.timezone();
+        let today = now.date_naive();
+        let overflow = || AppError::Message("Spend-limit date range overflow".to_string());
+        let tomorrow = today.succ_opt().ok_or_else(overflow)?;
+        let month_start = today.with_day(1).ok_or_else(overflow)?;
+        let next_month_start = if today.month() == 12 {
+            NaiveDate::from_ymd_opt(today.year() + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1)
+        }
+        .ok_or_else(overflow)?;
+
+        let start_ts = |day: NaiveDate| -> Result<i64, AppError> {
+            local_day_start(&tz, day)
+                .map(|dt| dt.timestamp())
+                .ok_or_else(|| AppError::Message(format!("No valid local start time for {day}")))
+        };
+        let ymd = |day: NaiveDate| day.format("%Y-%m-%d").to_string();
+
+        Ok(Self {
+            day_start_ts: start_ts(today)?,
+            next_day_start_ts: start_ts(tomorrow)?,
+            month_start_ts: start_ts(month_start)?,
+            next_month_start_ts: start_ts(next_month_start)?,
+            day: ymd(today),
+            next_day: ymd(tomorrow),
+            month_start: ymd(month_start),
+            next_month_start: ymd(next_month_start),
         })
     }
 }
@@ -4147,6 +4237,341 @@ mod tests {
         let result = find_model_pricing_row(&conn, "unknown-model-123")?;
         assert!(result.is_none(), "不应该匹配不存在的模型");
 
+        Ok(())
+    }
+
+    // ===== check_provider_limits =====
+
+    fn local_dt(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+    ) -> chrono::DateTime<Local> {
+        match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {
+            chrono::LocalResult::Single(dt) => dt,
+            chrono::LocalResult::Ambiguous(earliest, _) => earliest,
+            chrono::LocalResult::None => panic!("valid local datetime"),
+        }
+    }
+
+    fn insert_limit_provider(
+        conn: &Connection,
+        id: &str,
+        app_type: &str,
+        meta: serde_json::Value,
+    ) -> Result<(), AppError> {
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES (?1, ?2, ?1, '{}', ?3)",
+            params![id, app_type, meta.to_string()],
+        )?;
+        Ok(())
+    }
+
+    fn insert_cost_log(
+        conn: &Connection,
+        request_id: &str,
+        app_type: &str,
+        provider_id: &str,
+        created_at: i64,
+        cost: &str,
+    ) -> Result<(), AppError> {
+        insert_usage_log(
+            conn,
+            request_id,
+            app_type,
+            provider_id,
+            "model-x",
+            "proxy",
+            created_at,
+            10,
+            10,
+            0,
+            0,
+            200,
+            cost,
+        )
+    }
+
+    fn insert_cost_rollup(
+        conn: &Connection,
+        date: &str,
+        app_type: &str,
+        provider_id: &str,
+        cost: &str,
+    ) -> Result<(), AppError> {
+        conn.execute(
+            "INSERT INTO usage_daily_rollups (
+                date, app_type, provider_id, model,
+                request_count, success_count, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+            ) VALUES (?, ?, ?, 'model-x', 1, 1, 10, 10, 0, 0, ?, 100)",
+            params![date, app_type, provider_id, cost],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn provider_limits_sum_today_and_month_for_provider() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = local_dt(2026, 3, 15, 12, 0, 0);
+        {
+            let conn = lock_conn!(db.conn);
+            insert_limit_provider(
+                &conn,
+                "p1",
+                "claude",
+                serde_json::json!({ "limitDailyUsd": "3.5", "limitMonthlyUsd": "10" }),
+            )?;
+
+            // Counted today (and this month)
+            insert_cost_log(
+                &conn,
+                "today-1",
+                "claude",
+                "p1",
+                now.timestamp() - 3600,
+                "2.5",
+            )?;
+            let day_start = local_dt(2026, 3, 15, 0, 0, 0).timestamp();
+            insert_cost_log(&conn, "today-start", "claude", "p1", day_start, "1.0")?;
+            // Counted this month only
+            insert_cost_log(&conn, "yesterday", "claude", "p1", day_start - 1, "4.0")?;
+            insert_cost_rollup(&conn, "2026-03-10", "claude", "p1", "0.5")?;
+            // Never counted: previous month, next month, other provider, other app types
+            let feb = local_dt(2026, 2, 28, 23, 0, 0).timestamp();
+            insert_cost_log(&conn, "prev-month", "claude", "p1", feb, "100")?;
+            insert_cost_rollup(&conn, "2026-02-20", "claude", "p1", "20")?;
+            let next_month = local_dt(2026, 4, 1, 0, 0, 0).timestamp();
+            insert_cost_log(&conn, "next-month", "claude", "p1", next_month, "50")?;
+            insert_cost_log(
+                &conn,
+                "other-provider",
+                "claude",
+                "p2",
+                now.timestamp(),
+                "7",
+            )?;
+            insert_cost_log(&conn, "other-app", "codex", "p1", now.timestamp(), "9")?;
+            // Exact app_type comparison: claude-desktop rows are not folded in.
+            insert_cost_log(
+                &conn,
+                "desktop",
+                "claude-desktop",
+                "p1",
+                now.timestamp(),
+                "3",
+            )?;
+        }
+
+        let status = db.check_provider_limits_at("p1", "claude", now)?;
+        assert_eq!(status.provider_id, "p1");
+        assert_eq!(status.daily_usage, "3.500000");
+        assert_eq!(status.daily_limit.as_deref(), Some("3.50"));
+        assert!(
+            status.daily_exceeded,
+            "usage equal to the limit is exceeded"
+        );
+        assert_eq!(status.monthly_usage, "8.000000");
+        assert_eq!(status.monthly_limit.as_deref(), Some("10.00"));
+        assert!(!status.monthly_exceeded);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_limits_ignore_non_positive_and_non_finite_limits() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = local_dt(2026, 3, 15, 12, 0, 0);
+        let invalid = ["0", "-1", "NaN", "nan", "inf", "-inf", "abc", ""];
+        {
+            let conn = lock_conn!(db.conn);
+            for (i, limit) in invalid.iter().enumerate() {
+                insert_limit_provider(
+                    &conn,
+                    &format!("p{i}"),
+                    "claude",
+                    serde_json::json!({ "limitDailyUsd": limit, "limitMonthlyUsd": limit }),
+                )?;
+            }
+        }
+
+        for (i, limit) in invalid.iter().enumerate() {
+            let status = db.check_provider_limits_at(&format!("p{i}"), "claude", now)?;
+            assert_eq!(status.daily_limit, None, "daily limit {limit:?} is ignored");
+            assert!(!status.daily_exceeded, "daily limit {limit:?}");
+            assert_eq!(status.monthly_limit, None, "monthly limit {limit:?}");
+            assert!(!status.monthly_exceeded, "monthly limit {limit:?}");
+        }
+
+        // Unknown provider: no limits, no error.
+        let missing = db.check_provider_limits_at("missing", "claude", now)?;
+        assert_eq!(missing.daily_limit, None);
+        assert!(!missing.daily_exceeded);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_limits_month_start_boundary() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = local_dt(2026, 4, 10, 12, 0, 0);
+        let month_start = local_dt(2026, 4, 1, 0, 0, 0).timestamp();
+        {
+            let conn = lock_conn!(db.conn);
+            insert_limit_provider(
+                &conn,
+                "p1",
+                "codex",
+                serde_json::json!({ "limitMonthlyUsd": "1" }),
+            )?;
+            insert_cost_log(&conn, "at-start", "codex", "p1", month_start, "1.25")?;
+            insert_cost_log(&conn, "before-start", "codex", "p1", month_start - 1, "2")?;
+            insert_cost_rollup(&conn, "2026-04-01", "codex", "p1", "0.25")?;
+            insert_cost_rollup(&conn, "2026-03-31", "codex", "p1", "4")?;
+        }
+
+        let status = db.check_provider_limits_at("p1", "codex", now)?;
+        assert_eq!(status.monthly_usage, "1.500000");
+        assert!(status.monthly_exceeded);
+        assert_eq!(status.daily_usage, "0.000000");
+        assert_eq!(status.daily_limit, None);
+        assert!(!status.daily_exceeded);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_limits_propagate_query_errors() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DROP TABLE usage_daily_rollups", [])?;
+        }
+        let result = db.check_provider_limits_at("p1", "claude", local_dt(2026, 3, 15, 12, 0, 0));
+        assert!(
+            matches!(result, Err(AppError::Database(_))),
+            "a failing query must not read as $0 spent, got {result:?}"
+        );
+        Ok(())
+    }
+
+    /// Test-only zone: UTC-4 until local 2026-09-06 00:00, where local
+    /// 00:00-01:00 does not exist, then UTC-3 (a spring-forward at midnight, as
+    /// in America/Santiago). A unit struct so `from_offset` can rebuild it.
+    #[derive(Debug, Clone, Copy)]
+    struct MidnightGapZone;
+
+    impl MidnightGapZone {
+        fn before() -> chrono::FixedOffset {
+            chrono::FixedOffset::east_opt(-4 * 3600).expect("offset")
+        }
+        fn after() -> chrono::FixedOffset {
+            chrono::FixedOffset::east_opt(-3 * 3600).expect("offset")
+        }
+        fn gap_start_local() -> chrono::NaiveDateTime {
+            NaiveDate::from_ymd_opt(2026, 9, 6)
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                .expect("date")
+        }
+    }
+
+    impl TimeZone for MidnightGapZone {
+        type Offset = chrono::FixedOffset;
+
+        fn from_offset(_offset: &chrono::FixedOffset) -> Self {
+            MidnightGapZone
+        }
+
+        fn offset_from_local_date(
+            &self,
+            local: &NaiveDate,
+        ) -> chrono::LocalResult<chrono::FixedOffset> {
+            match local.and_hms_opt(12, 0, 0) {
+                Some(noon) => self.offset_from_local_datetime(&noon),
+                None => chrono::LocalResult::None,
+            }
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &chrono::NaiveDateTime,
+        ) -> chrono::LocalResult<chrono::FixedOffset> {
+            let gap_start = Self::gap_start_local();
+            if *local < gap_start {
+                chrono::LocalResult::Single(Self::before())
+            } else if *local < gap_start + chrono::Duration::hours(1) {
+                chrono::LocalResult::None
+            } else {
+                chrono::LocalResult::Single(Self::after())
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> chrono::FixedOffset {
+            match utc.and_hms_opt(0, 0, 0) {
+                Some(midnight) => self.offset_from_utc_datetime(&midnight),
+                None => Self::before(),
+            }
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> chrono::FixedOffset {
+            // Local 00:00 at UTC-4 is 04:00 UTC.
+            if *utc < Self::gap_start_local() + chrono::Duration::hours(4) {
+                Self::before()
+            } else {
+                Self::after()
+            }
+        }
+    }
+
+    #[test]
+    fn provider_limits_day_start_steps_over_midnight_dst_gap() -> Result<(), AppError> {
+        let gap_day = NaiveDate::from_ymd_opt(2026, 9, 6).expect("date");
+        let start = local_day_start(&MidnightGapZone, gap_day).expect("gap day has a start");
+        assert_eq!(start.date_naive(), gap_day, "start stays on its own day");
+        assert_eq!(start.hour(), 1, "first valid instant after the gap");
+        assert_eq!(start.offset(), &MidnightGapZone::after());
+
+        // A day without a gap starts at midnight.
+        let normal = NaiveDate::from_ymd_opt(2026, 9, 5).expect("date");
+        let normal_start = local_day_start(&MidnightGapZone, normal).expect("start");
+        assert_eq!(normal_start.hour(), 0);
+
+        let utc = |y, m, d, h| {
+            chrono::Utc
+                .with_ymd_and_hms(y, m, d, h, 0, 0)
+                .single()
+                .expect("utc")
+                .timestamp()
+        };
+        // Noon local on the gap day.
+        let now = MidnightGapZone.from_utc_datetime(
+            &NaiveDate::from_ymd_opt(2026, 9, 6)
+                .and_then(|d| d.and_hms_opt(15, 0, 0))
+                .expect("utc"),
+        );
+        let bounds = LimitPeriodBounds::for_local_now(now)?;
+        assert_eq!(bounds.day_start_ts, utc(2026, 9, 6, 4));
+        assert_eq!(bounds.next_day_start_ts, utc(2026, 9, 7, 3));
+        assert_eq!(bounds.month_start_ts, utc(2026, 9, 1, 4));
+        assert_eq!(bounds.next_month_start_ts, utc(2026, 10, 1, 3));
+        assert_eq!(bounds.day, "2026-09-06");
+        assert_eq!(bounds.next_day, "2026-09-07");
+        assert_eq!(bounds.month_start, "2026-09-01");
+        assert_eq!(bounds.next_month_start, "2026-10-01");
+        Ok(())
+    }
+
+    #[test]
+    fn provider_limits_bounds_roll_over_the_year() -> Result<(), AppError> {
+        let bounds = LimitPeriodBounds::for_local_now(local_dt(2026, 12, 31, 18, 0, 0))?;
+        assert_eq!(bounds.next_day, "2027-01-01");
+        assert_eq!(bounds.month_start, "2026-12-01");
+        assert_eq!(bounds.next_month_start, "2027-01-01");
+        assert_eq!(
+            bounds.next_month_start_ts,
+            local_dt(2027, 1, 1, 0, 0, 0).timestamp()
+        );
         Ok(())
     }
 }

@@ -71,6 +71,8 @@ export const handlers = [
 
   http.post(`${TAURI_ENDPOINT}/take_pending_deeplinks`, () => success([])),
 
+  http.post(`${TAURI_ENDPOINT}/get_latest_stream_checks`, () => success([])),
+
   http.post(`${TAURI_ENDPOINT}/get_opencode_live_provider_ids`, () =>
     success(getLiveProviderIds("opencode")),
   ),
