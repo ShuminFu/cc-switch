@@ -364,6 +364,8 @@ mod tests {
         for name in [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST] {
             assert_eq!(store.key(name), s3_key(&settings, name));
         }
+        // No directories: an auto upload sends a single manifest GET.
+        assert!(!store.has_directories());
     }
 
     #[test]

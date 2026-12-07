@@ -386,5 +386,8 @@ mod tests {
             store.dir_segs,
             remote_dir_segments(&settings, RemoteLayout::Current)
         );
+        // WebDAV collections must exist before a write: an auto upload whose
+        // manifest GET finds nothing runs the directory check (SYNC-26).
+        assert!(store.has_directories());
     }
 }
