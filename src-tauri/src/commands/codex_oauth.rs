@@ -13,6 +13,11 @@ use tauri::State;
 use tokio::sync::RwLock;
 
 /// Codex OAuth 认证状态
+///
+/// `CodexOAuthManager` 内部的每个字段都有各自的锁，持有外层读锁即可并发调用它的方法。
+/// 外层写锁只用作屏障：remove-account / set-default / logout 取写锁，等待进行中的 token 刷新
+/// （网络请求之后才写入 token 缓存）全部结束，避免被删除的账号随刷新"复活"。
+/// 不要跨网络 I/O 持有外层写锁：代理转发的每个 Codex OAuth 请求都要取读锁，会被一并阻塞。
 pub struct CodexOAuthState(pub Arc<RwLock<CodexOAuthManager>>);
 
 /// 查询 Codex OAuth (ChatGPT Plus/Pro) 订阅额度

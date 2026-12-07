@@ -1,7 +1,7 @@
 use tauri::State;
 
 use crate::commands::codex_oauth::CodexOAuthState;
-use crate::commands::copilot::CopilotAuthState;
+use crate::commands::copilot::{copilot_poll_inner, CopilotAuthState};
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthError;
 use crate::proxy::providers::copilot_auth::{
     CopilotAuthError, GitHubAccount, GitHubDeviceCodeResponse,
@@ -107,6 +107,15 @@ pub async fn auth_start_login(
     }
 }
 
+/// Codex 设备码轮询：只取外层读锁（理由同 [`CopilotAuthState`]）。
+pub(crate) async fn codex_poll_inner(
+    state: &CodexOAuthState,
+    device_code: &str,
+) -> Result<Option<GitHubAccount>, CodexOAuthError> {
+    let auth_manager = state.0.read().await;
+    auth_manager.poll_for_token(device_code).await
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn auth_poll_for_account(
     auth_provider: String,
@@ -118,13 +127,15 @@ pub async fn auth_poll_for_account(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
-            match auth_manager
-                .poll_for_token(&device_code, github_domain.as_deref())
-                .await
-            {
+            match copilot_poll_inner(&copilot_state, &device_code, github_domain.as_deref()).await {
                 Ok(account) => {
-                    let default_account_id = auth_manager.get_status().await.default_account_id;
+                    let default_account_id = copilot_state
+                        .0
+                        .read()
+                        .await
+                        .get_status()
+                        .await
+                        .default_account_id;
                     Ok(account.map(|account| {
                         map_account(auth_provider, account, default_account_id.as_deref())
                     }))
@@ -133,19 +144,22 @@ pub async fn auth_poll_for_account(
                 Err(e) => Err(e.to_string()),
             }
         }
-        AUTH_PROVIDER_CODEX_OAUTH => {
-            let auth_manager = codex_state.0.write().await;
-            match auth_manager.poll_for_token(&device_code).await {
-                Ok(account) => {
-                    let default_account_id = auth_manager.get_status().await.default_account_id;
-                    Ok(account.map(|account| {
-                        map_account(auth_provider, account, default_account_id.as_deref())
-                    }))
-                }
-                Err(CodexOAuthError::AuthorizationPending) => Ok(None),
-                Err(e) => Err(e.to_string()),
+        AUTH_PROVIDER_CODEX_OAUTH => match codex_poll_inner(&codex_state, &device_code).await {
+            Ok(account) => {
+                let default_account_id = codex_state
+                    .0
+                    .read()
+                    .await
+                    .get_status()
+                    .await
+                    .default_account_id;
+                Ok(account.map(|account| {
+                    map_account(auth_provider, account, default_account_id.as_deref())
+                }))
             }
-        }
+            Err(CodexOAuthError::AuthorizationPending) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        },
         _ => unreachable!(),
     }
 }
@@ -301,5 +315,37 @@ pub async fn auth_logout(
             auth_manager.clear_auth().await.map_err(|e| e.to_string())
         }
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn codex_poll_does_not_need_exclusive_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = CodexOAuthState(Arc::new(RwLock::new(CodexOAuthManager::new(
+            dir.path().into(),
+        ))));
+
+        // 模拟代理转发持有的读锁：轮询若取写锁会一直等待直到超时
+        let _reader = state.0.read().await;
+
+        // 未知的 device code 在任何网络 I/O 之前就失败
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            codex_poll_inner(&state, "unknown-device-code"),
+        )
+        .await
+        .expect("the poll must not wait for an exclusive lock");
+        assert!(
+            matches!(result, Err(CodexOAuthError::TokenFetchFailed(_))),
+            "unexpected result: {result:?}"
+        );
     }
 }

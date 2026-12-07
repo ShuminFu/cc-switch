@@ -3,15 +3,32 @@
 //! 提供 Copilot OAuth 认证相关的 Tauri 命令，支持多账号管理。
 
 use crate::proxy::providers::copilot_auth::{
-    CopilotAuthManager, CopilotAuthStatus, CopilotModel, CopilotUsageResponse, GitHubAccount,
-    GitHubDeviceCodeResponse,
+    CopilotAuthError, CopilotAuthManager, CopilotAuthStatus, CopilotModel, CopilotUsageResponse,
+    GitHubAccount, GitHubDeviceCodeResponse,
 };
 use std::sync::Arc;
 use tauri::State;
 use tokio::sync::RwLock;
 
 /// Copilot 认证状态
+///
+/// `CopilotAuthManager` 内部的每个字段都有各自的锁，持有外层读锁即可并发调用它的方法。
+/// 外层写锁只用作屏障：remove-account / set-default / logout 取写锁，等待进行中的 token 刷新
+/// （网络请求之后才写入 token 缓存）全部结束，避免被删除的账号随刷新"复活"。
+/// 不要跨网络 I/O 持有外层写锁：代理转发的每个 Copilot 请求都要取读锁，会被一并阻塞。
 pub struct CopilotAuthState(pub Arc<RwLock<CopilotAuthManager>>);
+
+/// 设备码轮询：只取外层读锁。
+///
+/// 轮询要经过最多三次 GitHub 网络往返，持有写锁会让同期代理转发的 Copilot 请求排队。
+pub(crate) async fn copilot_poll_inner(
+    state: &CopilotAuthState,
+    device_code: &str,
+    domain: Option<&str>,
+) -> Result<Option<GitHubAccount>, CopilotAuthError> {
+    let auth_manager = state.0.read().await;
+    auth_manager.poll_for_token(device_code, domain).await
+}
 
 // ==================== 设备码流程 ====================
 
@@ -40,19 +57,13 @@ pub async fn copilot_poll_for_auth(
     github_domain: Option<String>,
     state: State<'_, CopilotAuthState>,
 ) -> Result<bool, String> {
-    let auth_manager = state.0.write().await;
-    match auth_manager
-        .poll_for_token(&device_code, github_domain.as_deref())
-        .await
-    {
+    match copilot_poll_inner(&state, &device_code, github_domain.as_deref()).await {
         Ok(Some(_account)) => {
             log::info!("[CopilotAuth] 用户已授权");
             Ok(true)
         }
         Ok(None) => Ok(false),
-        Err(crate::proxy::providers::copilot_auth::CopilotAuthError::AuthorizationPending) => {
-            Ok(false)
-        }
+        Err(CopilotAuthError::AuthorizationPending) => Ok(false),
         Err(e) => {
             log::error!("[CopilotAuth] 轮询失败: {e}");
             Err(e.to_string())
@@ -69,15 +80,9 @@ pub async fn copilot_poll_for_account(
     github_domain: Option<String>,
     state: State<'_, CopilotAuthState>,
 ) -> Result<Option<GitHubAccount>, String> {
-    let auth_manager = state.0.write().await;
-    match auth_manager
-        .poll_for_token(&device_code, github_domain.as_deref())
-        .await
-    {
+    match copilot_poll_inner(&state, &device_code, github_domain.as_deref()).await {
         Ok(account) => Ok(account),
-        Err(crate::proxy::providers::copilot_auth::CopilotAuthError::AuthorizationPending) => {
-            Ok(None)
-        }
+        Err(CopilotAuthError::AuthorizationPending) => Ok(None),
         Err(e) => {
             log::error!("[CopilotAuth] 轮询失败: {e}");
             Err(e.to_string())
@@ -191,4 +196,33 @@ pub async fn copilot_get_usage_for_account(
         .fetch_usage_for_account(&account_id)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn copilot_poll_does_not_need_exclusive_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = CopilotAuthState(Arc::new(RwLock::new(CopilotAuthManager::new(
+            dir.path().into(),
+        ))));
+
+        // 模拟代理转发持有的读锁：轮询若取写锁会一直等待直到超时
+        let _reader = state.0.read().await;
+
+        // 含 userinfo 的域名在任何网络 I/O 之前就被拒绝
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            copilot_poll_inner(&state, "x", Some("user@host")),
+        )
+        .await
+        .expect("the poll must not wait for an exclusive lock");
+        assert!(
+            matches!(result, Err(CopilotAuthError::InvalidDomain(_))),
+            "unexpected result: {result:?}"
+        );
+    }
 }
