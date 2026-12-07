@@ -321,6 +321,31 @@ fn detached_block_is_data(section: &str, trimmed: &str) -> bool {
     }
 }
 
+/// Start of the first top-level key line at or after the line start `from`,
+/// or `raw.len()` if there is none.
+fn next_top_level_key_start(raw: &str, from: usize) -> usize {
+    let mut offset = from;
+    for line in raw[from..].split('\n') {
+        if is_top_level_key_line(line) {
+            return offset;
+        }
+        offset += line.len() + 1;
+    }
+    raw.len()
+}
+
+/// Whether `block` (comment and blank lines) placed right after the freshly
+/// serialized `section_key` section leaves its parsed value equal to `value`.
+fn kept_block_stays_detached(
+    serialized: &str,
+    block: &str,
+    section_key: &str,
+    value: &serde_yaml::Value,
+) -> bool {
+    serde_yaml::from_str::<serde_yaml::Value>(&format!("{serialized}{block}"))
+        .is_ok_and(|doc| doc.get(section_key) == Some(value))
+}
+
 /// Find the byte range of a top-level YAML section.
 ///
 /// A YAML top-level key is a line that starts at column 0 (no leading
@@ -403,7 +428,18 @@ fn replace_yaml_section(
 ) -> Result<String, AppError> {
     let serialized = serialize_yaml_section(section_key, value)?;
 
-    if let Some((start, end)) = find_yaml_section_range(raw, section_key) {
+    if let Some((start, mut end)) = find_yaml_section_range(raw, section_key) {
+        // The comment/blank lines kept after the section must stay detached
+        // from the new text. If the new value ends in a block scalar they can
+        // be read as its content (an indented comment at or beyond the new
+        // indentation, or blank lines after a `|+` string), which would change
+        // the value. In that case drop them, as before.
+        let next_key = next_top_level_key_start(raw, end);
+        if end < next_key
+            && !kept_block_stays_detached(&serialized, &raw[end..next_key], section_key, value)
+        {
+            end = next_key;
+        }
         let mut result = String::with_capacity(raw.len());
         result.push_str(&raw[..start]);
         result.push_str(&serialized);
@@ -1745,6 +1781,41 @@ model:
             result,
             "model:\n  default: b\n# Agent settings\nagent:\n  max_turns: 1\n"
         );
+    }
+
+    #[test]
+    fn replace_section_never_lets_kept_lines_join_a_new_block_scalar() {
+        // Written with 4-space indentation: `    # note` is a comment after the
+        // block scalar. serde_yaml re-serializes with 2 spaces, where the same
+        // line would continue the scalar, so it must not be kept.
+        let yaml = "model:\n    prompt: |\n        Be brief.\n    # note\nagent:\n  max_turns: 1\n";
+        let parsed: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+        let model = parsed.get("model").unwrap();
+        let result = replace_yaml_section(yaml, "model", model).unwrap();
+        let reparsed: serde_yaml::Value = serde_yaml::from_str(&result).unwrap();
+        assert_eq!(reparsed, parsed, "comment absorbed: {result:?}");
+        assert!(result.ends_with("agent:\n  max_turns: 1\n"));
+
+        // Same at EOF.
+        let yaml = "model:\n    prompt: |\n        Be brief.\n    # note\n";
+        let parsed: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+        let result = replace_yaml_section(yaml, "model", parsed.get("model").unwrap()).unwrap();
+        let reparsed: serde_yaml::Value = serde_yaml::from_str(&result).unwrap();
+        assert_eq!(reparsed, parsed, "comment absorbed: {result:?}");
+
+        // A new `|+` value would absorb the kept blank separator line.
+        let yaml = "model:\n  default: a\n\n# Agent settings\nagent:\n  max_turns: 1\n";
+        let mut keep = serde_yaml::Mapping::new();
+        keep.insert("note".into(), "x\n\n".into());
+        let keep = serde_yaml::Value::Mapping(keep);
+        let result = replace_yaml_section(yaml, "model", &keep).unwrap();
+        let reparsed: serde_yaml::Value = serde_yaml::from_str(&result).unwrap();
+        assert_eq!(reparsed["model"], keep, "blank line absorbed: {result:?}");
+        assert_eq!(reparsed["agent"]["max_turns"].as_i64(), Some(1));
+
+        // Ordinary values still keep the header comment.
+        let result = replace_yaml_section(yaml, "model", &default_model("b")).unwrap();
+        assert!(result.contains("\n\n# Agent settings\nagent:"));
     }
 
     #[test]
