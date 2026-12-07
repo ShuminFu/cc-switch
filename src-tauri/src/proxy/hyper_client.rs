@@ -17,6 +17,14 @@ use std::time::{Duration, Instant};
 /// upstream CONNECT proxy). Matches reqwest's `connect_timeout` in `http_client.rs`.
 const RAW_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Most header lines accepted in an upstream proxy's CONNECT response (after
+/// the status line, not counting the terminating blank line).
+const CONNECT_RESPONSE_MAX_HEADER_LINES: usize = 100;
+
+/// Most bytes accepted for an upstream proxy's whole CONNECT response head
+/// (status line, header lines and the terminating blank line).
+const CONNECT_RESPONSE_MAX_BYTES: u64 = 16 * 1024;
+
 /// How far the raw write path got before it failed.
 ///
 /// Decides whether the request may be replayed through the hyper-util fallback:
@@ -67,6 +75,54 @@ fn raw_error_allows_fallback(stage: RawStage, upstream_proxy_configured: bool) -
 
 fn request_timeout_error(timeout: Duration) -> ProxyError {
     ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs()))
+}
+
+/// Strip the brackets `url::Url::host_str` and `http::Uri::host` keep around
+/// an IPv6 literal (`[::1]` → `::1`).
+///
+/// Socket connects and TLS server names need the bare address; the CONNECT
+/// request line and the `Host` header keep the bracketed form.
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// `Proxy-Authorization` value (`Basic …`) for the userinfo of an upstream
+/// proxy URL, or `None` when the URL carries no credentials.
+///
+/// `url::Url::username()`/`password()` return the percent-encoded form, and the
+/// settings UI builds the URL through the WHATWG `URL` setters, which encode
+/// characters such as `@ : / # ?` and non-ASCII. Decode them like reqwest does
+/// for the same URL, so every client sends the credentials the user typed.
+fn proxy_basic_auth(parsed: &url::Url) -> Option<String> {
+    use base64::Engine;
+    use percent_encoding::percent_decode_str;
+
+    if parsed.username().is_empty() && parsed.password().is_none() {
+        return None;
+    }
+    let username = percent_decode_str(parsed.username()).decode_utf8_lossy();
+    let password = percent_decode_str(parsed.password().unwrap_or("")).decode_utf8_lossy();
+    let encoded =
+        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+    Some(format!("Basic {encoded}"))
+}
+
+/// Status code of a CONNECT response status line (`HTTP/1.x <code> [reason]`).
+///
+/// The reason phrase is optional (some proxies omit it), and any 2xx means the
+/// tunnel is up. Returns `None` when the line is not an HTTP/1.x status line.
+fn parse_connect_status(line: &str) -> Option<u16> {
+    let mut parts = line.split_ascii_whitespace();
+    if !parts.next()?.starts_with("HTTP/1.") {
+        return None;
+    }
+    let code = parts.next()?;
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    code.parse().ok()
 }
 
 /// `TcpStream::connect` bounded by [`RAW_CONNECT_TIMEOUT`].
@@ -312,9 +368,9 @@ impl ProxyResponse {
 /// 1. Primary: raw HTTP/1.1 write via TLS stream with exact original header casing
 ///    (from `OriginalHeaderCases` captured by peek in server.rs), then hand off to
 ///    hyper for response parsing.
-/// 2. Fallback: hyper-util Client with `title_case_headers(true)` when raw write
-///    isn't feasible (e.g., missing original cases), or when the raw path failed
-///    before writing any request byte and no upstream proxy is configured.
+/// 2. Fallback: hyper-util Client with `title_case_headers(true)` when no upstream
+///    proxy is configured and either no original cases were captured or the raw
+///    path failed before writing any request byte.
 ///    Errors after the request was written are never replayed.
 ///
 /// `timeout` bounds the whole call: the fallback only gets what the raw attempt
@@ -326,6 +382,8 @@ impl ProxyResponse {
 /// `proxy_url`: optional upstream HTTP proxy URL (e.g. `http://127.0.0.1:7890`).
 /// When set, the raw write path uses HTTP CONNECT tunneling through the proxy,
 /// so header-case preservation works even when an upstream proxy is configured.
+/// The raw path is then always taken (lowercase header names when nothing was
+/// captured), because the fallback client would bypass the proxy.
 pub async fn send_request(
     uri: http::Uri,
     method: http::Method,
@@ -338,11 +396,11 @@ pub async fn send_request(
     let started = Instant::now();
 
     // Extract our own OriginalHeaderCases if available
-    let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
-    let has_cases = original_cases
-        .as_ref()
-        .map(|c| !c.cases.is_empty())
-        .unwrap_or(false);
+    let original_cases = original_extensions
+        .get::<OriginalHeaderCases>()
+        .filter(|cases| !cases.cases.is_empty())
+        .cloned();
+    let has_cases = original_cases.is_some();
 
     log::debug!(
         "[HyperClient] Sending request: uri={uri}, header_count={}, \
@@ -352,10 +410,16 @@ pub async fn send_request(
         proxy_url,
     );
 
-    if let Some(original_cases) = original_cases
-        .as_ref()
-        .filter(|cases| !cases.cases.is_empty())
-    {
+    // Only the raw path honours an upstream proxy (CONNECT tunnel); the hyper-util
+    // fallback would connect directly. So with a proxy configured, take the raw
+    // path even when nothing was captured, emitting every header name in lowercase.
+    let raw_cases = match original_cases {
+        Some(cases) => Some(cases),
+        None if proxy_url.is_some() => Some(OriginalHeaderCases::default()),
+        None => None,
+    };
+
+    if let Some(original_cases) = raw_cases.as_ref() {
         // Primary path: use raw write + hyper handshake for exact header casing
         let result = tokio::time::timeout(
             timeout,
@@ -389,7 +453,10 @@ pub async fn send_request(
         return Err(request_timeout_error(timeout));
     }
 
-    // Fallback: hyper-util Client (title-case headers, no proxy support)
+    // Fallback: hyper-util Client (title-case headers, no proxy support). Never
+    // reached with an upstream proxy: the raw path above handles those requests
+    // and its errors never fall back.
+    debug_assert!(proxy_url.is_none());
     let mut req = http::Request::builder()
         .method(method)
         .uri(&uri)
@@ -492,14 +559,15 @@ async fn send_raw_request(
     // Build raw HTTP request bytes
     let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
 
-    // Establish TCP connection — either direct or through HTTP CONNECT proxy
+    // Establish TCP connection — either direct or through HTTP CONNECT proxy.
+    // `host` keeps an IPv6 literal's brackets, as the CONNECT line needs them.
     let stream = if let Some(proxy) = proxy_url {
         connect_via_proxy(proxy, host, port)
             .await
             .map_err(RawSendError::before_write)?
     } else {
         ProxyStream::Tcp(
-            connect_tcp_with_timeout(host, port, "TCP")
+            connect_tcp_with_timeout(strip_ipv6_brackets(host), port, "TCP")
                 .await
                 .map_err(RawSendError::before_write)?,
         )
@@ -508,11 +576,12 @@ async fn send_raw_request(
     if scheme == "https" {
         let tls_connector = global_tls_connector();
         let server_name =
-            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| {
-                RawSendError::before_write(ProxyError::ForwardFailed(format!(
-                    "Invalid server name: {e}"
-                )))
-            })?;
+            rustls::pki_types::ServerName::try_from(strip_ipv6_brackets(host).to_string())
+                .map_err(|e| {
+                    RawSendError::before_write(ProxyError::ForwardFailed(format!(
+                        "Invalid server name: {e}"
+                    )))
+                })?;
         let tls_stream = tls_connector
             .connect(server_name, stream)
             .await
@@ -559,35 +628,32 @@ where
 ///
 /// 1. Connect TCP to the proxy server (TLS-wrapped when `https://` proxy)
 /// 2. Send `CONNECT host:port HTTP/1.1` with optional `Proxy-Authorization`
-/// 3. Read the proxy's 200 response (407 → `AuthError`)
+/// 3. Read the proxy's 2xx response (407 → `AuthError`)
 /// 4. Return the tunneled stream (ready for target TLS handshake + raw write)
+///
+/// `target_host` is used verbatim in the CONNECT line and `Host` header, so an
+/// IPv6 literal must keep its brackets (`[::1]`).
 async fn connect_via_proxy(
     proxy_url: &str,
     target_host: &str,
     target_port: u16,
 ) -> Result<ProxyStream, ProxyError> {
-    use base64::Engine;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncWriteExt, BufReader};
 
     let parsed = url::Url::parse(proxy_url)
         .map_err(|e| ProxyError::ForwardFailed(format!("Invalid proxy URL: {e}")))?;
 
     let proxy_host = parsed
         .host_str()
+        .map(strip_ipv6_brackets)
         .ok_or_else(|| ProxyError::ForwardFailed("Proxy URL has no host".into()))?;
     let proxy_port = parsed
         .port()
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
 
-    // Build Proxy-Authorization header if credentials are present
-    let proxy_auth = if !parsed.username().is_empty() {
-        let password = parsed.password().unwrap_or("");
-        let credentials = format!("{}:{}", parsed.username(), password);
-        let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
-        Some(format!("Proxy-Authorization: Basic {encoded}\r\n"))
-    } else {
-        None
-    };
+    // Build Proxy-Authorization header if credentials are present.
+    // Never log this value: it carries the decoded credentials.
+    let proxy_auth = proxy_basic_auth(&parsed);
 
     // Connect to the proxy
     let tcp = connect_tcp_with_timeout(proxy_host, proxy_port, "Proxy TCP").await?;
@@ -612,7 +678,9 @@ async fn connect_via_proxy(
          Host: {target_host}:{target_port}\r\n"
     );
     if let Some(auth) = &proxy_auth {
+        connect_req.push_str("Proxy-Authorization: ");
         connect_req.push_str(auth);
+        connect_req.push_str("\r\n");
     }
     connect_req.push_str("\r\n");
 
@@ -625,49 +693,87 @@ async fn connect_via_proxy(
         .await
         .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT flush failed: {e}")))?;
 
-    // Read the proxy's response status line
-    let mut reader = BufReader::new(&mut stream);
-    let mut status_line = String::new();
-    reader
-        .read_line(&mut status_line)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT read failed: {e}")))?;
-
-    // Expect "HTTP/1.1 200 ..." or "HTTP/1.0 200 ..."
-    if !status_line.contains(" 200 ") {
-        if status_line.contains(" 407 ") {
-            return Err(ProxyError::AuthError(format!(
-                "Proxy authentication required (407): {}",
-                status_line.trim()
-            )));
-        }
-        return Err(ProxyError::ForwardFailed(format!(
-            "Proxy CONNECT rejected: {}",
-            status_line.trim()
-        )));
-    }
-
-    // Drain remaining response headers (until empty line)
-    loop {
-        let mut line = String::new();
-        reader
-            .read_line(&mut line)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT header read: {e}")))?;
-        if line.trim().is_empty() {
-            break;
-        }
-    }
-    // BufReader might have buffered data; drop it to get raw stream back.
-    // Since CONNECT response is headers-only (no body), and we read until \r\n\r\n,
-    // the BufReader buffer should be empty at this point.
-    drop(reader);
+    // Read the proxy's response head. BufReader might buffer data past it; drop it
+    // to get the raw stream back. A CONNECT response is headers-only (no body) and
+    // the target does not speak first, so nothing beyond the head is expected.
+    read_connect_response(BufReader::new(&mut stream)).await?;
 
     log::debug!(
         "[HyperClient] CONNECT tunnel established via {proxy_host}:{proxy_port} -> {target_host}:{target_port}"
     );
 
     Ok(stream)
+}
+
+/// Read and check an upstream proxy's CONNECT response head.
+///
+/// Any 2xx status establishes the tunnel; 407 → `AuthError`; anything else →
+/// `ForwardFailed`. The remaining header lines are drained up to the blank line,
+/// bounded by [`CONNECT_RESPONSE_MAX_HEADER_LINES`] and
+/// [`CONNECT_RESPONSE_MAX_BYTES`].
+async fn read_connect_response<R>(reader: R) -> Result<(), ProxyError>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+
+    let mut limited = reader.take(CONNECT_RESPONSE_MAX_BYTES);
+
+    let status_line = read_connect_response_line(&mut limited).await?;
+    match parse_connect_status(&status_line) {
+        Some(200..=299) => {}
+        Some(407) => {
+            return Err(ProxyError::AuthError(format!(
+                "Proxy authentication required (407): {}",
+                status_line.trim()
+            )));
+        }
+        _ => {
+            return Err(ProxyError::ForwardFailed(format!(
+                "Proxy CONNECT rejected: {}",
+                status_line.trim()
+            )));
+        }
+    }
+
+    // Drain the remaining response headers (until the blank line).
+    for _ in 0..=CONNECT_RESPONSE_MAX_HEADER_LINES {
+        let line = read_connect_response_line(&mut limited).await?;
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+    }
+    Err(ProxyError::ForwardFailed(format!(
+        "Proxy CONNECT response has more than {CONNECT_RESPONSE_MAX_HEADER_LINES} header lines"
+    )))
+}
+
+/// Read one `\n`-terminated line of a CONNECT response head.
+async fn read_connect_response_line<R>(
+    reader: &mut tokio::io::Take<R>,
+) -> Result<String, ProxyError>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    use tokio::io::AsyncBufReadExt;
+
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .await
+        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT read failed: {e}")))?;
+    if line.ends_with('\n') {
+        return Ok(line);
+    }
+    if reader.limit() == 0 {
+        Err(ProxyError::ForwardFailed(format!(
+            "Proxy CONNECT response head exceeds {CONNECT_RESPONSE_MAX_BYTES} bytes"
+        )))
+    } else {
+        Err(ProxyError::ForwardFailed(
+            "Proxy closed the connection during CONNECT".into(),
+        ))
+    }
 }
 
 /// Lazily-initialized TLS connector for raw connections.
@@ -943,9 +1049,9 @@ mod tests {
     use tokio::io::AsyncReadExt;
     use tokio::net::{TcpListener, TcpStream};
 
-    /// Read one HTTP/1.1 request (head plus `Content-Length` body).
-    /// Returns `false` if the peer closed the connection before it was complete.
-    async fn read_full_request(sock: &mut TcpStream) -> bool {
+    /// Read one HTTP/1.1 message (head plus `Content-Length` body) as text.
+    /// Returns `None` if the peer closed the connection before it was complete.
+    async fn read_http_message(sock: &mut TcpStream) -> Option<String> {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
@@ -957,14 +1063,20 @@ mod tests {
                     .and_then(|v| v.trim().parse::<usize>().ok())
                     .unwrap_or(0);
                 if buf.len() >= head_end + 4 + content_length {
-                    return true;
+                    return Some(String::from_utf8_lossy(&buf).into_owned());
                 }
             }
             match sock.read(&mut chunk).await {
-                Ok(0) | Err(_) => return false,
+                Ok(0) | Err(_) => return None,
                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
             }
         }
+    }
+
+    /// Read one HTTP/1.1 request (head plus `Content-Length` body).
+    /// Returns `false` if the peer closed the connection before it was complete.
+    async fn read_full_request(sock: &mut TcpStream) -> bool {
+        read_http_message(sock).await.is_some()
     }
 
     /// The app installs the ring provider at startup (`lib.rs`); tests that reach
@@ -1146,5 +1258,586 @@ mod tests {
             "send_request took {elapsed:?}, budget was {timeout:?}"
         );
         server.abort();
+    }
+
+    // ---- Upstream HTTP proxy (CONNECT tunnel) ----
+
+    fn basic_auth_value(credentials: &str) -> String {
+        use base64::Engine;
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(credentials)
+        )
+    }
+
+    #[test]
+    fn proxy_basic_auth_percent_decodes_userinfo() {
+        let auth = |url: &str| proxy_basic_auth(&url::Url::parse(url).unwrap());
+
+        assert_eq!(
+            auth("http://user:p%40ss@127.0.0.1:7890"),
+            Some(basic_auth_value("user:p@ss"))
+        );
+        assert_eq!(
+            auth("http://user:pass@127.0.0.1:7890"),
+            Some(basic_auth_value("user:pass")),
+            "unencoded credentials are unchanged"
+        );
+        assert_eq!(
+            auth("http://user@127.0.0.1:7890"),
+            Some(basic_auth_value("user:"))
+        );
+        assert_eq!(auth("http://127.0.0.1:7890"), None);
+
+        // The settings UI builds the URL through the WHATWG URL setters; `url`
+        // applies the same userinfo encode set.
+        let username = "dom\\user name";
+        let password = "p@ss:/#?;=[]^| ü密码";
+        let mut url = url::Url::parse("http://127.0.0.1:7890").unwrap();
+        url.set_username(username).unwrap();
+        url.set_password(Some(password)).unwrap();
+        assert_ne!(url.password(), Some(password), "stored percent-encoded");
+        assert_eq!(
+            auth(url.as_str()),
+            Some(basic_auth_value(&format!("{username}:{password}")))
+        );
+    }
+
+    #[test]
+    fn strip_ipv6_brackets_variants() {
+        assert_eq!(strip_ipv6_brackets("[::1]"), "::1");
+        assert_eq!(strip_ipv6_brackets("[fe80::1:2]"), "fe80::1:2");
+        assert_eq!(strip_ipv6_brackets("::1"), "::1");
+        assert_eq!(strip_ipv6_brackets("127.0.0.1"), "127.0.0.1");
+        assert_eq!(strip_ipv6_brackets("example.com"), "example.com");
+        assert_eq!(strip_ipv6_brackets("[::1"), "[::1");
+        assert_eq!(strip_ipv6_brackets("::1]"), "::1]");
+
+        // Both URL types keep the brackets; the stripped host is a plain address.
+        let uri: http::Uri = "https://[::1]:8443/v1/messages".parse().unwrap();
+        assert_eq!(uri.host(), Some("[::1]"));
+        let proxy = url::Url::parse("http://[::1]:7890").unwrap();
+        assert_eq!(proxy.host_str(), Some("[::1]"));
+        assert!(strip_ipv6_brackets(uri.host().unwrap())
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok());
+        assert!(rustls::pki_types::ServerName::try_from("::1".to_string()).is_ok());
+    }
+
+    #[test]
+    fn parse_connect_status_variants() {
+        assert_eq!(
+            parse_connect_status("HTTP/1.1 200 Connection established\r\n"),
+            Some(200)
+        );
+        assert_eq!(parse_connect_status("HTTP/1.1 200\r\n"), Some(200));
+        assert_eq!(parse_connect_status("HTTP/1.0 200 OK\r\n"), Some(200));
+        assert_eq!(parse_connect_status("HTTP/1.1  204  No Content"), Some(204));
+        assert_eq!(
+            parse_connect_status("HTTP/1.1 407 Proxy Authentication Required\r\n"),
+            Some(407)
+        );
+        assert_eq!(parse_connect_status("HTTP/1.1 502 Bad Gateway"), Some(502));
+        // A reason phrase that merely contains " 200 " is not a 200.
+        assert_eq!(
+            parse_connect_status("HTTP/1.1 403 Forbidden 200 times"),
+            Some(403)
+        );
+
+        assert_eq!(parse_connect_status(""), None);
+        assert_eq!(parse_connect_status("\r\n"), None);
+        assert_eq!(parse_connect_status("HTTP/2 200"), None);
+        assert_eq!(parse_connect_status("SSH-2.0-OpenSSH 200"), None);
+        assert_eq!(parse_connect_status("HTTP/1.1"), None);
+        assert_eq!(parse_connect_status("HTTP/1.1 2000 OK"), None);
+        assert_eq!(parse_connect_status("HTTP/1.1 +20 OK"), None);
+        assert_eq!(parse_connect_status("HTTP/1.1 OK 200"), None);
+    }
+
+    fn connect_response_with_headers(header_lines: usize) -> Vec<u8> {
+        let mut reply = b"HTTP/1.1 200 Connection established\r\n".to_vec();
+        for i in 0..header_lines {
+            reply.extend_from_slice(format!("X-Pad-{i}: y\r\n").as_bytes());
+        }
+        reply.extend_from_slice(b"\r\n");
+        reply
+    }
+
+    #[tokio::test]
+    async fn read_connect_response_enforces_limits() {
+        let ok = connect_response_with_headers(CONNECT_RESPONSE_MAX_HEADER_LINES);
+        assert!(read_connect_response(ok.as_slice()).await.is_ok());
+
+        let too_many = connect_response_with_headers(CONNECT_RESPONSE_MAX_HEADER_LINES + 1);
+        let err = read_connect_response(too_many.as_slice())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProxyError::ForwardFailed(_)), "{err:?}");
+
+        let mut too_long = b"HTTP/1.1 200 OK\r\nX-Big: ".to_vec();
+        too_long.extend(std::iter::repeat_n(
+            b'y',
+            CONNECT_RESPONSE_MAX_BYTES as usize,
+        ));
+        too_long.extend_from_slice(b"\r\n\r\n");
+        let err = read_connect_response(too_long.as_slice())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ProxyError::ForwardFailed(msg) if msg.contains("exceeds")),
+            "{err:?}"
+        );
+
+        let truncated = b"HTTP/1.1 200 OK\r\nVia: x\r\n".to_vec();
+        let err = read_connect_response(truncated.as_slice())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ProxyError::ForwardFailed(msg) if msg.contains("closed")),
+            "{err:?}"
+        );
+
+        let empty: &[u8] = b"";
+        assert!(matches!(
+            read_connect_response(empty).await,
+            Err(ProxyError::ForwardFailed(_))
+        ));
+    }
+
+    /// What the fake upstream proxy saw on its single connection.
+    #[derive(Default)]
+    struct ProxyCapture {
+        /// The CONNECT request head.
+        connect_head: Option<String>,
+        /// The request sent through the tunnel (only when serving the target).
+        tunneled_request: Option<String>,
+    }
+
+    /// A one-connection fake HTTP proxy: captures the CONNECT head, replies with
+    /// `reply`, and — when `serve_target` is set — then acts as a plain-HTTP target
+    /// through the tunnel, answering `200 ok`.
+    fn spawn_fake_proxy(
+        listener: TcpListener,
+        reply: Vec<u8>,
+        serve_target: bool,
+    ) -> (
+        Arc<std::sync::Mutex<ProxyCapture>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::AsyncWriteExt;
+
+        let capture = Arc::new(std::sync::Mutex::new(ProxyCapture::default()));
+        let server_capture = capture.clone();
+        let task = tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let Some(head) = read_http_message(&mut sock).await else {
+                return;
+            };
+            server_capture.lock().unwrap().connect_head = Some(head);
+            if sock.write_all(&reply).await.is_err() || !serve_target {
+                return;
+            }
+            let Some(request) = read_http_message(&mut sock).await else {
+                return;
+            };
+            server_capture.lock().unwrap().tunneled_request = Some(request);
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        });
+        (capture, task)
+    }
+
+    async fn send_post_through_proxy(
+        target: &str,
+        proxy_url: &str,
+        extensions: http::Extensions,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let body = br#"{"model":"m","messages":[]}"#.to_vec();
+        let uri: http::Uri = target.parse().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            uri.authority().unwrap().as_str().parse().unwrap(),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers.insert("X-Api-Key", http::HeaderValue::from_static("k"));
+        send_request(
+            uri,
+            http::Method::POST,
+            headers,
+            extensions,
+            body,
+            Duration::from_secs(5),
+            Some(proxy_url),
+        )
+        .await
+    }
+
+    fn captured_cases_extensions() -> http::Extensions {
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases::from_raw_bytes(
+            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+              X-Api-Key: k\r\n\r\n",
+        ));
+        extensions
+    }
+
+    async fn assert_ok_response(result: Result<ProxyResponse, ProxyError>) {
+        let response = result.expect("request through the tunnel should succeed");
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap(), Bytes::from_static(b"ok"));
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_sends_decoded_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (capture, server) = spawn_fake_proxy(
+            listener,
+            b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec(),
+            true,
+        );
+
+        let result = send_post_through_proxy(
+            "http://upstream.test/v1/messages",
+            &format!("http://user:p%40ss@127.0.0.1:{port}"),
+            captured_cases_extensions(),
+        )
+        .await;
+        assert_ok_response(result).await;
+
+        let capture = capture.lock().unwrap();
+        let head = capture.connect_head.as_deref().unwrap();
+        assert!(
+            head.starts_with("CONNECT upstream.test:80 HTTP/1.1\r\nHost: upstream.test:80\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!(
+                "\r\nProxy-Authorization: {}\r\n",
+                basic_auth_value("user:p@ss")
+            )),
+            "{head}"
+        );
+        let request = capture.tunneled_request.as_deref().unwrap();
+        assert!(
+            request.starts_with("POST /v1/messages HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            !request.to_ascii_lowercase().contains("proxy-authorization"),
+            "{request}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_accepts_status_without_reason() {
+        for reply in [
+            &b"HTTP/1.1 200\r\n\r\n"[..],
+            &b"HTTP/1.0 200 Connection established\r\nProxy-Agent: test\r\n\r\n"[..],
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (capture, server) = spawn_fake_proxy(listener, reply.to_vec(), true);
+
+            let result = send_post_through_proxy(
+                "http://upstream.test:8080/v1/messages",
+                &format!("http://127.0.0.1:{port}"),
+                captured_cases_extensions(),
+            )
+            .await;
+            assert_ok_response(result).await;
+
+            let capture = capture.lock().unwrap();
+            let head = capture.connect_head.as_deref().unwrap();
+            assert!(!head.contains("Proxy-Authorization"), "{head}");
+            assert!(capture.tunneled_request.is_some());
+            server.abort();
+        }
+    }
+
+    async fn connect_via_fake_proxy(reply: Vec<u8>) -> Result<ProxyStream, ProxyError> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_capture, server) = spawn_fake_proxy(listener, reply, false);
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_via_proxy(&format!("http://127.0.0.1:{port}"), "upstream.test", 443),
+        )
+        .await
+        .expect("connect_via_proxy must not hang");
+        server.abort();
+        result
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_maps_407_to_auth_error() {
+        let result = connect_via_fake_proxy(
+            b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+              Proxy-Authenticate: Basic realm=\"proxy\"\r\n\r\n"
+                .to_vec(),
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(ProxyError::AuthError(msg)) if msg.contains("407")),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_maps_other_statuses_to_forward_failed() {
+        for reply in [
+            &b"HTTP/1.1 502 Bad Gateway\r\n\r\n"[..],
+            &b"HTTP/1.1 403 Forbidden 200 \r\n\r\n"[..],
+            &b"garbage\r\n\r\n"[..],
+        ] {
+            let result = connect_via_fake_proxy(reply.to_vec()).await;
+            assert!(
+                matches!(&result, Err(ProxyError::ForwardFailed(msg)) if msg.contains("rejected")),
+                "{:?}",
+                result.err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_rejects_endless_headers() {
+        let result = connect_via_fake_proxy(connect_response_with_headers(
+            CONNECT_RESPONSE_MAX_HEADER_LINES + 1,
+        ))
+        .await;
+        assert!(
+            matches!(&result, Err(ProxyError::ForwardFailed(msg)) if msg.contains("header lines")),
+            "{:?}",
+            result.err()
+        );
+
+        // A proxy that never ends its header block is cut off as well.
+        use tokio::io::AsyncWriteExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = read_http_message(&mut sock).await;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\n").await;
+            while sock.write_all(b"X-Pad: yyyyyyyyyyyyyyyy\r\n").await.is_ok() {}
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_via_proxy(&format!("http://127.0.0.1:{port}"), "upstream.test", 443),
+        )
+        .await
+        .expect("connect_via_proxy must not hang");
+        assert!(
+            matches!(&result, Err(ProxyError::ForwardFailed(_))),
+            "{:?}",
+            result.err()
+        );
+        server.abort();
+    }
+
+    /// Bind an IPv6 loopback listener, or `None` when the host has no `::1`.
+    async fn bind_ipv6_loopback() -> Option<TcpListener> {
+        match TcpListener::bind("[::1]:0").await {
+            Ok(listener) => Some(listener),
+            Err(e) => {
+                eprintln!("skipping: no IPv6 loopback ({e})");
+                None
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_ipv6_proxy_host() {
+        let Some(listener) = bind_ipv6_loopback().await else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let (capture, server) = spawn_fake_proxy(
+            listener,
+            b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec(),
+            true,
+        );
+
+        // IPv6 proxy and IPv6 target: the CONNECT line and Host keep the brackets.
+        let result = send_post_through_proxy(
+            "http://[::1]:8080/v1/messages",
+            &format!("http://[::1]:{port}"),
+            captured_cases_extensions(),
+        )
+        .await;
+        assert_ok_response(result).await;
+
+        let capture = capture.lock().unwrap();
+        let head = capture.connect_head.as_deref().unwrap();
+        assert!(
+            head.starts_with("CONNECT [::1]:8080 HTTP/1.1\r\nHost: [::1]:8080\r\n"),
+            "{head}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_keeps_ipv6_target_brackets() {
+        install_crypto_provider();
+        // Runs without host IPv6 support: only the (IPv4) proxy is contacted.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (capture, server) = spawn_fake_proxy(
+            listener,
+            b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec(),
+            true,
+        );
+        let result = send_post_through_proxy(
+            "http://[::1]:8080/v1/messages",
+            &format!("http://127.0.0.1:{port}"),
+            captured_cases_extensions(),
+        )
+        .await;
+        assert_ok_response(result).await;
+        let head = capture.lock().unwrap().connect_head.clone().unwrap();
+        assert!(
+            head.starts_with("CONNECT [::1]:8080 HTTP/1.1\r\nHost: [::1]:8080\r\n"),
+            "{head}"
+        );
+        server.abort();
+
+        // An https:// IPv6 target gets a valid TLS server name (the bare address):
+        // the attempt reaches the handshake, which fails only because the fake
+        // proxy closes the tunnel.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_capture, server) = spawn_fake_proxy(
+            listener,
+            b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec(),
+            false,
+        );
+        let result = send_post_through_proxy(
+            "https://[::1]:8443/v1/messages",
+            &format!("http://127.0.0.1:{port}"),
+            captured_cases_extensions(),
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(ProxyError::ForwardFailed(msg)) if msg.contains("TLS handshake")),
+            "{:?}",
+            result.err()
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn send_request_direct_ipv6_target_uses_raw_path() {
+        let Some(listener) = bind_ipv6_loopback().await else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let request = Arc::new(std::sync::Mutex::new(None::<String>));
+        let server_request = request.clone();
+        let server = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                if let Some(text) = read_http_message(&mut sock).await {
+                    *server_request.lock().unwrap() = Some(text);
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await;
+                }
+            }
+        });
+
+        let body = b"{}".to_vec();
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases::from_raw_bytes(
+            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nx-cUSTOM-Case: 1\r\n\r\n",
+        ));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::HOST, format!("[::1]:{port}").parse().unwrap());
+        headers.insert("x-custom-case", http::HeaderValue::from_static("1"));
+        let uri: http::Uri = format!("http://[::1]:{port}/v1/messages").parse().unwrap();
+
+        let result = send_request(
+            uri,
+            http::Method::POST,
+            headers,
+            extensions,
+            body,
+            Duration::from_secs(5),
+            None,
+        )
+        .await;
+        assert_ok_response(result).await;
+
+        // Only the raw path writes the captured casing (the fallback title-cases).
+        let request = request.lock().unwrap().clone().unwrap();
+        assert!(request.contains("\r\nx-cUSTOM-Case: 1\r\n"), "{request}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn send_request_without_captured_cases_still_uses_proxy() {
+        // A target that must never be contacted directly.
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let direct_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits = direct_hits.clone();
+        let target_server = tokio::spawn(async move {
+            while let Ok((sock, _)) = target.accept().await {
+                target_hits.fetch_add(1, Ordering::SeqCst);
+                drop(sock);
+            }
+        });
+
+        let mut empty_capture = http::Extensions::new();
+        empty_capture.insert(OriginalHeaderCases::default());
+        for extensions in [http::Extensions::new(), empty_capture] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (capture, server) = spawn_fake_proxy(
+                listener,
+                b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec(),
+                true,
+            );
+
+            let result = send_post_through_proxy(
+                &format!("http://127.0.0.1:{target_port}/v1/messages"),
+                &format!("http://127.0.0.1:{port}"),
+                extensions,
+            )
+            .await;
+            assert_ok_response(result).await;
+
+            let capture = capture.lock().unwrap();
+            let head = capture.connect_head.as_deref().unwrap();
+            assert!(
+                head.starts_with(&format!("CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\n")),
+                "{head}"
+            );
+            // Nothing was captured, so every header name goes out in lowercase.
+            let request = capture.tunneled_request.as_deref().unwrap();
+            assert!(request.contains("\r\nx-api-key: k\r\n"), "{request}");
+            assert!(
+                request.contains("\r\ncontent-type: application/json\r\n"),
+                "{request}"
+            );
+            server.abort();
+        }
+
+        assert_eq!(
+            direct_hits.load(Ordering::SeqCst),
+            0,
+            "the configured proxy must not be bypassed"
+        );
+        target_server.abort();
     }
 }
