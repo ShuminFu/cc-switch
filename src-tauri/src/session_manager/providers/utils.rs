@@ -24,14 +24,20 @@ pub(crate) const SESSION_WALK_MAX_DEPTH: usize = 16;
 /// canonical path) is visited at most once, so symlink loops terminate and a
 /// directory reachable through several links is listed once. Directories more
 /// than `max_depth` levels below `root` are not read. Unreadable entries are
-/// skipped. The result is sorted by path so callers get a stable order.
+/// skipped, and a missing root yields no files. The result is sorted by path so
+/// callers get a stable order.
 pub(crate) fn collect_files(
     root: &Path,
     max_depth: usize,
     keep: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
-    let Ok(canonical_root) = fs::canonicalize(root) else {
-        return Vec::new();
+    let canonical_root = match fs::canonicalize(root) {
+        Ok(canonical) => canonical,
+        // Some Windows volumes (RAM disks, virtual or FUSE-style drives) cannot be
+        // canonicalized even though they can be read. Walk them anyway, keyed by the
+        // root as given; the depth bound still guarantees termination.
+        Err(_) if root.is_dir() => root.to_path_buf(),
+        Err(_) => return Vec::new(),
     };
 
     let mut files = Vec::new();
