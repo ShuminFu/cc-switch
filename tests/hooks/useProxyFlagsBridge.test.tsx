@@ -37,11 +37,12 @@ describe("useProxyFlagsBridge", () => {
       providerId: "p1",
     });
 
-    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(5));
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(6));
     expect(invalidatedKeys(invalidateSpy)).toEqual(
       expect.arrayContaining([
         ["proxyStatus"],
         ["proxyTakeoverStatus"],
+        ["proxyTakeoverHealth"],
         ["autoFailoverEnabled", "claude"],
         ["failoverQueue", "claude"],
         ["availableProvidersForFailover", "claude"],
@@ -58,11 +59,12 @@ describe("useProxyFlagsBridge", () => {
 
     emitTauriEvent("proxy-flags-changed", { proxyEnabled: false });
 
-    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(5));
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(6));
     expect(invalidatedKeys(invalidateSpy)).toEqual(
       expect.arrayContaining([
         ["proxyStatus"],
         ["proxyTakeoverStatus"],
+        ["proxyTakeoverHealth"],
         ["autoFailoverEnabled"],
         ["failoverQueue"],
         ["availableProvidersForFailover"],
@@ -75,13 +77,13 @@ describe("useProxyFlagsBridge", () => {
     await flushListenerRegistration();
 
     emitTauriEvent("proxy-flags-changed", { appType: "codex" });
-    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(5));
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(6));
 
     unmount();
     emitTauriEvent("proxy-flags-changed", { appType: "codex" });
     await flushListenerRegistration();
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(5);
+    expect(invalidateSpy).toHaveBeenCalledTimes(6);
   });
 
   it("does nothing when the event is never emitted", async () => {
