@@ -75,13 +75,37 @@ where
     F: FnOnce() -> Result<T, AppError> + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(job).await.map_err(|e| {
-        AppError::localized(
-            "usage_script.js_task_failed",
-            format!("脚本执行任务失败: {e}"),
-            format!("Script execution task failed: {e}"),
-        )
-    })?
+    run_js_blocking_within(job, JS_EXEC_TIMEOUT + JS_TASK_GRACE).await
+}
+
+/// Extra time a JS phase may take past its own deadline before the caller
+/// stops waiting for it.
+const JS_TASK_GRACE: Duration = Duration::from_secs(2);
+
+/// Await `job` on the blocking pool for at most `limit`. The interrupt handler
+/// normally stops a script at its deadline; this outer bound only guarantees
+/// that the caller gets `usage_script.js_timeout` back if some path is not
+/// interruptible. It cannot stop the blocking thread itself.
+async fn run_js_blocking_within<T, F>(job: F, limit: Duration) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(job)).await {
+        Ok(joined) => joined.map_err(|e| {
+            AppError::localized(
+                "usage_script.js_task_failed",
+                format!("脚本执行任务失败: {e}"),
+                format!("Script execution task failed: {e}"),
+            )
+        })?,
+        Err(_) => {
+            log::warn!(
+                "usage script JS phase still running after {limit:?}; no longer waiting for it"
+            );
+            Err(js_timeout_error())
+        }
+    }
 }
 
 /// Create a QuickJS runtime with a heap limit and an interrupt handler that
@@ -888,6 +912,77 @@ mod tests {
         )
         .expect_err("throwing extractor");
         assert_eq!(error_key(&err), Some("usage_script.extractor_exec_failed"));
+    }
+
+    /// Catastrophic backtracking: the run time doubles with every extra "a",
+    /// so unless the regex engine polls the interrupt handler this runs for
+    /// hours past any deadline.
+    const BACKTRACKING_REGEX: &str = r#"/(a+)+$/.test("a".repeat(40) + "b")"#;
+
+    /// Runs `job` on its own thread and fails the test if it has not returned
+    /// within `limit`, so a regression fails fast instead of hanging the suite.
+    fn finishes_within<T: Send + 'static>(
+        limit: Duration,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        rx.recv_timeout(limit)
+            .unwrap_or_else(|_| panic!("JS did not return within {limit:?}"))
+    }
+
+    #[test]
+    fn regex_backtracking_in_config_times_out() {
+        let script = format!(
+            r#"({{ request: {{ url: "https://api.example.com", method: "GET", ok: {BACKTRACKING_REGEX} }} }})"#
+        );
+        let started = Instant::now();
+        let err = finishes_within(Duration::from_secs(2), move || {
+            eval_request_config(&script, deadline_in(300))
+        })
+        .expect_err("a backtracking regex must not succeed");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn regex_backtracking_in_extractor_times_out() {
+        let script = format!(
+            r#"({{
+                request: {{ url: "https://api.example.com", method: "GET" }},
+                extractor: function (response) {{ return {{ isValid: {BACKTRACKING_REGEX} }}; }}
+            }})"#
+        );
+        let started = Instant::now();
+        let err = finishes_within(Duration::from_secs(2), move || {
+            run_extractor(&script, "{}", deadline_in(300))
+        })
+        .expect_err("a backtracking regex must not succeed");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn run_js_blocking_stops_waiting_after_its_limit() {
+        let started = Instant::now();
+        let err = run_js_blocking_within(
+            || {
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(())
+            },
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("a job past the limit must not be awaited");
+        assert_eq!(error_key(&err), Some("usage_script.js_timeout"));
+        assert!(started.elapsed() < Duration::from_millis(400));
+
+        let value = run_js_blocking_within(|| Ok(7), Duration::from_secs(5))
+            .await
+            .expect("a quick job returns its value");
+        assert_eq!(value, 7);
     }
 
     #[test]
