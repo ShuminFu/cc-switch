@@ -3,7 +3,7 @@
 //! 统一处理流式和非流式 API 响应
 
 use super::{
-    content_encoding::{decompress_body, get_content_encoding},
+    content_encoding::{decompress_body_with_limit, get_content_encoding, DecodeError},
     forwarder::ActiveConnectionGuard,
     handler_config::{StreamUsageEventFilter, UsageParserConfig},
     handler_context::{RequestContext, StreamingTimeoutConfig},
@@ -74,6 +74,10 @@ pub(crate) fn strip_entity_headers_for_rebuilt_body(headers: &mut HeaderMap) {
     headers.remove(axum::http::header::TRANSFER_ENCODING);
 }
 
+/// 非流式上游响应体解压后的大小上限：压缩炸弹（几 KB 的 gzip/zstd 膨胀成数 GB）
+/// 不能在内存里无界展开。
+pub(crate) const MAX_UPSTREAM_DECODED_BYTES: usize = 256 * 1024 * 1024;
+
 /// 读取响应体并在需要时解压，确保 headers 与返回 body 一致。
 ///
 /// `body_timeout`: 整包超时。当非零时用 `tokio::time::timeout` 包住 `.bytes()` 调用，
@@ -106,30 +110,46 @@ pub(crate) async fn read_decoded_body(
         format_headers(&headers)
     );
 
-    let mut body_bytes = raw_bytes.clone();
-    let mut decoded = false;
+    let body_bytes =
+        decode_response_body(&mut headers, raw_bytes, tag, MAX_UPSTREAM_DECODED_BYTES)?;
+    Ok((headers, status, body_bytes))
+}
 
-    if let Some(encoding) = get_content_encoding(&headers) {
-        log::debug!("[{tag}] 解压非流式响应: content-encoding={encoding}");
-        match decompress_body(&encoding, &raw_bytes) {
-            Ok(Some(decompressed)) => {
-                body_bytes = Bytes::from(decompressed);
-                decoded = true;
-            }
-            // 不支持的编码：原样透传且保留 content-encoding 头，
-            // 让下游诊断/客户端知道这仍是压缩字节
-            Ok(None) => {}
-            Err(e) => {
-                log::warn!("[{tag}] 解压失败 ({encoding}): {e}，使用原始数据");
-            }
+/// 按 content-encoding 解压非流式响应体（解压结果不得超过 `max_decoded` 字节），
+/// 解压成功时剥掉已失真的实体头。
+fn decode_response_body(
+    headers: &mut HeaderMap,
+    raw_bytes: Bytes,
+    tag: &str,
+    max_decoded: usize,
+) -> Result<Bytes, ProxyError> {
+    let Some(encoding) = get_content_encoding(headers) else {
+        return Ok(raw_bytes);
+    };
+
+    log::debug!("[{tag}] 解压非流式响应: content-encoding={encoding}");
+    match decompress_body_with_limit(&encoding, &raw_bytes, max_decoded) {
+        Ok(Some(decompressed)) => {
+            strip_entity_headers_for_rebuilt_body(headers);
+            Ok(Bytes::from(decompressed))
+        }
+        // 不支持的编码：原样透传且保留 content-encoding 头，
+        // 让下游诊断/客户端知道这仍是压缩字节
+        Ok(None) => Ok(raw_bytes),
+        Err(DecodeError::TooLarge) => {
+            log::warn!(
+                "[{tag}] 上游响应解压后超过 {max_decoded} 字节 ({encoding}, 压缩体 {} 字节)，拒绝展开",
+                raw_bytes.len()
+            );
+            Err(ProxyError::ForwardFailed(
+                "upstream response too large after decompression".to_string(),
+            ))
+        }
+        Err(DecodeError::Io(e)) => {
+            log::warn!("[{tag}] 解压失败 ({encoding}): {e}，使用原始数据");
+            Ok(raw_bytes)
         }
     }
-
-    if decoded {
-        strip_entity_headers_for_rebuilt_body(&mut headers);
-    }
-
-    Ok((headers, status, body_bytes))
 }
 
 // ============================================================================
@@ -826,6 +846,70 @@ mod tests {
     use std::str::FromStr;
     use std::sync::Arc;
     use tokio::sync::RwLock;
+
+    fn gzip_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_ENCODING,
+            axum::http::HeaderValue::from_static("gzip"),
+        );
+        headers.insert(
+            axum::http::header::CONTENT_LENGTH,
+            axum::http::HeaderValue::from_static("123"),
+        );
+        headers
+    }
+
+    fn gzip(payload: &[u8]) -> Bytes {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(payload).unwrap();
+        Bytes::from(encoder.finish().unwrap())
+    }
+
+    #[test]
+    fn decode_response_body_rejects_output_over_the_cap() {
+        let mut headers = gzip_headers();
+        let raw = gzip(&vec![0u8; 64 * 1024]);
+
+        let err = decode_response_body(&mut headers, raw, "Test", 1024).unwrap_err();
+
+        assert!(
+            matches!(&err, ProxyError::ForwardFailed(msg) if msg.contains("too large")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn decode_response_body_decodes_within_the_cap_and_strips_entity_headers() {
+        let payload = br#"{"ok":true}"#;
+        let mut headers = gzip_headers();
+
+        let body = decode_response_body(&mut headers, gzip(payload), "Test", payload.len())
+            .expect("decoded body");
+
+        assert_eq!(&body[..], &payload[..]);
+        assert!(!headers.contains_key(axum::http::header::CONTENT_ENCODING));
+        assert!(!headers.contains_key(axum::http::header::CONTENT_LENGTH));
+    }
+
+    #[test]
+    fn decode_response_body_keeps_raw_bytes_for_unsupported_or_corrupt_encodings() {
+        let mut headers = gzip_headers();
+        let raw = Bytes::from_static(b"not gzip");
+        let body = decode_response_body(&mut headers, raw.clone(), "Test", 1024).unwrap();
+        assert_eq!(body, raw);
+        assert!(headers.contains_key(axum::http::header::CONTENT_ENCODING));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_ENCODING,
+            axum::http::HeaderValue::from_static("snappy"),
+        );
+        let body = decode_response_body(&mut headers, raw.clone(), "Test", 1024).unwrap();
+        assert_eq!(body, raw);
+        assert!(headers.contains_key(axum::http::header::CONTENT_ENCODING));
+    }
 
     #[test]
     fn test_strip_sse_field_accepts_optional_space() {
