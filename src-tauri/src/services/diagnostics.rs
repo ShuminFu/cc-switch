@@ -180,10 +180,11 @@ pub fn collect_diagnostics(state: &AppState, proxy: ProxyRuntime) -> Diagnostics
                 );
                 IndexMap::new()
             });
-            let current_id = crate::settings::get_current_provider(&app)
-                .filter(|id| providers.contains_key(id))
-                .or_else(|| db.get_current_provider(app.as_str()).ok().flatten());
-            summarize_app(&app, &providers, current_id.as_deref())
+            summarize_app(
+                &app,
+                &providers,
+                current_provider_id(state, &app, &providers).as_deref(),
+            )
         })
         .collect();
 
@@ -240,6 +241,23 @@ pub fn collect_diagnostics(state: &AppState, proxy: ProxyRuntime) -> Diagnostics
             .flatten()
             .is_some_and(|url| !url.trim().is_empty()),
     }
+}
+
+/// Current provider id of `app`, read without side effects: the device-local
+/// setting when it still exists, else the database flag. Additive-mode apps
+/// (OpenCode, OpenClaw, Hermes) have no current provider, like
+/// `ProviderService::current`, so a stale flag is not reported for them.
+fn current_provider_id(
+    state: &AppState,
+    app: &AppType,
+    providers: &IndexMap<String, Provider>,
+) -> Option<String> {
+    if app.is_additive_mode() {
+        return None;
+    }
+    crate::settings::get_current_provider(app)
+        .filter(|id| providers.contains_key(id))
+        .or_else(|| state.db.get_current_provider(app.as_str()).ok().flatten())
 }
 
 /// Same rule as the `is_portable_mode` command: a `portable.ini` next to the executable.
@@ -574,6 +592,11 @@ mod tests {
             .expect("save provider");
         db.set_current_provider("claude", "p1")
             .expect("set current provider");
+        // A stale `is_current` flag on an additive-mode app must not be reported.
+        db.save_provider("opencode", &secret_provider())
+            .expect("save opencode provider");
+        db.set_current_provider("opencode", "p1")
+            .expect("flag opencode provider");
         let state = AppState::new(db);
 
         let input = collect_diagnostics(&state, ProxyRuntime::default());
@@ -592,9 +615,21 @@ mod tests {
         assert_eq!(claude.app, "claude");
         assert_eq!(claude.provider_count, 1);
         assert_eq!(
+            claude.current_provider_name.as_deref(),
+            Some("Work | Relay")
+        );
+        assert_eq!(
             claude.endpoint_host.as_deref(),
             Some("https://api.example.com:8443")
         );
+        let opencode = input
+            .apps
+            .iter()
+            .find(|a| a.app == "opencode")
+            .expect("opencode row");
+        assert_eq!(opencode.provider_count, 1);
+        assert_eq!(opencode.current_provider_name, None);
+        assert_eq!(opencode.endpoint_host, None);
         assert!(!input.proxy.running);
         assert!(!input.upstream_proxy_configured);
 
