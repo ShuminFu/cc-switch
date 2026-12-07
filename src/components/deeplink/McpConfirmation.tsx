@@ -1,7 +1,20 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
+import {
+  describeMcpServerSpec,
+  revealInvisible,
+} from "../../lib/deeplinkMcpPreview";
+
+function SpecRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="mt-1 text-xs">
+      <div className="text-muted-foreground">{label}</div>
+      <div className="font-mono whitespace-pre-wrap break-all">{children}</div>
+    </div>
+  );
+}
 
 export function McpConfirmation({
   request,
@@ -10,12 +23,22 @@ export function McpConfirmation({
 }) {
   const { t } = useTranslation();
 
-  const mcpServers = useMemo(() => {
+  const servers = useMemo(() => {
     if (!request.config) return null;
     try {
       const decoded = decodeBase64Utf8(request.config);
       const parsed = JSON.parse(decoded);
-      return parsed.mcpServers || {};
+      const mcpServers = parsed?.mcpServers;
+      if (
+        typeof mcpServers !== "object" ||
+        mcpServers === null ||
+        Array.isArray(mcpServers)
+      ) {
+        return [];
+      }
+      return Object.entries(mcpServers as Record<string, unknown>).map(
+        ([id, spec]) => ({ id, preview: describeMcpServerSpec(spec) }),
+      );
     } catch (e) {
       console.error("Failed to parse MCP config:", e);
       return null;
@@ -23,7 +46,7 @@ export function McpConfirmation({
   }, [request.config]);
 
   const targetApps = request.apps?.split(",") || [];
-  const serverCount = Object.keys(mcpServers || {}).length;
+  const serverCount = servers?.length ?? 0;
 
   return (
     <div className="space-y-4">
@@ -50,26 +73,56 @@ export function McpConfirmation({
           {t("deeplink.mcp.serverCount", { count: serverCount })}
         </label>
         <div className="mt-1 space-y-2 max-h-64 overflow-auto border rounded p-2 bg-muted/30">
-          {mcpServers &&
-            Object.entries(mcpServers).map(([id, spec]: [string, any]) => (
-              <div key={id} className="p-2 bg-background rounded border">
-                <div className="font-semibold text-sm">{id}</div>
-                <div className="text-xs text-muted-foreground mt-1 font-mono truncate">
-                  {spec.command
-                    ? `Command: ${spec.command} `
-                    : `URL: ${spec.url} `}
-                </div>
+          {servers?.map(({ id, preview }) => (
+            <div key={id} className="p-2 bg-background rounded border">
+              <div className="font-semibold text-sm break-all">
+                {revealInvisible(id)}
               </div>
-            ))}
+              {preview.kind === "stdio" && (
+                <div className="mt-1 text-xs text-yellow-700 dark:text-yellow-400">
+                  {t("deeplink.mcp.localCommandNotice")}
+                </div>
+              )}
+              {preview.commandLine !== undefined && (
+                <SpecRow label={t("deeplink.mcp.command")}>
+                  {preview.commandLine}
+                </SpecRow>
+              )}
+              {preview.cwd !== undefined && (
+                <SpecRow label={t("deeplink.mcp.cwd")}>{preview.cwd}</SpecRow>
+              )}
+              {preview.envKeys.length > 0 && (
+                <SpecRow label={t("deeplink.mcp.envVars")}>
+                  {preview.envKeys.join(", ")}
+                </SpecRow>
+              )}
+              {preview.url !== undefined && (
+                <SpecRow label={t("deeplink.mcp.url")}>{preview.url}</SpecRow>
+              )}
+              {preview.headerKeys.length > 0 && (
+                <SpecRow label={t("deeplink.mcp.headers")}>
+                  {preview.headerKeys.join(", ")}
+                </SpecRow>
+              )}
+              {preview.otherFields.length > 0 && (
+                <SpecRow label={t("deeplink.mcp.otherFields")}>
+                  {preview.otherFields.map(({ key, value }) => (
+                    <div key={key}>
+                      {value === undefined ? key : `${key}: ${value}`}
+                    </div>
+                  ))}
+                </SpecRow>
+              )}
+            </div>
+          ))}
         </div>
       </div>
 
-      {request.enabled && (
-        <div className="text-yellow-600 dark:text-yellow-500 text-sm flex items-center gap-2">
-          <span>⚠️</span>
-          <span>{t("deeplink.mcp.enabledWarning")}</span>
-        </div>
-      )}
+      {/* The backend writes new servers to every target app on import, whatever `enabled` says. */}
+      <div className="text-yellow-600 dark:text-yellow-500 text-sm flex items-center gap-2">
+        <span>⚠️</span>
+        <span>{t("deeplink.mcp.enabledWarning")}</span>
+      </div>
     </div>
   );
 }

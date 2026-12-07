@@ -1950,6 +1950,11 @@
     "disableFailed": "停用失敗",
     "importSuccess": "匯入成功",
     "importFailed": "匯入失敗",
+    "copyTo": "複製到其他應用程式",
+    "copyToTitle": "將「{{name}}」複製到其他應用程式",
+    "copyToHint": "所選應用程式會各自取得一份未啟用的副本。在對應應用程式中啟用後，才會寫入其提示詞檔案（CLAUDE.md、AGENTS.md 或 GEMINI.md）。",
+    "copyToResult": "複製完成：新增 {{created}} 個，已存在 {{skipped}} 個，失敗 {{failed}} 個",
+    "copyToNoTargets": "沒有其他已顯示且支援提示詞的應用程式。請先在設定中顯示更多應用程式。",
     "confirm": {
       "deleteTitle": "確認刪除",
       "deleteMessage": "確定要刪除提示詞 \"{{name}}\" 嗎？"
@@ -2424,6 +2429,10 @@
     "homepage": "官網位址",
     "endpoint": "API 端點",
     "apiKey": "API 金鑰",
+    "apiKeyMissingHint": "此連結未包含 API 金鑰，請輸入你自己的金鑰後再匯入此供應商。",
+    "apiKeyPlaceholder": "輸入你的 API 金鑰",
+    "showApiKey": "顯示 API 金鑰",
+    "hideApiKey": "隱藏 API 金鑰",
     "icon": "圖示",
     "model": "模型",
     "haikuModel": "Haiku 模型",
@@ -2449,6 +2458,13 @@
       "title": "批次匯入 MCP Servers",
       "targetApps": "目標應用程式",
       "serverCount": "MCP Servers ({{count}} 個)",
+      "command": "命令",
+      "cwd": "工作目錄",
+      "envVars": "環境變數（值已隱藏）",
+      "url": "伺服器 URL",
+      "headers": "HTTP 請求標頭（值已隱藏）",
+      "otherFields": "其他設定（疑似金鑰的值已隱藏）",
+      "localCommandNotice": "將在本機執行本機命令，請僅在信任來源時匯入。",
       "enabledWarning": "匯入後將立即寫入所有指定應用程式的設定檔"
     },
     "prompt": {

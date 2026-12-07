@@ -1949,6 +1949,11 @@
     "disableFailed": "Failed to disable",
     "importSuccess": "Imported successfully",
     "importFailed": "Failed to import",
+    "copyTo": "Copy to other apps",
+    "copyToTitle": "Copy \"{{name}}\" to other apps",
+    "copyToHint": "Each selected app gets a disabled copy. Enable it there to write it to that app's prompt file (CLAUDE.md, AGENTS.md or GEMINI.md).",
+    "copyToResult": "Copy finished: {{created}} created, {{skipped}} already present, {{failed}} failed",
+    "copyToNoTargets": "No other app with prompts is shown. Turn on more apps in Settings to copy prompts to them.",
     "confirm": {
       "deleteTitle": "Confirm Delete",
       "deleteMessage": "Are you sure you want to delete prompt \"{{name}}\"?"
@@ -2423,6 +2428,10 @@
     "homepage": "Homepage",
     "endpoint": "API Endpoint",
     "apiKey": "API Key",
+    "apiKeyMissingHint": "This link does not include an API key. Enter your own key to import this provider.",
+    "apiKeyPlaceholder": "Enter your API key",
+    "showApiKey": "Show API key",
+    "hideApiKey": "Hide API key",
     "icon": "Icon",
     "model": "Model",
     "haikuModel": "Haiku Model",
@@ -2448,6 +2457,13 @@
       "title": "Batch Import MCP Servers",
       "targetApps": "Target Apps",
       "serverCount": "MCP Servers ({{count}})",
+      "command": "Command",
+      "cwd": "Working directory",
+      "envVars": "Environment variables (values hidden)",
+      "url": "Server URL",
+      "headers": "HTTP headers (values hidden)",
+      "otherFields": "Other settings (secret-looking values hidden)",
+      "localCommandNotice": "Runs a local command on this computer. Only import it if you trust the source.",
       "enabledWarning": "After import, configurations will be written to all specified apps immediately"
     },
     "prompt": {

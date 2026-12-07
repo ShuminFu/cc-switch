@@ -1949,6 +1949,11 @@
     "disableFailed": "無効化に失敗しました",
     "importSuccess": "インポートしました",
     "importFailed": "インポートに失敗しました",
+    "copyTo": "他のアプリにコピー",
+    "copyToTitle": "「{{name}}」を他のアプリにコピー",
+    "copyToHint": "選択した各アプリに無効状態のコピーが追加されます。そのアプリで有効にすると、プロンプトファイル（CLAUDE.md、AGENTS.md または GEMINI.md）に書き込まれます。",
+    "copyToResult": "コピー完了：作成 {{created}} 件、既存 {{skipped}} 件、失敗 {{failed}} 件",
+    "copyToNoTargets": "プロンプトに対応した他のアプリが表示されていません。設定で他のアプリを表示してください。",
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"
@@ -2423,6 +2428,10 @@
     "homepage": "ホームページ",
     "endpoint": "API エンドポイント",
     "apiKey": "API Key",
+    "apiKeyMissingHint": "このリンクには API Key が含まれていません。ご自身のキーを入力してからプロバイダーをインポートしてください。",
+    "apiKeyPlaceholder": "API Key を入力",
+    "showApiKey": "API Key を表示",
+    "hideApiKey": "API Key を非表示",
     "icon": "アイコン",
     "model": "モデル",
     "haikuModel": "Haiku モデル",
@@ -2448,6 +2457,13 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
+      "command": "コマンド",
+      "cwd": "作業ディレクトリ",
+      "envVars": "環境変数（値は非表示）",
+      "url": "サーバー URL",
+      "headers": "HTTP ヘッダー（値は非表示）",
+      "otherFields": "その他の設定（秘密情報と思われる値は非表示）",
+      "localCommandNotice": "このコンピューター上でローカルコマンドを実行します。信頼できる提供元の場合のみインポートしてください。",
       "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
     },
     "prompt": {
