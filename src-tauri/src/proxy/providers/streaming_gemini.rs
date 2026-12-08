@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// Stop reason for a real SSE stream. A complete JSON body replayed for a
+/// streaming request is not a stream that hit EOF and is mapped with
+/// [`map_gemini_finish_reason`] directly, like the non-stream converter.
 fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
     // The stream ended (EOF) before Gemini sent any finishReason: the output
     // was cut off, so never report it as a successful `end_turn`. The caller
@@ -371,7 +374,8 @@ fn encode_anthropic_error(error_type: &str, message: &str) -> Bytes {
 /// Re-frame a JSON body (one `GenerateContentResponse`, or a JSON array of
 /// them as `streamGenerateContent` returns without `alt=sse`) as SSE `data:`
 /// blocks in order, so it runs through the same block loop as a real stream:
-/// error chunks, shadow recording and tool-schema hints stay identical.
+/// error chunks, shadow recording and tool-schema hints stay identical. Only
+/// the EOF decision differs: a complete body is never treated as cut off.
 fn gemini_json_body_as_sse(body: &str) -> Result<String, String> {
     let candidate = crate::proxy::sse::json_document_candidate(body).unwrap_or(body);
     let value: Value = serde_json::from_str(candidate)
@@ -416,6 +420,9 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut blocked_text: Option<String> = None;
         let mut saw_done = false;
         let mut body_mode = crate::proxy::sse::BodyMode::Undecided;
+        // Set once a JSON body has been re-framed: the input is a complete
+        // document, so the EOF truncation rules below do not apply to it.
+        let mut complete_body = false;
 
         // Append an EOF sentinel so a final SSE event without its trailing blank
         // line is still parsed before the EOF finishReason / truncation decision
@@ -442,7 +449,10 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         match body_mode.decide(&buffer) {
                             BodyMode::Json if !is_eof => continue,
                             BodyMode::Json => match gemini_json_body_as_sse(&buffer) {
-                                Ok(framed) => buffer = framed,
+                                Ok(framed) => {
+                                    buffer = framed;
+                                    complete_body = true;
+                                }
                                 Err(message) => {
                                     log::warn!("[Gemini] {message}");
                                     yield Ok(encode_anthropic_error("api_error", &message));
@@ -637,18 +647,26 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         // EOF without any finishReason, without visible text, without tool
         // calls and without a prompt block: the upstream produced nothing
         // usable. Report a truncation error instead of an empty successful
-        // message (and record no shadow turn). Text-only truncation falls
-        // through and finishes as `max_tokens` via `map_finish_reason`.
+        // message (and record no shadow turn). Text-only truncation of a real
+        // stream falls through and finishes as `max_tokens` via
+        // `map_finish_reason`.
+        //
+        // A complete JSON body in this state is not cut off, but it carries
+        // nothing usable either. It deliberately gets the same error (an empty
+        // `end_turn` would make the client stop silently), with a message
+        // that describes the JSON body instead of a cut-off stream.
         if latest_finish_reason.is_none()
             && blocked_text.is_none()
             && accumulated_text.is_empty()
             && tool_call_snapshots.is_empty()
         {
-            log::warn!("[Gemini] stream ended before any finishReason or content");
-            yield Ok(encode_anthropic_error(
-                "stream_truncated",
-                "Gemini stream ended before a finishReason was received and produced no content",
-            ));
+            let message = if complete_body {
+                "Gemini returned a JSON response without a finishReason or any content"
+            } else {
+                "Gemini stream ended before a finishReason was received and produced no content"
+            };
+            log::warn!("[Gemini] {message}");
+            yield Ok(encode_anthropic_error("stream_truncated", message));
             return;
         }
 
@@ -814,11 +832,22 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             yield Ok(encode_sse("content_block_stop", &stop_event));
         }
 
-        let stop_reason = map_finish_reason(
-            latest_finish_reason.as_deref(),
-            !tool_calls.is_empty(),
-            blocked_text.is_some(),
-        );
+        // A complete JSON body is a finished response: without a finishReason
+        // it ends the turn normally, like the non-stream converter and the
+        // Chat JSON replay. Only a real stream applies the EOF truncation rule.
+        let stop_reason = if complete_body {
+            map_gemini_finish_reason(
+                latest_finish_reason.as_deref(),
+                !tool_calls.is_empty(),
+                blocked_text.is_some(),
+            )
+        } else {
+            map_finish_reason(
+                latest_finish_reason.as_deref(),
+                !tool_calls.is_empty(),
+                blocked_text.is_some(),
+            )
+        };
         let usage = build_anthropic_usage(latest_usage.as_ref());
         let message_delta = json!({
             "type": "message_delta",
@@ -1796,6 +1825,105 @@ mod tests {
                 .latest_assistant_content("provider-json", "session-sse")
                 .unwrap()
         );
+    }
+
+    /// A JSON body is a complete document, not a stream cut off at EOF: a
+    /// missing finishReason ends the turn like the non-stream converter
+    /// (`end_turn`, or `tool_use` with tool calls), while the SSE form of the
+    /// same input keeps the EOF truncation rule (`max_tokens`).
+    #[test]
+    fn json_body_without_finish_reason_ends_like_non_stream() {
+        use crate::proxy::providers::transform_gemini::gemini_to_anthropic;
+
+        let stop_reason = |output: &str| {
+            parse_events(output)
+                .into_iter()
+                .find(|(name, _)| name == "message_delta")
+                .map(|(_, data)| data["delta"]["stop_reason"].clone())
+                .unwrap_or_else(|| panic!("message_delta expected: {output}"))
+        };
+
+        // Text without finishReason: one object, and an array whose chunks
+        // never carry one.
+        let chunk = gemini_json_chunk("hi", None, 7);
+        assert_eq!(
+            gemini_to_anthropic(chunk.clone()).unwrap()["stop_reason"],
+            "end_turn"
+        );
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&chunk).unwrap()]),
+            Some((store.clone(), "provider-nf", "session-nf")),
+        );
+        assert!(output.contains("\"text\":\"hi\""), "{output}");
+        assert_eq!(stop_reason(&output), "end_turn", "{output}");
+        assert_eq!(
+            store.latest_assistant_content("provider-nf", "session-nf"),
+            Some(json!({ "parts": [{ "text": "hi" }] }))
+        );
+
+        let chunks = [
+            gemini_json_chunk("Hel", None, 6),
+            gemini_json_chunk("lo", None, 8),
+        ];
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&json!(chunks)).unwrap()]),
+            None,
+        );
+        assert_eq!(stop_reason(&output), "end_turn", "{output}");
+
+        // The SSE form of the same input is a stream that hit EOF.
+        let output = collect_items_all_ok(ok_chunks(&[&as_sse(&[chunk])]), None);
+        assert_eq!(stop_reason(&output), "max_tokens", "{output}");
+        let output = collect_items_all_ok(ok_chunks(&[&as_sse(&chunks)]), None);
+        assert_eq!(stop_reason(&output), "max_tokens", "{output}");
+
+        // A tool call without finishReason is `tool_use` on every path.
+        let tool_body = json!({
+            "responseId": "resp_json",
+            "candidates": [{ "content": { "parts": [
+                { "functionCall": { "id": "call_1", "name": "get_weather", "args": { "city": "Tokyo" } } }
+            ] } }]
+        });
+        assert_eq!(
+            gemini_to_anthropic(tool_body.clone()).unwrap()["stop_reason"],
+            "tool_use"
+        );
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&tool_body).unwrap()]),
+            None,
+        );
+        assert_eq!(stop_reason(&output), "tool_use", "{output}");
+
+        // A prompt block without finishReason stays a refusal.
+        let blocked_body = json!({ "promptFeedback": { "blockReason": "SAFETY" } });
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&blocked_body).unwrap()]),
+            None,
+        );
+        assert_eq!(stop_reason(&output), "refusal", "{output}");
+
+        // A JSON body with no content and no finishReason carries nothing
+        // usable: deliberately one error (never an empty successful message)
+        // whose text describes the JSON body, not a cut-off stream.
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let empty = json!({ "candidates": [{ "content": { "parts": [] } }] });
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&empty).unwrap()]),
+            Some((store.clone(), "provider-ne", "session-ne")),
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+        assert_eq!(names.last(), Some(&"error"), "{output}");
+        assert!(!names.contains(&"message_delta"), "{output}");
+        let error = &events.last().unwrap().1["error"];
+        assert_eq!(error["type"], "stream_truncated");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("JSON response"), "{message}");
+        assert!(!message.contains("stream ended"), "{message}");
+        assert!(store
+            .latest_assistant_content("provider-ne", "session-ne")
+            .is_none());
     }
 
     // ------------------------------------------------------------------
