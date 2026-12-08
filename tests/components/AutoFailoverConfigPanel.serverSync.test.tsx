@@ -11,6 +11,8 @@ import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
 import { useProviderEventBridge } from "@/hooks/useProviderEventBridge";
+import { useSetAutoFailoverEnabled } from "@/lib/query/failover";
+import { useSetProxyTakeoverForApp } from "@/lib/query/proxy";
 import type { AppProxyConfig } from "@/types/proxy";
 import { emitTauriEvent } from "../msw/tauriMocks";
 import { server } from "../msw/server";
@@ -244,5 +246,111 @@ describe("AutoFailoverConfigPanel with backend changes", () => {
     // The saved field is in sync again, so a later backend change shows.
     await externalChange(queryClient, { maxRetries: 7 });
     await waitFor(() => expect(maxRetries().value).toBe("7"));
+  });
+});
+
+// The failover queue manager (auto-switch toggle) sits right above the panel
+// in the same tab, and the proxy section with the takeover switches can be
+// open at the same time. Both write proxy_config flags the panel saves back,
+// so they must refresh the panel's config or a save would revert them.
+describe("AutoFailoverConfigPanel next to the flag toggles", () => {
+  beforeEach(() => {
+    backend = { ...STORED, enabled: false, autoFailoverEnabled: false };
+    saved = [];
+    server.use(
+      http.post("http://tauri.local/get_proxy_config_for_app", () =>
+        HttpResponse.json(backend),
+      ),
+      http.post(
+        "http://tauri.local/update_proxy_config_for_app",
+        async ({ request }) => {
+          const { config } = (await request.json()) as {
+            config: AppProxyConfig;
+          };
+          saved.push(config);
+          backend = { ...config };
+          return HttpResponse.json(null);
+        },
+      ),
+      http.post(
+        "http://tauri.local/set_proxy_takeover_for_app",
+        async ({ request }) => {
+          const { enabled } = (await request.json()) as { enabled: boolean };
+          backend = { ...backend, enabled };
+          return HttpResponse.json(null);
+        },
+      ),
+      http.post(
+        "http://tauri.local/set_auto_failover_enabled",
+        async ({ request }) => {
+          const { enabled } = (await request.json()) as { enabled: boolean };
+          backend = { ...backend, autoFailoverEnabled: enabled };
+          return HttpResponse.json(null);
+        },
+      ),
+    );
+  });
+
+  function Toggles() {
+    const takeover = useSetProxyTakeoverForApp();
+    const failover = useSetAutoFailoverEnabled();
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => takeover.mutate({ appType: "claude", enabled: true })}
+        >
+          takeover-on
+        </button>
+        <button
+          type="button"
+          onClick={() => failover.mutate({ appType: "claude", enabled: true })}
+        >
+          failover-on
+        </button>
+      </>
+    );
+  }
+
+  it("does not revert takeover or auto-failover switched on next to it", async () => {
+    const queryClient = createTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Toggles />
+        <AutoFailoverConfigPanel appType="claude" />
+      </QueryClientProvider>,
+    );
+    await waitForLoaded();
+    fireEvent.change(maxRetries(), { target: { value: "5" } });
+
+    fireEvent.click(screen.getByText("takeover-on"));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<AppProxyConfig>(["appProxyConfig", "claude"])
+          ?.enabled,
+      ).toBe(true),
+    );
+    fireEvent.click(screen.getByText("failover-on"));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<AppProxyConfig>(["appProxyConfig", "claude"])
+          ?.autoFailoverEnabled,
+      ).toBe(true),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // The refetches keep the unsaved edit.
+    expect(maxRetries().value).toBe("5");
+
+    clickSave();
+
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toEqual({
+      ...STORED,
+      enabled: true,
+      autoFailoverEnabled: true,
+      maxRetries: 5,
+    });
   });
 });
