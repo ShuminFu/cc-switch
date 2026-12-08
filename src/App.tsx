@@ -171,13 +171,23 @@ function App() {
   const [currentView, setCurrentView] = useState<View>(getInitialView);
   const [skillsDiscoverySource, setSkillsDiscoverySource] =
     useState<SkillsPageSource>("repos");
-  const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
+  // Each request gets a new id, so asking for the tab that Settings already
+  // shows as its default still moves an open Settings page there.
+  const [settingsTabRequest, setSettingsTabRequest] = useState({
+    tab: "general",
+    id: 0,
+  });
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
 
   useEffect(() => {
     localStorage.setItem(VIEW_STORAGE_KEY, currentView);
   }, [currentView]);
+
+  const openSettingsTab = (tab: string) => {
+    setSettingsTabRequest((prev) => ({ tab, id: prev.id + 1 }));
+    setCurrentView("settings");
+  };
 
   const { data: settingsData } = useSettingsQuery();
   const useAppWindowControls =
@@ -383,11 +393,8 @@ function App() {
 
   // Auto-sync status events: refresh settings, one toast per failure episode.
   useAutoSyncStatusToasts({
-    onOpenSyncSettings: () => {
-      // Cloud Sync lives on the Advanced tab.
-      setSettingsDefaultTab("advanced");
-      setCurrentView("settings");
-    },
+    // Cloud Sync lives on the Advanced tab.
+    onOpenSyncSettings: () => openSettingsTab("advanced"),
   });
 
   useTauriEvent<{ appType: string; providerName: string }>(
@@ -827,7 +834,8 @@ function App() {
               open={true}
               onOpenChange={() => setCurrentView("providers")}
               onImportSuccess={handleImportSuccess}
-              defaultTab={settingsDefaultTab}
+              defaultTab={settingsTabRequest.tab}
+              tabRequestId={settingsTabRequest.id}
             />
           );
         case "prompts":
@@ -1123,29 +1131,18 @@ function App() {
                 <Button
                   variant="ghost"
                   size="icon"
-                  onClick={() => {
-                    setSettingsDefaultTab("general");
-                    setCurrentView("settings");
-                  }}
+                  onClick={() => openSettingsTab("general")}
                   title={t("common.settings")}
                   className="hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <Settings className="w-4 h-4" />
                 </Button>
-                <UpdateBadge
-                  onClick={() => {
-                    setSettingsDefaultTab("about");
-                    setCurrentView("settings");
-                  }}
-                />
+                <UpdateBadge onClick={() => openSettingsTab("about")} />
                 {isCurrentAppTakeoverActive && (
                   <Button
                     variant="ghost"
                     size="icon"
-                    onClick={() => {
-                      setSettingsDefaultTab("usage");
-                      setCurrentView("settings");
-                    }}
+                    onClick={() => openSettingsTab("usage")}
                     title={t("usage.title", {
                       defaultValue: "使用统计",
                     })}

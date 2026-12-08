@@ -269,3 +269,67 @@ describe("SettingsPage keeps the cloud sync forms mounted", () => {
     expect(screen.queryByText("directory-settings")).not.toBeInTheDocument();
   });
 });
+
+describe("SettingsPage tab requests", () => {
+  beforeEach(() => {
+    settingsMock = createSettingsMock();
+    importExportMock = createImportExportMock();
+    webdavMounts.mockClear();
+  });
+
+  const selectedTab = () =>
+    screen
+      .getAllByRole("tab")
+      .find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+
+  it("moves to the requested tab on every request, keeping state and import status", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <SettingsPage
+        open={true}
+        onOpenChange={onOpenChange}
+        defaultTab="advanced"
+        tabRequestId={1}
+      />,
+    );
+    expect(selectedTab()).toBe("settings.tabAdvanced");
+    expect(importExportMock.resetStatus).toHaveBeenCalledTimes(1);
+
+    await toggleCloudSync(user);
+    await user.type(
+      screen.getByLabelText("webdav url"),
+      "https://dav.example.com",
+    );
+    await openTab(user, "usage.title");
+    expect(selectedTab()).toBe("usage.title");
+
+    // An unrelated re-render does not move the user's tab.
+    rerender(
+      <SettingsPage
+        open={true}
+        onOpenChange={onOpenChange}
+        defaultTab="advanced"
+        tabRequestId={1}
+      />,
+    );
+    expect(selectedTab()).toBe("usage.title");
+
+    // A new request for the same tab does.
+    rerender(
+      <SettingsPage
+        open={true}
+        onOpenChange={onOpenChange}
+        defaultTab="advanced"
+        tabRequestId={2}
+      />,
+    );
+    expect(selectedTab()).toBe("settings.tabAdvanced");
+    expect(screen.getByLabelText("webdav url")).toHaveValue(
+      "https://dav.example.com",
+    );
+    expect(webdavMounts).toHaveBeenCalledTimes(1);
+    // Switching tab on request does not clear a pending import status.
+    expect(importExportMock.resetStatus).toHaveBeenCalledTimes(1);
+  });
+});

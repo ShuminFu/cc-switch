@@ -64,6 +64,12 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void;
   onImportSuccess?: () => void | Promise<void>;
   defaultTab?: string;
+  /**
+   * Bumped by the caller on every explicit "open Settings on `defaultTab`"
+   * request, so the page moves there even when it is already open and
+   * `defaultTab` did not change.
+   */
+  tabRequestId?: number;
 }
 
 export function SettingsPage({
@@ -71,6 +77,7 @@ export function SettingsPage({
   onOpenChange,
   onImportSuccess,
   defaultTab = "general",
+  tabRequestId,
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const {
@@ -119,10 +126,16 @@ export function SettingsPage({
 
   useEffect(() => {
     if (open) {
-      setActiveTab(defaultTab);
       resetStatus();
     }
-  }, [open, resetStatus, defaultTab]);
+  }, [open, resetStatus]);
+
+  // Show the requested tab on open and on every explicit tab request.
+  useEffect(() => {
+    if (open) {
+      setActiveTab(defaultTab);
+    }
+  }, [open, defaultTab, tabRequestId]);
 
   useEffect(() => {
     setVisitedTabs((prev) =>
