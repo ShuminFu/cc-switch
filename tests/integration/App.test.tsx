@@ -4,6 +4,7 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { providersApi } from "@/lib/api/providers";
+import { FAILOVER_TOAST_DURATION_MS } from "@/hooks/useFailoverNotifications";
 import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import {
@@ -16,11 +17,13 @@ import { emitTauriEvent } from "../msw/tauriMocks";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
+const toastWarningMock = vi.fn();
 
 vi.mock("sonner", () => ({
   toast: {
     success: (...args: unknown[]) => toastSuccessMock(...args),
     error: (...args: unknown[]) => toastErrorMock(...args),
+    warning: (...args: unknown[]) => toastWarningMock(...args),
   },
 }));
 
@@ -203,6 +206,7 @@ describe("App integration with MSW", () => {
     resetProviderState();
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();
+    toastWarningMock.mockReset();
   });
 
   it("covers basic provider flows via real hooks", async () => {
@@ -253,13 +257,91 @@ describe("App integration with MSW", () => {
 
     fireEvent.click(screen.getByText("open-website"));
 
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(toastSuccessMock).toHaveBeenCalled();
+  });
+
+  // Since the provider list stopped polling, App's single
+  // useProviderEventBridge() subscription is the only way a backend switch
+  // (tray click, auto-failover, profile apply) reaches the visible list.
+  it("refreshes the visible provider list on backend provider-switched events", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    fireEvent.click(screen.getByText("switch-codex"));
+    await waitFor(() =>
+      expect(screen.getByTestId("current-provider").textContent).toBe(
+        "codex-1",
+      ),
+    );
+
+    // Tray click: the backend switched behind the UI's back.
+    setCurrentProviderId("codex", "codex-2");
     emitTauriEvent("provider-switched", {
       appType: "codex",
       providerId: "codex-2",
     });
 
+    await waitFor(() =>
+      expect(screen.getByTestId("current-provider").textContent).toBe(
+        "codex-2",
+      ),
+    );
+    // A user-initiated switch stays silent.
+    expect(toastWarningMock).not.toHaveBeenCalled();
+
+    // Auto-failover moves codex back: the list follows and a warning shows.
+    setCurrentProviderId("codex", "codex-1");
+    emitTauriEvent("provider-switched", {
+      appType: "codex",
+      providerId: "codex-1",
+      providerName: "Codex Default",
+      previousProviderId: "codex-2",
+      source: "failover",
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("current-provider").textContent).toBe(
+        "codex-1",
+      ),
+    );
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    expect(toastWarningMock).toHaveBeenCalledWith(expect.any(String), {
+      id: "failover-codex",
+      duration: FAILOVER_TOAST_DURATION_MS,
+    });
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(toastSuccessMock).toHaveBeenCalled();
+  });
+
+  it("refetches proxy status on a backend proxy-flags-changed event", async () => {
+    let proxyStatusCalls = 0;
+    server.use(
+      // Count, then fall through to the default handler.
+      http.post("http://tauri.local/get_proxy_status", () => {
+        proxyStatusCalls += 1;
+      }),
+    );
+
+    const { default: App } = await import("@/App");
+    renderApp(App);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+    await waitFor(() => expect(proxyStatusCalls).toBeGreaterThan(0));
+    const callsBefore = proxyStatusCalls;
+
+    // Tray provider click turned auto-failover off for claude.
+    emitTauriEvent("proxy-flags-changed", {
+      appType: "claude",
+      proxyEnabled: true,
+      autoFailoverEnabled: false,
+      providerId: "claude-2",
+    });
+
+    await waitFor(() => expect(proxyStatusCalls).toBeGreaterThan(callsBefore));
   });
 
   it("prompts header Import Existing button calls openImport", async () => {

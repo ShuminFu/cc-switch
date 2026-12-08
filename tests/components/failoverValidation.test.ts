@@ -3,7 +3,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   FAILOVER_FIELD_RANGES,
+  failoverFormFromConfig,
+  failoverFormFromValues,
   parseFailoverInt,
+  sameFailoverForm,
+  syncUneditedFailoverFields,
   validateFailoverForm,
   type FailoverField,
   type FailoverForm,
@@ -121,5 +125,66 @@ describe("validateFailoverForm", () => {
     expect(hints.streamingIdleHint).toContain(bounds("streamingIdleTimeout"));
     expect(hints.streamingIdleHint).toContain("0 to disable");
     expect(hints.nonStreamingHint).toContain(bounds("nonStreamingTimeout"));
+  });
+});
+
+describe("failover form seeding", () => {
+  it("builds form strings from a stored config (error rate in percent)", () => {
+    expect(
+      failoverFormFromConfig({
+        appType: "claude",
+        enabled: true,
+        autoFailoverEnabled: true,
+        maxRetries: 3,
+        streamingFirstByteTimeout: 60,
+        streamingIdleTimeout: 120,
+        nonStreamingTimeout: 600,
+        circuitFailureThreshold: 5,
+        circuitSuccessThreshold: 2,
+        circuitTimeoutSeconds: 60,
+        circuitErrorRateThreshold: 0.5,
+        circuitMinRequests: 10,
+      }),
+    ).toEqual(VALID_FORM);
+  });
+
+  it("builds form strings from parsed values", () => {
+    const form = failoverFormFromValues(
+      validateFailoverForm(withField("maxRetries", " 05 ")).values,
+    );
+    expect(form).toEqual(withField("maxRetries", "5"));
+    expect(sameFailoverForm(form, VALID_FORM)).toBe(false);
+    expect(sameFailoverForm(VALID_FORM, { ...VALID_FORM })).toBe(true);
+  });
+
+  it("takes server changes only for fields the user has not edited", () => {
+    const seeded = VALID_FORM;
+    const form = { ...seeded, maxRetries: "5", streamingIdleTimeout: "300" };
+    const next = {
+      ...seeded,
+      maxRetries: "4",
+      circuitMinRequests: "20",
+    };
+
+    const result = syncUneditedFailoverFields(form, seeded, next);
+
+    expect(result.synced).toEqual(["circuitMinRequests"]);
+    expect(result.form).toEqual({
+      ...seeded,
+      maxRetries: "5",
+      streamingIdleTimeout: "300",
+      circuitMinRequests: "20",
+    });
+  });
+
+  it("returns the same form when no unedited field changed", () => {
+    const form = withField("maxRetries", "5");
+    const result = syncUneditedFailoverFields(
+      form,
+      VALID_FORM,
+      withField("maxRetries", "4"),
+    );
+    expect(result.synced).toEqual([]);
+    expect(result.form).toBe(form);
   });
 });

@@ -1,8 +1,10 @@
 /**
- * Pure validation for the auto-failover settings form
+ * Pure validation and seeding helpers for the auto-failover settings form
  * (AutoFailoverConfigPanel). Form values are kept as strings so inputs can be
  * cleared completely; only plain integers are accepted.
  */
+
+import type { AppProxyConfig } from "@/types/proxy";
 
 export type FailoverField =
   | "maxRetries"
@@ -86,4 +88,58 @@ export function validateFailoverForm(
   }
 
   return { ok: Object.keys(errors).length === 0, values, errors };
+}
+
+/** Form strings of a stored config (`circuitErrorRateThreshold` as a percentage). */
+export function failoverFormFromConfig(config: AppProxyConfig): FailoverForm {
+  return {
+    maxRetries: String(config.maxRetries),
+    streamingFirstByteTimeout: String(config.streamingFirstByteTimeout),
+    streamingIdleTimeout: String(config.streamingIdleTimeout),
+    nonStreamingTimeout: String(config.nonStreamingTimeout),
+    circuitFailureThreshold: String(config.circuitFailureThreshold),
+    circuitSuccessThreshold: String(config.circuitSuccessThreshold),
+    circuitTimeoutSeconds: String(config.circuitTimeoutSeconds),
+    circuitErrorRateThreshold: String(
+      Math.round(config.circuitErrorRateThreshold * 100),
+    ),
+    circuitMinRequests: String(config.circuitMinRequests),
+  };
+}
+
+/** Form strings of parsed values (e.g. the values a save just stored). */
+export function failoverFormFromValues(values: FailoverValues): FailoverForm {
+  const form = {} as FailoverForm;
+  for (const field of FAILOVER_FIELDS) {
+    form[field] = String(values[field]);
+  }
+  return form;
+}
+
+export function sameFailoverForm(a: FailoverForm, b: FailoverForm): boolean {
+  return FAILOVER_FIELDS.every((field) => a[field] === b[field]);
+}
+
+/**
+ * Applies a server-side change to the form without losing unsaved edits.
+ *
+ * A field takes the new server value only while it still holds the value the
+ * form was last seeded with (`seeded`), i.e. the user has not edited it.
+ * Returns the merged form (the same object when nothing changed) and the
+ * fields that took a new server value.
+ */
+export function syncUneditedFailoverFields(
+  form: FailoverForm,
+  seeded: FailoverForm,
+  next: FailoverForm,
+): { form: FailoverForm; synced: FailoverField[] } {
+  const synced = FAILOVER_FIELDS.filter(
+    (field) => form[field] === seeded[field] && form[field] !== next[field],
+  );
+  if (synced.length === 0) return { form, synced };
+  const merged = { ...form };
+  for (const field of synced) {
+    merged[field] = next[field];
+  }
+  return { form: merged, synced };
 }

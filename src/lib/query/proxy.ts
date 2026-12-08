@@ -29,8 +29,11 @@ export function useSetProxyTakeoverForApp() {
   return useMutation({
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
-    onSuccess: () => {
+    onSuccess: (_, { appType }) => {
       queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      // Takeover writes proxy_config.enabled, which the auto-failover panel
+      // (same settings page) sends back when it saves.
+      queryClient.invalidateQueries({ queryKey: ["appProxyConfig", appType] });
     },
   });
 }

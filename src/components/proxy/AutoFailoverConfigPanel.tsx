@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,8 +9,13 @@ import { toast } from "sonner";
 import { useAppProxyConfig, useUpdateAppProxyConfig } from "@/lib/query/proxy";
 import {
   FAILOVER_FIELDS,
+  failoverFormFromConfig,
+  failoverFormFromValues,
+  sameFailoverForm,
+  syncUneditedFailoverFields,
   validateFailoverForm,
   type FailoverField,
+  type FailoverForm,
   type FailoverRange,
   type FailoverValidationResult,
 } from "./failoverValidation";
@@ -29,8 +34,7 @@ export function AutoFailoverConfigPanel({
   const updateConfig = useUpdateAppProxyConfig();
 
   // 使用字符串状态以支持完全清空数字输入框
-  const [formData, setFormData] = useState({
-    autoFailoverEnabled: false,
+  const [formData, setFormData] = useState<FailoverForm>({
     maxRetries: "3",
     streamingFirstByteTimeout: "60",
     streamingIdleTimeout: "120",
@@ -42,29 +46,43 @@ export function AutoFailoverConfigPanel({
     circuitMinRequests: "10",
   });
 
+  // Server values the form was last seeded with: a field that still holds
+  // its seeded value has no unsaved edit.
+  const [seeded, setSeeded] = useState<{
+    appType: string;
+    form: FailoverForm;
+  } | null>(null);
+
   const [fieldErrors, setFieldErrors] = useState<
     FailoverValidationResult["errors"]
   >({});
 
-  useEffect(() => {
-    if (config) {
+  // Follow the stored config (adjusted during render, compared by value).
+  // The first load seeds the whole form. A later change, e.g. a tray click
+  // that turns auto-failover off and refetches this config, only updates the
+  // fields the user has not edited, so unsaved edits and their inline errors
+  // survive.
+  const serverForm = config ? failoverFormFromConfig(config) : null;
+  const seededForm = seeded?.appType === appType ? seeded.form : null;
+  if (serverForm && !(seededForm && sameFailoverForm(seededForm, serverForm))) {
+    setSeeded({ appType, form: serverForm });
+    if (!seededForm) {
       setFieldErrors({});
-      setFormData({
-        autoFailoverEnabled: config.autoFailoverEnabled,
-        maxRetries: String(config.maxRetries),
-        streamingFirstByteTimeout: String(config.streamingFirstByteTimeout),
-        streamingIdleTimeout: String(config.streamingIdleTimeout),
-        nonStreamingTimeout: String(config.nonStreamingTimeout),
-        circuitFailureThreshold: String(config.circuitFailureThreshold),
-        circuitSuccessThreshold: String(config.circuitSuccessThreshold),
-        circuitTimeoutSeconds: String(config.circuitTimeoutSeconds),
-        circuitErrorRateThreshold: String(
-          Math.round(config.circuitErrorRateThreshold * 100),
-        ),
-        circuitMinRequests: String(config.circuitMinRequests),
-      });
+      setFormData(serverForm);
+    } else {
+      const { form, synced } = syncUneditedFailoverFields(
+        formData,
+        seededForm,
+        serverForm,
+      );
+      if (synced.length > 0) {
+        setFormData(form);
+        const nextErrors = { ...fieldErrors };
+        for (const field of synced) delete nextErrors[field];
+        setFieldErrors(nextErrors);
+      }
     }
-  }, [config]);
+  }
 
   const updateField = (field: FailoverField, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -162,7 +180,9 @@ export function AutoFailoverConfigPanel({
       await updateConfig.mutateAsync({
         appType,
         enabled: config.enabled,
-        autoFailoverEnabled: formData.autoFailoverEnabled,
+        // Always the stored flag: a tray click may have turned auto-failover
+        // off while this form was open, and saving must not turn it back on.
+        autoFailoverEnabled: config.autoFailoverEnabled,
         maxRetries: raw.maxRetries,
         streamingFirstByteTimeout: raw.streamingFirstByteTimeout,
         streamingIdleTimeout: raw.streamingIdleTimeout,
@@ -173,6 +193,8 @@ export function AutoFailoverConfigPanel({
         circuitErrorRateThreshold: raw.circuitErrorRateThreshold / 100,
         circuitMinRequests: raw.circuitMinRequests,
       });
+      // Show the stored values (e.g. "05" -> "5").
+      setFormData(failoverFormFromValues(raw));
       toast.success(
         t("proxy.autoFailover.configSaved", "自动故障转移配置已保存"),
         { closeButton: true },
@@ -187,20 +209,7 @@ export function AutoFailoverConfigPanel({
   const handleReset = () => {
     if (config) {
       setFieldErrors({});
-      setFormData({
-        autoFailoverEnabled: config.autoFailoverEnabled,
-        maxRetries: String(config.maxRetries),
-        streamingFirstByteTimeout: String(config.streamingFirstByteTimeout),
-        streamingIdleTimeout: String(config.streamingIdleTimeout),
-        nonStreamingTimeout: String(config.nonStreamingTimeout),
-        circuitFailureThreshold: String(config.circuitFailureThreshold),
-        circuitSuccessThreshold: String(config.circuitSuccessThreshold),
-        circuitTimeoutSeconds: String(config.circuitTimeoutSeconds),
-        circuitErrorRateThreshold: String(
-          Math.round(config.circuitErrorRateThreshold * 100),
-        ),
-        circuitMinRequests: String(config.circuitMinRequests),
-      });
+      setFormData(failoverFormFromConfig(config));
     }
   };
 

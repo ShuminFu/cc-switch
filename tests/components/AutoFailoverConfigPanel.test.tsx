@@ -122,4 +122,28 @@ describe("AutoFailoverConfigPanel", () => {
     expect(toastError).not.toHaveBeenCalled();
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1));
   });
+
+  it("reset restores every field and clears inline errors", async () => {
+    renderPanel();
+    await waitFor(() => expect(idleInput().value).toBe("120"));
+    const maxRetries = document.getElementById(
+      "maxRetries-claude",
+    ) as HTMLInputElement;
+
+    fireEvent.change(idleInput(), { target: { value: "30" } });
+    clickSave();
+    await waitFor(() =>
+      expect(idleInput()).toHaveAttribute("aria-invalid", "true"),
+    );
+    fireEvent.change(maxRetries, { target: { value: "7" } });
+
+    // Test i18n has no resources, so the zh default label is rendered.
+    fireEvent.click(screen.getByRole("button", { name: "重置" }));
+
+    expect(idleInput().value).toBe("120");
+    expect(maxRetries.value).toBe("3");
+    expect(idleInput()).not.toHaveAttribute("aria-invalid");
+    expect(document.getElementById("streamingIdle-claude-error")).toBeNull();
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
 });
