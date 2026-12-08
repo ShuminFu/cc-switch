@@ -8234,7 +8234,7 @@ These items come from notes that implementers and reviewers left while the 22 ba
 
 **Problem**
 
-restore_live_settings_for_provider_backfill (services/provider/live.rs:992-1070) strips the MCP projection for Codex and Grok Build only. For Gemini it returns the live settings unchanged (:1013-1014), so the whole settings.json, including `mcpServers`, is stored in the provider's `config`. That happens on switch-away (mod.rs:3884-3894), on snippet save and on the universal sync of the current child (live_edits_backfill_candidate, mod.rs:4205-4236). write_gemini_live (live.rs:1972-1998) then copies every top-level key of that stored `config` over settings.json, so `mcpServers` is replaced wholesale. The re-projection after a switch (McpService::sync_enabled_for_app, mod.rs:3980; services/mcp.rs:239-258) only upserts DB-enabled servers and removes servers that are in the DB but disabled for Gemini. Two failures follow. A server deleted from cc-switch after the snapshot was taken comes back in ~/.gemini/settings.json when the user switches back to that provider. Entries the user added directly in Gemini CLI are lost. The E-FlowCode preset even ships `config.mcpServers: {}` (src/config/geminiProviderPresets.ts:364), which wipes every unmanaged entry on each switch to it. Codex fixed the same resurrection by stripping (comment at live.rs:1039-1041).
+restore_live_settings_for_provider_backfill (services/provider/live.rs:992-1070) strips the MCP projection for Codex and Grok Build only. For Gemini it returns the live settings unchanged (:1013-1014), so the whole settings.json, including `mcpServers`, is stored in the provider's `config`. That happens on switch-away (mod.rs:3884-3894), on snippet save and on the universal sync of the current child (live_edits_backfill_candidate, mod.rs:4205-4236). write_gemini_live (live.rs:1972-1998) then copies every top-level key of that stored `config` over settings.json, so `mcpServers` is replaced wholesale. The re-projection after a switch (McpService::sync_enabled_for_app, mod.rs:3980; services/mcp.rs:239-258) only upserts DB-enabled servers and removes servers that are in the DB but disabled for Gemini. Two failures follow. A server deleted from cc-switch after the snapshot was taken comes back in ~/.gemini/settings.json when the user switches back to that provider. Entries the user added directly in Gemini CLI are lost. The E-FlowCode preset even ships `config.mcpServers: {}` (src/config/geminiProviderPresets.ts:364), which wipes every unmanaged entry on each switch to it. Codex fixed the same resurrection by stripping (comment at live.rs:1034-1036).
 
 **Evidence**
 
@@ -8362,7 +8362,7 @@ Read sync_support.rs, store.rs, ProxyService::new_with_switch_locks and is_runni
 
 **Proposal**
 
-Change run_post_import_sync to take the main &AppState, and have the four callers (import_config_from_file, restore_db_backup via restore_and_sync, webdav_sync_download, s3_sync_download) and sync_current_providers_live run it through run_blocking_with_state(ManagedAppState(app), ..). The switch locks are then shared automatically, and new_with_switch_locks can be removed if it has no other non-test user. The SYNC ticket that puts restore_db_backup and import_config_from_file under the sync lock edits the same entry points (import_export.rs:44-62, :177-193); land them together or in sequence.
+Change run_post_import_sync to take the main &AppState, and have the four callers (import_config_from_file, restore_db_backup via restore_and_sync, webdav_sync_download, s3_sync_download) and sync_current_providers_live run it through run_blocking_with_state(ManagedAppState(app), ..). The switch locks are then shared automatically, and new_with_switch_locks can be removed if it has no other non-test user. FU-74 (restore_db_backup and import_config_from_file under the sync lock) edits the same entry points (import_export.rs:44-62, :177-193); land them together or in sequence.
 
 **Acceptance criteria**
 
@@ -8391,7 +8391,7 @@ The frontend cannot tell this partial success apart from a real failure without 
 
 **Evidence**
 
-Read sync_universal_to_apps and sync_universal_child_locked (mod.rs:5453-5550), the sync_universal_provider command, universalProvidersApi.sync (src/lib/api/providers.ts:254-257, returns Promise<boolean>), the panel handlers and AddProviderDialog.tsx:88-104 at 58aa20e. tests/components/UniversalProviderPanelReload.test.tsx has 3 cases (:127 save-and-sync in edit mode, :151 failed upsert, :164 duplicate) and none for create-mode handleSave.
+Read sync_universal_to_apps and sync_universal_child_locked (mod.rs:5453-5550), the sync_universal_provider command, universalProvidersApi.sync (src/lib/api/providers.ts:254-257, returns `Promise<boolean>`), the panel handlers and AddProviderDialog.tsx:88-104 at 58aa20e. tests/components/UniversalProviderPanelReload.test.tsx has 3 cases (:127 save-and-sync in edit mode, :151 failed upsert, :164 duplicate) and none for create-mode handleSave.
 
 **Proposal**
 
@@ -8464,7 +8464,7 @@ Read migrate_v0_to_v1, create_tables_on_conn and the every-startup compat block 
 
 **Acceptance criteria**
 
-KNOWN_DRIFT no longer lists providers.website_url or mcp_servers.enabled_claude, and fresh_and_migrated_v0_schemas_match and _v1_ pass. A new test seeds LEGACY_SCHEMA_SQL with one provider and one MCP server, sets user_version 0 and runs the startup schema steps. Afterwards get_all_providers("claude") and get_all_mcp_servers() succeed and return the seeded rows. A second test on the legacy-upgraded database saves a provider with a custom endpoint, deletes it, saves the same (id, app_type) again without endpoints, and gets back no endpoints. `/home/user/bin/cargo-slot test --lib database::` passes.
+KNOWN_DRIFT no longer lists providers.website_url or mcp_servers.enabled_claude, and `fresh_and_migrated_v0_schemas_match` and `fresh_and_migrated_v1_schemas_match` pass. A new test seeds LEGACY_SCHEMA_SQL with one provider and one MCP server, sets user_version 0 and runs the startup schema steps. Afterwards get_all_providers("claude") and get_all_mcp_servers() succeed and return the seeded rows. A second test on the legacy-upgraded database saves a provider with a custom endpoint, deletes it, saves the same (id, app_type) again without endpoints, and gets back no endpoints. `cargo test --lib database::` passes.
 
 **Source**
 
@@ -8516,7 +8516,7 @@ Since CONFIG-15, every set_common_config_snippet call (commands/config.rs:306-32
 
 **Evidence**
 
-Read useCodexCommonConfig.ts:365-535 and useGeminiCommonConfig.ts:377-525 at 58aa20e. Both save on Extract, and the snippet handlers fire setCommonConfigSnippet without await. Read CodexCommonConfigModal.tsx:30-66 (awaits a boolean | Promise<boolean>) and GeminiCommonConfigModal.tsx:8-59 (synchronous boolean onSave). Both resync the draft from `value` and close on a truthy return. Wiring is in CodexConfigEditor.tsx:106 and GeminiConfigEditor.tsx:69-75 (onSave={onCommonConfigSnippetChange}, onExtract={onExtract}). tests/components/CommonConfigModalBehavior.test.tsx:188-330 covers 'persists only on Save', 'Cancel discards' and 'extract fills the draft without persisting' for Claude only. The reference pattern is useCommonConfigSnippet.ts saveCommonConfigSnippet (:242-300) plus the isSavingSnippet guard in CommonConfigEditor.tsx:68-93.
+Read useCodexCommonConfig.ts:365-535 and useGeminiCommonConfig.ts:377-525 at 58aa20e. Both save on Extract, and the snippet handlers fire setCommonConfigSnippet without await. Read CodexCommonConfigModal.tsx:30-66 (awaits a `boolean | Promise<boolean>`) and GeminiCommonConfigModal.tsx:8-59 (synchronous boolean onSave). Both resync the draft from `value` and close on a truthy return. Wiring is in CodexConfigEditor.tsx:106 and GeminiConfigEditor.tsx:69-75 (onSave={onCommonConfigSnippetChange}, onExtract={onExtract}). tests/components/CommonConfigModalBehavior.test.tsx:188-330 covers 'persists only on Save', 'Cancel discards' and 'extract fills the draft without persisting' for Claude only. The reference pattern is useCommonConfigSnippet.ts saveCommonConfigSnippet (:242-300) plus the isSavingSnippet guard in CommonConfigEditor.tsx:68-93.
 
 **Proposal**
 
@@ -8584,7 +8584,7 @@ Read AddProviderDialog.tsx:319-358 and :362-370: `isDirty={isFormDirty}` is pass
 
 **Proposal**
 
-In FullScreenPanel, expose `requestClose` through a small context (e.g. `FullScreenPanelCloseContext`, provided inside the existing PanelAncestryContext.Provider at :358) and export `useFullScreenPanelClose()`. Alternatively, accept `footer` as a render function `({ requestClose }) => ReactNode`. Use it for both Cancel buttons in AddProviderDialog (:325-331, :344-350) and for UsageScriptModal's Cancel (:851-857). Leave the FU-03 snippet modal's Cancel as a deliberate discard. The provider-form dirty-coverage ticket touches the same AddProviderDialog guard; either can land first.
+In FullScreenPanel, expose `requestClose` through a small context (e.g. `FullScreenPanelCloseContext`, provided inside the existing PanelAncestryContext.Provider at :358) and export `useFullScreenPanelClose()`. Alternatively, accept `footer` as a render function `({ requestClose }) => ReactNode`. Use it for both Cancel buttons in AddProviderDialog (:325-331, :344-350) and for UsageScriptModal's Cancel (:851-857). Leave the FU-03 snippet modal's Cancel as a deliberate discard. FU-58 (provider-form dirty coverage) touches the same AddProviderDialog guard; either can land first.
 
 **Acceptance criteria**
 
@@ -8630,15 +8630,15 @@ C13 implementer 2; C13 implementer 4; C13 reviewer summary; C13 reviewer FEARCH-
 
 **Problem**
 
-Two tooltip triggers wrap ProviderIcon in a non-focusable `<TooltipTrigger asChild><span className="shrink-0">`: the session detail header (src/components/sessions/SessionManagerPage.tsx:1619-1634) and each session row (src/components/sessions/SessionItem.tsx:80-92). The app label from getProviderLabel (apps.*: brand names such as 'Codex' and 'Grok Build', identical in every locale) appears only in the tooltip, which keyboard users can never open. ProviderIcon renders the inline SVG inside a span with `title={name}`, where name is the raw providerId (src/components/ProviderIcon.tsx:70-80). The SVG strings carry their own <title>, which is the icon's brand, not the app: 'OpenAI' for Codex, 'Grok' for Grok Build, and none for Hermes. Assistive tech therefore announces the wrong or no app name. For a Codex session row, the computed accessible name is 'OpenAI <session title> <relative time>'. SessionUsageSummary had the same trigger pattern, and the audit fixed it in f1623ad by making the trigger a button (SessionUsageSummary.tsx:50-64). The verifier left these two older triggers as a separate follow-up.
+Two tooltip triggers wrap ProviderIcon in a non-focusable `<TooltipTrigger asChild><span className="shrink-0">`: the session detail header (src/components/sessions/SessionManagerPage.tsx:1619-1634) and each session row (src/components/sessions/SessionItem.tsx:80-92). The app label from getProviderLabel (apps.*: brand names such as 'Codex' and 'Grok Build', identical in every locale) appears only in the tooltip, which keyboard users can never open. ProviderIcon renders the inline SVG inside a span with `title={name}`, where name is the raw providerId (src/components/ProviderIcon.tsx:70-80). The SVG strings carry their own `<title>`, which is the icon's brand, not the app: 'OpenAI' for Codex, 'Grok' for Grok Build, and none for Hermes. Assistive tech therefore announces the wrong or no app name. For a Codex session row, the computed accessible name is 'OpenAI', then the session title, then the relative time. SessionUsageSummary had the same trigger pattern, and the audit fixed it in f1623ad by making the trigger a button (SessionUsageSummary.tsx:50-64). The verifier left these two older triggers as a separate follow-up.
 
 **Evidence**
 
-Read both triggers, ProviderIcon, getProviderLabel (sessions/utils.ts:140-147) and the apps.* keys in en, zh and ja at 58aa20e. The row icon sits inside the row's own `<button>` (SessionItem.tsx:74-113). The detail-header span has no tabIndex, role or aria-label. In src/icons/extracted/index.ts, the openai, claude, gemini, grok, opencode and openclaw SVGs contain <title>; hermes does not. I ran jsdom with dom-accessibility-api 0.6.3 on equivalent markup: a button holding a span[title=codex] > svg>title 'OpenAI' gets the name 'OpenAI My session title 3 minutes ago'. The verify:USAGE:2 repro showed that Radix TooltipTrigger with asChild cannot make a span focusable. Not covered by FEUX-27 (MCP/Skills toggles) or FU-23 (daily-memory delete).
+Read both triggers, ProviderIcon, getProviderLabel (sessions/utils.ts:140-147) and the apps.* keys in en, zh and ja at 58aa20e. The row icon sits inside the row's own `<button>` (SessionItem.tsx:74-113). The detail-header span has no tabIndex, role or aria-label. In src/icons/extracted/index.ts, the openai, claude, gemini, grok, opencode and openclaw SVGs contain `<title>`; hermes does not. I ran jsdom with dom-accessibility-api 0.6.3 on equivalent markup: a button holding a span[title=codex] > `svg > title` 'OpenAI' gets the name 'OpenAI My session title 3 minutes ago'. The verify:USAGE:2 repro showed that Radix TooltipTrigger with asChild cannot make a span focusable. Not covered by FEUX-27 (MCP/Skills toggles) or FU-23 (daily-memory delete).
 
 **Proposal**
 
-Detail header: render the trigger as `<button type="button">` with no onClick. Use the `cursor-default rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring` classes from SessionUsageSummary and `aria-label={getProviderLabel(providerId, t)}`; the aria-label overrides the SVG <title>. Session row: the icon is inside the row button and must not become a nested focusable. Give its wrapper span role="img" and aria-label={getProviderLabel(...)}; children of role=img are presentational, so the SVG <title> is no longer announced. Alternatively, mark the icon aria-hidden and add an sr-only span with the label. Either way the row button's accessible name starts with the app label.
+Detail header: render the trigger as `<button type="button">` with no onClick. Use the `cursor-default rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring` classes from SessionUsageSummary and `aria-label={getProviderLabel(providerId, t)}`; the aria-label overrides the SVG `<title>`. Session row: the icon is inside the row button and must not become a nested focusable. Give its wrapper span role="img" and aria-label={getProviderLabel(...)}; children of role=img are presentational, so the SVG `<title>` is no longer announced. Alternatively, mark the icon aria-hidden and add an sr-only span with the label. Either way the row button's accessible name starts with the app label.
 
 **Acceptance criteria**
 
@@ -8657,7 +8657,7 @@ AUDIT-USAGE verifier 2 (verify:USAGE:2 fix_guidance); AUDIT-USAGE fixer
 
 **Problem**
 
-FEUX-17 deleted CircuitBreakerConfigPanel, its only consumer, but the top-level `circuitBreaker` block is still in all four locales: en.json:2844, zh.json:2843, zh-TW.json:2844 and ja.json:2843. Each block has 19 entries (title, loading, configSaved, saveFailed, validationFailed, hints, saveConfig, instructionsTitle and a nested instructions object). Nothing in src reads them, so translators keep maintaining dead strings.
+FEUX-17 deleted CircuitBreakerConfigPanel, its only consumer, but the top-level `circuitBreaker` block is still in all four locales: en.json:2844, zh.json:2843, zh-TW.json:2844 and ja.json:2843. Each block has 19 top-level entries: title, description, loading, configSaved, saveFailed, validationFailed, saveConfig, instructionsTitle, five field labels, five *Hint strings, and a nested instructions object. Nothing in src reads them, so translators keep maintaining dead strings.
 
 **Evidence**
 
@@ -8769,7 +8769,7 @@ chat_completion_to_response_with_context (src-tauri/src/proxy/providers/transfor
 
 **Evidence**
 
-Read the code at 58aa20e. FU-07's Review notes (docs/roadmap/v3.19/PROXYXFORM.md, FU-07 'Out of scope (follow-up note)') name this exact gap and ask for a separate ticket. The only test, finish_reason_error_fails_response (streaming_codex_chat.rs:1339), covers the stream. No backlog ticket covers it: PROXYXFORM-31 is about the Chat→Anthropic table, and FU-32 is about inline <think> handling.
+Read the code at 58aa20e. FU-07's Review notes (docs/roadmap/v3.19/PROXYXFORM.md, FU-07 'Out of scope (follow-up note)') name this exact gap and ask for a separate ticket. The only test, finish_reason_error_fails_response (streaming_codex_chat.rs:1339), covers the stream. No backlog ticket covers it: PROXYXFORM-31 is about the Chat→Anthropic table, and FU-32 is about inline `<think>` handling.
 
 **Proposal**
 
@@ -8800,7 +8800,7 @@ Read both commands, check_with_retry/check_once/resolve_base_url, ClaudeAdapter:
 
 **Proposal**
 
-Extract a shared `failed_check_result(&AppError) -> StreamCheckResult` from the batch closure. Add a helper that takes &Database plus the provider id, name and app type and the check outcome, and returns Result<StreamCheckResult, AppError>. On Ok it saves the result and returns it. On Err it saves failed_check_result(&e) and returns the original error, so the existing error toast is unchanged. Use the helper in stream_check_provider, and in the batch closure if convenient. Skip recording for official providers (category == "official"), matching the batch, which filters them out; the card hides both the button and the dot for them. Do not touch circuit breakers or the failover queue, matching both commands today. No frontend change is needed.
+Extract a shared `failed_check_result(&AppError) -> StreamCheckResult` from the batch closure. Add a helper that takes &Database plus the provider id, name and app type and the check outcome, and returns `Result<StreamCheckResult, AppError>`. On Ok it saves the result and returns it. On Err it saves failed_check_result(&e) and returns the original error, so the existing error toast is unchanged. Use the helper in stream_check_provider, and in the batch closure if convenient. Skip recording for official providers (category == "official"), matching the batch, which filters them out; the card hides both the button and the dot for them. Do not touch circuit breakers or the failover queue, matching both commands today. No frontend change is needed.
 
 **Acceptance criteria**
 
@@ -9016,7 +9016,7 @@ I read put_snapshot_with, remote_skills_zip_unchanged/can_skip_skills_zip and th
 
 **Proposal**
 
-Make RemoteStore::put return Result<Option<String>> (the response ETag). Implement it in WebDavStore (put_bytes returns the ETag header), S3Store (put_object) and MemoryStore. In put_snapshot_with, use the PUT-response ETag for skills.zip and the manifest, and fall back to HEAD only when the response carries none. Update the doc comment to describe the remaining window, which exists only when the response has no ETag.
+Make RemoteStore::put return `Result<Option<String>>` (the response ETag). Implement it in WebDavStore (put_bytes returns the ETag header), S3Store (put_object) and MemoryStore. In put_snapshot_with, use the PUT-response ETag for skills.zip and the manifest, and fall back to HEAD only when the response carries none. Update the doc comment to describe the remaining window, which exists only when the response has no ETag.
 
 **Acceptance criteria**
 
@@ -9043,7 +9043,7 @@ I read the sync_mutex doc ('only the outermost entry points take this lock: the 
 
 **Proposal**
 
-Run the DB-replacing part of restore_db_backup and import_config_from_file (the restore or import plus its post-import sync) under run_with_sync_lock. Wrap the existing spawn_blocking future at the command entry point and map the JoinError into AppError. Services stay lock-free, as the sync_mutex doc requires. Update the sync_mutex doc to list these entry points. The CONFIG ticket that moves run_post_import_sync onto the main AppState edits the same two entry points; land them together or in sequence.
+Run the DB-replacing part of restore_db_backup and import_config_from_file (the restore or import plus its post-import sync) under run_with_sync_lock. Wrap the existing spawn_blocking future at the command entry point and map the JoinError into AppError. Services stay lock-free, as the sync_mutex doc requires. Update the sync_mutex doc to list these entry points. FU-50 (run_post_import_sync on the main AppState) edits the same two entry points; land them together or in sequence.
 
 **Acceptance criteria**
 

@@ -6,11 +6,11 @@ Implementation record for the 80 tickets in [README.md](README.md). Code state: 
 ## Summary
 
 - **80 of 80 tickets implemented**, one or more commits per ticket, each tagged with the ticket ID
-  (109 commits in total, including 23 reviewer fix commits).
+  (109 ticket commits, including 23 reviewer fix commits, plus one FU-42 follow-up commit in C03, `88aa661`).
 - **Every ticket independently reviewed** against its acceptance criteria and Review notes: 58 passed as
   written, 22 passed after the reviewer fixed a defect it found (the fix is a separate commit in the same batch).
 - **All 22 batches merged** (`git log --first-parent cf642f9..58aa20e`), followed by **8 post-merge
-  integration audits** that found 17 distinct candidate cross-batch defects; 16 were confirmed and fixed, 1 was
+  integration audits** that found 17 distinct candidate defects (cross-batch and in new code); 16 were confirmed and fixed, 1 was
   refuted (details below). One audit reviewer also fixed a pre-existing defect next to its audit fix, and another added a
   missing test.
 - Code diff since the plan commit: `src/` and `src-tauri/` 191 files, +30,173 / −5,857 lines; with `tests/` 265 files,
@@ -31,35 +31,50 @@ Implementation record for the 80 tickets in [README.md](README.md). Code state: 
 | `cargo clippy --locked --all-targets -- -D warnings` | pass (no warnings) |
 | `cargo test --locked` | pass: 3,074 tests in 15 test binaries (lib: 2,907), 0 failed, 2 ignored (the pre-existing live S3 tests, which need credentials) |
 
-The gates were also run on every batch branch before it merged, and on the merged tree after each merge that needed conflict
-resolution or changed a shared gate (C12's MSRV bump, C21's IPC contract test). They ran again after the last batch (`80b05da`)
-and after the audit fixes (`66ab144`, then `58aa20e`). Each run was green.
+The gates were also run on every batch branch before it merged. Checkpoint runs on the merged tree:
+
+- **Full gates**: `68e5cef` (C01), `b892ffd` (C11, the first full run that includes the C08 and C07 conflict merges),
+  `6cfb510` (C19), `5bc1620` (C22), `e9bac1d` (C21), `3268965` (C20), `cc93094` (C17), `d99f403` (C18), `80b05da` (C03,
+  the last batch), `66ab144` (after six of the audit-fix merges) and `58aa20e` (final).
+- **Backend only**: `a7de210` (C04), `560e335` (C12's MSRV bump; clippy and tests) and `fb4c7fa` (C10).
+
+All of these runs were green. Two earlier frontend runs are not counted: they were taken in the main checkout around the C14
+merge while the next batch was being merged into it (one hit a vitest pool-option error and ran no tests; one ran while C05's
+files were changing underneath it). From then on, gates ran in a separate worktree checked out at the merge commit.
 
 ## How each batch was done
 
-1. An implementer worked in its own git worktree on the batch branch. It took the tickets in the batch order, made one commit per ticket,
-   and ran the full gates.
+1. An implementer worked in its own git worktree on the batch branch. It took the tickets in the batch order, made at least one
+   commit per ticket (six tickets have a second implementer commit), and ran the full gates.
 2. A separate reviewer re-read each ticket (with its Review notes) and the diff, checked the acceptance criteria and that the
    tests can fail. It then either passed the ticket or fixed what it found in a separate commit and re-ran the gates.
-3. The batch was merged into the development branch with a `--no-ff` merge commit. After each merge, the targeted tests for the
-   touched area were re-run on the merged tree, and the full gates were re-run at the checkpoints listed above.
+3. The batch was merged into the development branch with a `--no-ff` merge commit. Merges that resolved conflicts or touched a
+   shared test got targeted test runs right away (for example App and env tests after C08, and the IPC contract test after C17
+   and C18). The full gates ran at the checkpoints listed above.
 
 ### Merge notes
 
-Merge order:
-- Wave 1: C02, C15, C04, C09, C12, C13, C14, C05, C01, C08, C10, C07, C11, C16.
-- Wave 2: C06, then C19, C22, C21, C20, C17, C18.
-- Wave 2: C03.
-- The audit fixes: SYNC, USAGE, PXCORE, MCPSKILL, PXFORM, FEUI, CONFIG.
+Merge order (`git log --first-parent`):
 
-The plan's hard constraints were kept:
-- C12 before C11, with Cargo.lock auto-merged and verified with `cargo metadata --locked --offline`.
+1. C02, C15, C04, C09, C12, C13, C14, C05, C01, C08, C10, C07, C11, C16 (wave 1).
+2. C06 (wave 2). It was cut once C05 had merged and went in early.
+3. C19, C22, C21, C20, C17, C18 (the rest of wave 1).
+4. C03 (wave 2, last).
+5. The audit fixes: SYNC, USAGE, PXCORE, MCPSKILL, PXFORM, FEUI, CONFIG.
+
+The README's ordering constraints held:
+- C12 before C11. Cargo.lock auto-merged and was verified with `cargo metadata --locked --offline`.
 - C09 before C10.
 - C02, then C13, then C14 (ProviderForm.tsx).
-- C21 after the command-adding batches, keeping the IPC contract test green for C17's and C18's new commands.
 - C22 before C03.
 
-C14 was merged before C17 and C18, not after them as suggested. Its usage-stack hunks are separate, and nothing conflicted.
+Deviations from its suggested merge order:
+- **C14** was merged before C17 and C18, not after them. Its usage-stack hunks are separate, and nothing conflicted.
+- **C16** was merged before C18, not after it. `UsageScriptModal.tsx` auto-merged.
+- **C21** was merged after C14–C16 but before C17 and C18. The IPC contract test was re-run green on the C17 and C18 merges,
+  which add their commands.
+- **C06**, a wave-2 batch, was merged before the last six wave-1 batches, not at the end.
+
 Conflicts were all in shared hot spots and were resolved by keeping both sides:
 
 - C01: `src-tauri/tests/provider_service.rs`. Both C01 and C15 appended tests; the merge kept C01's file plus C15's tests.
@@ -73,21 +88,23 @@ expected to conflict as adjacent hunks, but both auto-merged.
 
 ## Post-merge integration audits
 
-After the merges, each area was audited for defects that only exist in the combination of batches:
+After the merges, each area was audited for defects in the combined code, both in how the batches interact and in the new
+code paths themselves:
 - Two auditors per area looked for defects from different angles: cross-batch interactions and merge resolution, and correctness
   of the new code paths, including whether their tests can fail.
 - An independent verifier tried to refute each finding in a throwaway worktree.
-- A fixer fixed the confirmed findings with regression tests.
-- A reviewer checked each fix, including that its regression test fails without it.
+- A fixer fixed the confirmed findings, with a regression test for every fix that changes behaviour. Two were not behaviour
+  changes: a corrected comment (`b5e0649`, pinned by a test of the existing behaviour) and a helper dedupe (`3b2db9f`).
+- A reviewer checked each fix and, for the behaviour fixes, that the regression test fails without it.
 
 Seven audits ran at `d99f403` (all batches except the wave-2 C03); the CONFIG audit ran at `80b05da`, after C03 merged.
 
 | Audit | Scope | Candidates | Confirmed | Refuted | Fix commits | Fix review |
 |---|---|---|---|---|---|---|
-| App shell, platform and dev tooling (SHELL) | C06 SHELL parts, C12, SHELL-13, C19, C20, C21 | 0 | 0 | 0 | none | n/a |
+| App shell, platform and dev tooling (SHELL) | C06 SHELL parts, C12, SHELL-13, C19, FU-35/FU-09/FEAT-11 (C20), C21 | 0 | 0 | 0 | none | n/a |
 | Sync, backup and restore (SYNC) | C07, C08, FU-42/DATA-08 (C22), DATA-23/DATA-21 (C01) | 1 | 1 | 0 | `c565dec` | passed |
 | Usage data and dashboard (USAGE) | C04, C17, C18, FEAT-02, FU-02, FU-16 | 2 | 2 | 0 | `b5e0649` `f1623ad` | passed |
-| Proxy core (PXCORE) | C11, backend parts of C15, FEAT-09, proxy e2e tests | 1 | 1 | 0 | `015630e` | passed |
+| Proxy core (PXCORE) | C11, backend parts of C15, FEAT-01 (stream-check DAO), proxy e2e tests | 1 | 1 | 0 | `015630e` | passed |
 | MCP, skills, prompts, deep-link import (MCPSKILL) | C05, SYNC-28 (C06), C16, SYNC-13 (C22), FEAT-06 | 3 | 3 | 0 | `0cedac5` `1baa7ca` `0783869` | passed |
 | Protocol translation (PXFORM) | C09, C10 | 2 (3 findings, two of them the same issue) | 2 | 0 | `d53a124` `b6ca0c9` | passed after reviewer test (`58ad145`) |
 | Provider UI and frontend shell (FEUI) | frontend parts of C02, C08, C13, C14, C15 | 3 | 2 | 1 | `835e2ef` `06c4cf1` | passed after reviewer fix (`17a00e2`) |
@@ -158,7 +175,7 @@ Reviewers flagged these other user-visible behaviour changes for the release not
 - FU-03: when the main config is invalid JSON and common config is on, the Claude snippet editor now refuses to save instead of
   saving without applying the snippet.
 - DATA-06: deterministic per-row errors in OpenCode session imports are logged instead of reported as import errors.
-- DATA-14: the TypeScript MiniMax balance rule no longer matches `api.minimax.com`. No preset uses that host, and the Rust rule
+- DATA-14: the TypeScript MiniMax coding-plan detection rule no longer matches `api.minimax.com`. No preset uses that host, and the Rust rule
   never matched it.
 - SHELL-27: Linux terminal detection skips non-executable files and directories, and an empty preference counts as none.
 - Audit fixes:
