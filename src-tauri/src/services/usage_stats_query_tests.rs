@@ -1085,28 +1085,43 @@ fn request_detail_lookup() -> Result<(), AppError> {
     assert_eq!(logs.total as usize, counted);
     assert_eq!(logs.data.len(), counted);
 
-    // KNOWN: get_request_detail selects a bare `created_at`, which is ambiguous next to
-    // `providers.created_at` in its LEFT JOIN, so the statement fails to prepare and every
-    // lookup errors, listed or unknown. Once fixed, each detail must equal its list row
-    // (compare `format!("{:?}")`; rows hidden by the session dedup resolve too) and an
-    // unknown id must return Ok(None).
-    let ids = logs
-        .data
-        .iter()
-        .map(|row| row.request_id.as_str())
-        .chain(fx.rows.iter().filter(|r| !r.counted).map(|r| r.request_id))
-        .chain(["no-such-request"]);
-    for id in ids {
-        let err = fx
+    // Every listed row resolves to a detail equal to its list row. The detail SELECT joins
+    // providers, so a bare column shared with that table (e.g. `created_at`) would make the
+    // statement fail to prepare for every id.
+    for row in &logs.data {
+        let detail = fx
             .db
-            .get_request_detail(id)
-            .expect_err("KNOWN: get_request_detail fails at HEAD");
-        assert!(
-            err.to_string()
-                .contains("ambiguous column name: created_at"),
-            "{id}: {err}"
+            .get_request_detail(&row.request_id)?
+            .unwrap_or_else(|| panic!("{}: listed row has no detail", row.request_id));
+        assert_eq!(
+            format!("{detail:?}"),
+            format!("{row:?}"),
+            "{}: detail != list row",
+            row.request_id
         );
     }
+
+    // Rows hidden from the aggregates and the list by the session dedup still resolve.
+    for hidden in fx.rows.iter().filter(|r| !r.counted) {
+        let detail = fx
+            .db
+            .get_request_detail(hidden.request_id)?
+            .unwrap_or_else(|| panic!("{}: hidden row has no detail", hidden.request_id));
+        assert_eq!(detail.request_id, hidden.request_id);
+        assert_eq!(detail.provider_id, hidden.provider_id);
+        assert_eq!(detail.app_type, hidden.app_type);
+        assert_eq!(detail.model, hidden.model);
+        assert_eq!(detail.created_at, hidden.created_at);
+        assert_eq!(detail.status_code as i64, hidden.status);
+        assert_eq!(dec(&detail.total_cost_usd), dec(hidden.cost));
+        assert_eq!(detail.data_source.as_deref(), Some(hidden.data_source));
+        assert_eq!(
+            detail.provider_name,
+            Some(display_name(hidden.provider_id, hidden.app_type))
+        );
+    }
+
+    assert!(fx.db.get_request_detail("no-such-request")?.is_none());
     Ok(())
 }
 
