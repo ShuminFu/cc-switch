@@ -2342,24 +2342,21 @@ impl SkillService {
             Self::remove_path(&tmp)?;
         }
 
+        // 以下错误都把原因写进信息本身：命令层用 `to_string()` 把错误交给前端，只保留最外层信息
         if let Err(err) = Self::copy_dir_recursive(source, &tmp).and_then(|()| prepare(&tmp)) {
             let _ = Self::remove_path(&tmp);
-            return Err(err.context(format!(
-                "复制 Skill 目录失败: {} -> {}",
+            return Err(anyhow!(
+                "复制 Skill 目录失败: {} -> {}: {err:#}",
                 source.display(),
-                tmp.display()
-            )));
+                dest.display()
+            ));
         }
 
         let old = if dest.exists() || Self::is_symlink(dest) {
             let old = parent.join(format!(".{name}.old-{nonce}"));
             if let Err(err) = fs::rename(dest, &old) {
                 let _ = Self::remove_path(&tmp);
-                return Err(anyhow::Error::new(err).context(format!(
-                    "移开旧 Skill 目录失败: {} -> {}",
-                    dest.display(),
-                    old.display()
-                )));
+                return Err(anyhow!("移开旧 Skill 目录失败: {}: {err}", dest.display()));
             }
             Some(old)
         } else {
@@ -2377,11 +2374,11 @@ impl SkillService {
                 }
             }
             let _ = Self::remove_path(&tmp);
-            return Err(anyhow::Error::new(err).context(format!(
-                "替换 Skill 目录失败: {} -> {}",
-                tmp.display(),
+            return Err(anyhow!(
+                "替换 Skill 目录失败: {} -> {}: {err}",
+                source.display(),
                 dest.display()
-            )));
+            ));
         }
 
         if let Some(old) = old {
@@ -2401,8 +2398,9 @@ impl SkillService {
         source: &Path,
         dest: &Path,
     ) -> Result<()> {
+        // 原因写进信息本身：命令层用 `to_string()` 把错误交给前端，只保留最外层信息
         Self::create_uninstall_backup(skill)
-            .with_context(|| format!("更新前备份 Skill {} 失败", skill.directory))?;
+            .map_err(|e| anyhow!("更新前备份 Skill {} 失败: {e:#}", skill.directory))?;
         Self::stage_and_swap_dir(source, dest)
     }
 
@@ -4793,6 +4791,34 @@ mod tests {
         );
     }
 
+    /// 命令层用 `e.to_string()` 把错误交给前端（只含最外层信息），
+    /// 因此复制失败的错误信息本身必须带上底层的系统原因
+    #[test]
+    #[cfg(unix)]
+    fn stage_and_swap_copy_error_message_keeps_os_reason() {
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("source");
+        source_with_dangling_link(&source);
+        let dest = temp.path().join("ssot").join("my-skill");
+
+        let err = SkillService::stage_and_swap_dir(&source, &dest)
+            .expect_err("copying a dangling symlink must fail");
+
+        let ipc = err.to_string();
+        assert!(
+            ipc.contains("os error"),
+            "the IPC error string lost the OS reason: {ipc}"
+        );
+        assert!(
+            ipc.contains(&dest.display().to_string()),
+            "the message names the destination: {ipc}"
+        );
+        assert!(
+            !ipc.contains(".tmp-"),
+            "the already-removed staging dir is not the useful path: {ipc}"
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn stage_and_swap_leaves_no_partial_dest_on_copy_error() {
@@ -5141,8 +5167,14 @@ mod tests {
             updated_at: 0,
         };
 
-        SkillService::replace_installed_skill_dir(&skill, &source, &dest)
+        let err = SkillService::replace_installed_skill_dir(&skill, &source, &dest)
             .expect_err("a failed backup must abort the update");
+        // 命令层用 `e.to_string()` 把错误交给前端：信息中必须带上备份失败的原因
+        let ipc = err.to_string();
+        assert!(
+            ipc.contains("update-me") && ipc.contains("os error"),
+            "the IPC error string lost the cause: {ipc}"
+        );
         assert_eq!(snapshot_tree(&dest), before, "SSOT dir must be untouched");
         assert!(swap_siblings(&ssot).is_empty());
 
