@@ -200,15 +200,22 @@ fn merge_tool_call_snapshots(
     // describes the same call:
     //
     // 1. If both sides carry a genuine Gemini id, match by id.
-    // 2. Otherwise use the snapshot at the same position in `parts` (this is
-    //    how parallel no-id calls stay distinguishable), but only when it has
-    //    no genuine id and `is_same_call_snapshot` holds. A different call at
-    //    that position (an incremental chunk's new call) becomes a new
-    //    snapshot instead of overwriting the earlier one.
+    // 2. Otherwise use the snapshot at the same position in `parts`, but only
+    //    when it has no genuine id and `is_same_call_snapshot` holds. A
+    //    different call at that position (an incremental chunk's new call)
+    //    becomes a new snapshot instead of overwriting the earlier one.
+    //
+    // Positional matching only targets snapshots from earlier chunks: one
+    // chunk never carries two snapshots of the same call, so a snapshot that
+    // another entry of this chunk created or updated is never a merge target.
+    // That is how parallel no-id calls in one chunk stay distinguishable,
+    // including identical calls or a same-name call whose args are a superset
+    // of its sibling's, in the first chunk or a later one.
     //
     // A previous implementation fell back to matching by `name`, which silently
     // merged two parallel calls to the same function into one entry (losing
     // the first call's args). That fallback is removed here.
+    let mut touched_this_chunk: HashSet<usize> = HashSet::new();
     for (position, mut tool_call) in incoming.into_iter().enumerate() {
         // Treat an empty-string id as "missing" throughout this function.
         // `extract_tool_calls` already filters `""` at the source, but upstream
@@ -237,6 +244,7 @@ fn merge_tool_call_snapshots(
                     // one. A different call there is a new snapshot.
                     tool_call_snapshots
                         .get(position)
+                        .filter(|_| !touched_this_chunk.contains(&position))
                         .filter(|existing| {
                             matches!(
                                 existing.id.as_deref(),
@@ -247,6 +255,7 @@ fn merge_tool_call_snapshots(
                 }),
             None => tool_call_snapshots
                 .get(position)
+                .filter(|_| !touched_this_chunk.contains(&position))
                 .filter(|existing| {
                     // Only merge into a positional match when the prior
                     // snapshot was itself id-less (or we synthesized one).
@@ -289,10 +298,17 @@ fn merge_tool_call_snapshots(
             tool_call.id = Some(synthesize_tool_call_id());
         }
 
-        match existing_index {
-            Some(index) => tool_call_snapshots[index] = tool_call,
-            None => tool_call_snapshots.push(tool_call),
-        }
+        let index = match existing_index {
+            Some(index) => {
+                tool_call_snapshots[index] = tool_call;
+                index
+            }
+            None => {
+                tool_call_snapshots.push(tool_call);
+                tool_call_snapshots.len() - 1
+            }
+        };
+        touched_this_chunk.insert(index);
     }
 }
 
@@ -1575,6 +1591,88 @@ mod tests {
         assert_eq!(tool_uses.len(), 2, "{output}");
         assert_eq!(tool_uses[0].2, json!({"file_path": "a"}));
         assert_eq!(tool_uses[1].0, "call_b");
+    }
+
+    /// Two parallel no-id calls in a later incremental chunk stay two calls
+    /// even when the second is a same-name superset of the first: one chunk
+    /// never carries two snapshots of the same call, so the first entry's new
+    /// snapshot must not become the merge target of its sibling.
+    #[test]
+    fn later_chunk_parallel_same_name_superset_calls_are_both_kept() {
+        let grep = || function_call(None, "Grep", json!({"pattern": "foo"}));
+        let grep_src = || function_call(None, "Grep", json!({"pattern": "foo", "path": "src"}));
+        let bash = || function_call(None, "Bash", json!({"command": "ls"}));
+
+        // Control: the same pair in the first chunk.
+        let control =
+            collect_stream_output(vec![&gemini_parts_chunk(json!([grep(), grep_src()]), true)]);
+        assert_eq!(emitted_tool_uses(&control).len(), 2, "{control}");
+
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let first = gemini_parts_chunk(json!([bash()]), false);
+        let second = gemini_parts_chunk(json!([grep(), grep_src()]), true);
+        let output =
+            collect_stream_output_with_shadow(vec![&first, &second], store.clone(), "pp", "sp");
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_eq!(tool_uses[0].1, "Bash");
+        assert_eq!(tool_uses[1].2, json!({"pattern": "foo"}));
+        assert_eq!(tool_uses[2].2, json!({"pattern": "foo", "path": "src"}));
+        let ids: HashSet<&str> = tool_uses.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids.len(), 3, "{output}");
+
+        let shadow_calls = store.latest_tool_calls("pp", "sp").unwrap();
+        assert_eq!(shadow_calls.len(), 3);
+        assert_eq!(shadow_calls[1].args, json!({"pattern": "foo"}));
+        assert_eq!(
+            shadow_calls[2].args,
+            json!({"pattern": "foo", "path": "src"})
+        );
+
+        // A cumulative relay sending the same calls still maps each re-sent
+        // entry onto its earlier snapshot, including string-arg growth.
+        let output = collect_stream_output(vec![
+            &gemini_parts_chunk(json!([bash()]), false),
+            &gemini_parts_chunk(json!([bash(), grep(), grep_src()]), false),
+            &gemini_parts_chunk(
+                json!([
+                    bash(),
+                    grep(),
+                    function_call(None, "Grep", json!({"pattern": "foo", "path": "src/lib"})),
+                ]),
+                true,
+            ),
+        ]);
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_eq!(tool_uses[1].2, json!({"pattern": "foo"}));
+        assert_eq!(tool_uses[2].2, json!({"pattern": "foo", "path": "src/lib"}));
+    }
+
+    #[test]
+    fn later_chunk_identical_parallel_calls_are_both_kept() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let first = gemini_parts_chunk(
+            json!([function_call(None, "Bash", json!({"command": "ls"}))]),
+            false,
+        );
+        let second = gemini_parts_chunk(
+            json!([
+                function_call(None, "Read", json!({"file_path": "a"})),
+                function_call(None, "Read", json!({"file_path": "a"})),
+            ]),
+            true,
+        );
+        let output =
+            collect_stream_output_with_shadow(vec![&first, &second], store.clone(), "pi", "si");
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_ne!(tool_uses[1].0, tool_uses[2].0);
+        assert_eq!(tool_uses[1].2, json!({"file_path": "a"}));
+        assert_eq!(tool_uses[2].2, json!({"file_path": "a"}));
+        assert_eq!(store.latest_tool_calls("pi", "si").unwrap().len(), 3);
     }
 
     // ------------------------------------------------------------------
