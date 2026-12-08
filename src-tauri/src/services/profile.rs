@@ -438,8 +438,10 @@ impl ProfileService {
                 }
                 for (id, enabled) in toggles {
                     if let Err(e) = SkillService::toggle_app(&state.db, &id, app, enabled) {
+                        // 警告直接显示在 toast 中：结构化的 skill 错误需先渲染为纯文本
                         warnings.push(format!(
-                            "[{app_str}] toggle skill '{id}' -> {enabled} failed: {e}"
+                            "[{app_str}] toggle skill '{id}' -> {enabled} failed: {}",
+                            SkillService::plain_error_message(&e)
                         ));
                     }
                 }

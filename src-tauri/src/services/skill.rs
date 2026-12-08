@@ -484,6 +484,16 @@ impl std::fmt::Display for AppEntryBackupFailed {
 
 impl std::error::Error for AppEntryBackupFailed {}
 
+impl AppEntryBackupFailed {
+    /// 纯文本描述（与前端 `skills.error.appEntryBackupFailed` 的英文文案一致）
+    fn plain_message(&self) -> String {
+        format!(
+            "'{}' is not a copy managed by CC Switch and could not be backed up, so it was left unchanged: {}",
+            self.path, self.reason
+        )
+    }
+}
+
 fn format_byte_limit(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if bytes >= MIB && bytes.is_multiple_of(MIB) {
@@ -2153,6 +2163,17 @@ impl SkillService {
     /// 获取当前同步方式配置
     fn get_sync_method() -> SyncMethod {
         crate::settings::get_skill_sync_method()
+    }
+
+    /// 把 Skill 服务返回的错误渲染为纯文本，供直接展示、不经过前端 `skillErrorParser`
+    /// 本地化的场景使用（例如 profile 应用的警告）。
+    ///
+    /// [`AppEntryBackupFailed`] 输出路径与原因而不是结构化 JSON；其他错误同 `to_string()`。
+    pub(crate) fn plain_error_message(err: &anyhow::Error) -> String {
+        match err.downcast_ref::<AppEntryBackupFailed>() {
+            Some(failed) => failed.plain_message(),
+            None => err.to_string(),
+        }
     }
 
     /// 同步 Skill 到应用目录（使用 symlink 或 copy）
@@ -5378,6 +5399,29 @@ mod tests {
             assert!(row.apps.claude, "DB apps must be unchanged");
             assert!(!row.apps.codex);
         }
+    }
+
+    #[test]
+    fn plain_error_message_renders_app_entry_backup_failure_as_text() {
+        let err = anyhow::Error::new(AppEntryBackupFailed {
+            path: "/home/u/.claude/skills/foo".to_string(),
+            reason: "File exists (os error 17)".to_string(),
+        });
+        // 交给 skills 命令的结构化错误保持不变（前端据此本地化）
+        let structured: serde_json::Value =
+            serde_json::from_str(&err.to_string()).expect("Display stays structured JSON");
+        assert_eq!(structured["code"], "APP_ENTRY_BACKUP_FAILED");
+
+        let plain = SkillService::plain_error_message(&err);
+        assert!(!plain.contains("{\"code\""), "{plain}");
+        assert!(plain.contains("/home/u/.claude/skills/foo"), "{plain}");
+        assert!(plain.contains("File exists (os error 17)"), "{plain}");
+
+        let other = anyhow!("Skill not found: local:foo");
+        assert_eq!(
+            SkillService::plain_error_message(&other),
+            "Skill not found: local:foo"
+        );
     }
 
     #[tokio::test]

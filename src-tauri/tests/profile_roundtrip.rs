@@ -1019,3 +1019,108 @@ fn gemini_profile_create_and_apply_restores_gemini_only() {
         );
     }
 }
+
+/// 应用目录中写入用户自己的同名 skill 目录（与 SSOT 不同、无复制标记）
+fn write_foreign_app_skill(app: &AppType, directory: &str) -> std::path::PathBuf {
+    let entry = SkillService::get_app_skills_dir(app)
+        .expect("app skills dir")
+        .join(directory);
+    fs::create_dir_all(&entry).expect("create foreign dir");
+    fs::write(entry.join("SKILL.md"), "---\nname: mine\n---\nuser's own\n").expect("write");
+    entry
+}
+
+/// Skill 切换因应用目录中的外来条目无法备份而失败时，profile 警告（直接显示在 toast 中）
+/// 必须是可读的纯文本，而不是结构化错误 JSON；apply 仍按 best-effort 继续
+#[test]
+fn profile_apply_skill_backup_failure_warning_is_plain_text() {
+    for (scope, app) in [
+        (ProfileScope::Claude, AppType::Claude),
+        (ProfileScope::Gemini, AppType::Gemini),
+    ] {
+        let _guard = lock_test_mutex();
+        reset_test_fs();
+        let home = ensure_test_home();
+        let state = create_test_state().expect("create test state");
+        let app_str = app.as_str();
+
+        // foo 未启用、profile 要求启用；bar 已启用、profile 要求禁用。两者在应用目录中都是用户自己的目录
+        write_ssot_skill("foo");
+        write_ssot_skill("bar");
+        let mut foo = installed_skill("local:foo", "foo", false);
+        foo.apps = SkillApps::default();
+        let mut bar = installed_skill("local:bar", "bar", false);
+        bar.apps = SkillApps::default();
+        bar.apps.set_enabled_for(&app, true);
+        state.db.save_skill(&foo).expect("save foo");
+        state.db.save_skill(&bar).expect("save bar");
+        let foo_entry = write_foreign_app_skill(&app, "foo");
+        let bar_entry = write_foreign_app_skill(&app, "bar");
+
+        // 用普通文件占住 ~/.cc-switch/skill-backups，备份必然失败
+        let backup_dir = home.join(".cc-switch").join("skill-backups");
+        fs::create_dir_all(backup_dir.parent().expect("config dir")).expect("config dir");
+        fs::write(&backup_dir, "not a directory").expect("block backup dir");
+
+        let payload = json!({ "skills": { app_str: ["local:foo"] } });
+        let profile = cc_switch_lib::Profile {
+            id: "backup-fail".to_string(),
+            name: "BackupFail".to_string(),
+            payload: payload.to_string(),
+            sort_order: None,
+            created_at: Some(1_000),
+            updated_at: Some(1_000),
+        };
+        state.db.save_profile(&profile).expect("save profile");
+
+        let (warnings, _) = ProfileService::apply(&state, "backup-fail", scope)
+            .expect("apply succeeds best-effort");
+
+        for (id, enabled, entry) in [
+            ("local:foo", true, &foo_entry),
+            ("local:bar", false, &bar_entry),
+        ] {
+            let prefix = format!("[{app_str}] toggle skill '{id}' -> {enabled} failed: ");
+            let matching: Vec<&String> =
+                warnings.iter().filter(|w| w.starts_with(&prefix)).collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "one warning per failed toggle: {warnings:?}"
+            );
+            let warning = matching[0];
+            assert!(
+                !warning.contains("{\"code\":"),
+                "profile warning embeds raw structured error JSON: {warning}"
+            );
+            assert!(
+                warning.contains(&entry.display().to_string()),
+                "the warning names the entry: {warning}"
+            );
+            assert!(
+                warning.contains("os error"),
+                "the warning keeps the reason: {warning}"
+            );
+            assert!(
+                entry.join("SKILL.md").is_file(),
+                "the entry is left unchanged"
+            );
+        }
+
+        let row = |id: &str| {
+            state
+                .db
+                .get_installed_skill(id)
+                .expect("query")
+                .expect("row")
+        };
+        assert!(
+            !row("local:foo").apps.is_enabled_for(&app),
+            "foo stays disabled"
+        );
+        assert!(
+            row("local:bar").apps.is_enabled_for(&app),
+            "bar stays enabled"
+        );
+    }
+}
