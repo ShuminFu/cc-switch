@@ -721,6 +721,29 @@ fn collect_log_pages(
     panic!("{cell}: still getting rows after {max_page} pages");
 }
 
+/// Sum of the trend buckets (success is not reported per bucket and stays 0).
+fn trend_totals(trends: &[DailyStats], cell: &str) -> Totals {
+    let mut sum = Totals::default();
+    for bucket in trends {
+        assert_eq!(
+            bucket.total_tokens,
+            bucket.total_input_tokens + bucket.total_output_tokens,
+            "{cell}: bucket {} total_tokens",
+            bucket.date
+        );
+        sum.add(&Totals {
+            requests: bucket.request_count,
+            success: 0,
+            input: bucket.total_input_tokens,
+            output: bucket.total_output_tokens,
+            cache_read: bucket.total_cache_read_tokens,
+            cache_creation: bucket.total_cache_creation_tokens,
+            cost: dec(&bucket.total_cost),
+        });
+    }
+    sum
+}
+
 /// Checks one cell: get_usage_summary against the oracle, and get_provider_stats,
 /// get_model_stats, get_daily_trends and get_usage_summary_by_app against the oracle and
 /// against the summary.
@@ -828,26 +851,8 @@ fn assert_aggregates_match_oracle(fx: &Fixture, scope: &Scope) -> Result<(), App
 
     // get_daily_trends: buckets sum to the summary (rollups included on day buckets).
     let trends = db.get_daily_trends(start, end, scope.app, scope.provider, scope.model)?;
-    let mut trend_sum = Totals::default();
-    for bucket in &trends {
-        assert_eq!(
-            bucket.total_tokens,
-            bucket.total_input_tokens + bucket.total_output_tokens,
-            "{cell}: bucket {} total_tokens",
-            bucket.date
-        );
-        trend_sum.add(&Totals {
-            requests: bucket.request_count,
-            success: 0,
-            input: bucket.total_input_tokens,
-            output: bucket.total_output_tokens,
-            cache_read: bucket.total_cache_read_tokens,
-            cache_creation: bucket.total_cache_creation_tokens,
-            cost: dec(&bucket.total_cost),
-        });
-    }
     assert_eq!(
-        trend_sum,
+        trend_totals(&trends, &cell),
         actual.clone().without_success(),
         "{cell}: sum(get_daily_trends) != summary"
     );
@@ -1085,28 +1090,43 @@ fn request_detail_lookup() -> Result<(), AppError> {
     assert_eq!(logs.total as usize, counted);
     assert_eq!(logs.data.len(), counted);
 
-    // KNOWN: get_request_detail selects a bare `created_at`, which is ambiguous next to
-    // `providers.created_at` in its LEFT JOIN, so the statement fails to prepare and every
-    // lookup errors, listed or unknown. Once fixed, each detail must equal its list row
-    // (compare `format!("{:?}")`; rows hidden by the session dedup resolve too) and an
-    // unknown id must return Ok(None).
-    let ids = logs
-        .data
-        .iter()
-        .map(|row| row.request_id.as_str())
-        .chain(fx.rows.iter().filter(|r| !r.counted).map(|r| r.request_id))
-        .chain(["no-such-request"]);
-    for id in ids {
-        let err = fx
+    // Every listed row resolves to a detail equal to its list row. The detail SELECT joins
+    // providers, so a bare column shared with that table (e.g. `created_at`) would make the
+    // statement fail to prepare for every id.
+    for row in &logs.data {
+        let detail = fx
             .db
-            .get_request_detail(id)
-            .expect_err("KNOWN: get_request_detail fails at HEAD");
-        assert!(
-            err.to_string()
-                .contains("ambiguous column name: created_at"),
-            "{id}: {err}"
+            .get_request_detail(&row.request_id)?
+            .unwrap_or_else(|| panic!("{}: listed row has no detail", row.request_id));
+        assert_eq!(
+            format!("{detail:?}"),
+            format!("{row:?}"),
+            "{}: detail != list row",
+            row.request_id
         );
     }
+
+    // Rows hidden from the aggregates and the list by the session dedup still resolve.
+    for hidden in fx.rows.iter().filter(|r| !r.counted) {
+        let detail = fx
+            .db
+            .get_request_detail(hidden.request_id)?
+            .unwrap_or_else(|| panic!("{}: hidden row has no detail", hidden.request_id));
+        assert_eq!(detail.request_id, hidden.request_id);
+        assert_eq!(detail.provider_id, hidden.provider_id);
+        assert_eq!(detail.app_type, hidden.app_type);
+        assert_eq!(detail.model, hidden.model);
+        assert_eq!(detail.created_at, hidden.created_at);
+        assert_eq!(detail.status_code as i64, hidden.status);
+        assert_eq!(dec(&detail.total_cost_usd), dec(hidden.cost));
+        assert_eq!(detail.data_source.as_deref(), Some(hidden.data_source));
+        assert_eq!(
+            detail.provider_name,
+            Some(display_name(hidden.provider_id, hidden.app_type))
+        );
+    }
+
+    assert!(fx.db.get_request_detail("no-such-request")?.is_none());
     Ok(())
 }
 
@@ -1206,21 +1226,26 @@ fn regular_local_day(today: NaiveDate, days_ago: u64) -> Option<(i64, i64)> {
 }
 
 #[test]
-fn known_hourly_trend_skips_rollups_of_a_fully_covered_day() -> Result<(), AppError> {
+fn hourly_trend_counts_rollups_of_a_fully_covered_day() -> Result<(), AppError> {
     let fx = Fixture::new()?;
     // One rolled-up day from 00:00 to 23:59: the rollup bounds cover the whole day, so the
-    // summary counts its rollups, but the range is shorter than 24 h and the hourly trend
-    // branch reads proxy_request_logs only. `(days_ago, summary requests, detail rows)`:
-    // day 41 holds c17 plus the claude-desktop (5) and Claude session (6) rollups, day 40
-    // the claude (12) and codex (8) rollups. Day 40 stands in when a DST change makes day
-    // 41 longer than 24 h (the daily branch, which reads rollups) or skips its midnight
-    // (empty rollup bounds); no zone changes its clocks on two consecutive days.
+    // summary counts its rollups, and although the range is shorter than 24 h (the hourly
+    // trend branch) the trend must count them too. `(days_ago, summary requests, detail
+    // rows)`: day 41 holds c17 plus the claude-desktop (5) and Claude session (6) rollups,
+    // day 40 the claude (12) and codex (8) rollups. Day 40 stands in when a DST change makes
+    // day 41 longer than 24 h (the daily branch) or skips its midnight (empty rollup
+    // bounds); no zone changes its clocks on two consecutive days.
     let (start, end, summary_requests, detail_requests) = [(41, 12, 1), (40, 20, 0)]
         .into_iter()
         .find_map(|(days_ago, summary, detail)| {
             regular_local_day(fx.today, days_ago).map(|(start, end)| (start, end, summary, detail))
         })
         .expect("day 41 or day 40 is a regular local day");
+    let window = Window {
+        label: "one full rolled-up day",
+        start,
+        end,
+    };
 
     let summary = fx
         .db
@@ -1230,11 +1255,44 @@ fn known_hourly_trend_skips_rollups_of_a_fully_covered_day() -> Result<(), AppEr
     let trends = fx
         .db
         .get_daily_trends(Some(start), Some(end), None, None, None)?;
-    let trend_requests: u64 = trends.iter().map(|bucket| bucket.request_count).sum();
-    // KNOWN: the hourly branch of get_daily_trends never reads usage_daily_rollups, so a
-    // sub-24 h window that fully covers a rolled-up day disagrees with the summary
-    // (1 detail row vs 12 on day 41). Pinned here, not fixed by this characterization
-    // suite.
-    assert_eq!(trend_requests, detail_requests);
+    assert!(trends.len() <= 24, "hourly buckets: {}", trends.len());
+    // Rollups have no hour resolution: they land in the bucket holding the day's midnight,
+    // which is the first one here; the detail rows of these days are later in the day.
+    assert_eq!(
+        trends[0].request_count,
+        summary_requests - detail_requests,
+        "rollups belong to the midnight bucket"
+    );
+
+    for app in [None, Some("claude"), Some("codex"), Some("gemini")] {
+        for provider in [None, Some(ALPHA), Some(BETA), Some(CLAUDE_SESSION)] {
+            for model in [None, Some(SONNET), Some(GPT)] {
+                let scope = Scope {
+                    app,
+                    provider,
+                    model,
+                    window,
+                };
+                let cell = scope.label();
+                let summary =
+                    fx.db
+                        .get_usage_summary(Some(start), Some(end), app, provider, model)?;
+                let summary = Totals::from_summary(&summary);
+                assert_eq!(
+                    summary,
+                    expected_totals(&hits(&fx, &scope)).rounded(),
+                    "{cell}: get_usage_summary"
+                );
+                let trends =
+                    fx.db
+                        .get_daily_trends(Some(start), Some(end), app, provider, model)?;
+                assert_eq!(
+                    trend_totals(&trends, &cell),
+                    summary.without_success(),
+                    "{cell}: sum(hourly get_daily_trends) != summary"
+                );
+            }
+        }
+    }
     Ok(())
 }

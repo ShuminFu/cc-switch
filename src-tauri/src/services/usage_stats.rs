@@ -816,6 +816,84 @@ fn local_day_start_rfc3339(day: NaiveDate) -> String {
     local_midnight.to_rfc3339()
 }
 
+/// 趋势图的 rollup 侧：按日期聚合 `[start_ts, end_ts]` 完整覆盖的本地日的
+/// `usage_daily_rollups`。日期边界复用 [`compute_rollup_date_bounds`]，app / provider /
+/// model 筛选与汇总的 rollup 侧一致，因此趋势合计与 `get_usage_summary` 对得上。
+fn rollup_trend_buckets(
+    conn: &Connection,
+    start_ts: i64,
+    end_ts: i64,
+    app_type: Option<&str>,
+    provider_name: Option<&str>,
+    model: Option<&str>,
+) -> Result<Vec<(NaiveDate, TrendBucket)>, AppError> {
+    let rollup_bounds = compute_rollup_date_bounds(Some(start_ts), Some(end_ts))?;
+    let mut rollup_conditions = Vec::new();
+    let mut rollup_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    push_rollup_date_filters(
+        &mut rollup_conditions,
+        &mut rollup_params,
+        "r.date",
+        &rollup_bounds,
+    );
+    if let Some(at) = app_type {
+        rollup_conditions.push(format!("{} = ?", folded_app_type_sql("r.app_type")));
+        rollup_params.push(Box::new(at.to_string()));
+    }
+    push_provider_model_filters(
+        &mut rollup_conditions,
+        &mut rollup_params,
+        "r",
+        "p2",
+        provider_name,
+        model,
+    );
+
+    let rollup_where = if rollup_conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", rollup_conditions.join(" AND "))
+    };
+    let rollup_join = if provider_name.is_some() {
+        providers_join("r", "p2")
+    } else {
+        String::new()
+    };
+
+    let fresh_input_rollup = fresh_input_sql("r");
+    let rollup_sql = format!(
+        "SELECT
+            r.date,
+            COALESCE(SUM(r.request_count), 0),
+            COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+            COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
+            COALESCE(SUM({fresh_input_rollup}), 0),
+            COALESCE(SUM(r.output_tokens), 0),
+            COALESCE(SUM(r.cache_creation_tokens), 0),
+            COALESCE(SUM(r.cache_read_tokens), 0)
+        FROM usage_daily_rollups r {rollup_join}
+        {rollup_where}
+        GROUP BY r.date
+        ORDER BY r.date ASC"
+    );
+
+    let mut rollup_stmt = conn.prepare(&rollup_sql)?;
+    let rollup_row_mapper =
+        |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, TrendBucket::from_row(row)?));
+    let rollup_param_refs: Vec<&dyn rusqlite::ToSql> =
+        rollup_params.iter().map(|param| param.as_ref()).collect();
+    let rollup_rows = rollup_stmt.query_map(rollup_param_refs.as_slice(), rollup_row_mapper)?;
+
+    let mut buckets = Vec::new();
+    for row in rollup_rows {
+        let (bucket_date, bucket) = row?;
+        let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
+            .map_err(|err| AppError::Database(format!("解析 rollup 趋势日期失败: {err}")))?;
+        buckets.push((date, bucket));
+    }
+    Ok(buckets)
+}
+
 impl Database {
     /// 获取使用量汇总
     pub fn get_usage_summary(
@@ -1242,6 +1320,19 @@ impl Database {
                 map.entry(idx).or_default().add(&bucket);
             }
 
+            // 窗口完整覆盖的本地日，其明细可能已汇总进 usage_daily_rollups 并被清理，
+            // 汇总会计入这些 rollup，趋势也必须计入，否则两者对不上。rollup 没有小时
+            // 粒度，整日合计记到包含该日本地零点的小时桶（钳位到桶范围内）。
+            for (date, bucket) in
+                rollup_trend_buckets(&conn, start_ts, end_ts, app_type, provider_name, model)?
+            {
+                let day_start = local_midnight_ts(date)?;
+                let idx = (day_start - start_ts)
+                    .div_euclid(bucket_seconds)
+                    .clamp(0, bucket_count - 1);
+                map.entry(idx).or_default().add(&bucket);
+            }
+
             let mut stats = Vec::with_capacity(bucket_count as usize);
             for i in 0..bucket_count {
                 let bucket_start_ts = start_ts + i * bucket_seconds;
@@ -1321,67 +1412,9 @@ impl Database {
             map.entry(date).or_default().add(&bucket);
         }
 
-        let rollup_bounds = compute_rollup_date_bounds(Some(start_ts), Some(end_ts))?;
-        let mut rollup_conditions = Vec::new();
-        let mut rollup_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-        push_rollup_date_filters(
-            &mut rollup_conditions,
-            &mut rollup_params,
-            "r.date",
-            &rollup_bounds,
-        );
-        if let Some(at) = app_type {
-            rollup_conditions.push(format!("{} = ?", folded_app_type_sql("r.app_type")));
-            rollup_params.push(Box::new(at.to_string()));
-        }
-        push_provider_model_filters(
-            &mut rollup_conditions,
-            &mut rollup_params,
-            "r",
-            "p2",
-            provider_name,
-            model,
-        );
-
-        let rollup_where = if rollup_conditions.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", rollup_conditions.join(" AND "))
-        };
-        let rollup_join = if provider_name.is_some() {
-            providers_join("r", "p2")
-        } else {
-            String::new()
-        };
-
-        let fresh_input_rollup = fresh_input_sql("r");
-        let rollup_sql = format!(
-            "SELECT
-                r.date,
-                COALESCE(SUM(r.request_count), 0),
-                COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
-                COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
-                COALESCE(SUM({fresh_input_rollup}), 0),
-                COALESCE(SUM(r.output_tokens), 0),
-                COALESCE(SUM(r.cache_creation_tokens), 0),
-                COALESCE(SUM(r.cache_read_tokens), 0)
-            FROM usage_daily_rollups r {rollup_join}
-            {rollup_where}
-            GROUP BY r.date
-            ORDER BY r.date ASC"
-        );
-
-        let mut rollup_stmt = conn.prepare(&rollup_sql)?;
-        let rollup_row_mapper =
-            |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, TrendBucket::from_row(row)?));
-        let rollup_param_refs: Vec<&dyn rusqlite::ToSql> =
-            rollup_params.iter().map(|param| param.as_ref()).collect();
-        let rollup_rows = rollup_stmt.query_map(rollup_param_refs.as_slice(), rollup_row_mapper)?;
-
-        for row in rollup_rows {
-            let (bucket_date, bucket) = row?;
-            let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
-                .map_err(|err| AppError::Database(format!("解析 rollup 趋势日期失败: {err}")))?;
+        for (date, bucket) in
+            rollup_trend_buckets(&conn, start_ts, end_ts, app_type, provider_name, model)?
+        {
             map.entry(date).or_default().add(&bucket);
         }
 
@@ -1814,10 +1847,10 @@ impl Database {
         let detail_sql = format!(
             "SELECT l.request_id, l.provider_id, {detail_pname} as provider_name, l.app_type, l.model,
                     l.request_model, l.cost_multiplier,
-                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-                    is_streaming, latency_ms, first_token_ms, duration_ms,
-                    status_code, error_message, created_at, l.data_source, l.pricing_model,
+                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
+                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
+                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
                     l.input_token_semantics
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
