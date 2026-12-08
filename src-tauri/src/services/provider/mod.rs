@@ -3051,6 +3051,47 @@ providers:
             "token-d",
         );
     }
+
+    #[test]
+    fn merge_universal_child_settings_overlays_codex_toml() {
+        let mut base = json!({
+            "auth": { "OPENAI_API_KEY": "old-key", "extra": 1 },
+            "config": "# kept comment\nmodel_provider = \"custom\"\nmodel = \"old-model\"\n\n[model_providers.custom]\nname = \"NewAPI\"\nbase_url = \"https://old.example/v1\"\nenv_key = \"KEEP\"\n\n[projects.\"/repo\"]\ntrust_level = \"trusted\"\n"
+        });
+        let generated = json!({
+            "auth": { "OPENAI_API_KEY": "new-key" },
+            "config": "model_provider = \"custom\"\nmodel = \"new-model\"\n\n[model_providers.custom]\nname = \"NewAPI\"\nbase_url = \"https://new.example/v1\"\nwire_api = \"responses\""
+        });
+
+        ProviderService::merge_universal_child_settings(&AppType::Codex, &mut base, &generated);
+
+        assert_eq!(
+            base["auth"],
+            json!({ "OPENAI_API_KEY": "new-key", "extra": 1 })
+        );
+        let text = base["config"].as_str().expect("config text");
+        assert!(text.starts_with("# kept comment\n"), "{text}");
+        let table: toml::Table = text.parse().expect("merged config parses");
+        assert_eq!(table["model"].as_str(), Some("new-model"));
+        let custom = &table["model_providers"]["custom"];
+        assert_eq!(custom["base_url"].as_str(), Some("https://new.example/v1"));
+        assert_eq!(custom["wire_api"].as_str(), Some("responses"));
+        assert_eq!(custom["env_key"].as_str(), Some("KEEP"));
+        assert_eq!(
+            table["projects"]["/repo"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+    }
+
+    #[test]
+    fn merge_universal_child_settings_falls_back_to_generated_codex_text() {
+        let generated = json!({ "auth": {}, "config": "model = \"new-model\"\n" });
+        let mut base = json!({ "auth": {}, "config": "not = [valid toml" });
+
+        ProviderService::merge_universal_child_settings(&AppType::Codex, &mut base, &generated);
+
+        assert_eq!(base["config"], generated["config"]);
+    }
 }
 
 impl ProviderService {
@@ -4005,37 +4046,16 @@ impl ProviderService {
                 return;
             }
         };
-        if live_owned_by_takeover(state, app_type) {
-            return;
-        }
-        let live_settings = match read_live_settings(app_type.clone()) {
-            Ok(settings) => settings,
-            Err(err) => {
-                log::debug!(
-                    "Skipping the {} live backfill before saving the common config: {err}",
-                    app_type.as_str()
-                );
-                return;
-            }
-        };
 
         let provider = old_snippet
             .filter(|snippet| !snippet.trim().is_empty())
             .and_then(|snippet| Self::legacy_common_config_migration(app_type, &provider, snippet))
             .unwrap_or(provider);
 
-        let mut candidate = strip_common_config_from_live_settings(
-            state.db.as_ref(),
-            app_type,
-            &provider,
-            live_settings,
-        );
-        if matches!(app_type, AppType::Claude) {
-            keep_claude_internal_settings(&mut candidate, &provider.settings_config);
-        }
-        if backfill_candidate_matches_stored(app_type, &candidate, &provider.settings_config) {
+        let Some(candidate) = Self::live_edits_backfill_candidate(state, app_type, &provider)
+        else {
             return;
-        }
+        };
 
         if let Err(err) = Self::backfill_provider_from_live(state, app_type, &provider, candidate) {
             log::warn!(
@@ -4044,6 +4064,53 @@ impl ProviderService {
                 provider.id
             );
         }
+    }
+
+    /// The live settings of `provider`, the app's effective current provider,
+    /// normalized for storage exactly as a switch-away backfill does, when they
+    /// hold edits made to live since the last write (plugin enables,
+    /// permission rules, `/model`, hooks, Codex `[projects]` trust entries).
+    ///
+    /// `None` when proxy takeover owns live (live then holds placeholders, not
+    /// the provider's config), when live cannot be read and when live already
+    /// matches the stored settings (compared by parsed value, see
+    /// [`backfill_candidate_matches_stored`]). The candidate has the stored
+    /// common config snippet stripped, the Codex MCP projection, catalog
+    /// pointer, unified session bucket and bearer token removed, the
+    /// provider's own Codex auth restored, and Claude's internal-only fields
+    /// copied from the stored settings. The caller should hold the app's
+    /// switch lock so live cannot change before it is rewritten.
+    fn live_edits_backfill_candidate(
+        state: &AppState,
+        app_type: &AppType,
+        provider: &Provider,
+    ) -> Option<Value> {
+        if live_owned_by_takeover(state, app_type) {
+            return None;
+        }
+        let live_settings = match read_live_settings(app_type.clone()) {
+            Ok(settings) => settings,
+            Err(err) => {
+                log::debug!(
+                    "Skipping the {} live backfill of provider '{}': {err}",
+                    app_type.as_str(),
+                    provider.id
+                );
+                return None;
+            }
+        };
+
+        let mut candidate = strip_common_config_from_live_settings(
+            state.db.as_ref(),
+            app_type,
+            provider,
+            live_settings,
+        );
+        if matches!(app_type, AppType::Claude) {
+            keep_claude_internal_settings(&mut candidate, &provider.settings_config);
+        }
+        (!backfill_candidate_matches_stored(app_type, &candidate, &provider.settings_config))
+            .then_some(candidate)
     }
 
     /// Save `backfill_settings` (live settings already normalized with
@@ -5254,11 +5321,13 @@ impl ProviderService {
     /// For each app the generated child is merged into the existing child (the
     /// child keeps its own `meta`, `sort_index`, `created_at`, and its icon when
     /// the universal provider has none) and saved. When the child is the app's
-    /// effective current provider, live is refreshed through the same path as a
-    /// provider save. A DB error aborts; live-refresh failures are collected and
-    /// reported as one error after every app was processed (the DB changes stay).
-    /// A disabled app's child is deleted unless it is current, in which case it is
-    /// kept as an ordinary provider.
+    /// effective current provider, the merge starts from live instead of the
+    /// stored child, so edits made to live since the last write survive, and
+    /// live is then refreshed through the same path as a provider save. A DB
+    /// error aborts; live-refresh failures are collected and reported as one
+    /// error after every app was processed (the DB changes stay). A disabled
+    /// app's child is deleted unless it is current, in which case it is kept as
+    /// an ordinary provider.
     pub fn sync_universal_to_apps(state: &AppState, id: &str) -> Result<bool, AppError> {
         let provider = state
             .db
@@ -5273,7 +5342,7 @@ impl ProviderService {
 
         let mut live_failures: Vec<String> = Vec::new();
         for (app_type, generated) in generated_children {
-            let Some(mut child) = generated else {
+            let Some(child) = generated else {
                 // 应用已禁用：删除对应的子供应商（当前正在使用的除外）
                 let child_id = Self::universal_child_id(&app_type, id);
                 if Self::is_provider_current(state, &app_type, &child_id)? {
@@ -5286,24 +5355,13 @@ impl ProviderService {
                 continue;
             };
 
-            // 合并已有配置，并保留子供应商自有的状态
-            if let Some(existing) = state.db.get_provider_by_id(&child.id, app_type.as_str())? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &child.settings_config);
-                child.settings_config = merged;
-                child.meta = existing.meta;
-                child.sort_index = existing.sort_index;
-                child.created_at = existing.created_at;
-                if child.icon.is_none() {
-                    child.icon = existing.icon;
-                }
-                if child.icon_color.is_none() {
-                    child.icon_color = existing.icon_color;
-                }
-            }
-            state.db.save_provider(app_type.as_str(), &child)?;
-
-            if let Err(err) = apply_provider_to_live_if_current(state, &app_type, &child) {
+            // Read live, merge, save and rewrite live under one switch lock, so
+            // neither a concurrent switch nor a takeover toggle can slip in
+            // between the live read and the live write.
+            let live_failure = with_switch_lock(state, &app_type, || {
+                Self::sync_universal_child_locked(state, &app_type, child)
+            })?;
+            if let Some(err) = live_failure {
                 log::warn!("统一供应商 {id} 同步后刷新 {app_type:?} live 配置失败: {err}");
                 live_failures.push(format!("{}: {err}", app_type.as_str()));
             }
@@ -5317,6 +5375,129 @@ impl ProviderService {
         }
 
         Ok(true)
+    }
+
+    /// Merge one generated universal child into its stored copy, save it and,
+    /// when it is the app's effective current provider, project it to live.
+    /// The caller holds the app's switch lock: only non-locking helpers here.
+    ///
+    /// For the current child the merge base is live (normalized as a backfill,
+    /// see [`Self::live_edits_backfill_candidate`]) whenever live holds edits
+    /// the stored child lacks, so rewriting live keeps them. Under takeover, or
+    /// when live cannot be read or already matches, the stored child is the
+    /// base. DB errors are returned as `Err`; a failed live refresh is returned
+    /// as `Ok(Some(err))` (the DB changes stay).
+    fn sync_universal_child_locked(
+        state: &AppState,
+        app_type: &AppType,
+        mut child: Provider,
+    ) -> Result<Option<AppError>, AppError> {
+        let is_current = crate::settings::get_effective_current_provider(&state.db, app_type)?
+            .as_deref()
+            == Some(child.id.as_str());
+
+        // 合并已有配置，并保留子供应商自有的状态
+        if let Some(existing) = state.db.get_provider_by_id(&child.id, app_type.as_str())? {
+            let mut merged = is_current
+                .then(|| Self::live_edits_backfill_candidate(state, app_type, &existing))
+                .flatten()
+                .unwrap_or_else(|| existing.settings_config.clone());
+            Self::merge_universal_child_settings(app_type, &mut merged, &child.settings_config);
+            child.settings_config = merged;
+            child.meta = existing.meta;
+            child.sort_index = existing.sort_index;
+            child.created_at = existing.created_at;
+            if child.icon.is_none() {
+                child.icon = existing.icon;
+            }
+            if child.icon_color.is_none() {
+                child.icon_color = existing.icon_color;
+            }
+        }
+        state.db.save_provider(app_type.as_str(), &child)?;
+
+        if !is_current {
+            return Ok(None);
+        }
+        match write_current_provider_live_locked(state, app_type, &child) {
+            Ok(LiveWriteOutcome::WroteLive) => {
+                // 同 apply_provider_to_live_if_current：只重投影本应用的 MCP，
+                // 失败降级为警告（可自愈）。
+                if let Err(err) = McpService::sync_enabled_for_app(state, app_type) {
+                    log::warn!(
+                        "统一供应商同步后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}"
+                    );
+                }
+                Ok(None)
+            }
+            Ok(LiveWriteOutcome::TakeoverOwned) => Ok(None),
+            Err(err) => Ok(Some(err)),
+        }
+    }
+
+    /// Merge the settings of a generated universal child (`generated`) into
+    /// the child's current settings (`base`) with [`Self::merge_json`].
+    ///
+    /// Codex keeps its config as TOML text, which `merge_json` would replace
+    /// wholesale. When both sides parse, the generated TOML is overlaid onto
+    /// the base TOML instead, so keys and tables only the base holds (such as
+    /// `[projects."…"]` trust entries Codex wrote) survive along with their
+    /// comments. If either side does not parse, the generated text wins.
+    fn merge_universal_child_settings(app_type: &AppType, base: &mut Value, generated: &Value) {
+        let base_codex_config = matches!(app_type, AppType::Codex)
+            .then(|| {
+                base.get("config")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .flatten();
+        Self::merge_json(base, generated);
+
+        let (Some(base_text), Some(generated_text)) = (
+            base_codex_config,
+            generated.get("config").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        let (Ok(mut base_doc), Ok(generated_doc)) = (
+            base_text.parse::<toml_edit::DocumentMut>(),
+            generated_text.parse::<toml_edit::DocumentMut>(),
+        ) else {
+            return;
+        };
+        Self::overlay_toml_table(base_doc.as_table_mut(), generated_doc.as_table());
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert("config".to_string(), Value::String(base_doc.to_string()));
+        }
+    }
+
+    /// TOML counterpart of [`Self::merge_json`]: tables merge recursively,
+    /// every other item of `patch` replaces the same-name item of `target`
+    /// (keeping the target value's surrounding whitespace and comments).
+    fn overlay_toml_table(target: &mut dyn toml_edit::TableLike, patch: &dyn toml_edit::TableLike) {
+        for (key, patch_item) in patch.iter() {
+            let Some(target_item) = target.get_mut(key) else {
+                target.insert(key, patch_item.clone());
+                continue;
+            };
+            match (target_item, patch_item) {
+                (target_item, patch_item)
+                    if target_item.is_table_like() && patch_item.is_table_like() =>
+                {
+                    if let (Some(target_table), Some(patch_table)) =
+                        (target_item.as_table_like_mut(), patch_item.as_table_like())
+                    {
+                        Self::overlay_toml_table(target_table, patch_table);
+                    }
+                }
+                (toml_edit::Item::Value(target_value), toml_edit::Item::Value(patch_value)) => {
+                    let decor = target_value.decor().clone();
+                    *target_value = patch_value.clone();
+                    *target_value.decor_mut() = decor;
+                }
+                (target_item, patch_item) => *target_item = patch_item.clone(),
+            }
+        }
     }
 
     /// 递归合并 JSON：base 为底，patch 覆盖同名字段
