@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionUsageSummary } from "@/components/sessions/SessionUsageSummary";
@@ -82,6 +83,38 @@ describe("SessionUsageSummary", () => {
       await screen.findByTestId("session-usage-summary"),
     ).toHaveTextContent("sessionManager.usage.summary:1|1.5K|$0.3500|1");
     expect(apiMocks.getSessionUsage).toHaveBeenCalledWith("codex", "T");
+  });
+
+  it("is reachable with Tab and shows the 30-day hint on focus", async () => {
+    apiMocks.getSessionUsage.mockResolvedValue(SUMMARY);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <TooltipProvider delayDuration={0}>{children}</TooltipProvider>
+      </QueryClientProvider>
+    );
+    // Mirrors the session detail header: copy-path buttons sit before it.
+    render(
+      <>
+        <button type="button">sourcePath</button>
+        <SessionUsageSummary providerId="claude" sessionId="S" />
+        <button type="button">after</button>
+      </>,
+      { wrapper },
+    );
+
+    const trigger = await screen.findByTestId("session-usage-summary");
+    const user = userEvent.setup();
+    await user.tab();
+    expect(document.activeElement).toHaveTextContent("sourcePath");
+    await user.tab();
+    expect(document.activeElement).toBe(trigger);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "sessionManager.usage.hint",
+    );
+    expect(trigger).toHaveAttribute("type", "button");
   });
 
   it("renders nothing when the session has no usage", async () => {
