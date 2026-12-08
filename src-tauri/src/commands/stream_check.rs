@@ -21,18 +21,25 @@ const STREAM_CHECK_CONCURRENCY: usize = 4;
 
 /// 以最多 `limit` 个并发执行 `f(item)`，结果按输入顺序返回。
 ///
-/// `buffered` 保持输入顺序，无需事后重排。futures 由调用方直接轮询（不 spawn），
-/// 因此可以借用命令的 `State<'_, …>`。
-async fn run_bounded<T, R, F, Fut>(items: Vec<T>, limit: usize, f: F) -> Vec<R>
+/// 用 `buffer_unordered` 调度：任一项完成即释放槽位、启动下一项，慢端点只占住自己的
+/// 槽位。（`buffered` 会让已完成但排在慢项之后的结果继续占槽，导致队头阻塞。）
+/// 完成顺序不定，因此先带上输入下标，最后按下标重排。futures 由调用方直接轮询
+/// （不 spawn），因此可以借用命令的 `State<'_, …>`。
+async fn run_bounded<T, R, F, Fut>(items: Vec<T>, limit: usize, mut f: F) -> Vec<R>
 where
     F: FnMut(T) -> Fut,
     Fut: Future<Output = R>,
 {
-    futures::stream::iter(items)
-        .map(f)
-        .buffered(limit.max(1))
+    let mut indexed: Vec<(usize, R)> = futures::stream::iter(items.into_iter().enumerate())
+        .map(|(idx, item)| {
+            let fut = f(item);
+            async move { (idx, fut.await) }
+        })
+        .buffer_unordered(limit.max(1))
         .collect()
-        .await
+        .await;
+    indexed.sort_unstable_by_key(|(idx, _)| *idx);
+    indexed.into_iter().map(|(_, result)| result).collect()
 }
 
 /// 连通性检查（单个供应商）
@@ -226,7 +233,8 @@ mod tests {
     use super::{is_copilot_provider, run_bounded};
     use crate::provider::{Provider, ProviderMeta};
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
     use std::time::Duration;
 
     #[tokio::test]
@@ -268,6 +276,55 @@ mod tests {
             max > 1,
             "checks should actually run concurrently, saw {max}"
         );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn run_bounded_slow_item_does_not_block_later_items() {
+        // Items 0, 4 and 8 are slow (a black-holed endpoint), the rest are fast.
+        // A slow item must only hold its own slot: items 4 and 8 have to start
+        // while item 0 is still running, instead of queueing behind it.
+        const SLOW_MS: u64 = 400;
+        let slow_head_done = AtomicBool::new(false);
+        let in_flight = AtomicUsize::new(0);
+        let max_seen = AtomicUsize::new(0);
+        let started_while_head_running = Mutex::new(vec![None::<bool>; 12]);
+        let items: Vec<usize> = (0..12).collect();
+
+        let results = run_bounded(items, 4, |i| {
+            let slow_head_done = &slow_head_done;
+            let in_flight = &in_flight;
+            let max_seen = &max_seen;
+            let started = &started_while_head_running;
+            async move {
+                started.lock().unwrap()[i] = Some(!slow_head_done.load(Ordering::SeqCst));
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_seen.fetch_max(now, Ordering::SeqCst);
+                let ms = if i % 4 == 0 { SLOW_MS } else { 10 };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                if i == 0 {
+                    slow_head_done.store(true, Ordering::SeqCst);
+                }
+                i
+            }
+        })
+        .await;
+
+        assert_eq!(results, (0..12).collect::<Vec<_>>());
+        let started = started_while_head_running.into_inner().unwrap();
+        assert_eq!(
+            started[4],
+            Some(true),
+            "item 4 must start while slow item 0 is still running: {started:?}"
+        );
+        assert_eq!(
+            started[8],
+            Some(true),
+            "item 8 must start while slow item 0 is still running: {started:?}"
+        );
+        let max = max_seen.load(Ordering::SeqCst);
+        assert!(max <= 4, "at most 4 in flight, saw {max}");
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
     }
 
