@@ -1,4 +1,5 @@
 use crate::database::Database;
+use crate::error::AppError;
 use crate::proxy::switch_lock::SwitchLockManager;
 use crate::services::{ProxyService, UsageCache};
 use std::sync::Arc;
@@ -31,6 +32,39 @@ impl AppState {
             usage_cache: Arc::new(UsageCache::new()),
         }
     }
+}
+
+/// Owned access to the Tauri-managed [`AppState`] that can move into a
+/// blocking task, which a command's borrowed `State<'_, AppState>` cannot.
+pub(crate) struct ManagedAppState(pub(crate) tauri::AppHandle);
+
+impl AsRef<AppState> for ManagedAppState {
+    fn as_ref(&self) -> &AppState {
+        use tauri::Manager;
+        self.0.state::<AppState>().inner()
+    }
+}
+
+/// Run a synchronous service call that may take a per-app switch lock on the
+/// blocking thread pool and await its result.
+///
+/// The switch locks are tokio mutexes that async tasks (takeover toggles, hot
+/// and failover switches) hold across `.await`s, while synchronous service
+/// code takes them with `futures::executor::block_on`. Called directly from an
+/// async command, that `block_on` parks a runtime worker until the holder is
+/// done; with every worker parked the holder is never polled again and the
+/// runtime hangs. A task that panicked is reported as an error.
+pub(crate) async fn run_blocking_with_state<S, T>(
+    state: S,
+    f: impl FnOnce(&AppState) -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError>
+where
+    S: AsRef<AppState> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || f(state.as_ref()))
+        .await
+        .map_err(|e| AppError::Message(format!("后台任务执行失败: {e}")))?
 }
 
 #[cfg(test)]

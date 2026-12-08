@@ -3052,6 +3052,128 @@ providers:
         );
     }
 
+    /// Runs `command` as an async command body on a single-worker runtime while
+    /// another task holds `app`'s switch lock across an `.await` (as
+    /// `set_takeover_for_app` and hot/failover switches do). Returns the
+    /// command's result, or `None` when it did not finish within 10 s.
+    fn run_command_while_switch_lock_held_across_await<T, Fut>(
+        state: Arc<AppState>,
+        app: &'static str,
+        command: impl FnOnce(Arc<AppState>) -> Fut + Send + 'static,
+    ) -> Option<T>
+    where
+        Fut: std::future::Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = runtime.block_on(async move {
+                let (acq_tx, acq_rx) = tokio::sync::oneshot::channel::<()>();
+                let holder_state = Arc::clone(&state);
+                let holder = tokio::spawn(async move {
+                    let _guard = holder_state.proxy_service.lock_switch_for_app(app).await;
+                    let _ = acq_tx.send(());
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                });
+                let command = tokio::spawn(async move {
+                    acq_rx.await.expect("holder took the lock");
+                    command(state).await
+                });
+                let result = command.await.expect("join command");
+                holder.await.expect("join holder");
+                result
+            });
+            let _ = done_tx.send(result);
+        });
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .ok()
+    }
+
+    #[test]
+    #[serial]
+    fn reapply_codex_official_from_async_command_does_not_hang_on_switch_lock() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = Arc::new(AppState::new(db.clone()));
+        let mut official = Provider::with_id(
+            "codex-official".into(),
+            "OpenAI Official".into(),
+            json!({
+                "auth": {
+                    "auth_mode": "chatgpt",
+                    "OPENAI_API_KEY": null,
+                    "tokens": { "access_token": "t", "account_id": "a" }
+                },
+                "config": ""
+            }),
+            None,
+        );
+        official.category = Some("official".into());
+        db.save_provider("codex", &official).expect("save provider");
+        db.set_current_provider("codex", "codex-official")
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Codex, Some("codex-official"))
+            .expect("local current");
+
+        // The save_settings command body.
+        let result = run_command_while_switch_lock_held_across_await(state, "codex", |st| async move {
+            crate::store::run_blocking_with_state(st, reapply_current_codex_official_live)
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .expect(
+            "the async save_settings path hung the runtime (worker parked on the Codex switch lock)",
+        );
+        assert_eq!(result, Ok(true));
+    }
+
+    #[test]
+    #[serial]
+    fn set_common_config_snippet_from_async_command_does_not_hang_on_switch_lock() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = Arc::new(AppState::new(db.clone()));
+        let provider = claude_token_provider("token-a");
+        db.save_provider("claude", &provider)
+            .expect("save provider");
+        db.set_current_provider("claude", "p1")
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some("p1")).expect("local current");
+        write_json_file(&get_claude_settings_path(), &provider.settings_config).expect("seed live");
+
+        // The set_common_config_snippet command body.
+        let result =
+            run_command_while_switch_lock_held_across_await(state, "claude", |st| async move {
+                crate::store::run_blocking_with_state(st, |state| {
+                    ProviderService::set_common_config_snippet(
+                        state,
+                        "claude",
+                        r#"{ "includeCoAuthoredBy": false }"#.to_string(),
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())
+            })
+            .expect(
+                "the async snippet save hung the runtime (worker parked on the Claude switch lock)",
+            );
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            db.get_config_snippet("claude")
+                .expect("read snippet")
+                .as_deref(),
+            Some(r#"{ "includeCoAuthoredBy": false }"#)
+        );
+    }
+
     #[test]
     fn merge_universal_child_settings_overlays_codex_toml() {
         let mut base = json!({
