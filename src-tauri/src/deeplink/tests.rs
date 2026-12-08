@@ -1136,6 +1136,86 @@ fn import_server_map_store_only_when_no_apps() {
     assert!(!home.join(".claude.json").exists(), "no live config write");
 }
 
+/// Points Hermes at `~/.hermes` (clearing `HERMES_HOME`) for the test's
+/// duration and restores the previous value on drop.
+struct DefaultHermesHomeGuard(Option<OsString>);
+
+impl DefaultHermesHomeGuard {
+    fn new() -> Self {
+        let original = env::var_os("HERMES_HOME");
+        env::remove_var("HERMES_HOME");
+        Self(original)
+    }
+}
+
+impl Drop for DefaultHermesHomeGuard {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(value) => env::set_var("HERMES_HOME", value),
+            None => env::remove_var("HERMES_HOME"),
+        }
+    }
+}
+
+fn hermes_backup_contents() -> Vec<String> {
+    let backup_dir = crate::config::get_app_config_dir()
+        .join("backups")
+        .join("hermes");
+    std::fs::read_dir(&backup_dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| std::fs::read_to_string(entry.path()).expect("read backup"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+#[serial_test::serial]
+fn import_server_map_takes_one_hermes_backup_holding_the_pre_import_file() {
+    let (_guard, home) = prepare_claude_home();
+    let _hermes_home = DefaultHermesHomeGuard::new();
+    let hermes_dir = home.join(".hermes");
+    std::fs::create_dir_all(&hermes_dir).expect("create ~/.hermes");
+    let pre_import = "model:\n  default: pre-import-marker\n";
+    std::fs::write(hermes_dir.join("config.yaml"), pre_import).expect("seed config.yaml");
+
+    let state = AppState::new(Arc::new(Database::memory().expect("create memory db")));
+    let mut servers = serde_json::Map::new();
+    for i in 0..12 {
+        servers.insert(
+            format!("srv-{i:02}"),
+            serde_json::json!({ "command": "echo", "args": [i.to_string()] }),
+        );
+    }
+    let target = McpApps {
+        hermes: true,
+        ..McpApps::default()
+    };
+    let result = import_mcp_server_map(&state, &servers, &target, false).expect("import runs");
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert_eq!(result.imported_count, 12);
+    let live = std::fs::read_to_string(hermes_dir.join("config.yaml")).expect("read config.yaml");
+    assert!(live.contains("srv-00") && live.contains("srv-11"), "{live}");
+
+    let backups = hermes_backup_contents();
+    assert_eq!(
+        backups,
+        vec![pre_import.to_string()],
+        "one bulk import must take exactly one Hermes backup, holding the pre-import config.yaml"
+    );
+
+    // A later single write outside the import still backs up as usual.
+    let mut more = serde_json::Map::new();
+    more.insert(
+        "srv-late".to_string(),
+        serde_json::json!({ "command": "echo" }),
+    );
+    import_mcp_server_map(&state, &more, &target, false).expect("second import runs");
+    assert_eq!(hermes_backup_contents().len(), 2);
+}
+
 #[test]
 fn test_parse_prompt_deeplink() {
     let content = "Hello World";
