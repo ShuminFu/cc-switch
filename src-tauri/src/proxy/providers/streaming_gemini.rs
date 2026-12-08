@@ -1704,6 +1704,41 @@ mod tests {
         assert_eq!(store.latest_tool_calls("pi", "si").unwrap().len(), 3);
     }
 
+    /// The synthesized-to-real-id upgrade also only targets snapshots from
+    /// earlier chunks: a later chunk carrying a no-id call and then a
+    /// real-id call to the same function keeps both, instead of upgrading
+    /// the sibling snapshot pushed for the first entry of the same chunk.
+    #[test]
+    fn later_chunk_real_id_sibling_is_not_merged_into_synthesized_sibling() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let first = gemini_parts_chunk(
+            json!([function_call(None, "Bash", json!({"command": "ls"}))]),
+            false,
+        );
+        let second = gemini_parts_chunk(
+            json!([
+                function_call(None, "Grep", json!({"pattern": "foo"})),
+                function_call(Some("call_g2"), "Grep", json!({"pattern": "foo"})),
+            ]),
+            true,
+        );
+        let output =
+            collect_stream_output_with_shadow(vec![&first, &second], store.clone(), "pm", "sm");
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_eq!(tool_uses[0].1, "Bash");
+        assert!(
+            is_synthesized_tool_call_id(&tool_uses[1].0),
+            "{}",
+            tool_uses[1].0
+        );
+        assert_eq!(tool_uses[1].2, json!({"pattern": "foo"}));
+        assert_eq!(tool_uses[2].0, "call_g2");
+        assert_eq!(tool_uses[2].2, json!({"pattern": "foo"}));
+        assert_eq!(store.latest_tool_calls("pm", "sm").unwrap().len(), 3);
+    }
+
     // ------------------------------------------------------------------
     // FU-06: a JSON body (relay dropped `alt=sse`) is re-framed as SSE.
     // ------------------------------------------------------------------
