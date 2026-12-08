@@ -41,8 +41,8 @@ pub(crate) use live::{
 
 // Internal re-exports
 use live::{
-    remove_hermes_provider_from_live, remove_openclaw_provider_from_live,
-    remove_opencode_provider_from_live, write_gemini_live,
+    keep_claude_internal_settings, remove_hermes_provider_from_live,
+    remove_openclaw_provider_from_live, remove_opencode_provider_from_live, write_gemini_live,
 };
 use usage::validate_usage_script;
 
@@ -137,6 +137,50 @@ pub(crate) fn apply_provider_to_live_if_current(
         }
         Ok(true)
     })
+}
+
+/// Whether a live backfill candidate holds the same configuration as the
+/// stored provider settings, compared by parsed value so that formatting or
+/// key order differences in the live files never count as an edit.
+///
+/// JSON values compare as `Value` (object key order is ignored). For Codex the
+/// `config` text compares as a parsed TOML table (falling back to string
+/// equality when either side does not parse) and every other key, `auth`
+/// included, as a `Value`.
+fn backfill_candidate_matches_stored(
+    app_type: &AppType,
+    candidate: &Value,
+    stored: &Value,
+) -> bool {
+    if !matches!(app_type, AppType::Codex) {
+        return candidate == stored;
+    }
+    let (Some(candidate), Some(stored)) = (candidate.as_object(), stored.as_object()) else {
+        return candidate == stored;
+    };
+    candidate.len() == stored.len()
+        && candidate.iter().all(|(key, value)| {
+            stored.get(key).is_some_and(|stored_value| {
+                if key == "config" {
+                    codex_config_text_matches(value, stored_value)
+                } else {
+                    value == stored_value
+                }
+            })
+        })
+}
+
+fn codex_config_text_matches(candidate: &Value, stored: &Value) -> bool {
+    let (Some(candidate_text), Some(stored_text)) = (candidate.as_str(), stored.as_str()) else {
+        return candidate == stored;
+    };
+    match (
+        candidate_text.parse::<toml::Table>(),
+        stored_text.parse::<toml::Table>(),
+    ) {
+        (Ok(candidate_table), Ok(stored_table)) => candidate_table == stored_table,
+        _ => candidate_text == stored_text,
+    }
 }
 
 /// Provider business logic service
@@ -1722,6 +1766,238 @@ requires_openai_auth = true
         });
     }
 
+    /// Backup files currently in `~/.cc-switch/backups/<app>`, sorted.
+    fn live_backups(app: &str) -> Vec<PathBuf> {
+        let dir = crate::config::get_app_config_dir()
+            .join("backups")
+            .join(app);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    fn new_backups(before: &[PathBuf], app: &str) -> Vec<PathBuf> {
+        live_backups(app)
+            .into_iter()
+            .filter(|path| !before.contains(path))
+            .collect()
+    }
+
+    fn hermes_mcp_server(id: &str) -> crate::app_config::McpServer {
+        crate::app_config::McpServer {
+            id: id.to_string(),
+            name: id.to_string(),
+            server: json!({ "type": "stdio", "command": "echo", "args": [id] }),
+            apps: crate::app_config::McpApps {
+                hermes: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn bulk_sync_openclaw_creates_single_pre_sync_backup() {
+        with_test_home(|state, _| {
+            let seed = openclaw_provider("seed");
+            crate::openclaw_config::set_provider(&seed.id, seed.settings_config.clone())
+                .expect("seed live openclaw provider");
+            let config_path = crate::openclaw_config::get_openclaw_config_path();
+            let pre_sync = fs::read(&config_path).expect("read pre-sync openclaw.json");
+            let before = live_backups("openclaw");
+
+            for index in 0..12 {
+                let mut provider = openclaw_provider(&format!("bulk-{index}"));
+                provider.settings_config["baseUrl"] = json!(format!("https://api{index}.example"));
+                state
+                    .db
+                    .save_provider(AppType::OpenClaw.as_str(), &provider)
+                    .expect("seed openclaw provider in db");
+            }
+
+            sync_current_to_live(state).expect("bulk sync");
+
+            let created = new_backups(&before, "openclaw");
+            assert_eq!(
+                created.len(),
+                1,
+                "a bulk sync must take exactly one OpenClaw backup, got {created:?}"
+            );
+            assert_eq!(
+                fs::read(&created[0]).expect("read backup"),
+                pre_sync,
+                "the backup must hold openclaw.json as it was before the sync"
+            );
+            let live = crate::openclaw_config::get_providers().expect("read live providers");
+            assert!(live.contains_key("seed") && live.contains_key("bulk-11"));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn bulk_sync_hermes_creates_single_pre_sync_backup() {
+        with_test_home(|state, _| {
+            let seed = hermes_provider("seed");
+            crate::hermes_config::set_provider(&seed.id, seed.settings_config.clone())
+                .expect("seed live hermes provider");
+            let config_path = crate::hermes_config::get_hermes_config_path();
+            let pre_sync = fs::read(&config_path).expect("read pre-sync config.yaml");
+            let before = live_backups("hermes");
+
+            for index in 0..12 {
+                let mut provider = hermes_provider(&format!("bulk-{index}"));
+                provider.settings_config["base_url"] =
+                    json!(format!("https://api{index}.example/v1"));
+                state
+                    .db
+                    .save_provider(AppType::Hermes.as_str(), &provider)
+                    .expect("seed hermes provider in db");
+            }
+            // The MCP projection in the same sync rewrites config.yaml once
+            // per server: it must not add backups either.
+            for index in 0..3 {
+                state
+                    .db
+                    .save_mcp_server(&hermes_mcp_server(&format!("mcp-{index}")))
+                    .expect("seed hermes mcp server");
+            }
+
+            sync_current_to_live(state).expect("bulk sync");
+
+            let created = new_backups(&before, "hermes");
+            assert_eq!(
+                created.len(),
+                1,
+                "a bulk sync must take exactly one Hermes backup, got {created:?}"
+            );
+            assert_eq!(
+                fs::read(&created[0]).expect("read backup"),
+                pre_sync,
+                "the backup must hold config.yaml as it was before the sync"
+            );
+            let mcp = crate::hermes_config::get_mcp_servers_yaml().expect("read hermes mcp");
+            assert_eq!(
+                mcp.len(),
+                3,
+                "the MCP servers were projected in the same sync"
+            );
+            let live = crate::hermes_config::get_providers().expect("read live providers");
+            assert!(live.contains_key("seed") && live.contains_key("bulk-11"));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn bulk_sync_without_changes_creates_no_backup() {
+        with_test_home(|state, _| {
+            for index in 0..3 {
+                state
+                    .db
+                    .save_provider(
+                        AppType::OpenClaw.as_str(),
+                        &openclaw_provider(&format!("oc-{index}")),
+                    )
+                    .expect("seed openclaw provider in db");
+                state
+                    .db
+                    .save_provider(
+                        AppType::Hermes.as_str(),
+                        &hermes_provider(&format!("hm-{index}")),
+                    )
+                    .expect("seed hermes provider in db");
+            }
+            state
+                .db
+                .save_mcp_server(&hermes_mcp_server("mcp-0"))
+                .expect("seed hermes mcp server");
+
+            // The first sync creates both files: nothing existed to back up,
+            // and the later writes of the batch do not back up their own
+            // intermediate states.
+            sync_current_to_live(state).expect("first sync");
+            assert!(live_backups("openclaw").is_empty());
+            assert!(live_backups("hermes").is_empty());
+            // The Hermes MCP merge moves `enabled` to the front of a server
+            // entry on its second projection, so settle that first.
+            sync_current_to_live(state).expect("second sync");
+
+            let openclaw_before = live_backups("openclaw");
+            let hermes_before = live_backups("hermes");
+            let openclaw_bytes =
+                fs::read(crate::openclaw_config::get_openclaw_config_path()).expect("openclaw");
+            let hermes_bytes =
+                fs::read(crate::hermes_config::get_hermes_config_path()).expect("hermes");
+
+            sync_current_to_live(state).expect("unchanged sync");
+
+            assert!(
+                new_backups(&openclaw_before, "openclaw").is_empty()
+                    && new_backups(&hermes_before, "hermes").is_empty(),
+                "a sync that changes nothing must not create a backup"
+            );
+            assert_eq!(
+                fs::read(crate::openclaw_config::get_openclaw_config_path()).expect("openclaw"),
+                openclaw_bytes
+            );
+            assert_eq!(
+                fs::read(crate::hermes_config::get_hermes_config_path()).expect("hermes"),
+                hermes_bytes
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn single_openclaw_write_still_backs_up() {
+        with_test_home(|state, _| {
+            let seed = openclaw_provider("seed");
+            crate::openclaw_config::set_provider(&seed.id, seed.settings_config.clone())
+                .expect("seed live openclaw provider");
+
+            // A single provider write outside a batch (a provider save).
+            write_live_with_common_config(
+                state.db.as_ref(),
+                &AppType::OpenClaw,
+                &openclaw_provider("single"),
+            )
+            .expect("single provider write");
+            assert_eq!(live_backups("openclaw").len(), 1);
+
+            // Inside a batch only the first write backs up ...
+            let _batch = crate::config::LiveBackupBatch::begin();
+            for id in ["batched-1", "batched-2"] {
+                write_live_with_common_config(
+                    state.db.as_ref(),
+                    &AppType::OpenClaw,
+                    &openclaw_provider(id),
+                )
+                .expect("batched write");
+            }
+            assert_eq!(live_backups("openclaw").len(), 2);
+
+            // ... while a write from another thread keeps backing up.
+            let other = openclaw_provider("other-thread");
+            let outcome = std::thread::spawn(move || {
+                crate::openclaw_config::set_provider(&other.id, other.settings_config)
+            })
+            .join()
+            .expect("writer thread")
+            .expect("write from another thread");
+            assert!(outcome.backup_path.is_some());
+            assert_eq!(live_backups("openclaw").len(), 3);
+        });
+    }
+
     #[test]
     #[serial]
     fn import_opencode_providers_from_live_marks_provider_as_live_managed() {
@@ -2234,6 +2510,418 @@ requires_openai_auth = true
             assert_eq!(
                 written, previous_content,
                 "OMO config should roll back to its previous on-disk contents"
+            );
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // CONFIG-33: characterization of the additive-app delete and
+    // remove-from-live paths (OpenCode, OpenClaw, Hermes, OMO).
+    // ------------------------------------------------------------------
+
+    fn db_provider(state: &AppState, app_type: &AppType, id: &str) -> Option<Provider> {
+        state
+            .db
+            .get_provider_by_id(id, app_type.as_str())
+            .expect("query provider")
+    }
+
+    /// Save `provider` to the DB and write it to the app's live file.
+    fn save_live_provider(state: &AppState, app_type: &AppType, provider: &Provider) {
+        state
+            .db
+            .save_provider(app_type.as_str(), provider)
+            .expect("save provider");
+        write_live_with_common_config(state.db.as_ref(), app_type, provider)
+            .expect("write provider to live");
+    }
+
+    fn with_api_key(mut provider: Provider, key: &str) -> Provider {
+        let settings = &mut provider.settings_config;
+        if settings.get("options").is_some() {
+            settings["options"]["apiKey"] = json!(key);
+        } else if settings.get("apiKey").is_some() {
+            settings["apiKey"] = json!(key);
+        } else {
+            settings["api_key"] = json!(key);
+        }
+        provider
+    }
+
+    /// Save an OMO provider, make it the current one of its variant and
+    /// write the OMO config file (which also adds the plugin to opencode.json).
+    fn current_omo_provider(state: &AppState, id: &str) -> Provider {
+        let provider = opencode_omo_provider(id, "omo");
+        state
+            .db
+            .save_provider(AppType::OpenCode.as_str(), &provider)
+            .expect("save omo provider");
+        state
+            .db
+            .set_omo_provider_current(AppType::OpenCode.as_str(), id, "omo")
+            .expect("set current omo provider");
+        crate::services::OmoService::write_config_to_file(state, &crate::services::omo::STANDARD)
+            .expect("write omo config");
+        provider
+    }
+
+    fn opencode_plugins() -> Vec<String> {
+        crate::opencode_config::read_opencode_config()
+            .expect("read opencode.json")
+            .get("plugin")
+            .and_then(Value::as_array)
+            .map(|plugins| {
+                plugins
+                    .iter()
+                    .filter_map(|plugin| plugin.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn has_omo_plugin() -> bool {
+        opencode_plugins()
+            .iter()
+            .any(|plugin| plugin.starts_with("oh-my-openagent"))
+    }
+
+    #[test]
+    #[serial]
+    fn delete_opencode_provider_removes_live_entry_then_db_row() {
+        with_test_home(|state, _| {
+            let doomed = with_api_key(opencode_provider("oc-doomed"), "sk-doomed-opencode");
+            let kept = opencode_provider("oc-kept");
+            save_live_provider(state, &AppType::OpenCode, &doomed);
+            save_live_provider(state, &AppType::OpenCode, &kept);
+
+            ProviderService::delete(state, AppType::OpenCode, &doomed.id)
+                .expect("delete opencode provider");
+
+            let raw = fs::read_to_string(crate::opencode_config::get_opencode_config_path())
+                .expect("read opencode.json");
+            assert!(
+                !raw.contains("oc-doomed") && !raw.contains("sk-doomed-opencode"),
+                "the deleted provider and its key must be gone from opencode.json, got: {raw}"
+            );
+            assert!(raw.contains("oc-kept"), "other providers stay in live");
+            assert!(db_provider(state, &AppType::OpenCode, &doomed.id).is_none());
+            assert!(db_provider(state, &AppType::OpenCode, &kept.id).is_some());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_openclaw_provider_with_stale_unmanaged_flag_still_removes_live_entry() {
+        with_test_home(|state, _| {
+            // Written to live before the live_config_managed flip existed: the
+            // DB says DB-only, but the entry (and its key) is in openclaw.json.
+            let mut provider = with_api_key(openclaw_provider("oc-stale"), "sk-stale-openclaw");
+            provider.meta = Some(ProviderMeta {
+                live_config_managed: Some(false),
+                ..Default::default()
+            });
+            save_live_provider(state, &AppType::OpenClaw, &provider);
+            assert!(crate::openclaw_config::get_providers()
+                .expect("read openclaw providers")
+                .contains_key(&provider.id));
+
+            ProviderService::delete(state, AppType::OpenClaw, &provider.id)
+                .expect("delete openclaw provider");
+
+            let raw = fs::read_to_string(crate::openclaw_config::get_openclaw_config_path())
+                .expect("read openclaw.json");
+            assert!(
+                !raw.contains("oc-stale") && !raw.contains("sk-stale-openclaw"),
+                "a stale Some(false) flag must not leave the entry in live, got: {raw}"
+            );
+            assert!(db_provider(state, &AppType::OpenClaw, &provider.id).is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_additive_provider_keeps_db_row_when_live_unreadable() {
+        with_test_home(|state, _| {
+            let config_path = crate::opencode_config::get_opencode_config_path();
+            fs::create_dir_all(config_path.parent().expect("opencode dir"))
+                .expect("create opencode dir");
+            let broken = "{ this is not json";
+            fs::write(&config_path, broken).expect("write unparseable opencode.json");
+
+            // Flag `None`: the live read error propagates before the DB delete.
+            let unknown = opencode_provider("oc-unknown-flag");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &unknown)
+                .expect("save provider");
+            assert!(ProviderService::delete(state, AppType::OpenCode, &unknown.id).is_err());
+            assert!(
+                db_provider(state, &AppType::OpenCode, &unknown.id).is_some(),
+                "the row must be kept when live cannot be checked"
+            );
+            assert_eq!(fs::read_to_string(&config_path).expect("read"), broken);
+
+            // Flag `Some(false)`: the flag is a hint, the read error is
+            // swallowed and the DB row is deleted.
+            let mut db_only = opencode_provider("oc-db-only");
+            db_only.meta = Some(ProviderMeta {
+                live_config_managed: Some(false),
+                ..Default::default()
+            });
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &db_only)
+                .expect("save provider");
+            ProviderService::delete(state, AppType::OpenCode, &db_only.id)
+                .expect("a DB-only provider is deleted despite unreadable live");
+            assert!(db_provider(state, &AppType::OpenCode, &db_only.id).is_none());
+            assert_eq!(fs::read_to_string(&config_path).expect("read"), broken);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_hermes_provider_removes_custom_providers_entry() {
+        with_test_home(|state, _| {
+            let doomed = with_api_key(hermes_provider("hm-doomed"), "sk-doomed-hermes");
+            let kept = hermes_provider("hm-kept");
+            save_live_provider(state, &AppType::Hermes, &doomed);
+            save_live_provider(state, &AppType::Hermes, &kept);
+
+            ProviderService::delete(state, AppType::Hermes, &doomed.id)
+                .expect("delete hermes provider");
+
+            let raw = fs::read_to_string(crate::hermes_config::get_hermes_config_path())
+                .expect("read config.yaml");
+            assert!(
+                !raw.contains("hm-doomed") && !raw.contains("sk-doomed-hermes"),
+                "the deleted provider and its key must be gone from config.yaml, got: {raw}"
+            );
+            let live = crate::hermes_config::get_providers().expect("read hermes providers");
+            assert!(live.contains_key(&kept.id), "other custom_providers stay");
+            assert!(db_provider(state, &AppType::Hermes, &doomed.id).is_none());
+            assert!(db_provider(state, &AppType::Hermes, &kept.id).is_some());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_hermes_dict_only_provider_returns_err_and_keeps_row() {
+        with_test_home(|state, _| {
+            let config_path = crate::hermes_config::get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().expect("hermes dir"))
+                .expect("create hermes dir");
+            let yaml = "\
+providers:
+  dict-only:
+    base_url: https://dict.example.com/v1
+    api_key: sk-dict-only
+";
+            fs::write(&config_path, yaml).expect("write config.yaml");
+            let provider = hermes_provider("dict-only");
+            state
+                .db
+                .save_provider(AppType::Hermes.as_str(), &provider)
+                .expect("save provider");
+
+            let err = ProviderService::delete(state, AppType::Hermes, &provider.id)
+                .expect_err("a providers:-dict entry is read-only for cc-switch");
+            assert!(
+                err.to_string().contains("providers:"),
+                "unexpected error: {err}"
+            );
+            assert!(
+                db_provider(state, &AppType::Hermes, &provider.id).is_some(),
+                "the row must be kept when the live removal is refused"
+            );
+            assert_eq!(fs::read_to_string(&config_path).expect("read"), yaml);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_current_omo_provider_deletes_omo_config_file_and_plugin() {
+        with_test_home(|state, home| {
+            let regular = opencode_provider("oc-regular");
+            save_live_provider(state, &AppType::OpenCode, &regular);
+            let omo = current_omo_provider(state, "omo-current");
+            let omo_path = omo_config_path(home, "omo");
+            assert!(omo_path.exists());
+            assert!(has_omo_plugin());
+
+            ProviderService::delete(state, AppType::OpenCode, &omo.id)
+                .expect("delete current omo provider");
+
+            assert!(!omo_path.exists(), "the OMO config file must be deleted");
+            assert!(
+                !has_omo_plugin(),
+                "the OMO plugin entry must be removed from opencode.json, got: {:?}",
+                opencode_plugins()
+            );
+            assert!(db_provider(state, &AppType::OpenCode, &omo.id).is_none());
+            assert!(
+                crate::opencode_config::get_providers()
+                    .expect("read opencode providers")
+                    .contains_key(&regular.id),
+                "regular OpenCode providers stay in opencode.json"
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn delete_non_current_omo_provider_keeps_omo_config_file() {
+        with_test_home(|state, home| {
+            let current = current_omo_provider(state, "omo-current");
+            let other = opencode_omo_provider("omo-other", "omo");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &other)
+                .expect("save non-current omo provider");
+            let omo_path = omo_config_path(home, "omo");
+            let before = fs::read_to_string(&omo_path).expect("read omo config");
+
+            ProviderService::delete(state, AppType::OpenCode, &other.id)
+                .expect("delete non-current omo provider");
+
+            assert_eq!(
+                fs::read_to_string(&omo_path).expect("read omo config"),
+                before,
+                "the current provider's OMO config file must be kept"
+            );
+            assert!(has_omo_plugin());
+            assert!(db_provider(state, &AppType::OpenCode, &other.id).is_none());
+            assert_eq!(
+                state
+                    .db
+                    .get_current_omo_provider("opencode", "omo")
+                    .expect("query current omo provider")
+                    .map(|provider| provider.id),
+                Some(current.id)
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_marks_unmanaged_and_keeps_db_row() {
+        with_test_home(|state, _| {
+            let provider = with_api_key(openclaw_provider("oc-removed"), "sk-removed-openclaw");
+            save_live_provider(state, &AppType::OpenClaw, &provider);
+
+            ProviderService::remove_from_live_config(state, AppType::OpenClaw, &provider.id)
+                .expect("remove openclaw provider from live");
+
+            let raw = fs::read_to_string(crate::openclaw_config::get_openclaw_config_path())
+                .expect("read openclaw.json");
+            assert!(
+                !raw.contains("oc-removed") && !raw.contains("sk-removed-openclaw"),
+                "the entry and its key must be gone from openclaw.json, got: {raw}"
+            );
+            let stored = db_provider(state, &AppType::OpenClaw, &provider.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                Some(false),
+                "the provider is now DB-only"
+            );
+            assert_eq!(stored.settings_config, provider.settings_config);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_omo_deletes_file_when_no_current_left() {
+        with_test_home(|state, home| {
+            let omo = current_omo_provider(state, "omo-current");
+            let omo_path = omo_config_path(home, "omo");
+            assert!(omo_path.exists() && has_omo_plugin());
+
+            ProviderService::remove_from_live_config(state, AppType::OpenCode, &omo.id)
+                .expect("remove omo provider from live");
+
+            assert!(
+                !omo_path.exists(),
+                "no current OMO provider left: file deleted"
+            );
+            assert!(!has_omo_plugin(), "and the plugin entry removed");
+            let stored = db_provider(state, &AppType::OpenCode, &omo.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                Some(false)
+            );
+            assert!(state
+                .db
+                .get_current_omo_provider("opencode", "omo")
+                .expect("query current omo provider")
+                .is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_omo_keeps_current_config_while_another_is_current() {
+        with_test_home(|state, home| {
+            let current = current_omo_provider(state, "omo-current");
+            let other = opencode_omo_provider("omo-other", "omo");
+            state
+                .db
+                .save_provider(AppType::OpenCode.as_str(), &other)
+                .expect("save non-current omo provider");
+            let omo_path = omo_config_path(home, "omo");
+            let before: Value =
+                serde_json::from_str(&fs::read_to_string(&omo_path).expect("read omo config"))
+                    .expect("parse omo config");
+
+            ProviderService::remove_from_live_config(state, AppType::OpenCode, &other.id)
+                .expect("remove non-current omo provider from live");
+
+            let after: Value =
+                serde_json::from_str(&fs::read_to_string(&omo_path).expect("read omo config"))
+                    .expect("parse omo config");
+            assert_eq!(
+                after, before,
+                "the file is rewritten from the still-current provider"
+            );
+            assert!(has_omo_plugin());
+            assert_eq!(
+                state
+                    .db
+                    .get_current_omo_provider("opencode", "omo")
+                    .expect("query current omo provider")
+                    .map(|provider| provider.id),
+                Some(current.id)
+            );
+            let stored = db_provider(state, &AppType::OpenCode, &other.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                Some(false)
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_from_live_config_rejects_claude() {
+        with_test_home(|state, _| {
+            let provider = claude_token_provider("sk-claude");
+            state
+                .db
+                .save_provider(AppType::Claude.as_str(), &provider)
+                .expect("save claude provider");
+
+            let err =
+                ProviderService::remove_from_live_config(state, AppType::Claude, &provider.id)
+                    .expect_err("switch-mode apps do not support remove from live");
+            assert!(
+                err.to_string()
+                    .contains("does not support remove from live config"),
+                "unexpected error: {err}"
+            );
+            let stored = db_provider(state, &AppType::Claude, &provider.id).expect("row is kept");
+            assert_eq!(
+                ProviderService::provider_live_config_managed(&stored),
+                None,
+                "the provider must not be flagged DB-only"
             );
         });
     }
@@ -3018,28 +3706,30 @@ impl ProviderService {
                 if !app_type.is_additive_mode() {
                     // Only backfill when switching to a different provider
                     if let Ok(live_config) = read_live_settings(app_type.clone()) {
-                        if let Some(mut current_provider) = providers.get(&current_id).cloned() {
+                        if let Some(current_provider) = providers.get(&current_id) {
                             // 切走前先把 live 里的可共享改动（含用户直接在应用内
                             // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
                             // 详见 sync_common_config_snippet_from_live 的文档。
                             Self::sync_common_config_snippet_from_live(
                                 state,
                                 &app_type,
-                                &current_provider,
+                                current_provider,
                                 &live_config,
                                 &mut result,
                             );
 
-                            current_provider.settings_config =
-                                strip_common_config_from_live_settings(
-                                    state.db.as_ref(),
-                                    &app_type,
-                                    &current_provider,
-                                    live_config,
-                                );
-                            if let Err(e) =
-                                state.db.save_provider(app_type.as_str(), &current_provider)
-                            {
+                            let backfill_settings = strip_common_config_from_live_settings(
+                                state.db.as_ref(),
+                                &app_type,
+                                current_provider,
+                                live_config,
+                            );
+                            if let Err(e) = Self::backfill_provider_from_live(
+                                state,
+                                &app_type,
+                                current_provider,
+                                backfill_settings,
+                            ) {
                                 log::warn!("Backfill failed: {e}");
                                 result
                                     .warnings
@@ -3147,6 +3837,229 @@ impl ProviderService {
         sync_current_provider_for_app_to_live(state, &app_type)
     }
 
+    /// Store an app's common config snippet (`app_type` is the snippet key:
+    /// an app id, or `omo` / `omo-slim`) and re-project live from it.
+    ///
+    /// Claude, Codex and Gemini: the whole call runs under the app's switch
+    /// lock, so it waits for an in-flight switch or takeover toggle:
+    /// 1. Edits made to live since the last switch (plugins, permissions,
+    ///    `/model`, hooks, ...) are backfilled into the effective current
+    ///    provider before live is rewritten. The live settings are stripped of
+    ///    the *old* snippet and saved only when they differ from the stored
+    ///    settings. Nothing is backfilled while proxy takeover owns live or
+    ///    when live cannot be read; backfill errors are only logged. The
+    ///    shared snippet is not re-extracted from live (unlike a switch): the
+    ///    user is setting it explicitly.
+    /// 2. A non-empty old snippet goes through the legacy usage migration.
+    /// 3. The snippet and its cleared flag are stored.
+    /// 4. Live is rewritten takeover-aware (only the restore backup while
+    ///    takeover owns live). After a direct write MCP is re-projected for
+    ///    Codex, whose `[mcp_servers]` live in the rewritten `config.toml`,
+    ///    and for Gemini, whose write merges the provider's stored `config`
+    ///    over `settings.json`: that snapshot may carry a stale `mcpServers`
+    ///    (switch-away backfills store all of settings.json) when live could
+    ///    not be backfilled first. Claude keeps MCP in `~/.claude.json`.
+    ///
+    /// OMO / OMO Slim: the snippet is stored and that variant's config file
+    /// is rewritten when one of its providers is current. Other keys are only
+    /// stored.
+    pub fn set_common_config_snippet(
+        state: &AppState,
+        app_type: &str,
+        snippet: String,
+    ) -> Result<(), AppError> {
+        Self::validate_common_config_snippet(app_type, &snippet)?;
+        let is_cleared = snippet.trim().is_empty();
+        let value = if is_cleared { None } else { Some(snippet) };
+
+        let switch_app = match app_type {
+            "claude" => Some(AppType::Claude),
+            "codex" => Some(AppType::Codex),
+            "gemini" => Some(AppType::Gemini),
+            _ => None,
+        };
+        if let Some(app) = switch_app {
+            return with_switch_lock(state, &app, || {
+                Self::set_switch_app_common_config_snippet_locked(state, &app, value, is_cleared)
+            });
+        }
+
+        state.db.set_config_snippet(app_type, value)?;
+        state.db.set_config_snippet_cleared(app_type, is_cleared)?;
+
+        if app_type == "omo"
+            && state
+                .db
+                .get_current_omo_provider("opencode", "omo")?
+                .is_some()
+        {
+            crate::services::OmoService::write_config_to_file(
+                state,
+                &crate::services::omo::STANDARD,
+            )?;
+        }
+        if app_type == "omo-slim"
+            && state
+                .db
+                .get_current_omo_provider("opencode", "omo-slim")?
+                .is_some()
+        {
+            crate::services::OmoService::write_config_to_file(state, &crate::services::omo::SLIM)?;
+        }
+        Ok(())
+    }
+
+    /// Format check of a common config snippet (JSON for Claude, Gemini and
+    /// OMO, TOML for Codex; an empty snippet clears it). The Tauri command
+    /// runs its own localized check first; this one guards direct callers.
+    fn validate_common_config_snippet(app_type: &str, snippet: &str) -> Result<(), AppError> {
+        if snippet.trim().is_empty() {
+            return Ok(());
+        }
+        match app_type {
+            "claude" | "gemini" | "omo" | "omo-slim" => {
+                serde_json::from_str::<Value>(snippet).map_err(|e| {
+                    AppError::InvalidInput(format!("invalid JSON common config snippet: {e}"))
+                })?;
+            }
+            "codex" => {
+                snippet.parse::<toml_edit::DocumentMut>().map_err(|e| {
+                    AppError::InvalidInput(format!("invalid TOML common config snippet: {e}"))
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Steps 1-4 of [`Self::set_common_config_snippet`] for a switch-mode app.
+    /// The caller holds the app's switch lock: only non-locking helpers here.
+    fn set_switch_app_common_config_snippet_locked(
+        state: &AppState,
+        app_type: &AppType,
+        value: Option<String>,
+        is_cleared: bool,
+    ) -> Result<(), AppError> {
+        let old_snippet = state.db.get_config_snippet(app_type.as_str())?;
+
+        // Backfill while the old snippet is still stored: the strip must
+        // remove exactly what the last live write merged in, and it must run
+        // before the legacy migration rewrites the stored settings.
+        Self::backfill_live_edits_before_snippet_change(state, app_type, old_snippet.as_deref());
+
+        if let Some(legacy_snippet) = old_snippet
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Self::migrate_legacy_common_config_usage(state, app_type.clone(), legacy_snippet)?;
+        }
+
+        state.db.set_config_snippet(app_type.as_str(), value)?;
+        state
+            .db
+            .set_config_snippet_cleared(app_type.as_str(), is_cleared)?;
+
+        // Reload by id: the backfill and the migration may have changed it.
+        let Some(provider) = load_effective_current_provider(state, app_type)? else {
+            return Ok(());
+        };
+        let outcome = write_current_provider_live_locked(state, app_type, &provider)?;
+        if outcome == LiveWriteOutcome::WroteLive
+            && matches!(app_type, AppType::Codex | AppType::Gemini)
+        {
+            McpService::sync_enabled_for_app(state, app_type)?;
+        }
+        Ok(())
+    }
+
+    /// Save edits made to live since the last switch into the effective
+    /// current provider before a common config snippet change rewrites live.
+    ///
+    /// Skipped when there is no current provider, when proxy takeover owns
+    /// live (live then holds placeholders, not the provider's config) and when
+    /// live cannot be read. The backfill candidate goes through the same
+    /// normalization as a switch-away backfill (stripping the stored snippet,
+    /// Codex MCP projection, catalog, unified session bucket and bearer token)
+    /// and is saved only when it differs from the stored settings. Failures
+    /// are logged and never block the snippet save.
+    ///
+    /// A legacy provider (no explicit common config flag) whose stored
+    /// settings embed `old_snippet` is compared and saved in the form the
+    /// legacy migration gives it (flag set, snippet removed). Live minus the
+    /// snippet would otherwise look like an edit, and the saved settings would
+    /// no longer embed the snippet, so the migration that follows would not
+    /// recognize the provider and it would lose the common config.
+    fn backfill_live_edits_before_snippet_change(
+        state: &AppState,
+        app_type: &AppType,
+        old_snippet: Option<&str>,
+    ) {
+        let provider = match load_effective_current_provider(state, app_type) {
+            Ok(Some(provider)) => provider,
+            Ok(None) => return,
+            Err(err) => {
+                log::warn!(
+                    "Failed to load the current {} provider before saving the common config: {err}",
+                    app_type.as_str()
+                );
+                return;
+            }
+        };
+        if live_owned_by_takeover(state, app_type) {
+            return;
+        }
+        let live_settings = match read_live_settings(app_type.clone()) {
+            Ok(settings) => settings,
+            Err(err) => {
+                log::debug!(
+                    "Skipping the {} live backfill before saving the common config: {err}",
+                    app_type.as_str()
+                );
+                return;
+            }
+        };
+
+        let provider = old_snippet
+            .filter(|snippet| !snippet.trim().is_empty())
+            .and_then(|snippet| Self::legacy_common_config_migration(app_type, &provider, snippet))
+            .unwrap_or(provider);
+
+        let mut candidate = strip_common_config_from_live_settings(
+            state.db.as_ref(),
+            app_type,
+            &provider,
+            live_settings,
+        );
+        if matches!(app_type, AppType::Claude) {
+            keep_claude_internal_settings(&mut candidate, &provider.settings_config);
+        }
+        if backfill_candidate_matches_stored(app_type, &candidate, &provider.settings_config) {
+            return;
+        }
+
+        if let Err(err) = Self::backfill_provider_from_live(state, app_type, &provider, candidate) {
+            log::warn!(
+                "Failed to backfill live edits into {} provider '{}' before saving the common config: {err}",
+                app_type.as_str(),
+                provider.id
+            );
+        }
+    }
+
+    /// Save `backfill_settings` (live settings already normalized with
+    /// [`strip_common_config_from_live_settings`]) as the provider's stored
+    /// settings.
+    fn backfill_provider_from_live(
+        state: &AppState,
+        app_type: &AppType,
+        provider: &Provider,
+        backfill_settings: Value,
+    ) -> Result<(), AppError> {
+        let mut updated = provider.clone();
+        updated.settings_config = backfill_settings;
+        state.db.save_provider(app_type.as_str(), &updated)
+    }
+
     pub fn migrate_legacy_common_config_usage(
         state: &AppState,
         app_type: AppType,
@@ -3159,46 +4072,62 @@ impl ProviderService {
         let providers = state.db.get_all_providers(app_type.as_str())?;
 
         for provider in providers.values() {
-            if provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.common_config_enabled)
-                .is_some()
+            if let Some(updated_provider) =
+                Self::legacy_common_config_migration(&app_type, provider, legacy_snippet)
             {
-                continue;
+                state
+                    .db
+                    .save_provider(app_type.as_str(), &updated_provider)?;
             }
-
-            if !live::provider_uses_common_config(&app_type, provider, Some(legacy_snippet)) {
-                continue;
-            }
-
-            let mut updated_provider = provider.clone();
-            updated_provider
-                .meta
-                .get_or_insert_with(Default::default)
-                .common_config_enabled = Some(true);
-
-            match live::remove_common_config_from_settings(
-                &app_type,
-                &updated_provider.settings_config,
-                legacy_snippet,
-            ) {
-                Ok(settings) => updated_provider.settings_config = settings,
-                Err(err) => {
-                    log::warn!(
-                        "Failed to normalize legacy common config for {} provider '{}': {err}",
-                        app_type.as_str(),
-                        updated_provider.id
-                    );
-                }
-            }
-
-            state
-                .db
-                .save_provider(app_type.as_str(), &updated_provider)?;
         }
 
         Ok(())
+    }
+
+    /// What [`Self::migrate_legacy_common_config_usage`] makes of `provider`:
+    /// `None` unless it is a legacy provider (no explicit common config flag)
+    /// whose stored settings embed `legacy_snippet`; then the provider marked
+    /// as using the common config, with the snippet removed from its settings.
+    fn legacy_common_config_migration(
+        app_type: &AppType,
+        provider: &Provider,
+        legacy_snippet: &str,
+    ) -> Option<Provider> {
+        if provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.common_config_enabled)
+            .is_some()
+        {
+            return None;
+        }
+
+        if !live::provider_uses_common_config(app_type, provider, Some(legacy_snippet)) {
+            return None;
+        }
+
+        let mut updated_provider = provider.clone();
+        updated_provider
+            .meta
+            .get_or_insert_with(Default::default)
+            .common_config_enabled = Some(true);
+
+        match live::remove_common_config_from_settings(
+            app_type,
+            &updated_provider.settings_config,
+            legacy_snippet,
+        ) {
+            Ok(settings) => updated_provider.settings_config = settings,
+            Err(err) => {
+                log::warn!(
+                    "Failed to normalize legacy common config for {} provider '{}': {err}",
+                    app_type.as_str(),
+                    updated_provider.id
+                );
+            }
+        }
+
+        Some(updated_provider)
     }
 
     pub fn migrate_legacy_common_config_usage_if_needed(

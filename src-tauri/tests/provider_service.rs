@@ -3037,6 +3037,678 @@ fn switch_claude_respects_explicitly_cleared_common_config() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// set_common_config_snippet: backfill external live edits before rewriting live
+// ---------------------------------------------------------------------------
+
+const COMMON_CONFIG_PROVIDER: &str = "current";
+
+fn stored_settings(state: &AppState, app_type: AppType, id: &str) -> serde_json::Value {
+    state
+        .db
+        .get_provider_by_id(id, app_type.as_str())
+        .expect("read provider")
+        .expect("provider exists")
+        .settings_config
+}
+
+fn opted_in_provider(settings: serde_json::Value) -> Provider {
+    let mut provider = Provider::with_id(
+        COMMON_CONFIG_PROVIDER.to_string(),
+        "Current".to_string(),
+        settings,
+        None,
+    );
+    provider.meta = Some(ProviderMeta {
+        common_config_enabled: Some(true),
+        ..Default::default()
+    });
+    provider
+}
+
+/// Claude state whose current provider uses the common config, with live
+/// written from it and `snippet`.
+fn claude_common_config_state(settings: serde_json::Value, snippet: &str) -> AppState {
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = COMMON_CONFIG_PROVIDER.to_string();
+        manager.providers.insert(
+            COMMON_CONFIG_PROVIDER.to_string(),
+            opted_in_provider(settings),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(AppType::Claude.as_str(), Some(snippet.to_string()))
+        .expect("seed claude snippet");
+    ProviderService::sync_current_provider_for_app(&state, AppType::Claude)
+        .expect("write claude live");
+    state
+}
+
+fn claude_settings() -> serde_json::Value {
+    json!({
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": "sk-current",
+            "ANTHROPIC_BASE_URL": "https://claude.example"
+        }
+    })
+}
+
+fn read_claude_live() -> serde_json::Value {
+    read_json_file(&get_claude_settings_path()).expect("read claude live settings")
+}
+
+fn write_claude_live(value: &serde_json::Value) {
+    std::fs::write(
+        get_claude_settings_path(),
+        serde_json::to_string_pretty(value).expect("serialize claude live"),
+    )
+    .expect("write claude live");
+}
+
+const CODEX_PROVIDER_CONFIG: &str = r#"# kept by hand
+model = "gpt-5.5"
+model_provider = "cprov"
+
+[model_providers.cprov]
+name = "C Prov"
+base_url = "https://c.example/v1"
+wire_api = "responses"
+"#;
+
+fn codex_echo_mcp_server() -> McpServer {
+    McpServer {
+        id: "echo-server".into(),
+        name: "Echo Server".into(),
+        server: json!({ "type": "stdio", "command": "echo" }),
+        apps: McpApps {
+            claude: false,
+            codex: true,
+            gemini: false,
+            grokbuild: false,
+            opencode: false,
+            hermes: false,
+        },
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    }
+}
+
+/// Codex state whose current provider uses the common config, with an
+/// enabled MCP server and live written from the provider and `snippet`.
+fn codex_common_config_state(settings: serde_json::Value, snippet: &str) -> AppState {
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Codex)
+            .expect("codex manager");
+        manager.current = COMMON_CONFIG_PROVIDER.to_string();
+        manager.providers.insert(
+            COMMON_CONFIG_PROVIDER.to_string(),
+            opted_in_provider(settings),
+        );
+    }
+    config
+        .mcp
+        .servers
+        .get_or_insert_with(Default::default)
+        .insert("echo-server".into(), codex_echo_mcp_server());
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(AppType::Codex.as_str(), Some(snippet.to_string()))
+        .expect("seed codex snippet");
+    ProviderService::sync_current_provider_for_app(&state, AppType::Codex)
+        .expect("write codex live");
+    state
+}
+
+fn read_codex_live_config() -> String {
+    std::fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml")
+}
+
+fn parse_toml(text: &str) -> toml::Table {
+    text.parse::<toml::Table>().expect("parse toml")
+}
+
+/// Simulate Codex editing its own config.toml (e.g. `/model` reasoning effort).
+fn prepend_to_codex_live_config(line: &str) {
+    let live = read_codex_live_config();
+    std::fs::write(
+        cc_switch_lib::get_codex_config_path(),
+        format!("{line}\n{live}"),
+    )
+    .expect("edit codex live config");
+}
+
+#[test]
+fn set_common_config_snippet_preserves_external_live_edits_claude() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state =
+        claude_common_config_state(claude_settings(), r#"{ "includeCoAuthoredBy": false }"#);
+
+    // Claude Code enables a plugin after the last switch.
+    let mut live = read_claude_live();
+    live["enabledPlugins"] = json!({ "x": true });
+    write_claude_live(&live);
+
+    ProviderService::set_common_config_snippet(
+        &state,
+        "claude",
+        r#"{ "includeCoAuthoredBy": false, "theme": "dark" }"#.to_string(),
+    )
+    .expect("save snippet");
+
+    let live_after = read_claude_live();
+    assert_eq!(live_after["enabledPlugins"], json!({ "x": true }));
+    assert_eq!(
+        live_after["theme"],
+        json!("dark"),
+        "new snippet key in live"
+    );
+    assert_eq!(live_after["includeCoAuthoredBy"], json!(false));
+    assert_eq!(
+        live_after["env"]["ANTHROPIC_AUTH_TOKEN"],
+        json!("sk-current")
+    );
+
+    let stored = stored_settings(&state, AppType::Claude, COMMON_CONFIG_PROVIDER);
+    assert_eq!(
+        stored["enabledPlugins"],
+        json!({ "x": true }),
+        "the external live edit must be backfilled into the provider, got: {stored}"
+    );
+    assert!(
+        stored.get("theme").is_none() && stored.get("includeCoAuthoredBy").is_none(),
+        "snippet keys must not be saved into the provider, got: {stored}"
+    );
+    assert_eq!(stored["env"]["ANTHROPIC_AUTH_TOKEN"], json!("sk-current"));
+}
+
+#[test]
+fn set_common_config_snippet_preserves_external_live_edits_codex() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = codex_common_config_state(
+        json!({
+            "auth": { "OPENAI_API_KEY": "sk-current" },
+            "config": CODEX_PROVIDER_CONFIG
+        }),
+        "[tui]\nnotifications = true\n",
+    );
+    assert!(
+        read_codex_live_config().contains("mcp_servers"),
+        "the enabled MCP server is projected into live"
+    );
+
+    prepend_to_codex_live_config(r#"model_reasoning_effort = "high""#);
+
+    ProviderService::set_common_config_snippet(
+        &state,
+        "codex",
+        "disable_response_storage = true\n\n[tui]\nnotifications = true\n".to_string(),
+    )
+    .expect("save snippet");
+
+    let live_after = parse_toml(&read_codex_live_config());
+    assert_eq!(
+        live_after
+            .get("model_reasoning_effort")
+            .and_then(|v| v.as_str()),
+        Some("high"),
+        "the external edit must stay in live"
+    );
+    assert_eq!(
+        live_after
+            .get("disable_response_storage")
+            .and_then(|v| v.as_bool()),
+        Some(true),
+        "the new snippet key must reach live"
+    );
+    assert_eq!(
+        live_after.get("model_provider").and_then(|v| v.as_str()),
+        Some("cprov")
+    );
+    assert!(
+        live_after
+            .get("mcp_servers")
+            .and_then(|v| v.get("echo-server"))
+            .is_some(),
+        "MCP must be re-projected into the rewritten config.toml, got: {live_after:?}"
+    );
+
+    let stored = stored_settings(&state, AppType::Codex, COMMON_CONFIG_PROVIDER);
+    let stored_config = parse_toml(stored["config"].as_str().expect("stored config text"));
+    assert_eq!(
+        stored_config
+            .get("model_reasoning_effort")
+            .and_then(|v| v.as_str()),
+        Some("high"),
+        "the external live edit must be backfilled into the provider, got: {stored_config:?}"
+    );
+    for key in ["tui", "disable_response_storage", "mcp_servers"] {
+        assert!(
+            stored_config.get(key).is_none(),
+            "'{key}' must not be saved into the provider, got: {stored_config:?}"
+        );
+    }
+    assert_eq!(stored["auth"], json!({ "OPENAI_API_KEY": "sk-current" }));
+}
+
+#[test]
+fn set_common_config_snippet_removes_dropped_snippet_keys() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = claude_common_config_state(
+        claude_settings(),
+        r#"{ "includeCoAuthoredBy": false, "permissions": { "allow": ["Bash(ls)"] } }"#,
+    );
+    // An external edit, so the backfill runs (with the old snippet stripped).
+    let mut live = read_claude_live();
+    live["enabledPlugins"] = json!({ "x": true });
+    write_claude_live(&live);
+
+    ProviderService::set_common_config_snippet(
+        &state,
+        "claude",
+        r#"{ "permissions": { "allow": ["Bash(ls)"] } }"#.to_string(),
+    )
+    .expect("save snippet");
+
+    let live_after = read_claude_live();
+    assert!(
+        live_after.get("includeCoAuthoredBy").is_none(),
+        "a key dropped from the snippet must disappear from live, got: {live_after}"
+    );
+    assert_eq!(live_after["permissions"], json!({ "allow": ["Bash(ls)"] }));
+    assert_eq!(live_after["enabledPlugins"], json!({ "x": true }));
+
+    let stored = stored_settings(&state, AppType::Claude, COMMON_CONFIG_PROVIDER);
+    assert!(
+        stored.get("includeCoAuthoredBy").is_none() && stored.get("permissions").is_none(),
+        "old snippet keys must not be saved into the provider, got: {stored}"
+    );
+    assert_eq!(stored["enabledPlugins"], json!({ "x": true }));
+}
+
+#[test]
+fn set_common_config_snippet_skips_backfill_when_live_unchanged() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let snippets = [
+        r#"{ "includeCoAuthoredBy": false }"#,
+        r#"{ "includeCoAuthoredBy": false, "theme": "dark" }"#,
+        r#"{ "theme": "light" }"#,
+    ];
+
+    // Claude: live holds the same values in a different key order. A save
+    // would store live's order, so an unchanged order proves no save happened.
+    let claude_original = json!({
+        "env": { "ANTHROPIC_AUTH_TOKEN": "sk-current" },
+        "model": "claude-sonnet"
+    });
+    let state = claude_common_config_state(claude_original.clone(), snippets[0]);
+    let live = read_claude_live();
+    let mut reordered = serde_json::Map::new();
+    for (key, value) in live.as_object().expect("live object").iter().rev() {
+        reordered.insert(key.clone(), value.clone());
+    }
+    write_claude_live(&serde_json::Value::Object(reordered));
+
+    for snippet in snippets {
+        ProviderService::set_common_config_snippet(&state, "claude", snippet.to_string())
+            .expect("save claude snippet");
+        let stored = stored_settings(&state, AppType::Claude, COMMON_CONFIG_PROVIDER);
+        assert_eq!(stored, claude_original);
+        assert_eq!(
+            stored
+                .as_object()
+                .expect("stored object")
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["env", "model"],
+            "the provider must not be re-saved when live matches it"
+        );
+    }
+
+    // Codex: live drops the stored comment but keeps every value. A save
+    // would store live's text, so the kept comment proves no save happened.
+    drop(state);
+    reset_test_fs();
+    let codex_original = json!({
+        "auth": { "OPENAI_API_KEY": "sk-current" },
+        "config": CODEX_PROVIDER_CONFIG
+    });
+    let codex_snippets = [
+        "[tui]\nnotifications = true\n",
+        "disable_response_storage = true\n",
+        "[tui]\nnotifications = false\n",
+    ];
+    let state = codex_common_config_state(codex_original.clone(), codex_snippets[0]);
+    let live = read_codex_live_config();
+    assert!(live.contains("# kept by hand"));
+    std::fs::write(
+        cc_switch_lib::get_codex_config_path(),
+        live.replace("# kept by hand\n", ""),
+    )
+    .expect("reformat codex live config");
+
+    for snippet in codex_snippets {
+        ProviderService::set_common_config_snippet(&state, "codex", snippet.to_string())
+            .expect("save codex snippet");
+        assert_eq!(
+            stored_settings(&state, AppType::Codex, COMMON_CONFIG_PROVIDER),
+            codex_original,
+            "the provider must not be re-saved when live matches it"
+        );
+    }
+}
+
+#[test]
+fn set_common_config_snippet_keeps_claude_internal_fields_on_backfill() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut settings = claude_settings();
+    settings["api_format"] = json!("openai_chat");
+    let state = claude_common_config_state(settings, r#"{ "includeCoAuthoredBy": false }"#);
+    assert!(read_claude_live().get("api_format").is_none());
+
+    // No external edit: the missing internal field alone is not a difference.
+    ProviderService::set_common_config_snippet(
+        &state,
+        "claude",
+        r#"{ "theme": "dark" }"#.to_string(),
+    )
+    .expect("save snippet");
+    let mut live = read_claude_live();
+    live["enabledPlugins"] = json!({ "x": true });
+    write_claude_live(&live);
+
+    // With an external edit the backfill runs and must keep the field.
+    ProviderService::set_common_config_snippet(
+        &state,
+        "claude",
+        r#"{ "theme": "light" }"#.to_string(),
+    )
+    .expect("save snippet");
+
+    let stored = stored_settings(&state, AppType::Claude, COMMON_CONFIG_PROVIDER);
+    assert_eq!(stored["api_format"], json!("openai_chat"));
+    assert_eq!(stored["enabledPlugins"], json!({ "x": true }));
+}
+
+/// A legacy provider (no explicit common config flag) whose stored settings
+/// still embed the old snippet must end up migrated, with the new snippet in
+/// live, whether or not live carries an external edit.
+#[test]
+fn set_common_config_snippet_migrates_legacy_provider_on_backfill() {
+    for external_edit in [false, true] {
+        let _guard = lock_test_mutex();
+        reset_test_fs();
+        let _home = ensure_test_home();
+
+        let mut legacy_settings = claude_settings();
+        legacy_settings["includeCoAuthoredBy"] = json!(false);
+        let state =
+            claude_common_config_state(legacy_settings, r#"{ "includeCoAuthoredBy": false }"#);
+        let mut provider = state
+            .db
+            .get_provider_by_id(COMMON_CONFIG_PROVIDER, AppType::Claude.as_str())
+            .expect("read provider")
+            .expect("provider exists");
+        provider.meta = None;
+        state
+            .db
+            .save_provider(AppType::Claude.as_str(), &provider)
+            .expect("make the provider legacy");
+        if external_edit {
+            let mut live = read_claude_live();
+            live["enabledPlugins"] = json!({ "x": true });
+            write_claude_live(&live);
+        }
+
+        ProviderService::set_common_config_snippet(
+            &state,
+            "claude",
+            r#"{ "includeCoAuthoredBy": false, "theme": "dark" }"#.to_string(),
+        )
+        .expect("save snippet");
+
+        let live_after = read_claude_live();
+        assert_eq!(
+            live_after["theme"],
+            json!("dark"),
+            "external_edit={external_edit}: the new snippet must reach live, got: {live_after}"
+        );
+        assert_eq!(live_after["includeCoAuthoredBy"], json!(false));
+
+        let provider = state
+            .db
+            .get_provider_by_id(COMMON_CONFIG_PROVIDER, AppType::Claude.as_str())
+            .expect("read provider")
+            .expect("provider exists");
+        assert_eq!(
+            provider.meta.as_ref().and_then(|m| m.common_config_enabled),
+            Some(true),
+            "external_edit={external_edit}: the legacy provider must be migrated"
+        );
+        assert!(
+            provider
+                .settings_config
+                .get("includeCoAuthoredBy")
+                .is_none(),
+            "external_edit={external_edit}: snippet keys stay out of storage, got: {}",
+            provider.settings_config
+        );
+        if external_edit {
+            assert_eq!(
+                provider.settings_config["enabledPlugins"],
+                json!({ "x": true })
+            );
+            assert_eq!(live_after["enabledPlugins"], json!({ "x": true }));
+        }
+    }
+}
+
+/// A Gemini provider's stored `config` holds a snapshot of settings.json
+/// (switch-away backfills store all of it, `mcpServers` included), and the
+/// live write merges it over settings.json. When live cannot be backfilled
+/// first, the MCP projection must still be restored after the write.
+#[test]
+fn set_common_config_snippet_reprojects_gemini_mcp_over_stale_snapshot() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let mut server = codex_echo_mcp_server();
+    server.apps.codex = false;
+    server.apps.gemini = true;
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Gemini)
+            .expect("gemini manager");
+        manager.current = COMMON_CONFIG_PROVIDER.to_string();
+        manager.providers.insert(
+            COMMON_CONFIG_PROVIDER.to_string(),
+            opted_in_provider(json!({
+                "env": {
+                    "GEMINI_API_KEY": "gm-key",
+                    "GOOGLE_GEMINI_BASE_URL": "https://gemini.example"
+                },
+                "config": {
+                    "mcpServers": { "stale": { "command": "stale" } }
+                }
+            })),
+        );
+    }
+    config
+        .mcp
+        .servers
+        .get_or_insert_with(Default::default)
+        .insert(server.id.clone(), server);
+    let state = create_test_state_with_config(&config).expect("create test state");
+    ProviderService::sync_current_provider_for_app(&state, AppType::Gemini)
+        .expect("write gemini live");
+
+    let settings_path = home.join(".gemini").join("settings.json");
+    let mcp_servers = || -> serde_json::Value {
+        read_json_file::<serde_json::Value>(&settings_path).expect("read gemini settings.json")
+            ["mcpServers"]
+            .clone()
+    };
+    assert!(mcp_servers().get("echo-server").is_some());
+
+    // Live cannot be read (no .env), so nothing is backfilled first.
+    std::fs::remove_file(home.join(".gemini").join(".env")).expect("remove gemini .env");
+
+    ProviderService::set_common_config_snippet(
+        &state,
+        "gemini",
+        r#"{ "GEMINI_MODEL": "gemini-pro" }"#.to_string(),
+    )
+    .expect("save snippet");
+
+    assert!(
+        mcp_servers().get("echo-server").is_some(),
+        "the enabled MCP server must stay in settings.json, got: {}",
+        mcp_servers()
+    );
+}
+
+#[test]
+fn set_common_config_snippet_under_takeover_updates_backup_only() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state =
+        claude_common_config_state(claude_settings(), r#"{ "includeCoAuthoredBy": false }"#);
+
+    let taken_over_live = json!({
+        "env": {
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:5000",
+            "ANTHROPIC_AUTH_TOKEN": "PROXY_MANAGED"
+        },
+        "enabledPlugins": { "x": true }
+    });
+    write_claude_live(&taken_over_live);
+    futures::executor::block_on(state.db.save_live_backup("claude", "{\"env\":{}}"))
+        .expect("seed live backup");
+
+    ProviderService::set_common_config_snippet(
+        &state,
+        "claude",
+        r#"{ "includeCoAuthoredBy": false, "theme": "dark" }"#.to_string(),
+    )
+    .expect("save snippet");
+
+    assert_eq!(
+        read_claude_live(),
+        taken_over_live,
+        "live must not be rewritten while takeover owns it"
+    );
+    assert_eq!(
+        stored_settings(&state, AppType::Claude, COMMON_CONFIG_PROVIDER),
+        claude_settings(),
+        "nothing may be backfilled from a taken-over live file"
+    );
+
+    let backup = futures::executor::block_on(state.db.get_live_backup("claude"))
+        .expect("get live backup")
+        .expect("backup exists");
+    let backup_value: serde_json::Value =
+        serde_json::from_str(&backup.original_config).expect("parse backup value");
+    assert_eq!(backup_value["theme"], json!("dark"));
+    assert_eq!(backup_value["includeCoAuthoredBy"], json!(false));
+    assert_eq!(
+        backup_value["env"]["ANTHROPIC_AUTH_TOKEN"],
+        json!("sk-current")
+    );
+}
+
+#[test]
+fn set_common_config_snippet_codex_backfill_never_copies_official_auth() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    enable_codex_official_auth_preservation();
+    let _home = ensure_test_home();
+
+    let oauth_auth = json!({
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": null,
+        "tokens": { "access_token": "oauth-token", "account_id": "acct-1" }
+    });
+    write_codex_live_atomic(&oauth_auth, Some("")).expect("seed official live auth");
+
+    let bridge_config = r#"model_provider = "aihubmix"
+model = "gpt-5.4"
+
+[model_providers.aihubmix]
+name = "AiHubMix"
+base_url = "https://aihubmix.example/v1"
+wire_api = "responses"
+requires_openai_auth = true
+"#;
+    let state = codex_common_config_state(
+        json!({
+            "auth": { "OPENAI_API_KEY": "bridge-key" },
+            "config": bridge_config
+        }),
+        "[tui]\nnotifications = true\n",
+    );
+    let live_auth: serde_json::Value =
+        read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth.json");
+    assert_eq!(
+        live_auth.pointer("/tokens/access_token"),
+        Some(&json!("oauth-token")),
+        "preservation keeps the official login in live auth.json"
+    );
+
+    prepend_to_codex_live_config(r#"model_reasoning_effort = "high""#);
+
+    ProviderService::set_common_config_snippet(
+        &state,
+        "codex",
+        "[tui]\nnotifications = false\n".to_string(),
+    )
+    .expect("save snippet");
+
+    let stored = stored_settings(&state, AppType::Codex, COMMON_CONFIG_PROVIDER);
+    assert_eq!(
+        stored["auth"],
+        json!({ "OPENAI_API_KEY": "bridge-key" }),
+        "the official auth.json must never be copied into a third-party provider"
+    );
+    let stored_config = stored["config"].as_str().expect("stored config text");
+    assert!(
+        stored_config.contains("model_reasoning_effort"),
+        "the external edit is backfilled, got: {stored_config}"
+    );
+    assert!(
+        !stored_config.contains("experimental_bearer_token"),
+        "the injected bearer token stays out of storage, got: {stored_config}"
+    );
+}
+
 #[test]
 fn provider_service_switch_missing_provider_returns_error() {
     let _guard = lock_test_mutex();

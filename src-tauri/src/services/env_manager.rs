@@ -283,8 +283,9 @@ fn append_line(content: &str, line: &str) -> String {
 /// Create backup file before deletion
 fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
     let backup_dir = get_backup_dir();
-    // Env backups hold the removed keys' values: owner-only dir and files.
-    crate::config::create_private_dir_all(&backup_dir)
+    // Env backups hold the removed keys' values: owner-only dir and files
+    // (the dir best effort under a config-dir override).
+    crate::config::create_app_backup_dir(&backup_dir)
         .map_err(|e| format!("创建备份目录失败: {e}"))?;
 
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string();
@@ -1055,6 +1056,35 @@ mod tests {
             assert!(Path::new(&a.backup_path).exists());
             assert!(Path::new(&b.backup_path).exists());
             assert_eq!(dir_entries(&dir).len(), 4);
+        }
+
+        #[test]
+        #[serial]
+        fn env_backup_dir_chmod_failure_is_fatal_only_without_config_dir_override() {
+            use std::os::unix::fs::PermissionsExt;
+            let home = TestHome::new();
+            let rc = home.path().join(".zshrc");
+            fs::write(&rc, "export ANTHROPIC_X=1\n").unwrap();
+            let conflicts = conflicts_for(&rc);
+
+            // Default config dir: the owner-only backup dir stays mandatory.
+            assert!(crate::config::with_failing_dir_chmod(|| create_backup(&conflicts)).is_err());
+
+            // A config-dir override on a file system without unix permissions:
+            // the backup dir is restricted best effort.
+            let override_dir = home.path().join("custom-cc-switch");
+            let backup = crate::config::with_app_config_dir_override(override_dir.clone(), || {
+                crate::config::with_failing_dir_chmod(|| create_backup(&conflicts))
+            })
+            .expect("backup under a config-dir override");
+
+            let path = PathBuf::from(&backup.backup_path);
+            assert!(path.starts_with(&override_dir));
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "the backup file is created owner-only"
+            );
         }
 
         #[test]

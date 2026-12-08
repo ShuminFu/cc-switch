@@ -31,8 +31,8 @@
 //! ```
 
 use crate::config::{
-    atomic_write, atomic_write_with_options, create_private_dir_all, get_app_config_dir,
-    OWNER_ONLY_FILE, PRIVATE_NEW_FILE,
+    app_backup_file_options, atomic_write, atomic_write_with_options, backup_live_file_once,
+    create_app_backup_dir, get_app_config_dir, PRIVATE_NEW_FILE,
 };
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
@@ -472,8 +472,9 @@ fn replace_yaml_section(
 
 fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
     let backup_dir = get_app_config_dir().join("backups").join("hermes");
-    // Backups hold every provider's key: owner-only dir and files.
-    create_private_dir_all(&backup_dir)?;
+    // Backups hold every provider's key: owner-only dir and files (best
+    // effort under a config-dir override).
+    create_app_backup_dir(&backup_dir)?;
 
     let base_id = format!("hermes_{}", Local::now().format("%Y%m%d_%H%M%S"));
     let mut filename = format!("{base_id}.yaml");
@@ -486,7 +487,7 @@ fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write_with_options(&backup_path, source.as_bytes(), OWNER_ONLY_FILE)?;
+    atomic_write_with_options(&backup_path, source.as_bytes(), app_backup_file_options())?;
     cleanup_hermes_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -557,11 +558,13 @@ fn write_yaml_section_to_config_locked(
         return Ok(HermesWriteOutcome::default());
     }
 
-    let backup_path = if !raw.is_empty() {
-        Some(create_hermes_backup(&raw)?)
-    } else {
-        None
-    };
+    // During a bulk live sync only the first changing write backs up, so the
+    // backup holds the file as it was before the sync.
+    let backup_path = backup_live_file_once("hermes", || {
+        (!raw.is_empty())
+            .then(|| create_hermes_backup(&raw))
+            .transpose()
+    })?;
 
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -2796,6 +2799,54 @@ custom_providers:
             assert_eq!(fs::read_to_string(&backup_path).unwrap(), yaml);
             // The live config is not ours to tighten: it keeps its mode.
             assert_eq!(mode_of(&config_path), 0o644);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn hermes_backup_chmod_failure_is_fatal_only_without_config_dir_override() {
+        with_test_home(|| {
+            let yaml = "custom_providers:\n  - name: acme\n    base_url: https://old.example.com\n";
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, yaml).unwrap();
+            let write = |base_url: &str| {
+                write_yaml_section_to_config(
+                    "custom_providers",
+                    &serde_yaml::from_str::<serde_yaml::Value>(&format!(
+                        "- name: acme\n  base_url: {base_url}\n"
+                    ))
+                    .unwrap(),
+                )
+            };
+
+            // Default config dir: the owner-only backup dir stays mandatory.
+            assert!(
+                crate::config::with_failing_dir_chmod(|| write("https://new.example.com")).is_err()
+            );
+            assert_eq!(
+                fs::read_to_string(&config_path).unwrap(),
+                yaml,
+                "no write without a backup"
+            );
+
+            // A config-dir override on a file system without unix permissions:
+            // the backup dir and file are restricted best effort.
+            let override_dir = config_path
+                .parent()
+                .unwrap()
+                .with_file_name("custom-cc-switch");
+            let outcome = crate::config::with_app_config_dir_override(override_dir.clone(), || {
+                crate::config::with_failing_dir_chmod(|| {
+                    crate::config::with_failing_final_chmod(|| write("https://new.example.com"))
+                })
+            })
+            .expect("write under a config-dir override");
+
+            let backup_path = PathBuf::from(outcome.backup_path.expect("backup taken"));
+            assert!(backup_path.starts_with(&override_dir));
+            assert_eq!(fs::read_to_string(&backup_path).unwrap(), yaml);
         });
     }
 
