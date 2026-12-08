@@ -55,8 +55,10 @@ export function UniversalProviderPanel() {
   // 添加/编辑供应商
   const handleSave = useCallback(
     async (provider: UniversalProvider) => {
+      let saved = false;
       try {
         await universalProvidersApi.upsert(provider);
+        saved = true;
 
         // 新建模式下自动同步到各应用
         if (!editingProvider) {
@@ -82,6 +84,9 @@ export function UniversalProviderPanel() {
           }),
           { description: extractErrorMessage(error) || undefined },
         );
+        // The provider was stored before the sync failed: show the stored
+        // state so a retry does not start from the stale card.
+        if (saved) loadProviders();
       }
     },
     [editingProvider, loadProviders, t],
@@ -90,8 +95,10 @@ export function UniversalProviderPanel() {
   // 保存并同步供应商
   const handleSaveAndSync = useCallback(
     async (provider: UniversalProvider) => {
+      let saved = false;
       try {
         await universalProvidersApi.upsert(provider);
+        saved = true;
         await universalProvidersApi.sync(provider.id);
         toast.success(
           t("universalProvider.savedAndSynced", {
@@ -108,6 +115,10 @@ export function UniversalProviderPanel() {
           }),
           { description: extractErrorMessage(error) || undefined },
         );
+        // A failed sync (e.g. only the live refresh failed) comes after the
+        // provider and its children were stored: reload, or the card keeps
+        // the old values and a retry from it would write them back.
+        if (saved) loadProviders();
       }
     },
     [loadProviders, t],
@@ -180,8 +191,10 @@ export function UniversalProviderPanel() {
         name: `${provider.name} copy`,
         createdAt: Date.now(),
       };
+      let saved = false;
       try {
         await universalProvidersApi.upsert(duplicated);
+        saved = true;
         await universalProvidersApi.sync(duplicated.id);
         toast.success(
           t("universalProvider.duplicatedAndSynced", {
@@ -197,6 +210,9 @@ export function UniversalProviderPanel() {
           }),
           { description: extractErrorMessage(error) || undefined },
         );
+        // The copy was stored before the sync failed: list it, so a retry
+        // does not create a second copy.
+        if (saved) loadProviders();
       }
     },
     [loadProviders, t],
