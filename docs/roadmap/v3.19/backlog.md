@@ -2,7 +2,9 @@
 
 These 139 tickets survived cross-review but fell below the 80-ticket cut (lower value per effort, mostly P3, or depending on deferred work). They keep their full reviewed text so a later phase can pick them up directly. Line numbers refer to commit `8e8ebd9`.
 
-Sections: [Deferred tickets](#deferred-tickets), [Merged during selection](#merged-during-selection), [Rejected during review](#rejected-during-review), [Dropped carried items](#dropped-carried-items).
+The last section, [Follow-ups found during implementation](#follow-ups-found-during-implementation), adds 33 verified open items (FU-46..FU-78) that came up while the 80 tickets were implemented, reviewed and audited (see [STATUS.md](STATUS.md)). Their line numbers refer to `58aa20e`.
+
+Sections: [Deferred tickets](#deferred-tickets), [Merged during selection](#merged-during-selection), [Rejected during review](#rejected-during-review), [Dropped carried items](#dropped-carried-items), [Follow-ups found during implementation](#follow-ups-found-during-implementation).
 
 ## Deferred tickets
 
@@ -8180,3 +8182,995 @@ The area design reviewers rejected these candidates (refuted by the skeptics, al
 ## Dropped carried items
 
 None. All 102 items carried from the previous backlog (deferred tickets and follow-ups FU-NN) were re-validated against the code at `8e8ebd9`; every one was still open and was kept (some narrowed in place). Those not selected above are in [Deferred tickets](#deferred-tickets).
+
+## Follow-ups found during implementation
+
+These items come from notes that implementers and reviewers left while the 22 batches were built and reviewed, and from out-of-scope or uncertain remarks in the 8 post-merge integration audits (see [STATUS.md](STATUS.md)). Each note was checked against the merged code at `58aa20e` by an area triage, and notes that were already resolved, duplicated a ticket above, were not problems, or were release bookkeeping were dropped. A second reader re-checked every drop and restored any wrongly dropped issue. An independent reviewer then re-checked every kept item. Items found from more than one area were merged. Line numbers refer to `58aa20e`.
+
+**33 items**: priorities P2 4, P3 29; types fix 21, refactor 5, i18n 2, perf 2, test 1, a11y 1, docs 1.
+
+| ID | Area | Type | Priority | Effort | Title |
+|---|---|---|---|---|---|
+| [FU-46](#fu-46) | CONFIG | fix | P2 | S | Keep mcpServers out of Gemini provider snapshots and live merges, so switching cannot resurrect deleted MCP servers or wipe unmanaged ones |
+| [FU-47](#fu-47) | CONFIG | fix | P3 | S | Keep Claude's legacy internal keys (api_format, openrouter_compat_mode) on switch-away by restoring them in restore_live_settings_for_provider_backfill |
+| [FU-48](#fu-48) | CONFIG | fix | P3 | S | Make merge_hermes_spec keep the existing entry's key order, so re-projecting an unchanged Hermes MCP server leaves config.yaml and its backups untouched |
+| [FU-49](#fu-49) | CONFIG | fix | P3 | S | Write the first provider added by ProviderService::add under the switch lock, through the takeover-aware writer, then re-project MCP |
+| [FU-50](#fu-50) | CONFIG | fix | P3 | M | Run the post-import/restore live sync on the main AppState so takeover-owned live configs are refreshed |
+| [FU-51](#fu-51) | CONFIG | fix | P3 | M | Return universal-provider live-refresh failures as data and show a localized 'saved, but live not refreshed' warning instead of an error toast |
+| [FU-52](#fu-52) | CONFIG | refactor | P3 | S | Remove ProviderService::sync_current_provider_for_app and sync_current_provider_for_app_to_live, which no production code calls |
+| [FU-53](#fu-53) | DATA | fix | P3 | S | Close the v0 upgrade drift: add providers.website_url and mcp_servers.enabled_claude in migrate_v0_to_v1, and delete provider endpoints explicitly |
+| [FU-54](#fu-54) | DEVEX | test | P3 | S | Stop SettingsDialog and GrokBuildProviderForm tests from timing out under parallel load |
+| [FU-55](#fu-55) | FRONTEND | fix | P2 | M | Give the Codex and Gemini common-config modals the FU-03 draft flow: Extract only fills the draft, Save awaits one IPC, Cancel discards |
+| [FU-56](#fu-56) | FRONTEND | fix | P2 | S | Encode '%' in proxy credentials in GlobalProxySettings so passwords such as '%41bc' or '50%off' survive a save and reload |
+| [FU-57](#fu-57) | FRONTEND | fix | P3 | S | Route the Add Provider and Usage Script panels' footer Cancel through the unsaved-changes confirm |
+| [FU-58](#fu-58) | FRONTEND | fix | P3 | M | Extend the provider-form unsaved-changes guard to meta-only fields, Claude Desktop / Grok Build forms and the universal-tab switch |
+| [FU-59](#fu-59) | FRONTEND | a11y | P3 | S | Make the session manager's provider-icon tooltips keyboard-reachable and name the icons with the app label for screen readers |
+| [FU-60](#fu-60) | FRONTEND | i18n | P3 | S | Delete the unused top-level circuitBreaker.* locale block left behind by the CircuitBreakerConfigPanel removal |
+| [FU-61](#fu-61) | PROXYCORE | fix | P3 | S | Detect SOCKS upstream proxies by their parsed scheme, so 'SOCKS5://' or ' socks5://' URLs do not get an HTTP CONNECT on the raw path |
+| [FU-62](#fu-62) | PROXYCORE | fix | P3 | S | Clamp stored 1-59 s streaming idle timeouts at runtime and range-check update_proxy_config_for_app |
+| [FU-63](#fu-63) | PROXYCORE | refactor | P3 | S | Delete the test-only usage parser helpers, the unused ApiType enum, and the unreachable RECT-005/RECT-013 rectifier branches |
+| [FU-64](#fu-64) | PROXYXFORM | fix | P3 | S | Fail non-stream Codex Chat→Responses responses whose finish_reason is "error" instead of reporting them completed |
+| [FU-65](#fu-65) | SHELL | fix | P3 | S | Record a Failed row when a single connectivity check errors, so the card's status dot agrees with 'Check all' |
+| [FU-66](#fu-66) | SHELL | refactor | P3 | S | Remove the unused get_auto_launch_status command and the doubled autostart error prefix |
+| [FU-67](#fu-67) | SHELL | refactor | P3 | S | Build session resume commands from one shared template table instead of six inline format! strings |
+| [FU-68](#fu-68) | SHELL | docs | P3 | S | Remove the user-manual section describing a Claude resume directory picker that does not exist |
+| [FU-69](#fu-69) | SYNC | fix | P2 | S | Show the post-download live-sync warning after a WebDAV/S3 download instead of a plain success toast |
+| [FU-70](#fu-70) | SYNC | fix | P3 | S | Roll back a fresh repo or ZIP skill install when syncing to the app fails, instead of leaving an enabled DB row |
+| [FU-71](#fu-71) | SYNC | fix | P3 | S | Fail the skills.zip build instead of uploading an empty archive when the SSOT root cannot be canonicalized |
+| [FU-72](#fu-72) | SYNC | fix | P3 | S | Keep the backend-owned sync status when save_settings receives a stale s3Sync copy |
+| [FU-73](#fu-73) | SYNC | fix | P3 | S | Record the skills.zip ETag from the PUT response instead of a later HEAD |
+| [FU-74](#fu-74) | SYNC | fix | P3 | S | Serialize DB backup restore and SQL import with the shared sync lock |
+| [FU-75](#fu-75) | SYNC | perf | P3 | M | Batch live MCP writes in import_mcp_server_map so a JSON bulk or deep-link import rewrites ~/.claude.json and Gemini settings.json once |
+| [FU-76](#fu-76) | SYNC | perf | P3 | S | Invalidate only the settings query after saving WebDAV/S3 settings and after the sync-type switch |
+| [FU-77](#fu-77) | SYNC | i18n | P3 | S | Localize env_manager delete and restore errors (only ENV_CONFLICT_STALE is mapped) |
+| [FU-78](#fu-78) | SYNC | refactor | P3 | S | Derive the displayed sync remote path and 'supported protocol' text from one frontend constant guarded against the Rust sync constants |
+
+<a id="fu-46"></a>
+
+### FU-46 — Keep mcpServers out of Gemini provider snapshots and live merges, so switching cannot resurrect deleted MCP servers or wipe unmanaged ones
+
+- **Area**: CONFIG
+- **Type**: fix · **Priority**: P2 · **Effort**: S
+
+**Problem**
+
+restore_live_settings_for_provider_backfill (services/provider/live.rs:992-1070) strips the MCP projection for Codex and Grok Build only. For Gemini it returns the live settings unchanged (:1013-1014), so the whole settings.json, including `mcpServers`, is stored in the provider's `config`. That happens on switch-away (mod.rs:3884-3894), on snippet save and on the universal sync of the current child (live_edits_backfill_candidate, mod.rs:4205-4236). write_gemini_live (live.rs:1972-1998) then copies every top-level key of that stored `config` over settings.json, so `mcpServers` is replaced wholesale. The re-projection after a switch (McpService::sync_enabled_for_app, mod.rs:3980; services/mcp.rs:239-258) only upserts DB-enabled servers and removes servers that are in the DB but disabled for Gemini. Two failures follow. A server deleted from cc-switch after the snapshot was taken comes back in ~/.gemini/settings.json when the user switches back to that provider. Entries the user added directly in Gemini CLI are lost. The E-FlowCode preset even ships `config.mcpServers: {}` (src/config/geminiProviderPresets.ts:364), which wipes every unmanaged entry on each switch to it. Codex fixed the same resurrection by stripping (comment at live.rs:1039-1041).
+
+**Evidence**
+
+Read restore_live_settings_for_provider_backfill, read_live_settings for Gemini (live.rs:1705-1736, which returns `{env, config: settings.json}`), write_gemini_live (live.rs:1948-2008), McpService::project_servers_to_app and gemini_mcp::apply_mcp_changes (:219-260, which touches only the listed upserts and removals). tests/provider_service.rs:3531-3593 documents the snapshot ('switch-away backfills store all of it, mcpServers included') and seeds a 'stale' server that the test never checks is gone.
+
+**Proposal**
+
+1. In write_gemini_live, skip the `mcpServers` key when merging the provider's `config` into settings.json. MCP belongs to the DB and is projected by McpService. 2. Add a Gemini branch to restore_live_settings_for_provider_backfill that removes `config.mcpServers` from the candidate, as strip_codex_mcp_servers_from_settings and strip_grok_mcp_servers_from_settings do, so new snapshots stop carrying it. 3. Drop `mcpServers: {}` from the E-FlowCode preset. Keep the existing post-write Gemini re-projection. Coordination: FU-47 (Claude internal keys) edits the same restore_live_settings_for_provider_backfill, and deferred CONFIG-32 edits write_gemini_live; land them in sequence.
+
+**Acceptance criteria**
+
+- A Gemini provider whose stored config has mcpServers {"stale": ...} (not in the DB), with settings.json holding an unmanaged entry "mine" and a DB-enabled server: after switching to it, settings.json has no "stale", keeps "mine" and has the enabled server.
+- After switch-away, a snippet save, and a universal sync of a current Gemini child, the stored provider config has no `mcpServers`.
+- Other `config` keys (general, security, ...) still merge into settings.json as before.
+- set_common_config_snippet_reprojects_gemini_mcp_over_stale_snapshot and universal_sync_keeps_gemini_live_env_of_current_child still pass, and `cargo test --test provider_service` is green.
+
+**Source**
+
+C03 implementer; C03 reviewer; C03 merge log
+
+<a id="fu-47"></a>
+
+### FU-47 — Keep Claude's legacy internal keys (api_format, openrouter_compat_mode) on switch-away by restoring them in restore_live_settings_for_provider_backfill
+
+- **Area**: CONFIG
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+The Claude internal keys (CLAUDE_INTERNAL_SETTINGS_KEYS, live.rs:169-174: api_format, apiFormat, openrouter_compat_mode, openrouterCompatMode) are removed from live on every write (sanitize_claude_settings_for_live, live.rs:176-184). The switch-away backfill (mod.rs:3870-3899) saves strip_common_config_from_live_settings(live) as the provider's whole settings_config, and never calls keep_claude_internal_settings (live.rs:191-200). The Claude branch of restore_live_settings_for_provider_backfill (live.rs:997-1001) does not call it either. So a legacy Claude provider whose format exists only as settings_config.api_format = "openai_chat" (or openrouter_compat_mode) loses it on its first switch-away. get_claude_api_format (proxy/providers/claude.rs:46-88) then falls back to "anthropic", and proxied requests to an OpenAI-format upstream are sent in the wrong format. No migration moves these keys into meta.apiFormat. CONFIG-15 protected them only on the snippet path (mod.rs:4231-4233), because that ticket was not allowed to change switch.
+
+**Evidence**
+
+Read switch_normal's backfill (mod.rs:3860-3900), strip_common_config_from_live_settings (live.rs:887-927), restore_live_settings_for_provider_backfill (live.rs:992-1001), live_edits_backfill_candidate (mod.rs:4205-4236, the only keep_claude_internal_settings call at :4232) and the proxy readers (proxy/providers/claude.rs:57-88). grep found no migration of settings_config.api_format in src-tauri/src/database or provider.rs. The snippet-path guard is tested at tests/provider_service.rs:3424.
+
+**Proposal**
+
+Move the keep_claude_internal_settings(&mut settings, &provider.settings_config) call into the Claude branch of restore_live_settings_for_provider_backfill, so switch-away, snippet save and universal sync all keep these keys. Then remove the now-redundant call in live_edits_backfill_candidate (mod.rs:4232), which keeps backfill_candidate_matches_stored from seeing a spurious difference. FU-46 (Gemini mcpServers) edits the same function; land them in sequence.
+
+**Acceptance criteria**
+
+- A current Claude provider stored with api_format "openai_chat" and with unchanged live: after switch-away, its stored settings still contain api_format and get_claude_api_format returns "openai_chat". The same holds for openrouter_compat_mode.
+- With an external live edit (e.g. enabledPlugins), the edit is backfilled and the internal keys are kept.
+- Live never contains these keys.
+- set_common_config_snippet_keeps_claude_internal_fields_on_backfill and the switch tests pass.
+
+**Source**
+
+C03 implementer; C03 merge log
+
+<a id="fu-48"></a>
+
+### FU-48 — Make merge_hermes_spec keep the existing entry's key order, so re-projecting an unchanged Hermes MCP server leaves config.yaml and its backups untouched
+
+- **Area**: CONFIG
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+convert_to_hermes_format appends `enabled: true` last (mcp/hermes.rs:103). merge_hermes_spec (mcp/hermes.rs:209-233) builds its result by copying the HERMES_EXTRA_FIELDS (enabled, timeout, ...) first and then the core fields. So the second projection of an unchanged server turns {command, args, env, enabled} into {enabled, command, args, env}. A hand-written entry gets its extra fields moved to the front on its first sync. write_yaml_section_to_config_locked skips a write only when the bytes are identical (hermes_config.rs:555-567). The reordered section is therefore written, and outside a LiveBackupBatch it also takes a Hermes backup that counts toward the retain limit. bulk_sync_without_changes_creates_no_backup has to run a 'settling' sync first because of this (services/provider/mod.rs:1930-1932).
+
+**Evidence**
+
+Read convert_to_hermes_format, sync_single_server_to_hermes (:176-201) and merge_hermes_spec in mcp/hermes.rs, and write_yaml_section_to_config_locked in hermes_config.rs:544-584. yaml_to_json keeps key order (preserve_order is on). The settle comment in the provider test confirms the reorder.
+
+**Proposal**
+
+Make merge_hermes_spec follow the existing entry's key order. Walk the existing keys: keep extra fields with their existing values, take each core field's value from new_spec, and drop core fields that new_spec no longer has. Then append the new_spec keys that are not present yet, in new_spec order.
+
+**Acceptance criteria**
+
+- Projecting the same server twice leaves config.yaml byte-identical and creates no new Hermes backup.
+- An existing entry {command, args, timeout, enabled} keeps that order. Core fields missing from the new spec are dropped and extra fields are preserved.
+- The settling second sync can be removed from bulk_sync_without_changes_creates_no_backup and the test still passes.
+- The mcp::hermes tests pass.
+
+**Source**
+
+C03 implementer; C03 merge log
+
+<a id="fu-49"></a>
+
+### FU-49 — Write the first provider added by ProviderService::add under the switch lock, through the takeover-aware writer, then re-project MCP
+
+- **Area**: CONFIG
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+In ProviderService::add (services/provider/mod.rs:3348-3395), when a switch-mode app has no current provider, the code reads `db.get_current_provider`, sets the new provider current and calls write_live_with_common_config directly (:3384-3392). Every other live writer for the current provider since CONFIG-17 (update, switch, universal sync, snippet save) does three things: holds the app's switch lock (with_switch_lock, live.rs:1409-1416), writes through the takeover-aware write_current_provider_live_locked (live.rs:1478-1525), and re-projects the app's MCP after a direct write (apply_provider_to_live_if_current, mod.rs:114-139). As a result: (a) the check-then-set of 'no current provider' and the live write can interleave with a takeover toggle, hot switch or failover; (b) if takeover was enabled with no provider (set_takeover_for_app does not require one: sync_live_config_to_provider skips when none is current, proxy.rs:998-1003), adding the first provider overwrites the takeover placeholders with direct credentials while the restore backup stays; (c) the first Codex provider's config.toml is written without the DB-enabled [mcp_servers], which switch re-adds by re-projecting (mod.rs:3972-3982).
+
+**Evidence**
+
+Read add, update, apply_provider_to_live_if_current, write_current_provider_live_locked and switch_normal's MCP re-projection at 58aa20e. The add_provider command (commands/provider.rs:37-47) and the deep-link import (deeplink/provider.rs:113) both reach this path.
+
+**Proposal**
+
+Wrap the switch-mode branch in with_switch_lock(state, &app_type, ...). Inside the lock, re-check that no effective current provider exists, set it current, call write_current_provider_live_locked, and after WroteLive call McpService::sync_enabled_for_app, logging a failure as a warning as switch does. Do not call apply_provider_to_live_if_current inside the lock, because the lock is not reentrant.
+
+**Acceptance criteria**
+
+- With the Claude switch lock held, add() of a first provider does not touch live until the lock is released. Reuse assert_live_write_waits_for_switch_lock (mod.rs:2956).
+- With a live backup present (takeover), adding the first provider updates the restore backup and leaves live's placeholders untouched.
+- Adding the first Codex provider keeps the DB-enabled MCP servers in config.toml.
+- The existing add tests pass.
+
+**Source**
+
+C01 reviewer; C01 merge log
+
+<a id="fu-50"></a>
+
+### FU-50 — Run the post-import/restore live sync on the main AppState so takeover-owned live configs are refreshed
+
+- **Area**: CONFIG
+- **Type**: fix · **Priority**: P3 · **Effort**: M
+
+**Problem**
+
+run_post_import_sync (src-tauri/src/commands/sync_support.rs:18-28) runs after a cloud download, a SQL import and a DB restore, and builds a fresh secondary AppState (AppState::new_with_switch_locks, store.rs:20-34). sync_current_providers_live (commands/import_export.rs:67-80) does the same. That secondary state's ProxyService starts with no server (proxy.rs:81-91), so is_running() (proxy.rs:3206-3208) is always false there. When takeover owns live, write_current_provider_live_locked (services/provider/live.rs:1478-1523) updates only the restore backup and skips the 'proxy running' branch (:1500-1520). That branch rewrites Claude's live settings for the new current provider (sync_claude_live_from_provider_while_proxy_active) and refreshes the Codex model catalog. So if the current Claude/Codex provider is restored or downloaded while the proxy runs with takeover, the client keeps the previous provider's live settings (models, catalog) while the proxy routes to the new provider, until the next switch.
+
+**Evidence**
+
+Read sync_support.rs, store.rs, ProxyService::new_with_switch_locks and is_running, and write_current_provider_live_locked. The main state is already reachable from blocking tasks through ManagedAppState/run_blocking_with_state (store.rs:37-67), as commands/settings.rs:105 and commands/config.rs:317 do. AUDIT-SYNC finder 1 recorded 'the secondary AppState's is_running() being false during the post-import sync' as pre-existing.
+
+**Proposal**
+
+Change run_post_import_sync to take the main &AppState, and have the four callers (import_config_from_file, restore_db_backup via restore_and_sync, webdav_sync_download, s3_sync_download) and sync_current_providers_live run it through run_blocking_with_state(ManagedAppState(app), ..). The switch locks are then shared automatically, and new_with_switch_locks can be removed if it has no other non-test user. The SYNC ticket that puts restore_db_backup and import_config_from_file under the sync lock edits the same entry points (import_export.rs:44-62, :177-193); land them together or in sequence.
+
+**Acceptance criteria**
+
+Non-test code no longer uses AppState::new_with_switch_locks. A lib test in proxy.rs, in the pattern of codex_sync_current_to_live_during_takeover_* (:4441, :4554), with the proxy started and Claude takeover active, changes the current Claude provider in the DB, runs the post-import sync on that state, and asserts that ~/.claude/settings.json carries the new provider's model fields with the proxy URL. The restore_and_sync tests (database/backup.rs:1694-1760) and the import_export_sync integration tests pass.
+
+**Source**
+
+AUDIT-SYNC finder 1
+
+<a id="fu-51"></a>
+
+### FU-51 — Return universal-provider live-refresh failures as data and show a localized 'saved, but live not refreshed' warning instead of an error toast
+
+- **Area**: CONFIG
+- **Type**: fix · **Priority**: P3 · **Effort**: M
+
+**Problem**
+
+Since CONFIG-21, sync_universal_to_apps saves every child and then refreshes live for the current one. If a live refresh fails, it returns `AppError::Message("统一供应商已同步，但刷新 live 配置失败: ...")` (services/provider/mod.rs:5492-5497). sync_universal_provider passes that string to the frontend (commands/provider.rs:856-869).
+
+All five callers of universalProvidersApi.sync treat it as a failure, although the universal provider and its children were stored:
+- UniversalProviderPanel shows an error toast titled 'Save failed', 'Save and sync failed', 'Sync failed' or 'Duplicate failed' (handleSave :56-92, handleSaveAndSync :96-124, handleSync :151-170, handleDuplicate :186-216), with the Chinese-only backend text as the description.
+- AddProviderDialog (:88-104) shows a generic 'added but sync failed' warning for any sync error, so it cannot say which apps' live configs were not refreshed.
+
+The frontend cannot tell this partial success apart from a real failure without parsing Chinese text. The audit fixer left this undone because it needs a distinct backend result. The fix reviewer also noted that the create-mode reload in handleSave after a failed sync (:89) has no test.
+
+**Evidence**
+
+Read sync_universal_to_apps and sync_universal_child_locked (mod.rs:5453-5550), the sync_universal_provider command, universalProvidersApi.sync (src/lib/api/providers.ts:254-257, returns Promise<boolean>), the panel handlers and AddProviderDialog.tsx:88-104 at 58aa20e. tests/components/UniversalProviderPanelReload.test.tsx has 3 cases (:127 save-and-sync in edit mode, :151 failed upsert, :164 duplicate) and none for create-mode handleSave.
+
+**Proposal**
+
+Return the partial outcome as data instead of an error string, following DATA-21's restore_payload_with_warning approach (commands/sync_support.rs:73).
+- sync_universal_provider keeps its name and returns e.g. `{ synced: true, liveRefreshFailures: [{ app, error }] }`.
+- sync_universal_to_apps returns the per-app failures instead of Err. DB errors still return Err.
+- Update universalProvidersApi.sync's type and all five callers: panel handleSave, handleSaveAndSync, handleSync and handleDuplicate, and AddProviderDialog.
+- When liveRefreshFailures is non-empty, show a warning toast (new key in en/zh/zh-TW/ja) that says the provider was saved but live could not be refreshed, names the apps, and still reloads and closes the form as on success.
+- Real failures (upsert or DB errors) stay error toasts.
+
+**Acceptance criteria**
+
+- A current child whose live write fails produces a warning toast that says the provider was saved and names the app, in the panel's save, save-and-sync, sync and duplicate flows and in AddProviderDialog.
+- The text is localized in all 4 locales, and no frontend code parses backend text.
+- A failed upsert or a DB error still shows the existing error toast.
+- New vitest cases: create-mode handleSave with a live-refresh failure shows the warning and calls getAll again, and the existing reload tests are updated to the new result shape.
+- Locale parity and usedKeys tests pass, and the universal_sync_* Rust tests are updated and pass.
+
+**Source**
+
+AUDIT-CONFIG verifier 5; AUDIT-CONFIG fixer; AUDIT-CONFIG fix reviewer
+
+<a id="fu-52"></a>
+
+### FU-52 — Remove ProviderService::sync_current_provider_for_app and sync_current_provider_for_app_to_live, which no production code calls
+
+- **Area**: CONFIG
+- **Type**: refactor · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+ProviderService::sync_current_provider_for_app (services/provider/mod.rs:3992-4001) and the function it wraps, sync_current_provider_for_app_to_live (live.rs:1549-1572), have no production caller left. Production uses sync_current_to_live (live.rs:1612-1660), which goes through the separate private sync_current_provider_for_app_respecting_takeover (live.rs:1574-1597) and re-projects MCP with sync_all_enabled. The dead path differs: it re-projects MCP per app and has no Claude Desktop platform guard. It is still exercised by 11 tests (mod.rs:1652, 1672, 1703, 1729, 1757, 3049; tests/provider_service.rs:1514, 2319, 3088, 3168, 3569), including takeover and lock-wait tests, so they test code users never reach. This is the same pattern CONFIG-28 retires for ConfigService; neither CONFIG-28 nor CONFIG-18 lists these functions.
+
+**Evidence**
+
+grep -rn sync_current_provider_for_app over src-tauri/src finds only the wrapper, its delegate and tests. Read both live.rs functions side by side.
+
+**Proposal**
+
+Delete the wrapper and sync_current_provider_for_app_to_live. Port the tests to ProviderService::sync_current_to_live, or to set_common_config_snippet where they exercise the snippet path. Delete sync_current_provider_for_app_waits_for_switch_lock, because sync_current_to_live_waits_for_switch_lock (mod.rs:3028) covers the same thing. This can land together with deferred CONFIG-28.
+
+**Acceptance criteria**
+
+- grep finds no sync_current_provider_for_app_to_live and no ProviderService::sync_current_provider_for_app.
+- The ported tests assert the same outcomes through sync_current_to_live.
+- `cargo test --lib services::provider`, `--test provider_service` and clippy -D warnings pass.
+
+**Source**
+
+C03 implementer; C03 merge log
+
+<a id="fu-53"></a>
+
+### FU-53 — Close the v0 upgrade drift: add providers.website_url and mcp_servers.enabled_claude in migrate_v0_to_v1, and delete provider endpoints explicitly
+
+- **Area**: DATA
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+migrate_v0_to_v1 (src-tauri/src/database/schema.rs:540-597) adds the v1 columns for providers (category ... is_current) and for mcp_servers (enabled_codex, enabled_gemini). It never adds providers.website_url or mcp_servers.enabled_claude. create_tables_on_conn uses CREATE TABLE IF NOT EXISTS (schema.rs:29-75), so it never widens an existing table. On a user_version=0 database without those columns, provider and MCP reads fail after the upgrade: get_all_providers and get_provider_by_id select website_url (dao/providers.rs:26, :137), and get_all_mcp_servers selects enabled_claude (dao/mcp.rs:16). DATA-17 pinned both gaps in KNOWN_DRIFT (database/tests.rs:1305-1311). The comment above it requires each entry to have a roadmap follow-up, but backlog.md has none. On the same legacy path, provider_endpoints keeps its v0 definition (LEGACY_SCHEMA_SQL, tests.rs:22-27), which lacks the FOREIGN KEY ... ON DELETE CASCADE that create_tables declares (schema.rs:55-62). delete_provider (dao/providers.rs:283-291) deletes only the providers row, outside any transaction, and relies on that cascade. On such databases the endpoint rows are orphaned, and they reattach if the same (id, app_type) is saved again. schema_snapshot compares columns and indexes only, so the parity test cannot see the missing FK. Scope: the repo's V3_8_SCHEMA_V1_SQL fixture (tests.rs:55-90, a snapshot of tag v3.8.3) already has website_url, enabled_claude and the FK, so shipped schema-v1+ databases are not affected. This is defensive hardening that also pays down allowlist debt, not a user-reported failure.
+
+**Evidence**
+
+Read migrate_v0_to_v1, create_tables_on_conn and the every-startup compat block (schema.rs:383-397), plus the providers and MCP DAOs, delete_provider, save_provider, LEGACY_SCHEMA_SQL and V3_8_SCHEMA_V1_SQL, KNOWN_DRIFT, table_columns (tests.rs:1385-1405, which compares type, notnull, default and pk) and assert_diff_matches_allowlist (tests.rs:1554-1567). assert_diff_matches_allowlist fails on stale entries, so the two v0 drift entries must still be live. grep finds no migration that rebuilds provider_endpoints and no foreign_key_list in the snapshot.
+
+**Proposal**
+
+1) In migrate_v0_to_v1, add `add_column_if_missing(conn, "providers", "website_url", "TEXT")` and `add_column_if_missing(conn, "mcp_servers", "enabled_claude", "BOOLEAN NOT NULL DEFAULT 0")`. The definitions must match create_tables, because the snapshot compares type, notnull and default. Then delete both KNOWN_DRIFT entries. Optionally, repeat the two idempotent calls in the every-startup compat block next to in_failover_queue (schema.rs:391-397). That also heals a database an older build already moved past v0, which migrate_v0_to_v1 never sees again. 2) Make delete_provider open a transaction, run `DELETE FROM provider_endpoints WHERE provider_id = ?1 AND app_type = ?2` and then the providers delete, and commit. This works with or without the FK. 3) Optionally, add pragma_foreign_key_list to schema_snapshot and record the legacy provider_endpoints FK gap as a commented KNOWN_DRIFT entry, since SQLite cannot add an FK with ALTER TABLE.
+
+**Acceptance criteria**
+
+KNOWN_DRIFT no longer lists providers.website_url or mcp_servers.enabled_claude, and fresh_and_migrated_v0_schemas_match and _v1_ pass. A new test seeds LEGACY_SCHEMA_SQL with one provider and one MCP server, sets user_version 0 and runs the startup schema steps. Afterwards get_all_providers("claude") and get_all_mcp_servers() succeed and return the seeded rows. A second test on the legacy-upgraded database saves a provider with a custom endpoint, deletes it, saves the same (id, app_type) again without endpoints, and gets back no endpoints. `/home/user/bin/cargo-slot test --lib database::` passes.
+
+**Source**
+
+C04 implementer follow-up 5; C04 reviewer (REVIEW DATA-17); C04 merge log
+
+<a id="fu-54"></a>
+
+### FU-54 — Stop SettingsDialog and GrokBuildProviderForm tests from timing out under parallel load
+
+- **Area**: DEVEX
+- **Type**: test · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+Two frontend tests failed with timeouts in several independent full-suite runs on a loaded machine, then passed on rerun. The first is tests/integration/SettingsDialog.test.tsx:147-159 'loads default settings from MSW', whose initial `waitFor` at :150-152 uses RTL's default 1000 ms; the other tests in the file open with the same `waitFor(() => getByText("language:zh"))`. The second is tests/components/GrokBuildProviderForm.test.tsx:88-111 'maps Chat Completions presets into Grok api_backend', a multi-step userEvent flow under vitest's default 5 s testTimeout. vitest.config.ts sets no testTimeout, and tests/setupTests.ts does not configure `asyncUtilTimeout`. The suite already handles load elsewhere: App.test.tsx:197-203 and AppOpenCloudSync.test.tsx:185-187 give a `beforeAll` warm-up import of @/App a 60_000 hook timeout. These flakes cost reruns and hide real failures, in CI as well.
+
+**Evidence**
+
+Ran both files with the machine idle at 58aa20e: GrokBuild 'maps Chat Completions presets' took about 1.2 s, and SettingsDialog 'loads default settings' took about 0.45-0.5 s, so a few-fold slowdown crosses the 5 s and 1 s limits. Timeouts were reported in the C12 and C13 implementer runs, the C19 implementer and reviewer runs, the C21 reviewer's first full run (2 SettingsDialog timeouts) and both of the FEUI verifier's full runs; none of these batches changed the code these files test. No backlog ticket covers it (grep for SettingsDialog, GrokBuildProviderForm, testTimeout and asyncUtilTimeout). DEVEX-07 explicitly leaves setupTests behaviour alone.
+
+**Proposal**
+
+Give these heavy flows explicit budgets. Add a per-test timeout (e.g. `}, 20_000)`) to the GrokBuild test and to the SettingsDialog integration tests. Replace the opening `waitFor(...getByText("language:zh"))` in the SettingsDialog tests with `await screen.findByText("language:zh", {}, { timeout: 5000 })`. Optionally set `configure({ asyncUtilTimeout: 3000 })` in tests/setupTests.ts. Do not raise the global testTimeout so far that real hangs go unnoticed.
+
+**Acceptance criteria**
+
+Run `pnpm test:unit` three times while a `cargo test` runs alongside it; SettingsDialog.test.tsx and GrokBuildProviderForm.test.tsx report no timeout in any run. The tests still fail when their assertions are broken (spot-check by changing an expected value). `pnpm typecheck` and `pnpm format:check` pass.
+
+**Source**
+
+C12 implementer 7; C13 implementer 7; C19 implementer 6; C19 reviewer summary; C21 reviewer summary; C15 reviewer summary 2; AUDIT-FEUI verifier 1
+
+<a id="fu-55"></a>
+
+### FU-55 — Give the Codex and Gemini common-config modals the FU-03 draft flow: Extract only fills the draft, Save awaits one IPC, Cancel discards
+
+- **Area**: FRONTEND
+- **Type**: fix · **Priority**: P2 · **Effort**: M
+
+**Problem**
+
+FU-03 gave the Claude snippet modal a draft: one awaited save, Cancel discards, and Extract only fills the draft. The Codex and Gemini hooks at 58aa20e still work the old way.
+
+(1) handleExtract stores the extracted snippet in hook state and saves it right away: useCodexCommonConfig.ts:503-535 (`await configApi.setCommonConfigSnippet("codex", extracted)` at :523) and useGeminiCommonConfig.ts:490-525 (:517). The modal draft then resyncs from the new `value` (CodexCommonConfigModal.tsx:50-54, GeminiCommonConfigModal.tsx:44-48). Cancel resets the draft to that same `value` (:56-59 and :50-53), so Extract followed by Cancel discards nothing.
+
+(2) handleCommonConfigSnippetChange does not wait for the save. It sets the snippet state, and swaps the form config when common config is on. It then calls `configApi.setCommonConfigSnippet(...).catch(...)` without await and returns true: Codex :402-410 and :462-472, Gemini :400-408 and :443-452. The Gemini handler is synchronous, and GeminiCommonConfigModal types onSave as `(value) => boolean` (:12) and does not await it (:56). Both modals therefore close before the IPC result is known (CodexCommonConfigModal.tsx:61-65, GeminiCommonConfigModal.tsx:55-59). If the save fails, the hook state and the form config keep a snippet the backend never stored. The error only reaches commonConfigError after the modal has closed.
+
+Since CONFIG-15, every set_common_config_snippet call (commands/config.rs:306-324 → ProviderService::set_common_config_snippet, services/provider/mod.rs:4029) backfills the current provider and rewrites its live config. So an Extract, even one followed by Cancel, has already rewritten config.toml or ~/.gemini/.env.
+
+**Evidence**
+
+Read useCodexCommonConfig.ts:365-535 and useGeminiCommonConfig.ts:377-525 at 58aa20e. Both save on Extract, and the snippet handlers fire setCommonConfigSnippet without await. Read CodexCommonConfigModal.tsx:30-66 (awaits a boolean | Promise<boolean>) and GeminiCommonConfigModal.tsx:8-59 (synchronous boolean onSave). Both resync the draft from `value` and close on a truthy return. Wiring is in CodexConfigEditor.tsx:106 and GeminiConfigEditor.tsx:69-75 (onSave={onCommonConfigSnippetChange}, onExtract={onExtract}). tests/components/CommonConfigModalBehavior.test.tsx:188-330 covers 'persists only on Save', 'Cancel discards' and 'extract fills the draft without persisting' for Claude only. The reference pattern is useCommonConfigSnippet.ts saveCommonConfigSnippet (:242-300) plus the isSavingSnippet guard in CommonConfigEditor.tsx:68-93.
+
+**Proposal**
+
+Apply the FU-03 pattern (useCommonConfigSnippet.ts saveCommonConfigSnippet at :242 together with CommonConfigEditor.tsx) to both hooks.
+- handleExtract returns the extracted text (or fills the draft) and makes no setCommonConfigSnippet IPC.
+- handleCommonConfigSnippetChange becomes async: validate, compute the form swap without applying it, then await one setCommonConfigSnippet. Update the snippet state and apply the form swap only after the save succeeds.
+- On failure, set the error, return false and keep the previous snippet state and form config.
+- GeminiCommonConfigModal types onSave as `boolean | Promise<boolean>` and awaits it, as the Codex modal does.
+- Both modals block a second Save while one is running (a ref guard plus a disabled Save button).
+
+**Acceptance criteria**
+
+- Codex and Gemini: Extract followed by Cancel makes no set_common_config_snippet IPC and leaves the stored snippet and the form config unchanged.
+- Save makes exactly one awaited IPC.
+- If the save is rejected, the modal stays open and shows the error, and the snippet state and form config keep their previous values. If it succeeds, the modal closes.
+- A second Save while one is running makes no second IPC.
+- New vitest cases in tests/components/CommonConfigModalBehavior.test.tsx mirror the Claude ones for Codex and Gemini: persists only on Save, Cancel discards, Extract fills the draft only, and a failed save keeps the modal open.
+- pnpm typecheck and pnpm test:unit pass.
+
+**Source**
+
+C02 implementer; C02 reviewer; C02 merge log
+
+<a id="fu-56"></a>
+
+### FU-56 — Encode '%' in proxy credentials in GlobalProxySettings so passwords such as '%41bc' or '50%off' survive a save and reload
+
+- **Area**: FRONTEND
+- **Type**: fix · **Priority**: P2 · **Effort**: S
+
+**Problem**
+
+mergeAuth (src/components/settings/GlobalProxySettings.tsx:42-70) puts the credentials in through the WHATWG URL setters (:54-56). The comment at :52-53 assumes those setters percent-encode, but the userinfo encode set leaves '%' alone. Two things go wrong. (1) A password typed as '%41bc' is saved as `user:%41bc@`. The backend percent-decodes userinfo (src-tauri/src/proxy/hyper_client.rs:98-110 proxy_basic_auth, the same decoding reqwest uses), so it sends 'Abc' and the proxy rejects a password the user typed correctly. (2) A lone '%' ('50%off') is saved as `user:50%off@`. On reload, extractAuth (:21-39) calls decodeURIComponent (:30-31), which throws URIError. The catch at :36-37 then returns the whole URL, credentials included, as baseUrl. The URL input shows the password in clear text and the username and password fields are empty. The username has the same problem.
+
+**Evidence**
+
+Checked the WHATWG setters with node. `u.password = "50%off"` serializes as `http://user:50%off@127.0.0.1:7890/`, and decodeURIComponent on it throws "URI malformed". `u.password = "%41bc"` serializes as `http://user:%41bc@…` and decodes to "Abc". The backend decoding is pinned by proxy_basic_auth_percent_decodes_userinfo (hyper_client.rs:1278). tests/components/GlobalProxySettings.test.tsx only mocks a credential-free URL and has no credential round-trip case. No backlog ticket covers this (PROXYCORE-04 is about redacting credentials in logs).
+
+**Proposal**
+
+In mergeAuth, escape '%' before calling the setters: `parsed.username = username.trim().replace(/%/g, "%25")` and `parsed.password = password.replace(/%/g, "%25")`. The catch fallback already uses encodeURIComponent and needs no change. In extractAuth, decode each field with a safe helper that tries decodeURIComponent and returns the raw value on URIError. URLs saved by earlier versions then still split into a credential-free base URL plus filled-in fields, and the credential no longer ends up in the URL input. Update the comment at :52-53.
+
+**Acceptance criteria**
+
+(1) Saving password '50%off' or '%41bc' (and a username containing '%') produces a URL whose userinfo percent-decodes to exactly the typed values. (2) Loading that URL again shows the same username and password in their fields and a base URL with no userinfo. (3) A URL saved by an older version, `http://u:50%off@127.0.0.1:7890`, loads with password '50%off' and no credentials in the URL input. (4) New cases are added to tests/components/GlobalProxySettings.test.tsx and the existing cases there still pass.
+
+**Source**
+
+C11 implementer follow-up 2; C11 reviewer summary; C11 merge log
+
+<a id="fu-57"></a>
+
+### FU-57 — Route the Add Provider and Usage Script panels' footer Cancel through the unsaved-changes confirm
+
+- **Area**: FRONTEND
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+FEARCH-27 guarded Back and Escape in the provider panels, but the Add Provider panel's footer Cancel buttons still close it directly. AddProviderDialog.tsx:325-331 (app-specific footer) and :344-350 (universal-tab footer) call `onOpenChange(false)`, so a dirty Add form is discarded without a prompt. The same panel's Back button (FullScreenPanel.tsx:409) and Escape (:346) both go through `requestClose` (:162-172), which opens the discard confirm when `isDirty` is true. FullScreenPanel keeps `requestClose` private and renders the footer as a plain ReactNode (:435-444), so a footer button cannot reach the guard. UsageScriptModal has the same gap: its footer Cancel (:851-857) calls `onClose` directly, although the panel passes `isDirty` (:874).
+
+**Evidence**
+
+Read AddProviderDialog.tsx:319-358 and :362-370: `isDirty={isFormDirty}` is passed, but Cancel bypasses it. In FullScreenPanel.tsx, only the Escape handler (:333-347) and the Back button (:409) use `requestClose` (:162-172), and the props interface (:17-37) exposes no close hook. EditProviderDialog.tsx:226-248 has no Cancel button. Of the other `isDirty` panels (PricingEditModal, WorkspaceFileEditor, DailyMemoryPanel, PromptFormPanel, McpFormModal), none has a footer Cancel. CommonConfigEditor.tsx:348 differs on purpose: under FU-03 its Cancel discards the draft.
+
+**Proposal**
+
+In FullScreenPanel, expose `requestClose` through a small context (e.g. `FullScreenPanelCloseContext`, provided inside the existing PanelAncestryContext.Provider at :358) and export `useFullScreenPanelClose()`. Alternatively, accept `footer` as a render function `({ requestClose }) => ReactNode`. Use it for both Cancel buttons in AddProviderDialog (:325-331, :344-350) and for UsageScriptModal's Cancel (:851-857). Leave the FU-03 snippet modal's Cancel as a deliberate discard. The provider-form dirty-coverage ticket touches the same AddProviderDialog guard; either can land first.
+
+**Acceptance criteria**
+
+tests/components/AddProviderDialog.test.tsx: (1) After `onDirtyChange(true)`, clicking footer Cancel shows the `common.unsavedChangesTitle` confirm and does not call `onOpenChange`. 'Keep editing' keeps the panel open; 'Discard' calls `onOpenChange(false)`. (2) With a clean form, Cancel calls `onOpenChange(false)` at once. tests/components/UsageScriptModal.dirty.test.tsx: after changing the script, footer Cancel asks before closing; with the script untouched, it closes without asking. The existing FullScreenPanel, AddProviderDialog and UsageScriptModal tests stay green, and `pnpm typecheck` passes.
+
+**Source**
+
+C13 implementer 4; C13 reviewer summary; C13 reviewer FEARCH-27; C13 merge log
+
+<a id="fu-58"></a>
+
+### FU-58 — Extend the provider-form unsaved-changes guard to meta-only fields, Claude Desktop / Grok Build forms and the universal-tab switch
+
+- **Area**: FRONTEND
+- **Type**: fix · **Priority**: P3 · **Effort**: M
+
+**Problem**
+
+The dirty snapshot covers only the react-hook-form fields, the Codex/Gemini/OMO editors and the provider key (ProviderForm.tsx:1721-1753), as the comment at :1725-1726 says. Edits that live only in component state and become meta at submit are not tracked: pricing (`pricingConfig` :301), spend limits (`spendLimits` :314), prompt-cache routing (:545), custom User-Agent (:549), and request header/body overrides (:552, :558). If the user changes only these and presses Back or Escape, the panel closes without a prompt and the edit is lost. The Claude Desktop and Grok Build forms (routed at ProviderForm.tsx:224-229) never call `onDirtyChange`, so their panels are never guarded (AddProviderDialog.tsx:63-64 and EditProviderDialog.tsx:44-45 say 'Not tracked ... yet'). In the Add panel, switching to the universal tab unmounts the app-specific TabsContent (AddProviderDialog.tsx:373-400; Radix Tabs without forceMount). The form's edits are then lost silently, and `useFormDirtyReporter` reports clean on unmount (useFormDirtyReporter.ts:55-61).
+
+**Evidence**
+
+ProviderForm.tsx:1721-1753: the snapshot keys are the form's name/notes/websiteUrl/settingsConfig/icon/iconColor, providerKey and the editors. The meta assembly (`nextMeta`, :1511 onward, e.g. :1540-1590) reads the state that is not covered. `grep -n onDirtyChange` finds nothing in ClaudeDesktopProviderForm.tsx or GrokBuildProviderForm.tsx. Both keep their edits in useState (ClaudeDesktopProviderForm.tsx:260-311, GrokBuildProviderForm.tsx:88-133) as well as a react-hook-form `useForm` (:344 and :158). `grep forceMount` finds nothing in src/components/ui/tabs.tsx or AddProviderDialog.tsx. FEUI audit finder 1 confirmed that meta-only state is excluded; finder 2 listed the universal-tab unmount as pre-existing.
+
+**Proposal**
+
+(1) Add the meta-only state to `dirtySnapshot`: pricingConfig, spendLimits, promptCacheRouting, customUserAgent, localProxyHeadersOverride/BodyOverride, and the other component-state inputs the meta assembly reads (codexChatReasoning, localIsFullUrl, API format/key-field state, selected account ids, codexFastMode, impersonateClaudeCode). Alternatively, snapshot the meta builder's output, which is simpler once deferred FEARCH-14 extracts it. (2) In ClaudeDesktopProviderForm and GrokBuildProviderForm, call `useFormDirtyReporter(snapshot, props.onDirtyChange)` over their useForm values and useState fields, wire `onInteractCapture` to `onPointerDownCapture`/`onKeyDownCapture` on their `<form>`, and call `resetBaseline` after a preset is applied in add mode (as ProviderForm.tsx:1788 does). (3) In AddProviderDialog, when the app form is dirty, either ask with the existing common.unsavedChanges* strings before switching to the universal tab, or keep the app-specific tab mounted while hidden so its edits survive. (4) Remove the 'not covered / not tracked yet' comments.
+
+**Acceptance criteria**
+
+New cases in tests/components/ProviderForm.dirty.test.tsx: changing only the daily spend limit, the custom User-Agent or a request-header override reports dirty, and reverting reports clean. Grok Build and Claude Desktop forms report dirty after a field edit, clean again after the edit is reverted, and clean after a preset is applied in add mode. An AddProviderDialog test checks that with a dirty app form, switching to the universal tab either asks first or keeps the edits on switching back. The existing ProviderForm.dirty, AddProviderDialog, EditProviderDialog, GrokBuildProviderForm and ClaudeDesktopProviderForm tests stay green, and `pnpm typecheck` passes.
+
+**Source**
+
+C13 implementer 2; C13 implementer 4; C13 reviewer summary; C13 reviewer FEARCH-27; C13 merge log; AUDIT-FEUI finder 1; AUDIT-FEUI finder 2
+
+<a id="fu-59"></a>
+
+### FU-59 — Make the session manager's provider-icon tooltips keyboard-reachable and name the icons with the app label for screen readers
+
+- **Area**: FRONTEND
+- **Type**: a11y · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+Two tooltip triggers wrap ProviderIcon in a non-focusable `<TooltipTrigger asChild><span className="shrink-0">`: the session detail header (src/components/sessions/SessionManagerPage.tsx:1619-1634) and each session row (src/components/sessions/SessionItem.tsx:80-92). The app label from getProviderLabel (apps.*: brand names such as 'Codex' and 'Grok Build', identical in every locale) appears only in the tooltip, which keyboard users can never open. ProviderIcon renders the inline SVG inside a span with `title={name}`, where name is the raw providerId (src/components/ProviderIcon.tsx:70-80). The SVG strings carry their own <title>, which is the icon's brand, not the app: 'OpenAI' for Codex, 'Grok' for Grok Build, and none for Hermes. Assistive tech therefore announces the wrong or no app name. For a Codex session row, the computed accessible name is 'OpenAI <session title> <relative time>'. SessionUsageSummary had the same trigger pattern, and the audit fixed it in f1623ad by making the trigger a button (SessionUsageSummary.tsx:50-64). The verifier left these two older triggers as a separate follow-up.
+
+**Evidence**
+
+Read both triggers, ProviderIcon, getProviderLabel (sessions/utils.ts:140-147) and the apps.* keys in en, zh and ja at 58aa20e. The row icon sits inside the row's own `<button>` (SessionItem.tsx:74-113). The detail-header span has no tabIndex, role or aria-label. In src/icons/extracted/index.ts, the openai, claude, gemini, grok, opencode and openclaw SVGs contain <title>; hermes does not. I ran jsdom with dom-accessibility-api 0.6.3 on equivalent markup: a button holding a span[title=codex] > svg>title 'OpenAI' gets the name 'OpenAI My session title 3 minutes ago'. The verify:USAGE:2 repro showed that Radix TooltipTrigger with asChild cannot make a span focusable. Not covered by FEUX-27 (MCP/Skills toggles) or FU-23 (daily-memory delete).
+
+**Proposal**
+
+Detail header: render the trigger as `<button type="button">` with no onClick. Use the `cursor-default rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring` classes from SessionUsageSummary and `aria-label={getProviderLabel(providerId, t)}`; the aria-label overrides the SVG <title>. Session row: the icon is inside the row button and must not become a nested focusable. Give its wrapper span role="img" and aria-label={getProviderLabel(...)}; children of role=img are presentational, so the SVG <title> is no longer announced. Alternatively, mark the icon aria-hidden and add an sr-only span with the label. Either way the row button's accessible name starts with the app label.
+
+**Acceptance criteria**
+
+Vitest: in the detail header of a Codex session, pressing Tab focuses the provider trigger, its accessible name is 'Codex', and a tooltip with 'Codex' opens. For a Codex session row, getByRole('button', { name: /^Codex/ }) finds the row button, and its name no longer contains 'OpenAI'. Use Codex, Grok Build or Hermes, not Claude, whose SVG title already matches the label. No interactive element is nested inside the row button. The existing SessionManagerPage, SessionUsageSummary and sessionUtils tests pass.
+
+**Source**
+
+AUDIT-USAGE verifier 2 (verify:USAGE:2 fix_guidance); AUDIT-USAGE fixer
+
+<a id="fu-60"></a>
+
+### FU-60 — Delete the unused top-level circuitBreaker.* locale block left behind by the CircuitBreakerConfigPanel removal
+
+- **Area**: FRONTEND
+- **Type**: i18n · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+FEUX-17 deleted CircuitBreakerConfigPanel, its only consumer, but the top-level `circuitBreaker` block is still in all four locales: en.json:2844, zh.json:2843, zh-TW.json:2844 and ja.json:2843. Each block has 19 entries (title, loading, configSaved, saveFailed, validationFailed, hints, saveConfig, instructionsTitle and a nested instructions object). Nothing in src reads them, so translators keep maintaining dead strings.
+
+**Evidence**
+
+`grep -rn circuitBreaker src --include=*.ts --include=*.tsx` (excluding locales) finds only `proxy.autoFailover.circuitBreakerSettings` (AutoFailoverConfigPanel.tsx:407, a different key) and the `circuitBreakerStats` query keys (useProxyStatus.ts:170, lib/query/failover.ts:147). A Python check confirmed the same 19 keys in all four locale files. No test references them.
+
+**Proposal**
+
+Remove the top-level `circuitBreaker` object from src/i18n/locales/{en,zh,zh-TW,ja}.json. Leave `proxy.autoFailover.*` (including circuitBreakerSettings) and the failoverApi untouched.
+
+**Acceptance criteria**
+
+No locale file has a top-level `circuitBreaker` key. `grep -rn '"circuitBreaker": {' src/i18n/locales` returns nothing. `pnpm vitest run tests/i18n` (localeParity, usedKeys, dynamicKeys), `pnpm typecheck` and `pnpm format:check` pass.
+
+**Source**
+
+C15 implementer 2; C15 reviewer summary 1; C15 reviewer FEUX-17; C15 merge log; AUDIT-FEUI finder 2; AUDIT-FEUI finder 1
+
+<a id="fu-61"></a>
+
+### FU-61 — Detect SOCKS upstream proxies by their parsed scheme, so 'SOCKS5://' or ' socks5://' URLs do not get an HTTP CONNECT on the raw path
+
+- **Area**: PROXYCORE
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+forwarder.rs:2045-2048 decides `is_socks_proxy` with `u.starts_with("socks5")` on the stored URL string. That string is never normalized. set_global_proxy_url (src-tauri/src/commands/global_proxy.rs:44-60) validates it with build_client, whose url::Url::parse (http_client.rs:182-186) lowercases the scheme and strips leading spaces, and then stores and applies the string exactly as typed. The settings UI returns the typed URL unchanged when no username is set (src/components/settings/GlobalProxySettings.tsx:48). With 'SOCKS5://127.0.0.1:1080' or ' socks5://…', is_socks_proxy is false. Requests that preserve header case (Claude-format providers) then take the raw hyper path. connect_via_proxy (hyper_client.rs:636-674) parses the URL (scheme 'socks5'), opens plain TCP and writes an HTTP CONNECT to the SOCKS server, so every such request fails with ForwardFailed. Apps that go through the pooled reqwest client keep working.
+
+**Evidence**
+
+WHATWG parsing, checked with node: 'SOCKS5://127.0.0.1:1080' and ' socks5://127.0.0.1:1080' both parse with protocol 'socks5:', while `startsWith("socks5")` is false for both. Read the forwarder, http_client, global_proxy command and connect_via_proxy paths at 58aa20e. The C11 reviewer and AUDIT-PXCORE finder 1 dropped this as pre-existing, on the assumption that the UI's URL() lowercases the scheme. That only happens when a username is set (mergeAuth :48-58). No backlog ticket covers it.
+
+**Proposal**
+
+Add `fn is_socks_proxy_url(u: &str) -> bool` that parses with url::Url and checks `matches!(scheme, "socks5" | "socks5h")`, and use it at forwarder.rs:2045-2048. In connect_via_proxy, return a clear `ProxyError::ForwardFailed("unsupported proxy scheme …")` for any scheme other than http or https before connecting, instead of sending CONNECT. Optionally, trim the URL in set_global_proxy_url before storing it.
+
+**Acceptance criteria**
+
+(1) Unit test: is_socks_proxy_url is true for 'SOCKS5://h:1', ' socks5h://h:1' and 'socks5://h:1', and false for 'http://h:1' and 'HTTPS://h:1'. (2) connect_via_proxy('socks5://127.0.0.1:1', …) returns ForwardFailed naming the unsupported scheme. (3) Existing hyper_client and forwarder tests pass.
+
+**Source**
+
+C11 reviewer (REVIEW PROXYCORE-22); AUDIT-PXCORE finder 1 (considered and dropped)
+
+<a id="fu-62"></a>
+
+### FU-62 — Clamp stored 1-59 s streaming idle timeouts at runtime and range-check update_proxy_config_for_app
+
+- **Area**: PROXYCORE
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+FEUX-17 made the UI reject idle timeouts of 1-59 s (failoverValidation.ts:46: 0 or 60-600), but the backend still applies whatever is stored. With auto-failover on, `streaming_timeout_config` (proxy/handler_context.rs:266-280) returns `streaming_idle_timeout` unchanged, and response_processor.rs:700-713 applies it per chunk. Such values can be stored: the pre-v3.19 UI accepted 0-600, and proxy_config rows also arrive through WebDAV/S3 sync (webdav_auto_sync.rs:54, s3_auto_sync.rs:54) and backup restore. A stored value such as 5 or 30 aborts any stream that pauses that long, for example during extended thinking. `update_proxy_config_for_app` (commands/proxy.rs:131-147) also writes any value straight to the DB (database/dao/proxy.rs:275-302); the frontend validator is the only range check.
+
+**Evidence**
+
+Read handler_context.rs:266-280 (no clamp), response_processor.rs:690-716, and commands/proxy.rs:131-147 (no validation before `db.update_proxy_config_for_app`). FEUX-17's Risks say 'A user who stored 1-59 keeps the value'; its Review notes say the runtime clamp 'belongs to PROXYCORE'. backlog.md has no ticket for it (PROXYCORE-09 removes the different, unused update_proxy_config command). The only frontend caller is useUpdateAppProxyConfig (src/lib/query/proxy.ts:91-97), used only by AutoFailoverConfigPanel, which validates all nine fields first, so a backend range check breaks no UI flow. Backend writers (services/proxy.rs, services/provider/mod.rs) call the DAO directly and are unaffected. AppProxyConfig (proxy/types.rs:171-196) stores `circuit_error_rate_threshold` as an f64 fraction (the UI sends percent/100, AutoFailoverConfigPanel.tsx:193). The schema seeds (database/schema.rs:150-185) are all inside the UI ranges.
+
+**Proposal**
+
+(1) Extract a pure `fn streaming_timeouts_for(config: &AppProxyConfig) -> StreamingTimeoutConfig` used by `streaming_timeout_config`. In it, raise a non-zero idle timeout below 60 to 60, using a named const that cites failoverValidation.ts, and keep 0 as 'disabled'. (2) Add a pure `AppProxyConfig::validate_ranges(&self) -> Result<(), String>` (proxy/types.rs) mirroring FAILOVER_FIELD_RANGES (failoverValidation.ts:43-52) in backend units: max_retries 0-10, first byte 1-120, idle 0 or 60-600, non-streaming 60-1200, failure threshold 1-20, success threshold 1-10, circuit timeout 0-300, error rate 0.0-1.0 (a fraction, not percent), min requests 5-100. Error messages name the field. (3) Move the command body into `update_proxy_config_for_app_internal(&AppState, AppProxyConfig)` with a `#[cfg_attr(not(feature = "test-hooks"), doc(hidden))]` test hook, following commands/proxy.rs:149-205. Call `validate_ranges` before any DB write or circuit-breaker update. Comment both range tables so they stay in sync. Do not rewrite stored rows. The e2e harness (proxy/test_support.rs:478,545) writes idle=5 via the DAO as a hang guard, which the clamp turns into 60 s; that is acceptable because no e2e test relies on the idle timeout firing. Deferred PROXYCORE-09 also edits commands/proxy.rs; rebase whichever lands second.
+
+**Acceptance criteria**
+
+Rust unit tests on `streaming_timeouts_for`: with auto-failover on, idle 30 → 60, 0 → 0, 120 → 120; with failover off, both timeouts are 0 as today. `validate_ranges` table tests mirror tests/components/failoverValidation.test.ts: idle 30 and 601 rejected; 0/60/600 accepted; maxRetries 11 rejected; error rate 0.7 accepted and 1.5 rejected; every schema seed row accepted. Through the test hook, a config with idle 30 returns Err and the stored row is unchanged. `cargo clippy --all-targets -- -D warnings` and the full `cargo test` (including proxy::e2e_tests) pass.
+
+**Source**
+
+C15 implementer 6; C15 reviewer summary 3; C15 merge log
+
+<a id="fu-63"></a>
+
+### FU-63 — Delete the test-only usage parser helpers, the unused ApiType enum, and the unreachable RECT-005/RECT-013 rectifier branches
+
+- **Area**: PROXYCORE
+- **Type**: refactor · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+(1) In src-tauri/src/proxy/usage/parser.rs, from_openrouter_response (:232-233), from_codex_response_adjusted (:288-289) and from_codex_stream_events (:320-321) are marked #[allow(dead_code)] and have no production caller. from_openrouter_response is reached only from test_openrouter_response_parsing (:688), from_codex_response_adjusted only from tests (:813-883) and from from_codex_stream_events (:329), and from_codex_stream_events from nothing at all. Production uses from_codex_response_auto and from_codex_stream_events_auto (handler_config.rs:94/:157-158, handlers.rs:1057/:1174/:1338/:1428). These record raw input_tokens, and calculator.rs:80-86 subtracts the cache tokens at cost time. The ApiType enum (:72-80) is used nowhere; its only reference is the `#[allow(unused_imports)] pub use parser::{ApiType, TokenUsage}` re-export in usage/mod.rs:15. from_claude_stream_events (:113) and from_gemini_stream_chunks (:457) still carry #[allow(dead_code)] even though handler_config.rs:67/:125/:139/:166 and handlers.rs:478 call them. (2) In src-tauri/src/proxy/forwarder.rs, rectifier_retried and budget_rectifier_retried are declared per provider (:584-585). They are set (:797, :895) only right before a same-provider retry whose outcome either returns or `continue`s to the next provider (handle_rectifier_retry_failure), and the next provider declares them again. So the 'already retried' branches RECT-005 (:767-776) and RECT-013 (:863-873) can never run. The comment at :796 admits the flag is kept only 'for future extension'. PROXYCORE.md:160 and :208 record both points and defer the deletion to a separate cleanup.
+
+**Evidence**
+
+At 58aa20e, grepped for callers of each parser function and of ApiType. `from_codex_stream_events[^_]` matches only its definition. ApiType appears only at parser.rs:75 and usage/mod.rs:15. Read forward_with_retry_inner's per-provider loop and every retry exit (:740-930). The PROXYCORE-17 Risks note says from_codex_stream_events and from_openrouter_response lost their last non-test caller. The PROXYCORE-32 ticket text and review notes (PROXYCORE.md:160, :208) confirm that RECT-005 and RECT-013 are unreachable. test_codex_response_auto_codex_format (parser.rs:1088-1105) asserts that from_codex_response_auto keeps raw input_tokens. calculator.rs test_cost_calculation_for_cache_inclusive_app covers the cache subtraction.
+
+**Proposal**
+
+In parser.rs, delete from_openrouter_response, from_codex_response_adjusted and from_codex_stream_events. Before removing the adjusted tests, keep the field-extraction coverage they carry: add a from_codex_response (or from_codex_response_auto) case with a top-level `cache_read_input_tokens` that asserts raw input_tokens plus cache_read_tokens. In test_codex_response_parsing_cache_write_tokens_in_details, drop only the `adjusted` half. Do not try to pin subtraction arithmetic in the parser, because that lives in calculator.rs. Delete test_openrouter_response_parsing. Delete the ApiType enum and remove it from the `pub use` in usage/mod.rs:15. Remove the stale #[allow(dead_code)] from from_claude_stream_events and from_gemini_stream_chunks, and update the module doc comment that lists OpenRouter as a separate format. In forwarder.rs, remove rectifier_retried and budget_rectifier_retried, their `let _ = std::mem::replace(..)` lines and the RECT-005/RECT-013 branches. Keep media_rectifier_retried, which media_retry_should_trigger reads, and add a one-line comment that every rectified retry ends the provider attempt (it returns or moves on to the next provider).
+
+**Acceptance criteria**
+
+(1) `grep -n "RECT-005\|RECT-013\|rectifier_retried" src-tauri/src/proxy/forwarder.rs` matches only media_rectifier_retried lines. (2) parser.rs no longer defines from_openrouter_response, from_codex_response_adjusted, from_codex_stream_events or ApiType, usage/mod.rs no longer re-exports ApiType, and no #[allow(dead_code)] remains on a parser function that production code calls. (3) A from_codex_response(_auto) test covers the top-level cache_read_input_tokens field. (4) `cargo clippy --all-targets -- -D warnings` and `cargo test --lib -- proxy::` pass, including the PROXYCORE-32 e2e rectifier tests and the calculator cache tests.
+
+**Source**
+
+C11 implementer follow-ups 5 and 6; REVIEW PROXYCORE-17; C11 merge log
+
+<a id="fu-64"></a>
+
+### FU-64 — Fail non-stream Codex Chat→Responses responses whose finish_reason is "error" instead of reporting them completed
+
+- **Area**: PROXYXFORM
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+chat_completion_to_response_with_context (src-tauri/src/proxy/providers/transform_codex_chat.rs:1312-1363) reads finish_reason at :1331 and sets `status` at :1353 through response_status_from_finish_reason (:1757-1762), which only special-cases "length". OpenRouter-style `finish_reason: "error"`, usually sent with a placeholder `error: {}`, therefore becomes `status: "completed"` with partial or empty output. The Codex non-stream handler (src-tauri/src/proxy/handlers.rs:1135-1163) feeds this converter both JSON bodies and mislabelled SSE bodies. The SSE bodies are first aggregated by chat_sse_to_response_value, which fails only on `event: error` or reportable error fields (:2108-2122), not on finish_reason "error". The streaming path already fails the same answer through chat_stream_error_signal (streaming_codex_chat.rs:795-805, FU-07). So whether a failed upstream generation reaches the client as `response.failed` or as a completed response depends on the stream flag. The Claude-side non-stream converter has the same gap: openai_to_anthropic maps an unknown "error" reason to end_turn with a warning (transform.rs:974-990).
+
+**Evidence**
+
+Read the code at 58aa20e. FU-07's Review notes (docs/roadmap/v3.19/PROXYXFORM.md, FU-07 'Out of scope (follow-up note)') name this exact gap and ask for a separate ticket. The only test, finish_reason_error_fails_response (streaming_codex_chat.rs:1339), covers the stream. No backlog ticket covers it: PROXYXFORM-31 is about the Chat→Anthropic table, and FU-32 is about inline <think> handling.
+
+**Proposal**
+
+In chat_completion_to_response_with_context, call `codex_chat_common::chat_stream_error_signal(None, &body)` (codex_chat_common.rs:263-287). It already detects `/choices/0/finish_reason == "error"` and reportable top-level error fields. When it fires, return the response with `status: "failed"` and `error: {message, type}`, taking the type from the type-else-string-code rule of chat_sse_error_type (streaming_codex_chat.rs:850). This matches the payload of the stream's response.failed (failed_event, streaming_codex_chat.rs:681-691). Also map `Some("error") => "failed"` in response_status_from_finish_reason. The stream never reaches finalize with that reason, so the shared function stays safe. Applying the same signal to the Claude non-stream path is optional; if it is left out, record that. If it is done, coordinate with deferred PROXYXFORM-31, which moves the openai_to_anthropic finish_reason match into a shared mapper.
+
+**Acceptance criteria**
+
+(1) The non-stream body `{"choices":[{"message":{"content":"partial"},"finish_reason":"error"}],"error":{}}` converts to `status: "failed"` with error.message `Upstream stream finished with finish_reason "error"`, never "completed". (2) A body with a reportable error message uses that message. (3) A mislabelled SSE body that ends with finish_reason "error" also gives "failed". (4) The stop/length/tool_calls outcomes and all existing transform_codex_chat and handlers tests are unchanged.
+
+**Source**
+
+C10 implementer follow-up 1; C10 reviewer summary; REVIEW FU-07; C10 merge log; AUDIT-PXFORM finder 2 (known follow-up list)
+
+<a id="fu-65"></a>
+
+### FU-65 — Record a Failed row when a single connectivity check errors, so the card's status dot agrees with 'Check all'
+
+- **Area**: SHELL
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+stream_check_provider (src-tauri/src/commands/stream_check.rs:46-75) passes an Err from StreamCheckService::check_with_retry up with `?` (:63-65), before save_stream_check_log (:68-71), so no row is written. stream_check_all_providers turns the same Err into a Failed StreamCheckResult and saves it (:125-146). The Err comes from check_once -> resolve_base_url (services/stream_check.rs:190, :215ff). For example, a Claude provider with no env.ANTHROPIC_BASE_URL, base_url or baseURL makes ClaudeAdapter::extract_base_url fail. Since FEAT-01, the card's status dot comes from get_latest_stream_checks, and useStreamCheck invalidates streamCheckKeys.latest in `finally` (src/hooks/useStreamCheck.ts:80-90). After a failing single check, the user therefore gets an error toast while the dot still shows the previous result, possibly green, for example from before the base URL was removed. The dot turns red only after 'Check all'. FEAT.md:182-184 recorded this as pre-existing behaviour to 'document rather than change'. The new dot is what makes the gap visible.
+
+**Evidence**
+
+Read both commands, check_with_retry/check_once/resolve_base_url, ClaudeAdapter::extract_base_url, the stream_check DAO (get_latest_stream_checks orders by tested_at DESC, id DESC) and the frontend hook and its test at 58aa20e. The batch closure builds a Failed result in unwrap_or_else and then always saves it. The single command saves only on Ok. The existing commands tests cover only run_bounded and helpers, and the crate has no tauri mock runtime to build State in a test.
+
+**Proposal**
+
+Extract a shared `failed_check_result(&AppError) -> StreamCheckResult` from the batch closure. Add a helper that takes &Database plus the provider id, name and app type and the check outcome, and returns Result<StreamCheckResult, AppError>. On Ok it saves the result and returns it. On Err it saves failed_check_result(&e) and returns the original error, so the existing error toast is unchanged. Use the helper in stream_check_provider, and in the batch closure if convenient. Skip recording for official providers (category == "official"), matching the batch, which filters them out; the card hides both the button and the dot for them. Do not touch circuit breakers or the failover queue, matching both commands today. No frontend change is needed.
+
+**Acceptance criteria**
+
+A Rust test builds a non-official Claude provider with no base URL. check_with_retry returns Err for it without a network call. Passing that outcome through the new helper on Database::memory() writes exactly one Failed row and returns Err, and get_latest_stream_checks("claude") returns that row with status failed. A second case shows that an official provider's Err writes no row. The batch behaviour and the existing run_bounded and stream_check tests are unchanged. The existing vitest case tests/hooks/useStreamCheck.test.tsx 'refreshes the stored results even when the check errors' still passes; it already covers the frontend refresh.
+
+**Source**
+
+C14 implementer follow-up 6; C14 reviewer (REVIEW FEAT-01); C14 merge log
+
+<a id="fu-66"></a>
+
+### FU-66 — Remove the unused get_auto_launch_status command and the doubled autostart error prefix
+
+- **Area**: SHELL
+- **Type**: refactor · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+(1) get_auto_launch_status (src-tauri/src/commands/settings.rs:868-872) is an async command that calls is_auto_launch_enabled directly on the async worker; on macOS that runs osascript. It is registered at src-tauri/src/lib.rs:1414 and wrapped at src/lib/api/settings.ts:241-243, but nothing in src/ or tests/ calls getAutoLaunchStatus. (2) auto_launch.rs already prefixes its errors ('启用开机自启失败: {e}' at :57, '禁用开机自启失败: {e}' at :67), and settle_auto_launch (commands/settings.rs:370-382) adds the same prefix again. The resulting string reads '启用开机自启失败: 启用开机自启失败: ...'. It reaches the console.error in useSettings.ts:208 and the logs; the toast uses the generic settings.autoLaunchFailed text.
+
+**Evidence**
+
+I grepped for getAutoLaunchStatus and get_auto_launch_status: the only hits are the wrapper and the registration. I read auto_launch.rs:53-78 and commands/settings.rs:355-415. SHELL-29 kept the command's error format on purpose, and its unit test asserts '启用开机自启失败: denied'. Neither CONFIG-18 nor FU-22 lists this command.
+
+**Proposal**
+
+Delete get_auto_launch_status, its lib.rs registration and the settingsApi.getAutoLaunchStatus wrapper. If a caller is wanted later, it must run in spawn_blocking like set_auto_launch. Drop the prefix inside auto_launch::enable_auto_launch/disable_auto_launch (keep the cause), so settle_auto_launch's format stays the single prefix.
+
+**Acceptance criteria**
+
+A grep finds no get_auto_launch_status or getAutoLaunchStatus. The settle_auto_launch tests pass unchanged. Non-test code contains '启用开机自启失败' and '禁用开机自启失败' only once each, in commands/settings.rs. `pnpm typecheck` passes, and `cargo clippy --all-targets -- -D warnings` is clean.
+
+**Source**
+
+C06 implementer 3; C06 implementer 4; C06 merge log
+
+<a id="fu-67"></a>
+
+### FU-67 — Build session resume commands from one shared template table instead of six inline format! strings
+
+- **Area**: SHELL
+- **Type**: refactor · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+Since FEAT-12, `launch_session_terminal` rejects any resume command that is not `<prefix><safe id>` for a prefix in RESUME_COMMAND_PREFIXES (session_manager/terminal/mod.rs:10-16, validated at :24-34 and called at commands/session_manager.rs:56). The commands themselves are still built by separate inline `format!` calls in the providers: claude.rs:251-252, codex.rs:414-415, gemini.rs:172-173, grokbuild.rs:194-195, opencode.rs:152-153 and :477-478. The validator test (terminal/mod.rs:410-430) checks hard-coded copies of the strings, not what the providers produce. If one provider's template changes or a new one is added, every test still passes, but Resume on macOS and Linux (the platforms where the frontend launches a terminal, SessionManagerPage.tsx:596-613) fails with 'Unsupported resume command'. The frontend then only copies the command and shows an error toast (:616-619). Today only a doc comment (:5-9) and a length assertion guard this.
+
+**Evidence**
+
+Read terminal/mod.rs:1-34 and :405-445, and grepped `resume_command: is_safe_session_id` across session_manager/providers/*.rs: 6 sites, 5 prefixes (hermes and openclaw set None). The provider tests (e.g. claude.rs:521-534, grokbuild.rs:231, opencode.rs:831) check the provider's string but never pass it through `validate_resume_command`. `is_safe_session_id` lives in providers/utils.rs:257 and is re-exported at providers/mod.rs:10. session_manager/mod.rs declares `pub mod terminal;` without a cfg gate.
+
+**Proposal**
+
+Add `pub(crate) enum ResumeTool { Claude, Codex, Gemini, Grok, OpenCode }` with `prefix()` and `ALL`, plus `pub(crate) fn build_resume_command(tool, session_id) -> Option<String>`, which returns None unless `is_safe_session_id`. Put them in session_manager/terminal/mod.rs or a non-cfg-gated sibling module. Derive the validator's prefix check from `ResumeTool::ALL`. Replace the six provider `format!` sites with `build_resume_command(ResumeTool::X, &session_id)`.
+
+**Acceptance criteria**
+
+`grep -rnE 'format!\("(claude --resume|codex resume|gemini --resume|grok --resume|opencode -s) ' src-tauri/src/session_manager/providers` returns nothing. A new test iterates `ResumeTool::ALL` and asserts `validate_resume_command(&build_resume_command(t, UUID).unwrap()) == Ok(())`, and that an unsafe id yields None. Existing provider and validator tests pass unchanged. `cargo clippy --all-targets -- -D warnings` passes on Linux, and the macOS/Windows cfg code is untouched.
+
+**Source**
+
+C19 implementer 2; C19 merge log
+
+<a id="fu-68"></a>
+
+### FU-68 — Remove the user-manual section describing a Claude resume directory picker that does not exist
+
+- **Area**: SHELL
+- **Type**: docs · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+All three user manuals have a 'Directory Picker (Claude Terminal Resume)' section claiming that since v3.13.0 resuming a Claude session first opens a directory picker for overriding the project directory: docs/user-manual/en/3-extensions/3.4-sessions.md:97-111, zh/3-extensions/3.4-sessions.md:97-111 (目录选择器) and ja/3-extensions/3.4-sessions.md:97-111 (ディレクトリピッカー). The app has no such picker. `handleResume` (src/components/sessions/SessionManagerPage.tsx:598-621) calls `sessionsApi.launchTerminal({ command, cwd: selectedSession.projectDir })` directly. Users whose project moved are told to use a dialog that never appears. In reality the terminal runs `cd '<dir>' && <resume command>` (session_manager/terminal/mod.rs:365-372; the backend does not check that the directory exists). For a moved directory the terminal opens, the `cd` fails, and the CLI does not start.
+
+**Evidence**
+
+Read SessionManagerPage.tsx:596-621. `grep -rn -i -E 'pickDirectory|selectDirectory|plugin-dialog|DirectoryPicker' src/components/sessions` finds no resume picker, and the en locale's sessionManager keys (en.json:955-1001) have no directory-picker strings. The backend builds `cd <quoted dir> && <command>` with no existence check (terminal/mod.rs:365-392), and the frontend's copy fallback (:616-619) runs only when the launch call errors. The session detail already has a 'Copy resume command' button (SessionManagerPage.tsx:1787-1805, `sessionManager.copyResumeCommand`). The Resume section above (en :76-95), updated by FEAT-12, is accurate. Not covered by FU-40 (auto-sync manual text) or DEVEX-16 (contributor docs).
+
+**Proposal**
+
+Delete the picker subsection (:97-111) in en, zh and ja. Replace it with one short note in each language: the terminal opens in the session's recorded project directory; if that directory was moved or deleted, the terminal reports that it cannot change into it and the CLI does not start. In that case, use **Copy resume command** in the session details and run the command from the project's new location.
+
+**Acceptance criteria**
+
+`grep -rnE 'Directory Picker|目录选择器|ディレクトリピッカー' docs/user-manual` returns nothing. Each language's Resume Session section states the working-directory behaviour and points to the Copy resume command button for moved projects, without claiming that a moved directory triggers the clipboard fallback. The diff touches only the three 3.4-sessions.md files.
+
+**Source**
+
+C19 implementer 5; C19 merge log
+
+<a id="fu-69"></a>
+
+### FU-69 — Show the post-download live-sync warning after a WebDAV/S3 download instead of a plain success toast
+
+- **Area**: SYNC
+- **Type**: fix · **Priority**: P2 · **Effort**: S
+
+**Problem**
+
+After a cloud download, webdav_sync_download and s3_sync_download run the post-import live sync and attach its failure as `warning` to the result (commands/webdav_sync.rs:137-148, commands/s3_sync.rs:129-140). The frontend ignores it: useRemoteSyncActions.onDownloadConfirm (src/hooks/useRemoteSyncActions.ts:179-193) awaits download() and always shows message("downloadSuccess"), and WebDavSyncResult (src/lib/api/settings.ts:33-35) does not even type `warning`. When the live sync partly fails (e.g. an unparseable live file for one app), the user is told the download succeeded while the app configs no longer match the restored database. The DB-restore path already shows this case (BackupListSection.tsx:105-115, settings.backupManager.restorePartialSuccess), and SQL import shows importPartialSuccess (useImportExport.ts:113-124).
+
+**Evidence**
+
+I read both download commands, attach_warning/post_sync_warning_from_result (commands/sync_support.rs:31-56), the hook and the result type. Both SYNC audit finders recorded 'download post-sync warning not shown in the UI' as pre-existing.
+
+**Proposal**
+
+Add `warning?: string` to the download result type. In onDownloadConfirm, when result.warning is set, show a warning toast with a new per-transport key (settings.webdavSync.downloadPartialSuccess / settings.s3Sync.downloadPartialSuccess, in en/zh/zh-TW/ja, worded like restorePartialSuccess) and the warning as its description, instead of the success toast. Keep the full query invalidation.
+
+**Acceptance criteria**
+
+Table-driven useRemoteSyncActions tests for both transports: a download that resolves with { warning: "x" } shows the partial-success warning toast with description "x" and no success toast; one without warning behaves as today. localeParity and usedKeys pass.
+
+**Source**
+
+AUDIT-SYNC finder 2; AUDIT-SYNC finder 1
+
+<a id="fu-70"></a>
+
+### FU-70 — Roll back a fresh repo or ZIP skill install when syncing to the app fails, instead of leaving an enabled DB row
+
+- **Area**: SYNC
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+finish_install saves the new InstalledSkill row (enabled for current_app) at src-tauri/src/services/skill.rs:1293 and only then calls sync_to_app_dir at :1296. install_from_zip does the same at :3718 and :3721. When the app sync fails, for example with APP_ENTRY_BACKUP_FAILED (a same-named user dir in the app that cannot be backed up) or a copy error, the command returns an error, but the row stays enabled for that app and the SSOT dir stays too. The user is told the install failed, yet the skill is listed as installed and enabled. The next background sync_to_app (from sync_current_to_live after a cloud download or config import) then backs up and replaces the user's dir, which the failed install had promised to leave alone. In install_from_zip the `?` also aborts the rest of the ZIP batch and leaves the failing skill half-registered. Other paths already handle this: the same-repo re-enable branch (:1130-1136, review fix f108278) and toggle_app (:1950-1960) sync before they write the DB, and restore_from_backup (:1916-1927) deletes the row and the restored dir when the sync fails.
+
+**Evidence**
+
+I read finish_install (skill.rs:1181-1305), install_from_zip (:3588-3731), restore_from_backup (:1905-1934) and prepare_install's same-repo branch (:1126-1142). The only backup-failure install test, install_existing_skill_keeps_db_when_backup_fails (:5429), covers just the same-repo branch. The C05 reviewer and SYNC-21 review list this as 'not fixed, within spec'.
+
+**Proposal**
+
+Follow restore_from_backup. If sync_to_app_dir fails in finish_install or install_from_zip, delete the row that was just saved, and remove the SSOT dir only if this call created it (finish_install: only when it downloaded, i.e. `downloaded.is_some()`; install_from_zip: always, because it skips existing destinations). Then return the original error, so AppEntryBackupFailed can still be downcast. Another option: sync first and save afterwards, as toggle_app does, with the same cleanup on failure.
+
+**Acceptance criteria**
+
+Lib tests in services/skill.rs, using TestHome, foreign_claude_entry and block_backup_dir (:5132-5160): (a) with no DB row, a pre-existing SSOT dir `foo` (the adopt path, no download), a foreign ~/.claude/skills/foo and a blocked skill-backups dir, `install(.., Claude)` returns AppEntryBackupFailed and leaves no DB row; the pre-existing SSOT dir and the app entry stay byte-identical. (b) install_from_zip of a one-skill ZIP in the same setup returns the error and leaves neither a row nor an SSOT dir. (c) The existing skill_sync integration tests and services::skill lib tests pass.
+
+**Source**
+
+C05 implementer 3; C05 reviewer follow-up 1; REVIEW SYNC-21; C05 merge log
+
+<a id="fu-71"></a>
+
+### FU-71 — Fail the skills.zip build instead of uploading an empty archive when the SSOT root cannot be canonicalized
+
+- **Area**: SYNC
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+zip_dir_to (src-tauri/src/services/webdav_sync/archive.rs:37-66) does `fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf())` at :49 and then uses that root for the containment check of every entry (:395-411). An entry is skipped when its own canonicalize fails ('unresolvable entry') or when the result does not start with the root ('outside skills root'). Suppose canonicalize fails for the SSOT, for example on a Windows volume where GetFinalPathNameByHandle fails, which a config-dir override can select. Then every entry is skipped with only a log warning, and a valid but empty skills.zip is uploaded. On download, preserve_and_backup (:233-264) keeps only unmanaged entries that are absent from the archive (:254). The managed skill dirs on every other device therefore move into the bak dir and are deleted on commit, while their DB rows still list them.
+
+**Evidence**
+
+I read zip_dir_to, ZipWalk::zip_dir (:378-460) and preserve_and_backup. The C05 reviewer and SYNC-14 review note the fallback as pre-existing. Nothing checks for an empty archive on upload (build_local_snapshot zips without a check). Deferred SYNC-24 adds entry and byte limits to the same zip_dir_to but does not touch the canonicalize fallback.
+
+**Proposal**
+
+In zip_dir_to, return a localized error (e.g. webdav.sync.skills_ssot_dir_failed) when canonicalize(source) fails, instead of falling back to the raw path. Also canonicalize only entries that are symlinks: a non-link entry reached from the canonical root lies inside it by construction, so a later canonicalize failure on it cannot silently drop real files. To make this testable, factor the canonicalize call behind a parameter (zip_dir_to_with) so a test can inject a failure. Deferred SYNC-24 also changes zip_dir_to's signature (a ZipLimits parameter); land them in sequence.
+
+**Acceptance criteria**
+
+A unit test with an injected root canonicalize failure gets Err and leaves no file at dest. A tree of regular files zips exactly as today; the existing determinism, symlink, cycle and dangling-link tests in archive.rs pass. `cargo test --lib webdav_sync::archive` passes.
+
+**Source**
+
+C05 reviewer follow-up 4; REVIEW SYNC-14; C05 merge log
+
+<a id="fu-72"></a>
+
+### FU-72 — Keep the backend-owned sync status when save_settings receives a stale s3Sync copy
+
+- **Area**: SYNC
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+merge_settings_for_save (src-tauri/src/commands/settings.rs:13-48) takes webdav_sync and s3_sync from the frontend payload whenever they are present, status included. preserve_backend_owned_fields (:62-70) protects only the current providers and local_migrations. The main save paths strip both sync objects (src/hooks/useSettings.ts:181-182 and :312-313). Three one-off confirm handlers strip only webdavSync and echo the cached s3Sync, status included: ProviderForm.tsx:263, UsageScriptModal.tsx:473 and FirstRunNoticeDialog.tsx:29. A stale cache can therefore write back an old last_remote_manifest_hash, skills_zip sha or ETag. The next S3 auto upload then compares against the old hash (sync_protocol.rs:273-288) and reports sync.remote_changed by mistake. The dedicated s3_sync_save_settings already treats the status as server-owned (commands/s3_sync.rs:154-157).
+
+**Evidence**
+
+I read merge_settings_for_save, preserve_backend_owned_fields and the three handlers; settingsApi.save invokes save_settings (src/lib/api/settings.ts:42-44). The window is small, because sync events invalidate the settings query, but it is real. The C07 reviewer narrowed the implementer's note to these three callers.
+
+**Proposal**
+
+In preserve_backend_owned_fields, copy `status` from current into target for webdav_sync and s3_sync whenever both sides hold the config, so the frontend can never change sync status through save_settings. Optionally also strip s3Sync in the three handlers, for symmetry with useSettings.
+
+**Acceptance criteria**
+
+A unit test next to save_settings_should_preserve_existing_webdav_when_payload_omits_it: an incoming s3_sync and webdav_sync whose status differs from the existing one (e.g. an older last_remote_manifest_hash) merges to the existing status, and the other S3/WebDAV fields still come from the payload. The existing merge and secret-preservation tests pass. `cargo test --lib commands::settings` passes.
+
+**Source**
+
+C07 implementer; C07 reviewer (notes for orchestrator); C07 merge log
+
+<a id="fu-73"></a>
+
+### FU-73 — Record the skills.zip ETag from the PUT response instead of a later HEAD
+
+- **Area**: SYNC
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+put_snapshot_with (src-tauri/src/services/sync_protocol.rs:561-629) PUTs skills.zip (:590-592) and then reads its ETag with a separate HEAD (:594-603), which persist records as the skills.zip proof. The doc comment (:550-560) documents the window: if another device PUTs skills.zip between this PUT and the HEAD, and then fails before writing its manifest, this device records the other archive's ETag next to its own sha. Its next auto upload then passes can_skip_skills_zip and does not re-PUT, so the remote keeps the other device's skills.zip under this device's manifest. The PUT responses are discarded: RemoteStore::put returns `()` (:367), webdav::put_bytes (src-tauri/src/services/webdav.rs:225-247) and S3Store::put (s3_sync.rs:237-239) drop the response headers, although S3 always returns an ETag on PUT and most WebDAV servers do.
+
+**Evidence**
+
+I read put_snapshot_with, remote_skills_zip_unchanged/can_skip_skills_zip and the two store implementations. Both the C07 implementer and reviewer suggest using the PUT-response ETag; SYNC-26 review accepted the race as documented.
+
+**Proposal**
+
+Make RemoteStore::put return Result<Option<String>> (the response ETag). Implement it in WebDavStore (put_bytes returns the ETag header), S3Store (put_object) and MemoryStore. In put_snapshot_with, use the PUT-response ETag for skills.zip and the manifest, and fall back to HEAD only when the response carries none. Update the doc comment to describe the remaining window, which exists only when the response has no ETag.
+
+**Acceptance criteria**
+
+A MemoryStore test makes put return ETag "A" while a later HEAD would return "B" (simulating another device's PUT in between); the persisted skills_zip_etag is "A". When put returns None, the HEAD value is recorded, as today. The four existing MemoryStore tests and the store URL/key parity tests pass. `cargo test --lib sync_protocol` passes.
+
+**Source**
+
+C07 implementer; C07 reviewer; REVIEW SYNC-26; C07 merge log
+
+<a id="fu-74"></a>
+
+### FU-74 — Serialize DB backup restore and SQL import with the shared sync lock
+
+- **Area**: SYNC
+- **Type**: fix · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+sync_mutex (src-tauri/src/services/sync_protocol.rs:109-135) serializes cloud upload and download. A download holds it (commands/webdav_sync.rs:131, commands/s3_sync.rs:124) while apply_snapshot (sync_protocol.rs:801-846) reads the installed skills, extracts skills.zip, swaps the SSOT (:831) and then imports the DB (:833). restore_db_backup (commands/import_export.rs:177-193) and import_config_from_file (:44-62) also replace the whole database, but they take no sync lock, and the Backups and Import controls stay enabled while a transfer runs. A restore or SQL import that completes while a download is still extracting or swapping is silently overwritten by the download's DB import. The restore or import has already reported success, and its post-import live sync has already projected the DB that then gets overwritten. That post-import sync also runs SkillService::sync_to_app → get_ssot_dir, which the sync_mutex doc says recreates an empty SSOT if it runs in the middle of the swap.
+
+**Evidence**
+
+I read the sync_mutex doc ('only the outermost entry points take this lock: the Tauri sync commands and the auto-sync workers'), apply_snapshot, restore_db_backup, import_config_from_file and both download commands. BackupListSection disables its buttons only on its own isRestoring/isDeleting state. Both SYNC audit finders recorded 'restore and import not taking the sync lock' as pre-existing. Out of scope: a restore run after a download has finished still pairs backup skill rows with the remote SSOT. That is inherent to DB-only backups and the lock does not change it. Deferred FU-41 covers the skill commands; this ticket covers the two DB-replacing commands.
+
+**Proposal**
+
+Run the DB-replacing part of restore_db_backup and import_config_from_file (the restore or import plus its post-import sync) under run_with_sync_lock. Wrap the existing spawn_blocking future at the command entry point and map the JoinError into AppError. Services stay lock-free, as the sync_mutex doc requires. Update the sync_mutex doc to list these entry points. The CONFIG ticket that moves run_post_import_sync onto the main AppState edits the same two entry points; land them together or in sequence.
+
+**Acceptance criteria**
+
+A #[tokio::test] in the pattern of shared_lock_serializes_webdav_and_s3_operations (sync_protocol.rs:955): while the test holds sync_mutex(), the extracted inner futures of restore_db_backup and import_config_from_file do not complete within a short timeout, and they complete after the guard drops. The restore_and_sync tests in database/backup.rs pass. `cargo clippy --all-targets -- -D warnings` is clean.
+
+**Source**
+
+AUDIT-SYNC finder 2; AUDIT-SYNC finder 1
+
+<a id="fu-75"></a>
+
+### FU-75 — Batch live MCP writes in import_mcp_server_map so a JSON bulk or deep-link import rewrites ~/.claude.json and Gemini settings.json once
+
+- **Area**: SYNC
+- **Type**: perf · **Priority**: P3 · **Effort**: M
+
+**Problem**
+
+import_mcp_server_map (src-tauri/src/deeplink/mcp.rs:141-237) is shared by deep-link import and the FEAT-14 'Import JSON' bulk import (commands/mcp.rs:239, capped at 100 servers by MAX_BULK_IMPORT_SERVERS at :204). It calls McpService::upsert_server once per entry (:217). Each upsert re-reads every MCP row (services/mcp.rs:26-31) and projects that one server into each enabled app. For Claude and Gemini that is a full read-modify-write of the shared file per server: mcp/claude.rs:131-137 calls apply_changes_to_claude with a single upsert, and Gemini settings.json is handled the same way. A 100-server import can therefore rewrite ~/.claude.json, which is often several MB and is written concurrently by Claude Code, up to 100 times. That is the I/O and lost-update window that SYNC-13 removed for project_servers_to_app (services/mcp.rs:230-262). The audit fix 1b861df added only the LiveBackupBatch (deeplink/mcp.rs:150), which dedupes backups, not writes.
+
+**Evidence**
+
+Read import_mcp_server_map, McpService::upsert_server (services/mcp.rs:22-57), sync_server_to_app_no_config (:118-157), mcp/claude.rs:131-137 and the batched projection in project_servers_to_app at 58aa20e. Write counters for tests exist at claude_mcp.rs:402-409 and gemini_mcp.rs:201-208 (writes_for_test). The C16 note says batching belongs in import_mcp_server_map; the MCPSKILL audit only confirmed that imports go through the apply path, one server at a time. Not covered by deferred SYNC-34, which deduplicates the six import-from-app wrappers in services/mcp.rs, not this deep-link/JSON path.
+
+**Proposal**
+
+Split import_mcp_server_map into: (1) validate and merge every entry into McpServer rows, recording per-entry validation failures; (2) save the rows, reading get_all_mcp_servers once; (3) project once per app: one apply_changes_to_claude / apply_changes_to_gemini call carrying every upsert for that app (merges never disable an app, so there are no removals), and the existing per-server path for the other apps. If an app's batch write fails, report every entry projected to that app as failed with the error. Keep the LiveBackupBatch, keep store_only writing nothing live, and keep 'existing ids merge apps only'.
+
+**Acceptance criteria**
+
+- Importing 20 new servers enabled for Claude and Gemini raises claude_mcp::writes_for_test() and gemini_mcp::writes_for_test() by exactly 1 each, and a second identical import raises them by 0.
+- Validation failures are still reported per entry in `failed`, and store_only still writes no live file.
+- import_server_map_takes_one_hermes_backup_holding_the_pre_import_file, the deeplink tests (deeplink/tests.rs) and tests/mcp_commands.rs pass unchanged.
+
+**Source**
+
+C22 merge log; AUDIT-CONFIG verifier 2; C16 implementer (SYNC-13 note); C16 merge log
+
+**Merged from**
+
+- Bulk and deep-link MCP import still rewrites ~/.claude.json and Gemini settings.json once per server
+- Batch live MCP writes in import_mcp_server_map (JSON bulk import and deep links)
+
+<a id="fu-76"></a>
+
+### FU-76 — Invalidate only the settings query after saving WebDAV/S3 settings and after the sync-type switch
+
+- **Area**: SYNC
+- **Type**: perf · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+WebdavSyncSection calls the unfiltered queryClient.invalidateQueries() after a WebDAV save (src/components/settings/WebdavSyncSection.tsx:519), after an S3 save (:631) and after the WebDAV/S3 mutual-exclusion switch (:705). These actions change only the settings file. The unfiltered call still marks every cached query stale and refetches every active one (providers, MCP, skills, usage and so on). FEUX-33 already narrowed the upload path to ["settings"] (src/hooks/useRemoteSyncActions.ts:140). Only a download, which replaces the database, needs a full refresh (:187).
+
+**Evidence**
+
+I read the three handlers. The save commands (webdav_sync_save_settings, s3_sync_save_settings) only write settings. The C08 implementer and reviewer note it as left over from FEUX-33.
+
+**Proposal**
+
+Replace the three calls with `queryClient.invalidateQueries({ queryKey: ["settings"] })`, the useSettingsQuery key.
+
+**Acceptance criteria**
+
+WebdavSyncSection tests spy on invalidateQueries. A WebDAV save, an S3 save and a mutual-exclusion switch each call it only with { queryKey: ["settings"] }. Download keeps its full invalidation. The existing WebdavSyncSection and useRemoteSyncActions tests pass.
+
+**Source**
+
+C08 implementer 5; C08 reviewer; C08 merge log
+
+<a id="fu-77"></a>
+
+### FU-77 — Localize env_manager delete and restore errors (only ENV_CONFLICT_STALE is mapped)
+
+- **Area**: SYNC
+- **Type**: i18n · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+FU-11 gave the two stale-line delete errors a code (ENV_CONFLICT_STALE, src-tauri/src/services/env_manager.rs:142-150), which the banner maps to env.error.staleConflict. Every other error on the delete and Undo (restore) paths is a Chinese-only string that EnvWarningBanner shows raw as the toast description: env.delete.error with String(error) at src/components/env/EnvWarningBanner.tsx:136-144, and env.restore.error with String(error) at :98 for the SYNC-29 Undo. Users can actually hit the write and read failures:
+- the delete-path wrapper '删除环境变量失败: 写入文件失败 {path}: {e}. 备份已保存到: …' (:63; on Windows '删除环境变量失败: … 备份已保存到' at :37), e.g. when an rc file or its symlink target is read-only;
+- file read failure (:126, :460);
+- backup dir, serialize and write failures (:289, :301-341);
+- backup read and parse failures (:422-425);
+- the restore write failure (:474);
+- the Windows registry delete and restore errors (:397-414, :488-500).
+The rest need a tampered request or backup file: unknown source type (:116, :415), invalid path format (:160), disallowed file (:162), invalid backup line or name (:239, :245), restore location rejected (:362-364) and unsupported restore type (:453). English and Japanese users get Chinese text.
+
+**Evidence**
+
+I grepped env_manager.rs for format!/Err strings and read the banner's delete and Undo error handling. The frontend only sends conflicts from check_env_conflicts and the backupPath that delete returned, so the allow-list and backup-location checks are defensive. The C08 implementer and reviewer list this as left over from FU-11.
+
+**Proposal**
+
+Use the backend's localized convention, '{zh} ({en})' (AppError::Localized, error.rs:49, e.g. AppError::localized(key, zh, en).to_string()), for every env_manager error returned to the frontend, including the :37 and :63 delete wrappers. Keep ENV_CONFLICT_STALE unchanged: it is parsed as JSON and must not be wrapped. Alternatively, give the reachable errors (the delete and restore write failures and the read failure) codes in the ENV_CONFLICT_STALE JSON format and map them in envErrorParser with keys in all 4 locales.
+
+**Acceptance criteria**
+
+Unit tests in env_manager's cfg(unix) module show that a disallowed-file delete and a restore from outside the backups dir return messages containing English text. Both are cheap to trigger and go through the same conversion as the write and read failures. The existing stale-conflict test (the ENV_CONFLICT_STALE marker is still parseable JSON), the banner tests and localeParity pass.
+
+**Source**
+
+C08 implementer 7; C08 reviewer; C08 merge log
+
+<a id="fu-78"></a>
+
+### FU-78 — Derive the displayed sync remote path and 'supported protocol' text from one frontend constant guarded against the Rust sync constants
+
+- **Area**: SYNC
+- **Type**: refactor · **Priority**: P3 · **Effort**: S
+
+**Problem**
+
+The sync layout version is defined once in the backend: PROTOCOL_VERSION = 2 and DB_COMPAT_VERSION = 6 (src-tauri/src/services/sync_protocol.rs:28-29), used for the remote keys and paths. The frontend repeats it as literals. WebdavSyncSection.tsx:746-747 builds the displayed remote paths with a hard-coded "v2/db-v6". The locales hard-code it in settings.webdavSync.incompatibleVersion and settings.s3Sync.incompatibleVersion ('This client supports protocol v2 / db-v6') and in both legacyNotice strings (en.json:545, :559, :575, :652, and the same keys in zh, zh-TW and ja). The next DB_COMPAT_VERSION bump will show users a wrong remote path and a wrong supported version, and no test would catch it.
+
+**Evidence**
+
+A grep for 'db-v6' and 'v2/db' in src/ finds the two WebdavSyncSection lines and 4 strings in each of the 4 locales. The C08 implementer and reviewer flagged this as out of lane.
+
+**Proposal**
+
+Add one frontend constant (e.g. SYNC_LAYOUT = { protocol: 2, dbCompat: 6 } in src/config) and use it for currentRemotePath and currentS3RemotePath. Replace the literals in the four locale strings with interpolation (e.g. {{supportedLayout}}) filled from the constant. Add a guard test that fails when the constant and the Rust constants differ, for example a vitest that reads src-tauri/src/services/sync_protocol.rs and parses PROTOCOL_VERSION and DB_COMPAT_VERSION.
+
+**Acceptance criteria**
+
+A grep for 'db-v6' in src/ matches only the constant. The guard test fails if either side changes alone. The i18n parity, usedKeys and dynamicKeys tests, WebdavSyncSection and useRemoteSyncActions tests pass, and `pnpm typecheck` is clean.
+
+**Source**
+
+C08 implementer 4; C08 reviewer; C08 merge log

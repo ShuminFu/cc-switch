@@ -5,6 +5,10 @@ performance, fixes, refactors, tests, security hardening, i18n/a11y and tooling,
 It follows the v3.18 phase ([../next-phase/](../next-phase/README.md)), whose open items were carried in and
 re-validated.
 
+**Status:** all 80 tickets are implemented, reviewed and merged, and the post-merge integration audits are
+done. See [STATUS.md](STATUS.md) for the per-ticket record, gate results and audit findings. Follow-ups found
+along the way are at the end of [backlog.md](backlog.md#follow-ups-found-during-implementation).
+
 ## How this plan was produced
 
 1. **Carry-over and discovery** — ten auditors each took one area (proxy core, protocol translation, config
