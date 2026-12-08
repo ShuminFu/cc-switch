@@ -78,7 +78,7 @@ pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {
 /// 保存设置
 #[tauri::command]
 pub async fn save_settings(
-    state: tauri::State<'_, crate::store::AppState>,
+    app: AppHandle,
     settings: crate::settings::AppSettings,
 ) -> Result<bool, String> {
     // Merge under the settings write lock so the backend-owned fields come from
@@ -99,8 +99,14 @@ pub async fn save_settings(
         // 迁走而新会话仍写 openai 桶；关闭=会话还原而 live 仍写 custom）。
         // 报错让前端 saved=false 短路还原；回滚是整次保存的事务语义
         // （本开关的保存只携带开关相关字段）。
-        if let Err(err) =
-            crate::services::provider::reapply_current_codex_official_live(state.inner())
+        // 重写在 Codex 切换锁下进行（同步 block_on 取锁），必须放到阻塞线程池：
+        // 接管开关/热切换等异步任务会跨 await 持锁，直接在运行时 worker 上
+        // 等锁会占住 worker，单 worker 时持锁任务永远得不到调度。
+        if let Err(err) = crate::store::run_blocking_with_state(
+            crate::store::ManagedAppState(app),
+            crate::services::provider::reapply_current_codex_official_live,
+        )
+        .await
         {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
             // Roll back to the previous settings, but keep backend-owned state

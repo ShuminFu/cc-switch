@@ -391,12 +391,28 @@ fn app_config_dir_is_strict() -> bool {
     crate::app_store::get_app_config_dir_override().is_none()
 }
 
-/// Create a backups dir under the app config dir and restrict it to the
-/// owner (`0700`): backups hold provider keys. A failed chmod is fatal for
-/// the default config dir and only logged under a config-dir override, like
-/// the database backups dir.
+/// Create a backups dir under the app config dir (database, OpenClaw,
+/// Hermes and env backups) and restrict it to the owner (`0700`): backups
+/// hold provider keys. A failed chmod is fatal for the default config dir and
+/// only logged under a config-dir override (see [`ensure_private_backup_dir`]).
 pub(crate) fn create_app_backup_dir(dir: &Path) -> Result<(), AppError> {
-    if app_config_dir_is_strict() {
+    ensure_private_backup_dir(dir, app_config_dir_is_strict())
+}
+
+/// Create the backups dir `dir` and restrict it to the owner (`0700`).
+///
+/// - `strict` (the default config dir): a failed chmod is fatal.
+/// - not `strict` (a user-chosen config-dir override, which may sit on a file
+///   system without unix permissions such as SMB/vfat/FUSE mounts): the dir is
+///   restricted best effort and a failure is logged, mirroring how
+///   `Database::init` treats the data dir. Otherwise every backup there, and
+///   so every SQL import and sync download (both back up first), would fail.
+///
+/// Callers use [`create_app_backup_dir`], which derives `strict` from the
+/// config-dir override; the backup files themselves are created owner-only
+/// (`0600`, see [`app_backup_file_options`]).
+pub(crate) fn ensure_private_backup_dir(dir: &Path, strict: bool) -> Result<(), AppError> {
+    if strict {
         return create_private_dir_all(dir);
     }
     fs::create_dir_all(dir).map_err(|e| AppError::io(dir, e))?;

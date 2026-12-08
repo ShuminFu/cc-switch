@@ -134,12 +134,21 @@ pub fn import_mcp_from_deeplink(
 /// - A new id is validated (id rules and `validate_server_spec`) and stored
 ///   enabled for `target_apps`, or with every app disabled when `store_only`.
 /// - Failures are reported per entry in `failed` and never abort the batch.
+/// - Each live config file is backed up at most once per import, by its
+///   first changing write, so the backup holds the file as it was before the
+///   import (see [`crate::config::LiveBackupBatch`]). Must run on one thread:
+///   the batch is thread-local and never crosses an `.await`.
 pub(crate) fn import_mcp_server_map(
     state: &AppState,
     mcp_servers: &Map<String, Value>,
     target_apps: &McpApps,
     store_only: bool,
 ) -> Result<McpImportResult, AppError> {
+    // Each upsert rewrites e.g. Hermes config.yaml once; without the batch
+    // every rewrite takes its own backup and a large import evicts the
+    // pre-import snapshot from the backup rotation.
+    let _backup_batch = crate::config::LiveBackupBatch::begin();
+
     // Get existing servers to check for duplicates
     let existing_servers = state.db.get_all_mcp_servers()?;
 

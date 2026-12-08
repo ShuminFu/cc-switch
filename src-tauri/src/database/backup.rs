@@ -105,31 +105,6 @@ fn forbidden_import_statement_error() -> AppError {
     )
 }
 
-/// Create the DB backups dir `dir` and restrict it to the owner (`0700`):
-/// backups hold every provider API key.
-///
-/// - `strict` (the default config dir): a failed chmod is fatal.
-/// - not `strict` (a user-chosen config-dir override, which may sit on a file
-///   system without unix permissions such as SMB/vfat/FUSE mounts): the dir is
-///   restricted best effort and a failure is logged, mirroring how
-///   `Database::init` treats the data dir. Otherwise every SQL import and sync
-///   download (both back up first) would fail there.
-///
-/// The backup files themselves are created `0600` at open time and need no chmod.
-fn ensure_backup_dir(dir: &Path, strict: bool) -> Result<(), AppError> {
-    if strict {
-        return crate::config::create_private_dir_all(dir);
-    }
-    fs::create_dir_all(dir).map_err(|e| AppError::io(dir, e))?;
-    if let Err(e) = crate::config::set_unix_mode(dir, 0o700) {
-        log::warn!(
-            "无法将备份目录 {} 的权限设置为 700（自定义配置目录所在的文件系统可能不支持 unix 权限）: {e}",
-            dir.display()
-        );
-    }
-    Ok(())
-}
-
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -509,9 +484,10 @@ impl Database {
             .ok_or_else(|| AppError::Config("无效的数据库路径".to_string()))?
             .join("backups");
 
-        // Backups hold every provider API key: owner-only dir and files.
-        let strict = crate::app_store::get_app_config_dir_override().is_none();
-        ensure_backup_dir(&backup_dir, strict)?;
+        // Backups hold every provider API key: owner-only dir and files (the
+        // files are created `0600` at open time and need no chmod). A failed
+        // dir chmod is fatal only for the default config dir.
+        crate::config::create_app_backup_dir(&backup_dir)?;
 
         let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
         let backup_path = Self::create_owner_only_backup_file(&backup_dir, &base_id)?;
@@ -1973,7 +1949,9 @@ mod tests {
     fn backup_dir_chmod_failure_is_not_fatal_for_override() -> Result<(), AppError> {
         let env = BackupTestHome::new();
         let plain = env.dir.path().join("plain").join("backups");
-        crate::config::with_failing_dir_chmod(|| super::ensure_backup_dir(&plain, false))?;
+        crate::config::with_failing_dir_chmod(|| {
+            crate::config::ensure_private_backup_dir(&plain, false)
+        })?;
         assert!(plain.is_dir());
 
         // End to end: with a config-dir override on a chmod-less file system, a
@@ -2006,10 +1984,10 @@ mod tests {
     fn backup_dir_chmod_failure_is_fatal_by_default() -> Result<(), AppError> {
         let env = BackupTestHome::new();
         let plain = env.dir.path().join("plain").join("backups");
-        assert!(
-            crate::config::with_failing_dir_chmod(|| super::ensure_backup_dir(&plain, true))
-                .is_err()
-        );
+        assert!(crate::config::with_failing_dir_chmod(
+            || crate::config::ensure_private_backup_dir(&plain, true)
+        )
+        .is_err());
 
         // The default config dir (no override) keeps the 0700 requirement.
         let db = Database::memory()?;

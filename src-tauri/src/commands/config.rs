@@ -305,18 +305,21 @@ pub async fn update_toml_common_config_snippet(
 
 #[tauri::command]
 pub async fn set_common_config_snippet(
+    app: AppHandle,
     app_type: String,
     snippet: String,
-    state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<(), String> {
     // Checked here first so the UI gets the localized format error.
     validate_common_config_snippet(&app_type, &snippet)?;
 
-    crate::services::provider::ProviderService::set_common_config_snippet(
-        state.inner(),
-        &app_type,
-        snippet,
-    )
+    // The service takes the app's switch lock with a blocking wait, so it runs
+    // on the blocking pool rather than parking an async runtime worker.
+    crate::store::run_blocking_with_state(crate::store::ManagedAppState(app), move |state| {
+        crate::services::provider::ProviderService::set_common_config_snippet(
+            state, &app_type, snippet,
+        )
+    })
+    .await
     .map_err(|e| e.to_string())
 }
 

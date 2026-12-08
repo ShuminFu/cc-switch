@@ -4313,6 +4313,282 @@ fn universal_sync_disabling_app_keeps_current_child() {
     );
 }
 
+fn save_other_claude_provider(state: &AppState) {
+    state
+        .db
+        .save_provider(
+            AppType::Claude.as_str(),
+            &Provider::with_id(
+                "other".to_string(),
+                "Other".to_string(),
+                json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "other-key" } }),
+                None,
+            ),
+        )
+        .expect("save other provider");
+}
+
+#[test]
+fn universal_sync_keeps_external_live_edits_of_current_child() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("old-key");
+    save_other_claude_provider(&state);
+
+    // Claude Code enables a plugin after the last switch.
+    let mut live = read_claude_live();
+    live["enabledPlugins"] = json!({ "x": true });
+    write_claude_live(&live);
+
+    // The user rotates the universal key and syncs.
+    upsert_and_sync_universal(&state, claude_only_universal("new-key"));
+
+    let live_after = read_claude_live();
+    assert_eq!(live_after["env"]["ANTHROPIC_AUTH_TOKEN"], json!("new-key"));
+    assert_eq!(
+        live_after["enabledPlugins"],
+        json!({ "x": true }),
+        "universal sync dropped the external live edit from settings.json"
+    );
+    let child = stored_claude_child(&state).expect("child exists");
+    assert_eq!(
+        child.settings_config["enabledPlugins"],
+        json!({ "x": true }),
+        "the external live edit must be saved into the child"
+    );
+
+    ProviderService::switch(&state, AppType::Claude, "other").expect("switch away");
+    let child = stored_claude_child(&state).expect("child still exists");
+    assert_eq!(
+        child.settings_config["enabledPlugins"],
+        json!({ "x": true }),
+        "the external live edit is permanently lost from the child"
+    );
+    assert_eq!(
+        child.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        json!("new-key")
+    );
+}
+
+#[test]
+fn universal_sync_keeps_common_config_out_of_current_child() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("old-key");
+    let mut child = stored_claude_child(&state).expect("child exists");
+    child.meta = Some(ProviderMeta {
+        common_config_enabled: Some(true),
+        ..Default::default()
+    });
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &child)
+        .expect("opt the child into the common config");
+    ProviderService::set_common_config_snippet(
+        &state,
+        "claude",
+        r#"{ "includeCoAuthoredBy": false }"#.to_string(),
+    )
+    .expect("save snippet");
+    assert_eq!(read_claude_live()["includeCoAuthoredBy"], json!(false));
+
+    let mut live = read_claude_live();
+    live["enabledPlugins"] = json!({ "x": true });
+    write_claude_live(&live);
+
+    upsert_and_sync_universal(&state, claude_only_universal("new-key"));
+
+    let live_after = read_claude_live();
+    assert_eq!(live_after["includeCoAuthoredBy"], json!(false));
+    assert_eq!(live_after["enabledPlugins"], json!({ "x": true }));
+    let child = stored_claude_child(&state).expect("child exists");
+    assert!(
+        child.settings_config.get("includeCoAuthoredBy").is_none(),
+        "snippet keys must not be saved into the child, got: {}",
+        child.settings_config
+    );
+    assert_eq!(
+        child.settings_config["enabledPlugins"],
+        json!({ "x": true })
+    );
+    assert_eq!(
+        child.meta.as_ref().and_then(|m| m.common_config_enabled),
+        Some(true)
+    );
+}
+
+#[test]
+fn universal_sync_under_takeover_does_not_backfill_live() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = state_with_current_universal_claude_child("old-key");
+    let taken_over_live = json!({
+        "env": {
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:5000",
+            "ANTHROPIC_AUTH_TOKEN": "PROXY_MANAGED"
+        },
+        "enabledPlugins": { "x": true }
+    });
+    write_claude_live(&taken_over_live);
+    futures::executor::block_on(state.db.save_live_backup("claude", "{\"env\":{}}"))
+        .expect("seed live backup");
+
+    upsert_and_sync_universal(&state, claude_only_universal("new-key"));
+
+    assert_eq!(read_claude_live(), taken_over_live, "live stays untouched");
+    let child = stored_claude_child(&state).expect("child exists");
+    assert!(
+        child.settings_config.get("enabledPlugins").is_none(),
+        "nothing may be backfilled from a taken-over live file, got: {}",
+        child.settings_config
+    );
+    assert_eq!(
+        child.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        json!("new-key")
+    );
+    assert_eq!(
+        child.settings_config["env"]["ANTHROPIC_BASE_URL"],
+        json!("https://universal.example")
+    );
+}
+
+const UNIVERSAL_CODEX_CHILD: &str = "universal-codex-uni";
+
+fn codex_only_universal(api_key: &str) -> UniversalProvider {
+    let mut provider = claude_only_universal(api_key);
+    provider.apps = UniversalProviderApps {
+        claude: false,
+        codex: true,
+        gemini: false,
+    };
+    provider
+}
+
+#[test]
+fn universal_sync_keeps_codex_live_tables_of_current_child() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    upsert_and_sync_universal(&state, codex_only_universal("old-key"));
+    ProviderService::switch(&state, AppType::Codex, UNIVERSAL_CODEX_CHILD)
+        .expect("switch to universal codex child");
+
+    // Codex CLI trusts a project and the user picks a reasoning effort.
+    let live = read_codex_live_config();
+    std::fs::write(
+        cc_switch_lib::get_codex_config_path(),
+        format!("{live}\n[projects.\"/home/user/repo\"]\ntrust_level = \"trusted\"\n"),
+    )
+    .expect("edit codex live config");
+
+    upsert_and_sync_universal(&state, codex_only_universal("new-key"));
+
+    let live_auth: serde_json::Value =
+        read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth.json");
+    assert_eq!(live_auth["OPENAI_API_KEY"], json!("new-key"));
+    let live_after = parse_toml(&read_codex_live_config());
+    assert_eq!(
+        live_after
+            .get("projects")
+            .and_then(|p| p.get("/home/user/repo"))
+            .and_then(|p| p.get("trust_level"))
+            .and_then(|v| v.as_str()),
+        Some("trusted"),
+        "the project trust entry Codex wrote must survive the sync, got: {live_after:?}"
+    );
+    assert_eq!(
+        live_after.get("model_provider").and_then(|v| v.as_str()),
+        Some("custom")
+    );
+    assert_eq!(
+        live_after
+            .get("model_providers")
+            .and_then(|p| p.get("custom"))
+            .and_then(|p| p.get("base_url"))
+            .and_then(|v| v.as_str()),
+        Some("https://universal.example/v1")
+    );
+
+    let child = state
+        .db
+        .get_provider_by_id(UNIVERSAL_CODEX_CHILD, AppType::Codex.as_str())
+        .expect("read codex child")
+        .expect("codex child exists");
+    assert_eq!(
+        child.settings_config["auth"]["OPENAI_API_KEY"],
+        json!("new-key")
+    );
+    let stored_config = parse_toml(
+        child.settings_config["config"]
+            .as_str()
+            .expect("stored config text"),
+    );
+    assert!(
+        stored_config
+            .get("projects")
+            .and_then(|p| p.get("/home/user/repo"))
+            .is_some(),
+        "the project trust entry must be saved into the child, got: {stored_config:?}"
+    );
+    assert!(
+        stored_config.get("mcp_servers").is_none(),
+        "the MCP projection stays out of storage, got: {stored_config:?}"
+    );
+}
+
+#[test]
+fn universal_sync_keeps_gemini_live_env_of_current_child() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    let mut universal = claude_only_universal("old-key");
+    universal.apps = UniversalProviderApps {
+        claude: false,
+        codex: false,
+        gemini: true,
+    };
+    upsert_and_sync_universal(&state, universal.clone());
+    ProviderService::switch(&state, AppType::Gemini, "universal-gemini-uni")
+        .expect("switch to universal gemini child");
+
+    let env_path = home.join(".gemini").join(".env");
+    let env_text = std::fs::read_to_string(&env_path).expect("read gemini .env");
+    std::fs::write(&env_path, format!("{env_text}\nGEMINI_SANDBOX=docker\n"))
+        .expect("edit gemini .env");
+    let settings_path = home.join(".gemini").join("settings.json");
+    let mut settings: serde_json::Value =
+        read_json_file(&settings_path).expect("read gemini settings.json");
+    settings["general"] = json!({ "vimMode": true });
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&settings).expect("serialize settings"),
+    )
+    .expect("edit gemini settings.json");
+
+    universal.api_key = "new-key".to_string();
+    upsert_and_sync_universal(&state, universal);
+
+    let env_after = std::fs::read_to_string(&env_path).expect("read gemini .env");
+    assert!(env_after.contains("GEMINI_API_KEY=new-key"), "{env_after}");
+    assert!(
+        env_after.contains("GEMINI_SANDBOX=docker"),
+        "the live-only .env key must survive the sync, got: {env_after}"
+    );
+    let settings_after: serde_json::Value =
+        read_json_file(&settings_path).expect("read gemini settings.json");
+    assert_eq!(settings_after["general"], json!({ "vimMode": true }));
+}
+
 // ---------------------------------------------------------------------------
 // update_usage_script: meta-only save of the usage-query settings
 // ---------------------------------------------------------------------------
