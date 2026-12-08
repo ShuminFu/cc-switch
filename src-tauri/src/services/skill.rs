@@ -1628,8 +1628,12 @@ impl SkillService {
                 ))
             })?;
 
-        // 备份旧文件后换入新文件；备份失败时中止，SSOT 保持原样
+        // 换入前记下旧内容的哈希：没有复制标记的旧版应用副本只能与旧内容比较来判断归属，
+        // 换入后再与 SSOT 比较会把未修改的旧版副本误判为用户自己的目录并备份
         let dest = ssot_dir.join(&skill.directory);
+        let previous_ssot_hash = Self::compute_dir_hash(&dest).ok();
+
+        // 备份旧文件后换入新文件；备份失败时中止，SSOT 保持原样
         Self::replace_installed_skill_dir(skill, &source, &dest)?;
         drop(downloaded);
 
@@ -1670,7 +1674,9 @@ impl SkillService {
 
         // 同步到所有已启用的应用目录
         for app in updated_skill.apps.enabled_apps() {
-            if let Err(e) = Self::sync_to_app_dir(&updated_skill, &app) {
+            if let Err(e) =
+                Self::sync_to_app_dir_with(&updated_skill, &app, previous_ssot_hash.as_deref())
+            {
                 log::warn!("同步更新后的 skill 到 {:?} 失败: {e}", app);
             }
         }
@@ -2159,6 +2165,15 @@ impl SkillService {
     /// 应用目录中已有的同名条目若不属于 CC Switch（用户手写或编辑过的目录），
     /// 先备份到 `skill-backups/` 再替换；备份失败时条目保持原样并返回 [`AppEntryBackupFailed`]。
     pub fn sync_to_app_dir(skill: &InstalledSkill, app: &AppType) -> Result<()> {
+        Self::sync_to_app_dir_with(skill, app, None)
+    }
+
+    /// 同 [`Self::sync_to_app_dir`]；`previous_ssot_hash` 见 [`Self::classify_app_entry_with`]。
+    fn sync_to_app_dir_with(
+        skill: &InstalledSkill,
+        app: &AppType,
+        previous_ssot_hash: Option<&str>,
+    ) -> Result<()> {
         let directory = skill.directory.as_str();
         ensure_safe_skill_dir(directory)?;
         if matches!(app, AppType::ClaudeDesktop) {
@@ -2175,7 +2190,7 @@ impl SkillService {
 
         let dest = app_dir.join(directory);
 
-        let entry = Self::classify_app_entry(&dest, &ssot_dir, &source);
+        let entry = Self::classify_app_entry_with(&dest, &ssot_dir, &source, previous_ssot_hash);
         if entry == AppEntry::Foreign {
             Self::backup_foreign_entry(skill, &dest)?;
         }
@@ -2422,6 +2437,18 @@ impl SkillService {
     ///
     /// `ssot_skill_dir` 用于判断无标记的旧版副本；读取元数据或计算哈希失败时一律视为 `Foreign`。
     fn classify_app_entry(path: &Path, ssot_dir: &Path, ssot_skill_dir: &Path) -> AppEntry {
+        Self::classify_app_entry_with(path, ssot_dir, ssot_skill_dir, None)
+    }
+
+    /// 同 [`Self::classify_app_entry`]。`previous_ssot_hash` 是更新换入新内容之前 SSOT 的哈希：
+    /// 无标记的旧版副本与它一致时同样属于我们（更新先换入 SSOT，之后才同步应用目录）。
+    /// 有标记的副本只与自身标记比较，不受影响。
+    fn classify_app_entry_with(
+        path: &Path,
+        ssot_dir: &Path,
+        ssot_skill_dir: &Path,
+        previous_ssot_hash: Option<&str>,
+    ) -> AppEntry {
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return AppEntry::Missing,
@@ -2451,11 +2478,16 @@ impl SkillService {
         };
         let expected = match Self::read_copy_marker(path) {
             Ok(Some(hash)) => hash,
-            // 无标记的旧版副本：只有与 SSOT 内容一致时才认定为我们的副本
-            Ok(None) => match Self::compute_dir_hash(ssot_skill_dir) {
-                Ok(hash) => hash,
-                Err(_) => return AppEntry::Foreign,
-            },
+            // 无标记的旧版副本：只有与 SSOT 内容（或更新前的 SSOT 内容）一致时才认定为我们的副本
+            Ok(None) => {
+                if previous_ssot_hash == Some(actual.as_str()) {
+                    return AppEntry::OwnedCopy;
+                }
+                match Self::compute_dir_hash(ssot_skill_dir) {
+                    Ok(hash) => hash,
+                    Err(_) => return AppEntry::Foreign,
+                }
+            }
             Err(e) => {
                 log::warn!("读取复制标记失败 {}: {e:#}", path.display());
                 return AppEntry::Foreign;
@@ -5187,9 +5219,26 @@ mod tests {
         assert_eq!(classify("plain-file"), AppEntry::Foreign);
 
         // SSOT 变更后：有标记的未修改副本仍属于我们，无标记的旧版副本不再能证明归属
+        let v1_hash = SkillService::compute_dir_hash(&ssot_skill).expect("hash v1");
         fs::write(ssot_skill.join("prompt.md"), "v2").expect("update ssot");
         assert_eq!(classify("marked"), AppEntry::OwnedCopy);
         assert_eq!(classify("legacy"), AppEntry::Foreign);
+
+        // ……除非给出变更前的 SSOT 哈希（更新时）：与旧内容一致的无标记副本仍属于我们，
+        // 内容不同的无标记目录与编辑过的有标记副本仍是 Foreign
+        let classify_after_update = |name: &str| {
+            SkillService::classify_app_entry_with(
+                &app.join(name),
+                &ssot,
+                &ssot_skill,
+                Some(v1_hash.as_str()),
+            )
+        };
+        assert_eq!(classify_after_update("legacy"), AppEntry::OwnedCopy);
+        assert_eq!(classify_after_update("marked"), AppEntry::OwnedCopy);
+        assert_eq!(classify_after_update("edited"), AppEntry::Foreign);
+        assert_eq!(classify_after_update("hand-written"), AppEntry::Foreign);
+        assert_eq!(classify_after_update("plain-file"), AppEntry::Foreign);
 
         // 无法计算哈希（悬空链接）视为 Foreign
         #[cfg(unix)]
@@ -5357,5 +5406,192 @@ mod tests {
             .expect("row");
         assert!(!row.apps.claude, "Claude must not be marked enabled");
         assert!(row.apps.codex);
+    }
+
+    // ---------- 更新时的旧版（无标记）应用副本 ----------
+
+    /// 已安装的 v1 skill `foo`（对 Claude 与 Codex 启用），应用目录中各有一份无标记的旧版副本。
+    ///
+    /// 返回 (db, skill, ssot skill dir, 应用条目)。调用方负责设置同步方式。
+    fn installed_skill_with_legacy_copies(
+        home: &TestHome,
+    ) -> (Arc<Database>, InstalledSkill, PathBuf, Vec<PathBuf>) {
+        let (ssot, _, _) = ssot_under_test_home(home);
+        let installed = ssot.join("foo");
+        write_skill(&installed, "Foo");
+        fs::write(installed.join("prompt.md"), "v1").expect("write v1");
+        let v1_hash = SkillService::compute_dir_hash(&installed).expect("hash v1");
+
+        let mut apps = SkillApps::only(&AppType::Claude);
+        apps.set_enabled_for(&AppType::Codex, true);
+        let skill = InstalledSkill {
+            id: "owner/repo:foo".to_string(),
+            name: "Foo".to_string(),
+            description: None,
+            directory: "foo".to_string(),
+            repo_owner: Some("owner".to_string()),
+            repo_name: Some("repo".to_string()),
+            repo_branch: Some("main".to_string()),
+            readme_url: None,
+            apps,
+            installed_at: 0,
+            content_hash: Some(v1_hash.clone()),
+            updated_at: 0,
+        };
+        let db = Arc::new(Database::memory().expect("memory db"));
+        db.save_skill(&skill).expect("save skill");
+
+        // v3.19 之前复制的副本：与 SSOT v1 一致、没有复制标记
+        let entries: Vec<PathBuf> = [AppType::Claude, AppType::Codex]
+            .iter()
+            .map(|app| {
+                let entry = SkillService::get_app_skills_dir(app)
+                    .expect("app dir")
+                    .join("foo");
+                assert!(entry.starts_with(home.dir.path()));
+                SkillService::copy_dir_recursive(&installed, &entry).expect("legacy copy");
+                assert_eq!(SkillService::compute_dir_hash(&entry).unwrap(), v1_hash);
+                assert_eq!(
+                    SkillService::classify_app_entry(&entry, &ssot, &installed),
+                    AppEntry::OwnedCopy
+                );
+                entry
+            })
+            .collect();
+
+        (db, skill, installed, entries)
+    }
+
+    /// 仓库中 `skills/foo` 的 v2 内容
+    fn downloaded_foo_v2() -> DownloadedRepo {
+        let downloaded = DownloadedRepo {
+            tmp: tempfile::tempdir().expect("tempdir"),
+            branch: "main".to_string(),
+        };
+        let remote = downloaded.root().join("skills").join("foo");
+        write_skill(&remote, "Foo");
+        fs::write(remote.join("prompt.md"), "v2").expect("write v2");
+        downloaded
+    }
+
+    fn owner_repo() -> SkillRepo {
+        SkillRepo {
+            owner: "owner".to_string(),
+            name: "repo".to_string(),
+            branch: "main".to_string(),
+            enabled: true,
+        }
+    }
+
+    /// `skill-backups/` 中各备份的 `sourcePath`（排序后）
+    fn backup_sources() -> Vec<String> {
+        let backup_dir = get_app_config_dir().join("skill-backups");
+        let mut sources: Vec<String> = fs::read_dir(&backup_dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| {
+                        let meta: SkillBackupMetadata = serde_json::from_str(
+                            &fs::read_to_string(e.path().join("meta.json")).expect("meta"),
+                        )
+                        .expect("parse meta");
+                        meta.source_path
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        sources.sort();
+        sources
+    }
+
+    /// 切换同步方式，drop 时恢复
+    struct SyncMethodGuard(Option<crate::settings::AppSettings>);
+
+    impl SyncMethodGuard {
+        fn set(method: SyncMethod) -> Self {
+            let (previous, _) = crate::settings::update_settings_with(|cur| {
+                let mut next = cur.clone();
+                next.skill_sync_method = method;
+                next
+            })
+            .expect("set sync method");
+            Self(Some(previous))
+        }
+    }
+
+    impl Drop for SyncMethodGuard {
+        fn drop(&mut self) {
+            if let Some(previous) = self.0.take() {
+                let _ = crate::settings::update_settings(previous);
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_does_not_back_up_unedited_legacy_app_copies() {
+        let home = TestHome::new();
+        let _sync = SyncMethodGuard::set(SyncMethod::Copy);
+        let (db, skill, installed, entries) = installed_skill_with_legacy_copies(&home);
+
+        let updated =
+            SkillService::apply_downloaded_update(&db, &skill, &owner_repo(), downloaded_foo_v2())
+                .expect("update succeeds");
+
+        let sources = backup_sources();
+        assert_eq!(
+            sources,
+            vec![installed.to_string_lossy().to_string()],
+            "only the SSOT backup is expected; unedited legacy app copies must not be backed up"
+        );
+
+        let v2_hash = SkillService::compute_dir_hash(&installed).expect("hash v2");
+        assert_eq!(updated.content_hash.as_deref(), Some(v2_hash.as_str()));
+        for entry in &entries {
+            assert_eq!(
+                fs::read_to_string(entry.join("prompt.md")).expect("read"),
+                "v2",
+                "{} must hold the new version",
+                entry.display()
+            );
+            assert_eq!(
+                fs::read_to_string(entry.join(COPY_MARKER_FILE)).expect("marker"),
+                v2_hash,
+                "{} must be a marked copy of v2",
+                entry.display()
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_still_backs_up_edited_legacy_app_copy() {
+        let home = TestHome::new();
+        let _sync = SyncMethodGuard::set(SyncMethod::Copy);
+        let (db, skill, installed, entries) = installed_skill_with_legacy_copies(&home);
+
+        // Claude 中的无标记副本被用户改过；Codex 中的未修改
+        let edited = &entries[0];
+        fs::write(edited.join("prompt.md"), "user edit").expect("edit");
+
+        SkillService::apply_downloaded_update(&db, &skill, &owner_repo(), downloaded_foo_v2())
+            .expect("update succeeds");
+
+        let mut expected = vec![
+            installed.to_string_lossy().to_string(),
+            edited.to_string_lossy().to_string(),
+        ];
+        expected.sort();
+        assert_eq!(
+            backup_sources(),
+            expected,
+            "the SSOT and the edited copy are backed up, the unedited copy is not"
+        );
+        for entry in &entries {
+            assert_eq!(
+                fs::read_to_string(entry.join("prompt.md")).expect("read"),
+                "v2"
+            );
+        }
     }
 }
