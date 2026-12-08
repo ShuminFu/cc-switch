@@ -38,13 +38,48 @@ const inlineCode = (text: string) => {
 };
 
 /**
+ * Start and end markers of the CommonMark HTML blocks (types 1-5) that do not
+ * end at a blank line but only at a line holding their end marker.
+ */
+const HTML_BLOCKS_UNTIL_END_MARKER: ReadonlyArray<
+  readonly [start: RegExp, end: RegExp]
+> = [
+  [
+    /^ {0,3}<(?:script|pre|style|textarea)(?:[\s>]|$)/i,
+    /<\/(?:script|pre|style|textarea)>/i,
+  ],
+  [/^ {0,3}<!--/, /-->/],
+  [/^ {0,3}<\?/, /\?>/],
+  [/^ {0,3}<![A-Za-z]/, />/],
+  [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
+];
+
+const hasUnterminatedHtmlBlock = (content: string) => {
+  let end: RegExp | null = null;
+  // CommonMark line endings: LF, CRLF and a lone CR (e.g. terminal progress output)
+  for (const line of content.split(/\r\n?|\n/)) {
+    if (!end) {
+      end =
+        HTML_BLOCKS_UNTIL_END_MARKER.find(([start]) => start.test(line))?.[1] ??
+        null;
+    }
+    if (end?.test(line)) end = null;
+  }
+  return end !== null;
+};
+
+/**
  * Message content is Markdown already and is emitted as is, unless it holds a
- * code-fence marker: an unbalanced fence would otherwise swallow every
- * following heading, so such content goes into a fence longer than any
- * backtick run inside it.
+ * code-fence marker or an HTML block (`<!--`, `<script>`, `<pre>`, …) left
+ * open: either would otherwise swallow every following heading, so such
+ * content goes into a fence longer than any backtick run inside it.
  */
 const formatMessageContent = (content: string) => {
-  if (!content.includes("```") && !content.includes("~~~")) {
+  if (
+    !content.includes("```") &&
+    !content.includes("~~~") &&
+    !hasUnterminatedHtmlBlock(content)
+  ) {
     return content;
   }
   const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));

@@ -13,20 +13,21 @@
 //! - 无需状态恢复：不依赖前一条消息的累计值
 //! - 天然去重：每条消息有唯一 id 字段
 
-use crate::database::{lock_conn, Database};
+use crate::database::Database;
 use crate::error::AppError;
 use crate::gemini_config::get_gemini_dir;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     get_sync_state, log_rolled_up_skips, metadata_modified_nanos, session_created_at,
-    update_sync_state, SessionSyncResult,
+    write_rows_in_chunks, SessionSyncResult, SESSION_WRITE_CHUNK_ROWS,
 };
 use crate::services::usage_stats::{
     find_existing_row, find_matching_proxy_usage_logs, find_model_pricing, gemini_proxy_session_id,
     has_matching_proxy_usage_log, is_claimed_gemini_proxy_session, session_day_already_rolled_up,
     session_snapshot_supersedes, update_session_snapshot, DedupKey, MatchingProxyLog, SessionCosts,
 };
+use rusqlite::Connection;
 use rust_decimal::Decimal;
 use std::collections::HashSet;
 use std::fs;
@@ -51,6 +52,17 @@ struct GeminiSyncPass {
     /// 本次同步已认领的 proxy 行 `request_id`：同一会话里 token 相同的两条消息
     /// 各认领一行，而不是落到同一行上
     claimed_proxy_rows: HashSet<String>,
+    /// 本次同步改写了会话归属的 proxy 行数；改写随所在块的事务提交，提交后再通知界面刷新
+    reassigned_proxy_rows: u32,
+}
+
+/// 待写入 proxy_request_logs 的一条 Gemini 消息
+#[derive(Debug)]
+struct GeminiUsageRow<'a> {
+    request_id: String,
+    tokens: GeminiTokens,
+    model: &'a str,
+    timestamp: Option<&'a str>,
 }
 
 /// 同步 Gemini 使用数据（从 JSON 会话日志）
@@ -173,9 +185,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
         None => return Ok((0, 0)),
     };
 
-    let mut imported: u32 = 0;
-    let mut skipped: u32 = 0;
-    let mut pass = GeminiSyncPass::default();
+    let mut rows: Vec<GeminiUsageRow> = Vec::new();
     let mut gemini_msg_count: i64 = 0;
 
     for msg in messages {
@@ -207,32 +217,41 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
 
         // 生成唯一 request_id
         let session_id_str = session_id.as_deref().unwrap_or("unknown");
-        let request_id = format!("gemini_session:{session_id_str}:{message_id}");
-
-        match insert_gemini_session_entry(
-            db,
-            &request_id,
-            &tokens,
+        rows.push(GeminiUsageRow {
+            request_id: format!("gemini_session:{session_id_str}:{message_id}"),
+            tokens,
             model,
-            session_id.as_deref(),
             timestamp,
-            &mut pass,
-        ) {
-            Ok(true) => imported += 1,
-            Ok(false) => skipped += 1,
-            Err(e) => {
-                log::warn!("[GEMINI-SYNC] 插入失败 ({}): {e}", request_id);
-                skipped += 1;
-            }
-        }
+        });
     }
 
+    // 同步游标随最后一块一起提交：写入失败时游标不前进，下一轮同步重读本文件
+    // （按 request_id 去重并比较快照，重读是幂等的）
+    let mut pass = GeminiSyncPass::default();
+    let counts = write_rows_in_chunks(
+        db,
+        &rows,
+        SESSION_WRITE_CHUNK_ROWS,
+        Some((&file_path_str, file_modified, gemini_msg_count)),
+        |conn, row| {
+            insert_gemini_session_entry(
+                conn,
+                &row.request_id,
+                &row.tokens,
+                row.model,
+                session_id.as_deref(),
+                row.timestamp,
+                &mut pass,
+            )
+        },
+    );
     log_rolled_up_skips("GEMINI-SYNC", &file_path_str, pass.rolled_up_skipped);
-
-    // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, gemini_msg_count)?;
-
-    Ok((imported, skipped))
+    // 认领只改写已有 proxy 行、不计入导入数，write_rows_in_chunks 不会因它通知界面；
+    // 通知放在事务提交之后（失败块的改写已回滚，多刷新一次无害）
+    if pass.reassigned_proxy_rows > 0 {
+        crate::usage_events::notify_log_recorded();
+    }
+    counts
 }
 
 /// 从 tokens JSON 对象中提取 token 数据
@@ -245,12 +264,14 @@ fn parse_gemini_tokens(tokens: &serde_json::Value) -> GeminiTokens {
     }
 }
 
-/// 插入单条 Gemini 会话记录到 proxy_request_logs，或用更新后的快照覆盖已导入的同一消息。
+/// 在调用方的事务内插入单条 Gemini 会话记录到 proxy_request_logs，或用更新后的快照
+/// 覆盖已导入的同一消息。
 ///
-/// 所属本地日已被汇总的新消息不再导入，并累加 `pass.rolled_up_skipped`。与 proxy
-/// 行重复的新消息不导入，那行 proxy 由本会话认领（见 [`claim_matching_proxy_row`]）。
+/// 返回 true 表示确实新插入或更新了一行；所属本地日已被汇总的新消息不再导入，并累加
+/// `pass.rolled_up_skipped`。与 proxy 行重复的新消息不导入，那行 proxy 由本会话认领
+/// （见 [`claim_matching_proxy_row`]）。
 fn insert_gemini_session_entry(
-    db: &Database,
+    conn: &Connection,
     request_id: &str,
     tokens: &GeminiTokens,
     model: &str,
@@ -258,8 +279,6 @@ fn insert_gemini_session_entry(
     timestamp: Option<&str>,
     pass: &mut GeminiSyncPass,
 ) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-
     let created_at = session_created_at(timestamp);
 
     // 合并 thoughts 到 output（思考 token 按输出计费）
@@ -276,21 +295,21 @@ fn insert_gemini_session_entry(
     };
     // Gemini 每次全量重读会话文件，已导入的消息可能携带更新后的 token：
     // 仅当新快照应覆盖本来源的旧行时原地更新，proxy 行与未变化的行保持不动。
-    let existing = find_existing_row(&conn, request_id)?;
+    let existing = find_existing_row(conn, request_id)?;
     if let Some(row) = &existing {
         if !session_snapshot_supersedes(row, &dedup_key, GEMINI_SESSION_DATA_SOURCE) {
             return Ok(false);
         }
-    } else if session_day_already_rolled_up(&conn, dedup_key.app_type, created_at)? {
+    } else if session_day_already_rolled_up(conn, dedup_key.app_type, created_at)? {
         pass.rolled_up_skipped += 1;
         return Ok(false);
     } else if let Some(session_id) = session_id {
-        let matches = find_matching_proxy_usage_logs(&conn, &dedup_key)?;
+        let matches = find_matching_proxy_usage_logs(conn, &dedup_key)?;
         if !matches.is_empty() {
-            claim_matching_proxy_row(&conn, &matches, session_id, &mut pass.claimed_proxy_rows)?;
+            claim_matching_proxy_row(conn, &matches, session_id, pass)?;
             return Ok(false);
         }
-    } else if has_matching_proxy_usage_log(&conn, &dedup_key)? {
+    } else if has_matching_proxy_usage_log(conn, &dedup_key)? {
         return Ok(false);
     }
 
@@ -305,22 +324,18 @@ fn insert_gemini_session_entry(
     };
 
     let costs = SessionCosts::from_breakdown(
-        find_gemini_pricing(&conn, model)
+        find_gemini_pricing(conn, model)
             .map(|p| CostCalculator::calculate_for_app("gemini", &usage, &p, Decimal::from(1))),
     );
 
     if existing.is_some() {
-        let updated = update_session_snapshot(
-            &conn,
+        return update_session_snapshot(
+            conn,
             request_id,
             GEMINI_SESSION_DATA_SOURCE,
             &dedup_key,
             &costs,
-        )?;
-        if updated {
-            crate::usage_events::notify_log_recorded();
-        }
-        return Ok(updated);
+        );
     }
 
     conn.execute(
@@ -360,12 +375,8 @@ fn insert_gemini_session_entry(
     )
     .map_err(|e| AppError::Database(format!("插入 Gemini 会话日志失败: {e}")))?;
 
-    // INSERT OR IGNORE 未写入时 changes() 为 0，避免空刷新
-    let inserted = conn.changes() > 0;
-    if inserted {
-        crate::usage_events::notify_log_recorded();
-    }
-    Ok(inserted)
+    // INSERT OR IGNORE 未写入时 changes() 为 0
+    Ok(conn.changes() > 0)
 }
 
 /// 把与会话消息重复的 Gemini proxy 行归到该会话。
@@ -376,12 +387,13 @@ fn insert_gemini_session_entry(
 /// 已认领、本次同步还没用过的行（重读文件时归属不变），再认领尚未归属的行；
 /// 其他会话已认领的行不抢。没有可认领的行时只跳过这条消息，与此前一样。
 fn claim_matching_proxy_row(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     matches: &[MatchingProxyLog],
     session_id: &str,
-    claimed: &mut HashSet<String>,
+    pass: &mut GeminiSyncPass,
 ) -> Result<(), AppError> {
     let owner = gemini_proxy_session_id(session_id);
+    let claimed = &pass.claimed_proxy_rows;
     let available = |row: &&MatchingProxyLog| !claimed.contains(&row.request_id);
     let Some(row) = matches
         .iter()
@@ -397,7 +409,7 @@ fn claim_matching_proxy_row(
         return Ok(());
     };
 
-    claimed.insert(row.request_id.clone());
+    pass.claimed_proxy_rows.insert(row.request_id.clone());
     if row.session_id.as_deref() != Some(owner.as_str()) {
         conn.execute(
             "UPDATE proxy_request_logs SET session_id = ?1
@@ -405,19 +417,20 @@ fn claim_matching_proxy_row(
             rusqlite::params![owner, row.request_id],
         )
         .map_err(|e| AppError::Database(format!("认领 Gemini 代理用量日志失败: {e}")))?;
-        crate::usage_events::notify_log_recorded();
+        pass.reassigned_proxy_rows += 1;
     }
     Ok(())
 }
 
 /// 查找 Gemini 模型定价
-fn find_gemini_pricing(conn: &rusqlite::Connection, model_id: &str) -> Option<ModelPricing> {
+fn find_gemini_pricing(conn: &Connection, model_id: &str) -> Option<ModelPricing> {
     find_model_pricing(conn, model_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::lock_conn;
     use std::time::SystemTime;
 
     #[test]
@@ -462,8 +475,9 @@ mod tests {
             cached: 1,
             thoughts: 5,
         };
+        let conn = lock_conn!(db.conn);
         let inserted = insert_gemini_session_entry(
-            &db,
+            &conn,
             "gemini-session-dup",
             &tokens,
             "gemini-2.5-pro",
@@ -473,7 +487,6 @@ mod tests {
         )?;
         assert!(!inserted);
 
-        let conn = lock_conn!(db.conn);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
             row.get(0)
         })?;
@@ -596,6 +609,48 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() + std::time::Duration::from_secs(mtime_ahead_secs))
             .unwrap();
+    }
+
+    #[test]
+    fn gemini_failed_insert_keeps_cursor_and_retries() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session-fail.json");
+        let file_key = file.to_string_lossy().to_string();
+        let row_count = |db: &Database, message_id: &str| -> Result<i64, AppError> {
+            Ok(lock_conn!(db.conn).query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = ?1",
+                [format!("gemini_session:gem-rollup:{message_id}")],
+                |row| row.get(0),
+            )?)
+        };
+
+        write_rollup_session(&file, &[("m1", 0, 10), ("m_last", 0, 20)], 0);
+        lock_conn!(db.conn).execute_batch(
+            "CREATE TEMP TRIGGER boom BEFORE INSERT ON proxy_request_logs
+             WHEN NEW.request_id = 'gemini_session:gem-rollup:m_last'
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )?;
+
+        let err = sync_single_gemini_file(&db, &file).expect_err("insert failure must surface");
+        assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+        assert_eq!(get_sync_state(&db, &file_key)?, (0, 0));
+        assert_eq!(row_count(&db, "m1")?, 0, "失败块里先写入的 m1 也被回滚");
+        assert_eq!(row_count(&db, "m_last")?, 0);
+
+        // 文件未再改动（mtime 不变）：游标未前进，下一轮同步仍会重读并补齐
+        lock_conn!(db.conn).execute_batch("DROP TRIGGER boom;")?;
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (2, 0));
+        assert_eq!(row_count(&db, "m1")?, 1);
+        assert_eq!(row_count(&db, "m_last")?, 1);
+        assert_eq!(get_sync_state(&db, &file_key)?.1, 2);
+
+        // 游标已推进：再次同步不会重复导入
+        assert_eq!(sync_single_gemini_file(&db, &file)?, (0, 0));
+        assert_eq!(row_count(&db, "m1")?, 1);
+        assert_eq!(row_count(&db, "m_last")?, 1);
+
+        Ok(())
     }
 
     #[test]

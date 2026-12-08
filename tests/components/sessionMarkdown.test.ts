@@ -133,6 +133,61 @@ describe("buildSessionMarkdown", () => {
     expect(outsideHeadings).toEqual(["## AI", "## Role:user"]);
   });
 
+  it.each([
+    "<!-- truncated\nlog line",
+    "<script setup>\nconst a = 1",
+    "<pre>\nraw",
+    "<style>\nbody{}",
+    "<textarea>\nx",
+    "  <SCRIPT>\nalert(1)",
+    "output:\n<?php echo 1;",
+    "<!DOCTYPE html\nrest",
+    "<![CDATA[\nraw",
+    "<!-- one -->\n<!-- two",
+    "<pre>\r\nraw",
+    "progress 10%\r<!-- truncated",
+  ])(
+    "wraps content with an unterminated HTML block so later headings stay headings: %j",
+    (content) => {
+      const markdown = buildSessionMarkdown(
+        session(),
+        [
+          { role: "tool", content },
+          { role: "user", content: "next question" },
+        ],
+        labels,
+      );
+      expect(markdown).toContain(
+        `## Role:tool\n\n\`\`\`\n${content}\n\`\`\`\n\n## Role:user`,
+      );
+    },
+  );
+
+  it.each([
+    "<div>\nplain",
+    "<!-- note -->\ntext",
+    "<pre>\nkept\n</pre>\nafter",
+    "<script>run()</script>",
+    "<!DOCTYPE html>",
+    "    <!-- indented code",
+    "> <!-- quoted",
+    "a <!-- inline",
+    "<!-- note -->\r\ntext",
+  ])(
+    "keeps content with closed or non-blocking HTML verbatim: %j",
+    (content) => {
+      const markdown = buildSessionMarkdown(
+        session(),
+        [
+          { role: "tool", content },
+          { role: "user", content: "next question" },
+        ],
+        labels,
+      );
+      expect(markdown).toContain(`## Role:tool\n\n${content}\n\n## Role:user`);
+    },
+  );
+
   it("uses a fence longer than the longest backtick run in the content", () => {
     const markdown = buildSessionMarkdown(
       session(),
