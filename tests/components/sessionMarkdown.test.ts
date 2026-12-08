@@ -144,6 +144,8 @@ describe("buildSessionMarkdown", () => {
     "<!DOCTYPE html\nrest",
     "<![CDATA[\nraw",
     "<!-- one -->\n<!-- two",
+    "<pre>\r\nraw",
+    "progress 10%\r<!-- truncated",
   ])(
     "wraps content with an unterminated HTML block so later headings stay headings: %j",
     (content) => {
@@ -170,6 +172,7 @@ describe("buildSessionMarkdown", () => {
     "    <!-- indented code",
     "> <!-- quoted",
     "a <!-- inline",
+    "<!-- note -->\r\ntext",
   ])(
     "keeps content with closed or non-blocking HTML verbatim: %j",
     (content) => {

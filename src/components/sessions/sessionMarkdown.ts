@@ -56,7 +56,8 @@ const HTML_BLOCKS_UNTIL_END_MARKER: ReadonlyArray<
 
 const hasUnterminatedHtmlBlock = (content: string) => {
   let end: RegExp | null = null;
-  for (const line of content.split("\n")) {
+  // CommonMark line endings: LF, CRLF and a lone CR (e.g. terminal progress output)
+  for (const line of content.split(/\r\n?|\n/)) {
     if (!end) {
       end =
         HTML_BLOCKS_UNTIL_END_MARKER.find(([start]) => start.test(line))?.[1] ??
