@@ -1695,7 +1695,9 @@ const GEMINI_NOTICE_FINISH_REASONS: [&str; 4] = [
 /// (`STOP`, `FINISH_REASON_UNSPECIFIED`, tool-call failures, `OTHER`, unknown
 /// values and a missing reason) ends as `tool_use` when the turn carries tool
 /// calls, else `end_turn`. The streaming caller applies its own EOF rule (a
-/// missing reason without tool calls is a truncation) before delegating here.
+/// missing reason without tool calls is a truncation) before delegating here,
+/// but only for a real SSE stream: a complete JSON body replayed for a
+/// streaming request is mapped here directly, like a non-stream body.
 pub(crate) fn map_gemini_finish_reason(
     reason: Option<&str>,
     has_tool_use: bool,
@@ -3459,8 +3461,10 @@ mod tests {
         assert_eq!(stream_stop_reason(&response), "tool_use");
 
         // Without tool calls the paths differ on purpose: a complete
-        // non-stream body without a reason ends normally, while a stream that
-        // hits EOF before any finishReason was cut off.
+        // non-stream body without a reason ends normally, while a real SSE
+        // stream that hits EOF before any finishReason was cut off. (A
+        // complete JSON body replayed for a streaming request ends normally
+        // too; see `json_body_without_finish_reason_ends_like_non_stream`.)
         let response = gemini_response(None, text_parts());
         assert_eq!(
             gemini_to_anthropic(response.clone()).unwrap()["stop_reason"],

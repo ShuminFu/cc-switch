@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// Stop reason for a real SSE stream. A complete JSON body replayed for a
+/// streaming request is not a stream that hit EOF and is mapped with
+/// [`map_gemini_finish_reason`] directly, like the non-stream converter.
 fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
     // The stream ended (EOF) before Gemini sent any finishReason: the output
     // was cut off, so never report it as a successful `end_turn`. The caller
@@ -200,15 +203,22 @@ fn merge_tool_call_snapshots(
     // describes the same call:
     //
     // 1. If both sides carry a genuine Gemini id, match by id.
-    // 2. Otherwise use the snapshot at the same position in `parts` (this is
-    //    how parallel no-id calls stay distinguishable), but only when it has
-    //    no genuine id and `is_same_call_snapshot` holds. A different call at
-    //    that position (an incremental chunk's new call) becomes a new
-    //    snapshot instead of overwriting the earlier one.
+    // 2. Otherwise use the snapshot at the same position in `parts`, but only
+    //    when it has no genuine id and `is_same_call_snapshot` holds. A
+    //    different call at that position (an incremental chunk's new call)
+    //    becomes a new snapshot instead of overwriting the earlier one.
+    //
+    // Positional matching only targets snapshots from earlier chunks: one
+    // chunk never carries two snapshots of the same call, so a snapshot that
+    // another entry of this chunk created or updated is never a merge target.
+    // That is how parallel no-id calls in one chunk stay distinguishable,
+    // including identical calls or a same-name call whose args are a superset
+    // of its sibling's, in the first chunk or a later one.
     //
     // A previous implementation fell back to matching by `name`, which silently
     // merged two parallel calls to the same function into one entry (losing
     // the first call's args). That fallback is removed here.
+    let mut touched_this_chunk: HashSet<usize> = HashSet::new();
     for (position, mut tool_call) in incoming.into_iter().enumerate() {
         // Treat an empty-string id as "missing" throughout this function.
         // `extract_tool_calls` already filters `""` at the source, but upstream
@@ -237,6 +247,7 @@ fn merge_tool_call_snapshots(
                     // one. A different call there is a new snapshot.
                     tool_call_snapshots
                         .get(position)
+                        .filter(|_| !touched_this_chunk.contains(&position))
                         .filter(|existing| {
                             matches!(
                                 existing.id.as_deref(),
@@ -247,6 +258,7 @@ fn merge_tool_call_snapshots(
                 }),
             None => tool_call_snapshots
                 .get(position)
+                .filter(|_| !touched_this_chunk.contains(&position))
                 .filter(|existing| {
                     // Only merge into a positional match when the prior
                     // snapshot was itself id-less (or we synthesized one).
@@ -289,10 +301,17 @@ fn merge_tool_call_snapshots(
             tool_call.id = Some(synthesize_tool_call_id());
         }
 
-        match existing_index {
-            Some(index) => tool_call_snapshots[index] = tool_call,
-            None => tool_call_snapshots.push(tool_call),
-        }
+        let index = match existing_index {
+            Some(index) => {
+                tool_call_snapshots[index] = tool_call;
+                index
+            }
+            None => {
+                tool_call_snapshots.push(tool_call);
+                tool_call_snapshots.len() - 1
+            }
+        };
+        touched_this_chunk.insert(index);
     }
 }
 
@@ -355,7 +374,8 @@ fn encode_anthropic_error(error_type: &str, message: &str) -> Bytes {
 /// Re-frame a JSON body (one `GenerateContentResponse`, or a JSON array of
 /// them as `streamGenerateContent` returns without `alt=sse`) as SSE `data:`
 /// blocks in order, so it runs through the same block loop as a real stream:
-/// error chunks, shadow recording and tool-schema hints stay identical.
+/// error chunks, shadow recording and tool-schema hints stay identical. Only
+/// the EOF decision differs: a complete body is never treated as cut off.
 fn gemini_json_body_as_sse(body: &str) -> Result<String, String> {
     let candidate = crate::proxy::sse::json_document_candidate(body).unwrap_or(body);
     let value: Value = serde_json::from_str(candidate)
@@ -400,6 +420,9 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut blocked_text: Option<String> = None;
         let mut saw_done = false;
         let mut body_mode = crate::proxy::sse::BodyMode::Undecided;
+        // Set once a JSON body has been re-framed: the input is a complete
+        // document, so the EOF truncation rules below do not apply to it.
+        let mut complete_body = false;
 
         // Append an EOF sentinel so a final SSE event without its trailing blank
         // line is still parsed before the EOF finishReason / truncation decision
@@ -426,7 +449,10 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         match body_mode.decide(&buffer) {
                             BodyMode::Json if !is_eof => continue,
                             BodyMode::Json => match gemini_json_body_as_sse(&buffer) {
-                                Ok(framed) => buffer = framed,
+                                Ok(framed) => {
+                                    buffer = framed;
+                                    complete_body = true;
+                                }
                                 Err(message) => {
                                     log::warn!("[Gemini] {message}");
                                     yield Ok(encode_anthropic_error("api_error", &message));
@@ -621,18 +647,26 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         // EOF without any finishReason, without visible text, without tool
         // calls and without a prompt block: the upstream produced nothing
         // usable. Report a truncation error instead of an empty successful
-        // message (and record no shadow turn). Text-only truncation falls
-        // through and finishes as `max_tokens` via `map_finish_reason`.
+        // message (and record no shadow turn). Text-only truncation of a real
+        // stream falls through and finishes as `max_tokens` via
+        // `map_finish_reason`.
+        //
+        // A complete JSON body in this state is not cut off, but it carries
+        // nothing usable either. It deliberately gets the same error (an empty
+        // `end_turn` would make the client stop silently), with a message
+        // that describes the JSON body instead of a cut-off stream.
         if latest_finish_reason.is_none()
             && blocked_text.is_none()
             && accumulated_text.is_empty()
             && tool_call_snapshots.is_empty()
         {
-            log::warn!("[Gemini] stream ended before any finishReason or content");
-            yield Ok(encode_anthropic_error(
-                "stream_truncated",
-                "Gemini stream ended before a finishReason was received and produced no content",
-            ));
+            let message = if complete_body {
+                "Gemini returned a JSON response without a finishReason or any content"
+            } else {
+                "Gemini stream ended before a finishReason was received and produced no content"
+            };
+            log::warn!("[Gemini] {message}");
+            yield Ok(encode_anthropic_error("stream_truncated", message));
             return;
         }
 
@@ -798,11 +832,22 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             yield Ok(encode_sse("content_block_stop", &stop_event));
         }
 
-        let stop_reason = map_finish_reason(
-            latest_finish_reason.as_deref(),
-            !tool_calls.is_empty(),
-            blocked_text.is_some(),
-        );
+        // A complete JSON body is a finished response: without a finishReason
+        // it ends the turn normally, like the non-stream converter and the
+        // Chat JSON replay. Only a real stream applies the EOF truncation rule.
+        let stop_reason = if complete_body {
+            map_gemini_finish_reason(
+                latest_finish_reason.as_deref(),
+                !tool_calls.is_empty(),
+                blocked_text.is_some(),
+            )
+        } else {
+            map_finish_reason(
+                latest_finish_reason.as_deref(),
+                !tool_calls.is_empty(),
+                blocked_text.is_some(),
+            )
+        };
         let usage = build_anthropic_usage(latest_usage.as_ref());
         let message_delta = json!({
             "type": "message_delta",
@@ -1577,6 +1622,123 @@ mod tests {
         assert_eq!(tool_uses[1].0, "call_b");
     }
 
+    /// Two parallel no-id calls in a later incremental chunk stay two calls
+    /// even when the second is a same-name superset of the first: one chunk
+    /// never carries two snapshots of the same call, so the first entry's new
+    /// snapshot must not become the merge target of its sibling.
+    #[test]
+    fn later_chunk_parallel_same_name_superset_calls_are_both_kept() {
+        let grep = || function_call(None, "Grep", json!({"pattern": "foo"}));
+        let grep_src = || function_call(None, "Grep", json!({"pattern": "foo", "path": "src"}));
+        let bash = || function_call(None, "Bash", json!({"command": "ls"}));
+
+        // Control: the same pair in the first chunk.
+        let control =
+            collect_stream_output(vec![&gemini_parts_chunk(json!([grep(), grep_src()]), true)]);
+        assert_eq!(emitted_tool_uses(&control).len(), 2, "{control}");
+
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let first = gemini_parts_chunk(json!([bash()]), false);
+        let second = gemini_parts_chunk(json!([grep(), grep_src()]), true);
+        let output =
+            collect_stream_output_with_shadow(vec![&first, &second], store.clone(), "pp", "sp");
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_eq!(tool_uses[0].1, "Bash");
+        assert_eq!(tool_uses[1].2, json!({"pattern": "foo"}));
+        assert_eq!(tool_uses[2].2, json!({"pattern": "foo", "path": "src"}));
+        let ids: HashSet<&str> = tool_uses.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids.len(), 3, "{output}");
+
+        let shadow_calls = store.latest_tool_calls("pp", "sp").unwrap();
+        assert_eq!(shadow_calls.len(), 3);
+        assert_eq!(shadow_calls[1].args, json!({"pattern": "foo"}));
+        assert_eq!(
+            shadow_calls[2].args,
+            json!({"pattern": "foo", "path": "src"})
+        );
+
+        // A cumulative relay sending the same calls still maps each re-sent
+        // entry onto its earlier snapshot, including string-arg growth.
+        let output = collect_stream_output(vec![
+            &gemini_parts_chunk(json!([bash()]), false),
+            &gemini_parts_chunk(json!([bash(), grep(), grep_src()]), false),
+            &gemini_parts_chunk(
+                json!([
+                    bash(),
+                    grep(),
+                    function_call(None, "Grep", json!({"pattern": "foo", "path": "src/lib"})),
+                ]),
+                true,
+            ),
+        ]);
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_eq!(tool_uses[1].2, json!({"pattern": "foo"}));
+        assert_eq!(tool_uses[2].2, json!({"pattern": "foo", "path": "src/lib"}));
+    }
+
+    #[test]
+    fn later_chunk_identical_parallel_calls_are_both_kept() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let first = gemini_parts_chunk(
+            json!([function_call(None, "Bash", json!({"command": "ls"}))]),
+            false,
+        );
+        let second = gemini_parts_chunk(
+            json!([
+                function_call(None, "Read", json!({"file_path": "a"})),
+                function_call(None, "Read", json!({"file_path": "a"})),
+            ]),
+            true,
+        );
+        let output =
+            collect_stream_output_with_shadow(vec![&first, &second], store.clone(), "pi", "si");
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_ne!(tool_uses[1].0, tool_uses[2].0);
+        assert_eq!(tool_uses[1].2, json!({"file_path": "a"}));
+        assert_eq!(tool_uses[2].2, json!({"file_path": "a"}));
+        assert_eq!(store.latest_tool_calls("pi", "si").unwrap().len(), 3);
+    }
+
+    /// The synthesized-to-real-id upgrade also only targets snapshots from
+    /// earlier chunks: a later chunk carrying a no-id call and then a
+    /// real-id call to the same function keeps both, instead of upgrading
+    /// the sibling snapshot pushed for the first entry of the same chunk.
+    #[test]
+    fn later_chunk_real_id_sibling_is_not_merged_into_synthesized_sibling() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let first = gemini_parts_chunk(
+            json!([function_call(None, "Bash", json!({"command": "ls"}))]),
+            false,
+        );
+        let second = gemini_parts_chunk(
+            json!([
+                function_call(None, "Grep", json!({"pattern": "foo"})),
+                function_call(Some("call_g2"), "Grep", json!({"pattern": "foo"})),
+            ]),
+            true,
+        );
+        let output =
+            collect_stream_output_with_shadow(vec![&first, &second], store.clone(), "pm", "sm");
+
+        let tool_uses = emitted_tool_uses(&output);
+        assert_eq!(tool_uses.len(), 3, "{output}");
+        assert_eq!(tool_uses[0].1, "Bash");
+        assert!(
+            is_synthesized_tool_call_id(&tool_uses[1].0),
+            "{}",
+            tool_uses[1].0
+        );
+        assert_eq!(tool_uses[1].2, json!({"pattern": "foo"}));
+        assert_eq!(tool_uses[2].0, "call_g2");
+        assert_eq!(tool_uses[2].2, json!({"pattern": "foo"}));
+        assert_eq!(store.latest_tool_calls("pm", "sm").unwrap().len(), 3);
+    }
+
     // ------------------------------------------------------------------
     // FU-06: a JSON body (relay dropped `alt=sse`) is re-framed as SSE.
     // ------------------------------------------------------------------
@@ -1698,6 +1860,105 @@ mod tests {
                 .latest_assistant_content("provider-json", "session-sse")
                 .unwrap()
         );
+    }
+
+    /// A JSON body is a complete document, not a stream cut off at EOF: a
+    /// missing finishReason ends the turn like the non-stream converter
+    /// (`end_turn`, or `tool_use` with tool calls), while the SSE form of the
+    /// same input keeps the EOF truncation rule (`max_tokens`).
+    #[test]
+    fn json_body_without_finish_reason_ends_like_non_stream() {
+        use crate::proxy::providers::transform_gemini::gemini_to_anthropic;
+
+        let stop_reason = |output: &str| {
+            parse_events(output)
+                .into_iter()
+                .find(|(name, _)| name == "message_delta")
+                .map(|(_, data)| data["delta"]["stop_reason"].clone())
+                .unwrap_or_else(|| panic!("message_delta expected: {output}"))
+        };
+
+        // Text without finishReason: one object, and an array whose chunks
+        // never carry one.
+        let chunk = gemini_json_chunk("hi", None, 7);
+        assert_eq!(
+            gemini_to_anthropic(chunk.clone()).unwrap()["stop_reason"],
+            "end_turn"
+        );
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&chunk).unwrap()]),
+            Some((store.clone(), "provider-nf", "session-nf")),
+        );
+        assert!(output.contains("\"text\":\"hi\""), "{output}");
+        assert_eq!(stop_reason(&output), "end_turn", "{output}");
+        assert_eq!(
+            store.latest_assistant_content("provider-nf", "session-nf"),
+            Some(json!({ "parts": [{ "text": "hi" }] }))
+        );
+
+        let chunks = [
+            gemini_json_chunk("Hel", None, 6),
+            gemini_json_chunk("lo", None, 8),
+        ];
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&json!(chunks)).unwrap()]),
+            None,
+        );
+        assert_eq!(stop_reason(&output), "end_turn", "{output}");
+
+        // The SSE form of the same input is a stream that hit EOF.
+        let output = collect_items_all_ok(ok_chunks(&[&as_sse(&[chunk])]), None);
+        assert_eq!(stop_reason(&output), "max_tokens", "{output}");
+        let output = collect_items_all_ok(ok_chunks(&[&as_sse(&chunks)]), None);
+        assert_eq!(stop_reason(&output), "max_tokens", "{output}");
+
+        // A tool call without finishReason is `tool_use` on every path.
+        let tool_body = json!({
+            "responseId": "resp_json",
+            "candidates": [{ "content": { "parts": [
+                { "functionCall": { "id": "call_1", "name": "get_weather", "args": { "city": "Tokyo" } } }
+            ] } }]
+        });
+        assert_eq!(
+            gemini_to_anthropic(tool_body.clone()).unwrap()["stop_reason"],
+            "tool_use"
+        );
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&tool_body).unwrap()]),
+            None,
+        );
+        assert_eq!(stop_reason(&output), "tool_use", "{output}");
+
+        // A prompt block without finishReason stays a refusal.
+        let blocked_body = json!({ "promptFeedback": { "blockReason": "SAFETY" } });
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&blocked_body).unwrap()]),
+            None,
+        );
+        assert_eq!(stop_reason(&output), "refusal", "{output}");
+
+        // A JSON body with no content and no finishReason carries nothing
+        // usable: deliberately one error (never an empty successful message)
+        // whose text describes the JSON body, not a cut-off stream.
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let empty = json!({ "candidates": [{ "content": { "parts": [] } }] });
+        let output = collect_items_all_ok(
+            ok_chunks(&[&serde_json::to_string(&empty).unwrap()]),
+            Some((store.clone(), "provider-ne", "session-ne")),
+        );
+        let events = parse_events(&output);
+        let names = event_names(&events);
+        assert_eq!(names.last(), Some(&"error"), "{output}");
+        assert!(!names.contains(&"message_delta"), "{output}");
+        let error = &events.last().unwrap().1["error"];
+        assert_eq!(error["type"], "stream_truncated");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("JSON response"), "{message}");
+        assert!(!message.contains("stream ended"), "{message}");
+        assert!(store
+            .latest_assistant_content("provider-ne", "session-ne")
+            .is_none());
     }
 
     // ------------------------------------------------------------------
