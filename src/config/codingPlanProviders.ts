@@ -99,8 +99,11 @@ export const CODING_PLAN_PROVIDERS: readonly CodingPlanProviderEntry[] = [
     ),
   },
   {
-    // ZenMux 保持子串匹配：后端查询的是用户自己配置的 base_url，不会把 key
-    // 发往其他主机（与后端 `url.contains("zenmux")` 保持一致）。
+    // ZenMux 刻意保持整串子串匹配（不按 host 解析）：后端查询的是用户自己配置的
+    // base_url，不会把 key 发往其他主机。注意此处 `/zenmux\./i` 有意比后端
+    // coding_plan.rs::detect_provider 的 `base_url.to_lowercase().contains("zenmux")`
+    // 更窄：路径式 / loopback URL（如 `http://127.0.0.1:8080/zenmux`）后端能识别，
+    // 前端却不会自动检测——两端规则均按 DATA-14 决定保持原样，并非遗漏。
     id: "zenmux",
     label: "ZenMux",
     matchesBaseUrl: (baseUrl) => /zenmux\./i.test(baseUrl),

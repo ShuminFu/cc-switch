@@ -100,6 +100,15 @@ describe("detectCodingPlanProvider", () => {
     expect(detectCodingPlanProvider("https://zenmux.ai/api/v1")).toBe("zenmux");
   });
 
+  it("keeps ZenMux deliberately narrower than the backend for path-style URLs", () => {
+    // coding_plan.rs::detect_provider treats these as ZenMux; the frontend keeps
+    // `/zenmux\./i` (DATA-14), so path-style / loopback URLs are not auto-detected.
+    expect(detectCodingPlanProvider("http://127.0.0.1:8080/zenmux")).toBeNull();
+    expect(
+      detectCodingPlanProvider("https://gw.example.com/zenmux/v1"),
+    ).toBeNull();
+  });
+
   it("returns null for invalid URL strings without throwing", () => {
     for (const url of [
       "",
