@@ -3528,6 +3528,72 @@ fn set_common_config_snippet_migrates_legacy_provider_on_backfill() {
     }
 }
 
+/// A Gemini provider's stored `config` holds a snapshot of settings.json
+/// (switch-away backfills store all of it, `mcpServers` included), and the
+/// live write merges it over settings.json. When live cannot be backfilled
+/// first, the MCP projection must still be restored after the write.
+#[test]
+fn set_common_config_snippet_reprojects_gemini_mcp_over_stale_snapshot() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let mut server = codex_echo_mcp_server();
+    server.apps.codex = false;
+    server.apps.gemini = true;
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Gemini)
+            .expect("gemini manager");
+        manager.current = COMMON_CONFIG_PROVIDER.to_string();
+        manager.providers.insert(
+            COMMON_CONFIG_PROVIDER.to_string(),
+            opted_in_provider(json!({
+                "env": {
+                    "GEMINI_API_KEY": "gm-key",
+                    "GOOGLE_GEMINI_BASE_URL": "https://gemini.example"
+                },
+                "config": {
+                    "mcpServers": { "stale": { "command": "stale" } }
+                }
+            })),
+        );
+    }
+    config
+        .mcp
+        .servers
+        .get_or_insert_with(Default::default)
+        .insert(server.id.clone(), server);
+    let state = create_test_state_with_config(&config).expect("create test state");
+    ProviderService::sync_current_provider_for_app(&state, AppType::Gemini)
+        .expect("write gemini live");
+
+    let settings_path = home.join(".gemini").join("settings.json");
+    let mcp_servers = || -> serde_json::Value {
+        read_json_file::<serde_json::Value>(&settings_path).expect("read gemini settings.json")
+            ["mcpServers"]
+            .clone()
+    };
+    assert!(mcp_servers().get("echo-server").is_some());
+
+    // Live cannot be read (no .env), so nothing is backfilled first.
+    std::fs::remove_file(home.join(".gemini").join(".env")).expect("remove gemini .env");
+
+    ProviderService::set_common_config_snippet(
+        &state,
+        "gemini",
+        r#"{ "GEMINI_MODEL": "gemini-pro" }"#.to_string(),
+    )
+    .expect("save snippet");
+
+    assert!(
+        mcp_servers().get("echo-server").is_some(),
+        "the enabled MCP server must stay in settings.json, got: {}",
+        mcp_servers()
+    );
+}
+
 #[test]
 fn set_common_config_snippet_under_takeover_updates_backup_only() {
     let _guard = lock_test_mutex();

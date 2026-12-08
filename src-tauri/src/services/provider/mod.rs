@@ -3853,10 +3853,12 @@ impl ProviderService {
     /// 2. A non-empty old snippet goes through the legacy usage migration.
     /// 3. The snippet and its cleared flag are stored.
     /// 4. Live is rewritten takeover-aware (only the restore backup while
-    ///    takeover owns live). Codex MCP is re-projected after a direct write
-    ///    because its `[mcp_servers]` live in the rewritten `config.toml`;
-    ///    Claude keeps MCP in `~/.claude.json` and Gemini's write merges into
-    ///    `settings.json`, so neither loses its servers.
+    ///    takeover owns live). After a direct write MCP is re-projected for
+    ///    Codex, whose `[mcp_servers]` live in the rewritten `config.toml`,
+    ///    and for Gemini, whose write merges the provider's stored `config`
+    ///    over `settings.json`: that snapshot may carry a stale `mcpServers`
+    ///    (switch-away backfills store all of settings.json) when live could
+    ///    not be backfilled first. Claude keeps MCP in `~/.claude.json`.
     ///
     /// OMO / OMO Slim: the snippet is stored and that variant's config file
     /// is rewritten when one of its providers is current. Other keys are only
@@ -3962,7 +3964,9 @@ impl ProviderService {
             return Ok(());
         };
         let outcome = write_current_provider_live_locked(state, app_type, &provider)?;
-        if outcome == LiveWriteOutcome::WroteLive && matches!(app_type, AppType::Codex) {
+        if outcome == LiveWriteOutcome::WroteLive
+            && matches!(app_type, AppType::Codex | AppType::Gemini)
+        {
             McpService::sync_enabled_for_app(state, app_type)?;
         }
         Ok(())
