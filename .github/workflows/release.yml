@@ -15,7 +15,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Fail fast, before any build leg, when the tag does not match the version in
+  # package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json.
+  verify-version:
+    name: Verify tag matches app version
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+
+      - name: Check versions
+        run: node scripts/check-release-version.mjs "$GITHUB_REF_NAME"
+
   release:
+    needs: verify-version
     runs-on: ${{ matrix.os }}
     environment: release
     strategy:
@@ -378,7 +398,11 @@ jobs:
           # 1) Collect .tar.gz (updater artifact)
           NEW_TAR_GZ="CC-Switch-${VERSION}-macOS.tar.gz"
           cp "$TAR_GZ" "release-assets/$NEW_TAR_GZ"
-          [ -f "$TAR_GZ.sig" ] && cp "$TAR_GZ.sig" "release-assets/$NEW_TAR_GZ.sig" || echo ".sig for macOS not found yet"
+          if [ ! -s "$TAR_GZ.sig" ]; then
+            echo "❌ Updater signature not found for $TAR_GZ" >&2
+            exit 1
+          fi
+          cp "$TAR_GZ.sig" "release-assets/$NEW_TAR_GZ.sig"
           echo "macOS updater artifact copied: $NEW_TAR_GZ"
 
           # 2) Collect .app as zip
@@ -530,15 +554,13 @@ jobs:
             if (Test-Path $sigPath) {
               Copy-Item $sigPath (Join-Path release-assets ("$dest.sig"))
               Write-Host "Signature copied: $dest.sig"
-            } elseif ($isArm64) {
-              throw "Signature not found for $($msi.Name)"
             } else {
-              Write-Warning "Signature not found for $($msi.Name)"
+              # The MSI is the Windows updater artifact: a missing .sig drops
+              # this platform from latest.json, so fail the leg.
+              throw "Signature not found for $($msi.Name)"
             }
-          } elseif ($isArm64) {
-            throw 'No Windows ARM64 MSI installer found'
           } else {
-            Write-Warning 'No Windows MSI installer found'
+            throw "No Windows $env:WINDOWS_RELEASE_ARCH MSI installer found"
           }
 
           # 绿色版（portable）：仅可执行文件打 zip（不参与 Updater）
@@ -589,14 +611,18 @@ jobs:
           ARCH="${{ matrix.arch || 'x86_64' }}"
           # Updater artifact: AppImage（含对应 .sig）
           APPIMAGE=$(find src-tauri/target/release/bundle -name "*.AppImage" | head -1 || true)
-          if [ -n "$APPIMAGE" ]; then
-            NEW_APPIMAGE="CC-Switch-${VERSION}-Linux-${ARCH}.AppImage"
-            cp "$APPIMAGE" "release-assets/$NEW_APPIMAGE"
-            [ -f "$APPIMAGE.sig" ] && cp "$APPIMAGE.sig" "release-assets/$NEW_APPIMAGE.sig" || echo ".sig for AppImage not found"
-            echo "AppImage copied: $NEW_APPIMAGE"
-          else
-            echo "No AppImage found under target/release/bundle" >&2
+          if [ -z "$APPIMAGE" ]; then
+            echo "❌ No AppImage found under target/release/bundle" >&2
+            exit 1
           fi
+          if [ ! -s "$APPIMAGE.sig" ]; then
+            echo "❌ Updater signature not found for $APPIMAGE" >&2
+            exit 1
+          fi
+          NEW_APPIMAGE="CC-Switch-${VERSION}-Linux-${ARCH}.AppImage"
+          cp "$APPIMAGE" "release-assets/$NEW_APPIMAGE"
+          cp "$APPIMAGE.sig" "release-assets/$NEW_APPIMAGE.sig"
+          echo "AppImage copied: $NEW_APPIMAGE"
           # 额外上传 .deb（用于手动安装，不参与 Updater）
           DEB=$(find src-tauri/target/release/bundle -name "*.deb" | head -1 || true)
           if [ -n "$DEB" ]; then
@@ -730,74 +756,62 @@ jobs:
           VERSION="${TAG#v}"
           PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           base_url="https://github.com/$REPO/releases/download/$TAG"
-          # 初始化空平台映射
-          mac_url=""; mac_sig=""
-          win_x64_url=""; win_x64_sig=""
-          win_arm64_url=""; win_arm64_sig=""
-          linux_x64_url=""; linux_x64_sig=""
-          linux_arm64_url=""; linux_arm64_sig=""
-          shopt -s nullglob
-          for sig in dl/*.sig; do
-            base=${sig%.sig}
-            fname=$(basename "$base")
-            url="$base_url/$fname"
-            sig_content=$(cat "$sig")
-            case "$fname" in
-              *.tar.gz)
-                # 视为 macOS updater artifact
-                mac_url="$url"; mac_sig="$sig_content";;
-              *-Windows-arm64.msi)
-                win_arm64_url="$url"; win_arm64_sig="$sig_content";;
-              *-Windows.msi)
-                win_x64_url="$url"; win_x64_sig="$sig_content";;
-              *-Linux-arm64.AppImage|*-Linux-arm64.appimage)
-                linux_arm64_url="$url"; linux_arm64_sig="$sig_content";;
-              *-Linux-x86_64.AppImage|*-Linux-x86_64.appimage)
-                linux_x64_url="$url"; linux_x64_sig="$sig_content";;
-            esac
+
+          # updater key -> asset file name (macOS ships one universal build for both keys)
+          declare -A ASSETS=(
+            [darwin-aarch64]="CC-Switch-${TAG}-macOS.tar.gz"
+            [darwin-x86_64]="CC-Switch-${TAG}-macOS.tar.gz"
+            [windows-x86_64]="CC-Switch-${TAG}-Windows.msi"
+            [windows-aarch64]="CC-Switch-${TAG}-Windows-arm64.msi"
+            [linux-x86_64]="CC-Switch-${TAG}-Linux-x86_64.AppImage"
+            [linux-aarch64]="CC-Switch-${TAG}-Linux-arm64.AppImage"
+          )
+
+          platforms='{}'
+          missing=()
+          for key in "${!ASSETS[@]}"; do
+            file="${ASSETS[$key]}"
+            if [ ! -s "dl/$file" ] || [ ! -s "dl/$file.sig" ]; then
+              missing+=("$key ($file)")
+              continue
+            fi
+            platforms=$(jq -c \
+              --arg key "$key" \
+              --arg url "$base_url/$file" \
+              --rawfile sig "dl/$file.sig" \
+              '. + {($key): {signature: ($sig | sub("\\s+$"; "")), url: $url}}' \
+              <<<"$platforms")
           done
-          # 构造 JSON（仅包含存在的目标）
-          tmp_json=$(mktemp)
-          {
-            echo '{'
-            echo "  \"version\": \"$VERSION\",";
-            echo "  \"notes\": \"Release $TAG\",";
-            echo "  \"pub_date\": \"$PUB_DATE\",";
-            echo '  "platforms": {'
-            first=1
-            if [ -n "$mac_url" ] && [ -n "$mac_sig" ]; then
-              # 为兼容 arm64 / x64，重复写入两个键，指向同一 universal 包
-              for key in darwin-aarch64 darwin-x86_64; do
-                [ $first -eq 0 ] && echo ','
-                echo "    \"$key\": {\"signature\": \"$mac_sig\", \"url\": \"$mac_url\"}"
-                first=0
-              done
-            fi
-            if [ -n "$win_x64_url" ] && [ -n "$win_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-x86_64\": {\"signature\": \"$win_x64_sig\", \"url\": \"$win_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$win_arm64_url" ] && [ -n "$win_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-aarch64\": {\"signature\": \"$win_arm64_sig\", \"url\": \"$win_arm64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_x64_url" ] && [ -n "$linux_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-x86_64\": {\"signature\": \"$linux_x64_sig\", \"url\": \"$linux_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_arm64_url" ] && [ -n "$linux_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-aarch64\": {\"signature\": \"$linux_arm64_sig\", \"url\": \"$linux_arm64_url\"}"
-              first=0
-            fi
-            echo '  }'
-            echo '}'
-          } > "$tmp_json"
-          echo "Generated latest.json:" && cat "$tmp_json"
-          mv "$tmp_json" latest.json
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '❌ Missing updater artifact or signature for: %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "Release $TAG" \
+            --arg pub_date "$PUB_DATE" \
+            --argjson platforms "$platforms" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: $platforms}' \
+            > latest.json
+
+          # Validate: version matches the tag and all six platforms carry a
+          # non-empty signature and an https URL.
+          jq -e --arg version "$VERSION" '
+            . as $root
+            | .version == $version
+              and (.pub_date | type == "string" and length > 0)
+              and ([
+                "darwin-aarch64", "darwin-x86_64",
+                "windows-x86_64", "windows-aarch64",
+                "linux-x86_64", "linux-aarch64"
+              ] | all(. as $k | $root.platforms[$k]
+                  | (.signature | type == "string" and length > 0)
+                    and (.url | type == "string" and startswith("https://"))))
+          ' latest.json > /dev/null
+
+          echo "Generated latest.json:"
+          cat latest.json
       - name: Upload latest.json to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
