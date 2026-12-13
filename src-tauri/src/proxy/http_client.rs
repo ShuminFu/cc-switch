@@ -507,38 +507,10 @@ mod tests {
         );
     }
 
-    /// Mock CONNECT proxy: records the first request line of every connection and
-    /// rejects the tunnel with 502.
-    async fn spawn_rejecting_connect_proxy() -> (
-        std::net::SocketAddr,
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    ) {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let record = seen.clone();
-        tokio::spawn(async move {
-            while let Ok((socket, _)) = listener.accept().await {
-                let record = record.clone();
-                tokio::spawn(async move {
-                    let mut reader = BufReader::new(socket);
-                    let mut line = String::new();
-                    let _ = reader.read_line(&mut line).await;
-                    record.lock().unwrap().push(line.trim().to_string());
-                    let _ = reader
-                        .get_mut()
-                        .write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n")
-                        .await;
-                });
-            }
-        });
-        (addr, seen)
-    }
-
     #[tokio::test]
     async fn raw_path_tunnels_through_system_proxy_without_direct_fallback() {
-        let (proxy_addr, seen) = spawn_rejecting_connect_proxy().await;
+        use crate::proxy::test_harness::{ConnectReply, MockConnectProxy};
+        let connect_proxy = MockConnectProxy::start(ConnectReply::Reject("502 Bad Gateway")).await;
         // Upstream that counts direct connections; it must never be dialled.
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_addr = upstream.local_addr().unwrap();
@@ -554,7 +526,7 @@ mod tests {
             format!("http://upstream.test:{}/v1/messages", upstream_addr.port())
                 .parse()
                 .unwrap();
-        let system = matcher(&format!("http://{proxy_addr}"), "");
+        let system = matcher(&connect_proxy.url(), "");
         let proxy = resolve_upstream_proxy_with(None, &system, &target)
             .expect("system proxy should match the target");
 
@@ -574,8 +546,13 @@ mod tests {
         .await;
 
         assert!(result.is_err(), "the proxy rejected the tunnel");
+        let request_lines: Vec<String> = connect_proxy
+            .connect_heads()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
         assert_eq!(
-            seen.lock().unwrap().as_slice(),
+            request_lines,
             [format!(
                 "CONNECT upstream.test:{} HTTP/1.1",
                 upstream_addr.port()

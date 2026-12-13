@@ -1008,4 +1008,138 @@ mod tests {
         assert!(!buffered_with_content_type(Some("text/event-stream")).is_json());
         assert!(!buffered_with_content_type(None).is_json());
     }
+
+    // ==================== wire format and CONNECT tunnelling (CCS-086) ====================
+
+    fn cases(names: &[&str]) -> OriginalHeaderCases {
+        OriginalHeaderCases {
+            cases: names
+                .iter()
+                .map(|name| (name.to_ascii_lowercase(), name.as_bytes().to_vec()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn build_raw_request_emits_original_case_and_order_then_added_headers() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-api-key", "sk-rewritten".parse().unwrap());
+        headers.insert("host", "upstream.test".parse().unwrap());
+        headers.append("x-multi", "one".parse().unwrap());
+        headers.append("x-multi", "two".parse().unwrap());
+        headers.insert("x-added", "by-proxy".parse().unwrap());
+        let original = cases(&["Host", "X-Multi", "X-Api-Key", "X-Multi", "X-Dropped"]);
+
+        let raw = build_raw_request(
+            &http::Method::POST,
+            "/v1/messages?beta=true",
+            &headers,
+            &original,
+            b"{\"a\":1}",
+        );
+
+        assert_eq!(
+            String::from_utf8(raw).unwrap(),
+            "POST /v1/messages?beta=true HTTP/1.1\r\n\
+             Host: upstream.test\r\n\
+             X-Multi: one\r\n\
+             X-Api-Key: sk-rewritten\r\n\
+             X-Multi: two\r\n\
+             x-added: by-proxy\r\n\
+             Content-Length: 7\r\n\
+             \r\n\
+             {\"a\":1}"
+        );
+    }
+
+    #[test]
+    fn build_raw_request_keeps_an_explicit_content_length() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::CONTENT_LENGTH, "2".parse().unwrap());
+        let raw = build_raw_request(
+            &http::Method::GET,
+            "/",
+            &headers,
+            &cases(&["Content-Length"]),
+            b"{}",
+        );
+        let text = String::from_utf8(raw).unwrap();
+        assert_eq!(text, "GET / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_tunnels_and_sends_proxy_authorization() {
+        use crate::proxy::test_harness::{ConnectReply, MockConnectProxy, MockUpstream, Reply};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let upstream = MockUpstream::always(Reply::json(200, "{}")).await;
+        let proxy = MockConnectProxy::start(ConnectReply::Tunnel).await;
+        let proxy_url = proxy.url().replace("http://", "http://user:secret@");
+
+        let mut stream = connect_via_proxy(&proxy_url, "127.0.0.1", upstream.addr().port())
+            .await
+            .expect("tunnel established");
+        stream
+            .write_all(b"GET /through HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
+        assert_eq!(
+            upstream.last_request().request_line(),
+            "GET /through HTTP/1.1"
+        );
+        let port = upstream.addr().port();
+        assert_eq!(
+            proxy.connect_heads(),
+            [format!(
+                "CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nProxy-Authorization: Basic dXNlcjpzZWNyZXQ="
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_without_credentials_sends_no_proxy_authorization() {
+        use crate::proxy::test_harness::{ConnectReply, MockConnectProxy};
+
+        let proxy = MockConnectProxy::start(ConnectReply::Reject("502 Bad Gateway")).await;
+        let _ = connect_via_proxy(&proxy.url(), "upstream.test", 443).await;
+        let heads = proxy.connect_heads();
+        assert_eq!(heads.len(), 1);
+        assert!(heads[0].starts_with("CONNECT upstream.test:443 HTTP/1.1\r\n"));
+        assert!(!heads[0]
+            .to_ascii_lowercase()
+            .contains("proxy-authorization"));
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_maps_407_to_auth_error() {
+        use crate::proxy::test_harness::{ConnectReply, MockConnectProxy};
+
+        let proxy =
+            MockConnectProxy::start(ConnectReply::Reject("407 Proxy Authentication Required"))
+                .await;
+        match connect_via_proxy(&proxy.url(), "upstream.test", 443).await {
+            Err(ProxyError::AuthError(message)) => assert!(message.contains("407"), "{message}"),
+            Err(other) => panic!("expected AuthError, got {other}"),
+            Ok(_) => panic!("a 407 must not establish a tunnel"),
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_maps_other_rejections_to_forward_failed() {
+        use crate::proxy::test_harness::{ConnectReply, MockConnectProxy};
+
+        let proxy = MockConnectProxy::start(ConnectReply::Reject("403 Forbidden")).await;
+        match connect_via_proxy(&proxy.url(), "upstream.test", 443).await {
+            Err(ProxyError::ForwardFailed(message)) => {
+                assert!(message.starts_with("Proxy CONNECT rejected"), "{message}");
+                assert!(message.contains("403"), "{message}");
+            }
+            Err(other) => panic!("expected ForwardFailed, got {other}"),
+            Ok(_) => panic!("a 403 must not establish a tunnel"),
+        }
+    }
 }

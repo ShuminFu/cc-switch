@@ -541,60 +541,18 @@ mod tests {
     // ==================== CCS-023: caller auth + Host/Origin guard ====================
 
     use crate::provider::Provider;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::proxy::test_harness::{MockUpstream, Reply};
 
     /// Mock upstream that counts requests and answers 200 with an Anthropic message.
-    async fn spawn_counting_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                counter.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 65536];
-                    let mut seen = Vec::new();
-                    loop {
-                        let Ok(n) = socket.read(&mut buf).await else {
-                            return;
-                        };
-                        if n == 0 {
-                            return;
-                        }
-                        seen.extend_from_slice(&buf[..n]);
-                        let text = String::from_utf8_lossy(&seen);
-                        if let Some(end) = text.find("\r\n\r\n") {
-                            let len = text[..end]
-                                .lines()
-                                .find_map(|l| {
-                                    l.to_ascii_lowercase()
-                                        .strip_prefix("content-length:")
-                                        .and_then(|v| v.trim().parse::<usize>().ok())
-                                })
-                                .unwrap_or(0);
-                            if seen.len() >= end + 4 + len {
-                                break;
-                            }
-                        }
-                    }
-                    let body = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = socket.write_all(response.as_bytes()).await;
-                    let _ = socket.shutdown().await;
-                });
-            }
-        });
-        (addr, hits)
+    async fn spawn_counting_upstream() -> MockUpstream {
+        let body = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+        MockUpstream::always(Reply::json(200, body)).await
     }
 
     struct GuardFixture {
         router: Router,
         db: Arc<Database>,
-        hits: Arc<AtomicUsize>,
+        upstream: MockUpstream,
         _home: crate::test_support::TestHome,
     }
 
@@ -602,13 +560,13 @@ mod tests {
         let home = crate::test_support::TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (upstream, hits) = spawn_counting_upstream().await;
+        let upstream = spawn_counting_upstream().await;
         let db = Arc::new(Database::memory().expect("memory db"));
         let provider = Provider::with_id(
             "p1".to_string(),
             "P1".to_string(),
             serde_json::json!({"env": {
-                "ANTHROPIC_BASE_URL": format!("http://{upstream}"),
+                "ANTHROPIC_BASE_URL": upstream.url(),
                 "ANTHROPIC_API_KEY": "sk-upstream"
             }}),
             None,
@@ -625,7 +583,7 @@ mod tests {
         GuardFixture {
             router: server.build_router(),
             db,
-            hits,
+            upstream,
             _home: home,
         }
     }
@@ -681,7 +639,7 @@ mod tests {
             let status = status_of(&fx.router, messages_request("127.0.0.1:15721", &extra)).await;
             assert_eq!(status, 403);
         }
-        assert_eq!(fx.hits.load(Ordering::SeqCst), 0);
+        assert_eq!(fx.upstream.hits(), 0);
     }
 
     #[tokio::test]
@@ -700,7 +658,7 @@ mod tests {
                 403
             );
         }
-        assert_eq!(fx.hits.load(Ordering::SeqCst), 0);
+        assert_eq!(fx.upstream.hits(), 0);
         for good in ["127.0.0.1:15721", "localhost:15721", "[::1]:15721"] {
             assert_eq!(
                 status_of(&fx.router, messages_request(good, &auth)).await,
@@ -708,7 +666,7 @@ mod tests {
                 "{good} should be accepted"
             );
         }
-        assert_eq!(fx.hits.load(Ordering::SeqCst), 3);
+        assert_eq!(fx.upstream.hits(), 3);
     }
 
     #[tokio::test]
@@ -727,11 +685,7 @@ mod tests {
             status_of(&fx.router, messages_request(host, &wrong)).await,
             401
         );
-        assert_eq!(
-            fx.hits.load(Ordering::SeqCst),
-            0,
-            "rejected before upstream"
-        );
+        assert_eq!(fx.upstream.hits(), 0, "rejected before upstream");
 
         let bearer = format!("Bearer {token}");
         for auth in [
@@ -744,7 +698,7 @@ mod tests {
                 200
             );
         }
-        assert_eq!(fx.hits.load(Ordering::SeqCst), 3);
+        assert_eq!(fx.upstream.hits(), 3);
 
         let health = http::Request::builder()
             .uri("/health")

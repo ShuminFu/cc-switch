@@ -3136,6 +3136,7 @@ mod route_error_tests {
     use super::{handle_messages, handle_responses};
     use crate::database::Database;
     use crate::provider::Provider;
+    use crate::proxy::test_harness::{MockUpstream, Reply};
     use crate::proxy::{
         failover_switch::FailoverSwitchManager,
         providers::{codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore},
@@ -3149,7 +3150,6 @@ mod route_error_tests {
     use serial_test::serial;
     use std::collections::HashMap;
     use std::sync::Arc;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::RwLock;
 
     /// 隔离 HOME 并按新 HOME 重新加载设置缓存。
@@ -3160,49 +3160,8 @@ mod route_error_tests {
     }
 
     /// 返回固定 HTTP 响应的 mock 上游
-    async fn spawn_canned_upstream(raw_response: String) -> std::net::SocketAddr {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let raw_response = raw_response.clone();
-                tokio::spawn(async move {
-                    read_http_request(&mut socket).await;
-                    let _ = socket.write_all(raw_response.as_bytes()).await;
-                    let _ = socket.shutdown().await;
-                });
-            }
-        });
-        addr
-    }
-
-    async fn read_http_request(socket: &mut tokio::net::TcpStream) {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            let Ok(n) = socket.read(&mut chunk).await else {
-                return;
-            };
-            if n == 0 {
-                return;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            let text = String::from_utf8_lossy(&buf);
-            if let Some(header_end) = text.find("\r\n\r\n") {
-                let content_length = text[..header_end]
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.trim()
-                            .eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())?
-                    })
-                    .unwrap_or(0);
-                if buf.len() >= header_end + 4 + content_length {
-                    return;
-                }
-            }
-        }
+    async fn spawn_canned_upstream(raw_response: String) -> MockUpstream {
+        MockUpstream::always(Reply::Raw(raw_response.into_bytes())).await
     }
 
     fn rate_limited_response() -> String {
@@ -3258,11 +3217,11 @@ mod route_error_tests {
     async fn claude_route_relays_upstream_429_retry_headers() {
         let _home = temp_home();
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let addr = spawn_canned_upstream(rate_limited_response()).await;
+        let upstream = spawn_canned_upstream(rate_limited_response()).await;
         let provider = Provider::with_id(
             "p1".to_string(),
             "P1".to_string(),
-            json!({"env": {"ANTHROPIC_BASE_URL": format!("http://{addr}"), "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
+            json!({"env": {"ANTHROPIC_BASE_URL": upstream.url(), "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
             None,
         );
         let state = build_state("claude", provider).await;
@@ -3283,11 +3242,11 @@ mod route_error_tests {
     async fn codex_route_relays_upstream_429_retry_headers() {
         let _home = temp_home();
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let addr = spawn_canned_upstream(rate_limited_response()).await;
+        let upstream = spawn_canned_upstream(rate_limited_response()).await;
         let provider = Provider::with_id(
             "c1".to_string(),
             "C1".to_string(),
-            json!({"base_url": format!("http://{addr}/v1"), "apiKey": "sk-test"}),
+            json!({"base_url": format!("{}/v1", upstream.url()), "apiKey": "sk-test"}),
             None,
         );
         let state = build_state("codex", provider).await;
@@ -3314,11 +3273,11 @@ mod route_error_tests {
     }
 
     async fn codex_chat_stream_request(upstream_body: &str) -> (axum::http::HeaderMap, String) {
-        let addr = spawn_canned_upstream(json_200_response(upstream_body)).await;
+        let upstream = spawn_canned_upstream(json_200_response(upstream_body)).await;
         let provider = Provider::with_id(
             "c1".to_string(),
             "C1".to_string(),
-            json!({"base_url": format!("http://{addr}/v1"), "apiKey": "sk-test", "apiFormat": "openai_chat"}),
+            json!({"base_url": format!("{}/v1", upstream.url()), "apiKey": "sk-test", "apiFormat": "openai_chat"}),
             None,
         );
         let state = build_state("codex", provider).await;

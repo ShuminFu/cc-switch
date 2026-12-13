@@ -3109,6 +3109,42 @@ fn is_streaming_request(endpoint: &str, body: &Value, headers: &axum::http::Head
 }
 
 #[cfg(test)]
+impl RequestForwarder {
+    /// Forwarder over `router` with default optimizer/rectifier settings, for
+    /// behavioural tests that drive `forward_with_retry` against mock upstreams.
+    pub(crate) fn for_tests(
+        router: Arc<ProviderRouter>,
+        db: Arc<crate::database::Database>,
+        max_retries: u32,
+        non_streaming_timeout: std::time::Duration,
+        streaming_first_byte_timeout: std::time::Duration,
+    ) -> Self {
+        Self {
+            router,
+            status: Arc::new(RwLock::new(ProxyStatus::default())),
+            current_providers: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            gemini_shadow: Arc::new(GeminiShadowStore::new()),
+            codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
+            failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+            app_handle: None,
+            current_provider_id_at_start: String::new(),
+            session_id: String::new(),
+            session_client_provided: false,
+            rectifier_config: RectifierConfig::default(),
+            optimizer_config: OptimizerConfig::default(),
+            copilot_optimizer_config: CopilotOptimizerConfig::default(),
+            non_streaming_timeout,
+            streaming_first_byte_timeout,
+            max_attempts: (max_retries as usize).saturating_add(1),
+        }
+    }
+
+    pub(crate) fn status_handle(&self) -> Arc<RwLock<ProxyStatus>> {
+        self.status.clone()
+    }
+}
+
+#[cfg(test)]
 fn should_force_identity_encoding(
     endpoint: &str,
     body: &Value,
@@ -3394,6 +3430,7 @@ mod tests {
     use super::*;
     use crate::database::Database;
     use crate::provider::LocalProxyRequestOverrides;
+    use crate::proxy::test_harness::{MockUpstream, Reply};
     use axum::http::header::{HeaderValue, ACCEPT};
     use axum::http::HeaderMap;
     use bytes::Bytes;
@@ -3461,69 +3498,17 @@ mod tests {
         provider
     }
 
-    /// 对每个连接返回固定 JSON 响应的 mock 上游，并统计命中次数
-    async fn spawn_json_upstream(
-        status_line: &'static str,
-        body: &'static str,
-    ) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                tokio::spawn(async move {
-                    // 读完请求头与 content-length 指定的请求体
-                    let mut buf = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        let Ok(n) = socket.read(&mut chunk).await else {
-                            return;
-                        };
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
-                        let text = String::from_utf8_lossy(&buf).to_string();
-                        if let Some(end) = text.find("\r\n\r\n") {
-                            let len = text[..end]
-                                .lines()
-                                .find_map(|line| {
-                                    let (name, value) = line.split_once(':')?;
-                                    name.trim()
-                                        .eq_ignore_ascii_case("content-length")
-                                        .then(|| value.trim().parse::<usize>().ok())?
-                                })
-                                .unwrap_or(0);
-                            if buf.len() >= end + 4 + len {
-                                break;
-                            }
-                        }
-                    }
-                    let response = format!(
-                        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\nx-request-id: req_sem\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = socket.write_all(response.as_bytes()).await;
-                    let _ = socket.shutdown().await;
-                });
-            }
-        });
-        (addr, hits)
-    }
-
     async fn forward_claude_to_responses_failure(
         failure_body: &'static str,
     ) -> (ForwardError, usize, usize) {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (first_addr, first_hits) = spawn_json_upstream("200 OK", failure_body).await;
-        let (second_addr, second_hits) = spawn_json_upstream("200 OK", failure_body).await;
+        let reply = Reply::json_with_headers(200, &[("x-request-id", "req_sem")], failure_body);
+        let first = MockUpstream::always(reply.clone()).await;
+        let second = MockUpstream::always(reply).await;
 
         let mut providers = Vec::new();
-        for (id, addr) in [("first", first_addr), ("second", second_addr)] {
-            let mut provider = claude_provider_with_base_url(id, &format!("http://{addr}"));
+        for (id, upstream) in [("first", &first), ("second", &second)] {
+            let mut provider = claude_provider_with_base_url(id, &upstream.url());
             provider.meta = Some(crate::provider::ProviderMeta {
                 api_format: Some("openai_responses".to_string()),
                 ..Default::default()
@@ -3551,11 +3536,7 @@ mod tests {
         let Err(error) = result else {
             panic!("semantic failure must not be reported as success");
         };
-        (
-            error,
-            first_hits.load(std::sync::atomic::Ordering::SeqCst),
-            second_hits.load(std::sync::atomic::Ordering::SeqCst),
-        )
+        (error, first.hits(), second.hits())
     }
 
     #[tokio::test]
@@ -3591,143 +3572,6 @@ mod tests {
         );
     }
 
-    /// 请求在等待上游响应时被取消（客户端断连）后，HalfOpen 探测名额必须被归还，
-    /// 否则该 Provider 会永久卡在 HalfOpen 并被静默跳过。
-    #[tokio::test]
-    async fn aborted_half_open_probe_releases_permit() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        // 永不响应的 mock 上游：接受连接、读取请求，但从不回写
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind mock upstream");
-        let addr = listener.local_addr().unwrap();
-        let (received_tx, mut received_rx) = tokio::sync::mpsc::unbounded_channel();
-        let upstream = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut held = Vec::new();
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
-                let _ = received_tx.send(());
-                held.push(socket);
-            }
-        });
-
-        let db = Arc::new(Database::memory().expect("memory db"));
-        db.update_circuit_breaker_config(&crate::proxy::circuit_breaker::CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        let providers = vec![
-            claude_provider_with_base_url("hanging", &format!("http://{addr}")),
-            claude_provider_with_base_url("backup", "http://127.0.0.1:9"),
-        ];
-        for provider in &providers {
-            db.save_provider("claude", provider).unwrap();
-        }
-        let router = Arc::new(ProviderRouter::new(db.clone()));
-        // 打开 hanging 供应商的熔断器；timeout=0 使下一次请求进入 HalfOpen 探测
-        router
-            .record_result("hanging", "claude", false, false, Some("outage".into()))
-            .await
-            .unwrap();
-
-        let mut forwarder = test_forwarder(Duration::from_secs(300), Duration::from_secs(300));
-        forwarder.router = router.clone();
-        forwarder.failover_manager = Arc::new(FailoverSwitchManager::new(db));
-        forwarder.max_attempts = 2;
-        let forwarder = Arc::new(forwarder);
-
-        let task = {
-            let forwarder = forwarder.clone();
-            tokio::spawn(async move {
-                forwarder
-                    .forward_with_retry(
-                        &AppType::Claude,
-                        http::Method::POST,
-                        "/v1/messages",
-                        json!({
-                            "model": "claude-test",
-                            "max_tokens": 16,
-                            "messages": [{"role": "user", "content": "hi"}]
-                        }),
-                        HeaderMap::new(),
-                        Extensions::new(),
-                        providers,
-                    )
-                    .await
-            })
-        };
-
-        // 等上游收到探测请求（此时 forward 正挂起等待响应），再模拟客户端断连
-        tokio::time::timeout(Duration::from_secs(30), received_rx.recv())
-            .await
-            .expect("upstream should receive the probe request");
-        task.abort();
-        match task.await {
-            Err(join_err) => assert!(join_err.is_cancelled()),
-            Ok(_) => panic!("forward should still be pending when aborted"),
-        }
-
-        // 名额已归还：下一次请求可以再次探测，且健康计数未被污染
-        let next = router
-            .allow_provider_request("hanging", "claude")
-            .await
-            .expect("provider can be probed again after abort");
-        assert!(next.used_half_open_permit());
-        next.release_neutral();
-        let stats = router
-            .get_circuit_breaker_stats("hanging", "claude")
-            .await
-            .unwrap();
-        assert_eq!(
-            stats.state,
-            crate::proxy::circuit_breaker::CircuitState::HalfOpen
-        );
-
-        upstream.abort();
-    }
-
-    /// Mock upstream that accepts TCP, reads the request, then (optionally after
-    /// `head_after`) sends only a response head with a body that never arrives, or
-    /// nothing at all when `head_after` is None.
-    async fn spawn_stalling_upstream(
-        head_after: Option<Duration>,
-    ) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let _ = socket.read(&mut buf).await;
-                    if let Some(delay) = head_after {
-                        tokio::time::sleep(delay).await;
-                        let _ = socket
-                            .write_all(
-                                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{",
-                            )
-                            .await;
-                    }
-                    // Hold the connection open without ever completing the response.
-                    tokio::time::sleep(Duration::from_secs(600)).await;
-                    drop(socket);
-                });
-            }
-        });
-        (addr, hits)
-    }
-
     fn raw_path_extensions() -> Extensions {
         let mut extensions = Extensions::new();
         extensions.insert(super::super::hyper_client::OriginalHeaderCases {
@@ -3739,12 +3583,12 @@ mod tests {
     #[tokio::test]
     async fn raw_path_streaming_head_stall_fails_over_after_first_byte_timeout() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (stalled_addr, stalled_hits) = spawn_stalling_upstream(None).await;
-        let (backup_addr, backup_hits) =
-            spawn_json_upstream("200 OK", r#"{"type":"message","content":[]}"#).await;
+        let stalled = MockUpstream::always(Reply::Hang).await;
+        let backup =
+            MockUpstream::always(Reply::json(200, r#"{"type":"message","content":[]}"#)).await;
         let providers = vec![
-            claude_provider_with_base_url("stalled", &format!("http://{stalled_addr}")),
-            claude_provider_with_base_url("backup", &format!("http://{backup_addr}")),
+            claude_provider_with_base_url("stalled", &stalled.url()),
+            claude_provider_with_base_url("backup", &backup.url()),
         ];
 
         let mut forwarder = test_forwarder(Duration::from_secs(60), Duration::from_secs(1));
@@ -3769,8 +3613,7 @@ mod tests {
         let elapsed = started.elapsed();
 
         assert!(result.is_ok(), "backup provider should serve the request");
-        assert_eq!(stalled_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(backup_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!((stalled.hits(), backup.hits()), (1, 1));
         assert!(
             elapsed < Duration::from_secs(5),
             "failover must happen after the 1s first-byte timeout, took {elapsed:?}"
@@ -3781,11 +3624,16 @@ mod tests {
     async fn raw_path_non_streaming_head_and_body_share_one_deadline() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         // Head arrives at 0.9T, the body never completes: the attempt must end at ~T.
-        let (addr, _hits) = spawn_stalling_upstream(Some(Duration::from_millis(1800))).await;
-        let providers = vec![claude_provider_with_base_url(
-            "slow",
-            &format!("http://{addr}"),
-        )];
+        // The head arrives after 1.8s, then the declared body never completes.
+        let slow = MockUpstream::always(Reply::after(
+            Duration::from_millis(1800),
+            Reply::Stall(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{"
+                    .to_vec(),
+            ),
+        ))
+        .await;
+        let providers = vec![claude_provider_with_base_url("slow", &slow.url())];
 
         let forwarder = test_forwarder(Duration::from_secs(2), Duration::from_secs(1));
         let started = std::time::Instant::now();

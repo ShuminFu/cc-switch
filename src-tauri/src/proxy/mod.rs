@@ -23,6 +23,8 @@ pub(crate) mod json_canonical;
 pub mod log_codes;
 pub mod media_sanitizer;
 pub mod model_mapper;
+#[cfg(test)]
+mod pipeline_tests;
 pub mod provider_router;
 pub mod providers;
 pub(crate) mod request_body;
@@ -31,6 +33,8 @@ pub(crate) mod server;
 pub mod session;
 pub(crate) mod sse;
 pub(crate) mod switch_lock;
+#[cfg(test)]
+pub(crate) mod test_harness;
 pub mod thinking_budget_rectifier;
 pub mod thinking_optimizer;
 pub mod thinking_rectifier;
