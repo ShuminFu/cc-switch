@@ -60,8 +60,9 @@ async function handleConfigLoadError(
     },
   );
 
-  // exitApp never throws: if exit() is rejected it closes the window instead
-  // (which may only hide it into the tray, see exitApp.ts), so the caller must
+  // exitApp never throws: if exit() and the exit_app command are both rejected
+  // it closes the window instead (which may only hide it into the tray, see
+  // exitApp.ts), so the caller must
   // return rather than go on to render the app over a failed init.
   await exitApp(1);
 }

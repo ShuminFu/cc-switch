@@ -170,6 +170,17 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
     })
 }
 
+/// 以给定退出码退出应用。
+///
+/// 前端 `exitApp` 在 plugin-process 的 `exit` 被拒绝时使用它作为后备：
+/// `app.exit(code)` 发出带退出码的 ExitRequested，走与托盘“退出”相同的清理流程，
+/// 不受 `minimize_to_tray_on_close` 影响（关闭窗口只会隐藏到托盘）。
+#[tauri::command]
+pub fn exit_app(app: AppHandle, code: i32) {
+    log::info!("前端请求退出应用 (code={code})");
+    app.exit(code);
+}
+
 /// 重启应用程序（当 app_config_dir 变更后使用）
 #[tauri::command]
 pub async fn restart_app(app: AppHandle) -> Result<bool, String> {

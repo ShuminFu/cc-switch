@@ -6,6 +6,7 @@ import { server } from "../msw/server";
 
 const exitMock = vi.fn<(code?: number) => Promise<void>>();
 const closeMock = vi.fn<() => Promise<void>>();
+const exitAppCommand = vi.fn<(body: unknown) => Response>();
 
 vi.mock("@tauri-apps/plugin-process", () => ({
   exit: (code?: number) => exitMock(code),
@@ -24,7 +25,12 @@ describe("DatabaseUpgrade", () => {
     exitMock.mockReset();
     closeMock.mockReset();
     closeMock.mockResolvedValue(undefined);
+    exitAppCommand.mockReset();
+    exitAppCommand.mockImplementation(() => HttpResponse.json(null));
     server.use(
+      http.post("http://tauri.local/exit_app", async ({ request }) =>
+        exitAppCommand(await request.json()),
+      ),
       http.post("http://tauri.local/check_app_update_available", () =>
         HttpResponse.json(null),
       ),
@@ -51,11 +57,30 @@ describe("DatabaseUpgrade", () => {
     fireEvent.click(quit);
 
     await waitFor(() => expect(exitMock).toHaveBeenCalledWith(0));
+    expect(exitAppCommand).not.toHaveBeenCalled();
     expect(closeMock).not.toHaveBeenCalled();
   });
 
-  it("Quit falls back to closing the window when exit is rejected", async () => {
+  it("Quit falls back to the exit_app command when exit is rejected", async () => {
     exitMock.mockRejectedValue(new Error("process.exit not allowed"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    renderScreen();
+
+    fireEvent.click(screen.getByRole("button", { name: "dbUpgrade.quit" }));
+
+    await waitFor(() =>
+      expect(exitAppCommand).toHaveBeenCalledWith({ code: 0 }),
+    );
+    expect(exitMock).toHaveBeenCalledWith(0);
+    expect(closeMock).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("Quit closes the window only when exit and exit_app both fail", async () => {
+    exitMock.mockRejectedValue(new Error("process.exit not allowed"));
+    exitAppCommand.mockImplementation(
+      () => new Response("exit_app unavailable", { status: 500 }),
+    );
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     renderScreen();
 
@@ -63,6 +88,7 @@ describe("DatabaseUpgrade", () => {
 
     await waitFor(() => expect(closeMock).toHaveBeenCalledTimes(1));
     expect(exitMock).toHaveBeenCalledWith(0);
+    expect(exitAppCommand).toHaveBeenCalledTimes(1);
     errorSpy.mockRestore();
   });
 });
