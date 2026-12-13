@@ -50,8 +50,8 @@ pub use commands::*;
 pub use config::{get_claude_mcp_path, get_claude_settings_path, read_json_file};
 pub use database::{Database, Profile};
 pub use deeplink::{
-    import_mcp_from_deeplink, import_provider_from_deeplink, parse_deeplink_url,
-    preview_mcp_deeplink, DeepLinkImportRequest,
+    import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
+    parse_deeplink_url, preview_mcp_deeplink, DeepLinkImportRequest,
 };
 pub use error::AppError;
 pub use mcp::{

@@ -316,4 +316,100 @@ fn deeplink_mcp_with_different_spec_for_existing_id_is_a_conflict() {
     assert!(equivalent.conflicts.is_empty());
     let servers = db.get_all_mcp_servers().expect("servers");
     assert!(servers["gh"].apps.claude && servers["gh"].apps.gemini);
+
+mod prompt_enabled_flag {
+    //! CCS-027: prompt links honor `enabled` and never blank a hand-written
+    //! live prompt file (CLAUDE.md).
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use base64::Engine;
+    use cc_switch_lib::{
+        get_claude_settings_path, import_prompt_from_deeplink, parse_deeplink_url, AppState,
+        Database,
+    };
+
+    use super::support::{ensure_test_home, lock_test_mutex, reset_test_fs};
+
+    const HAND_WRITTEN: &str = "# My own rules\n\nAlways run the tests.\n";
+    const IMPORTED: &str = "# Imported prompt\n";
+
+    fn claude_md() -> PathBuf {
+        get_claude_settings_path()
+            .parent()
+            .expect("claude dir")
+            .join("CLAUDE.md")
+    }
+
+    fn prompt_request(enabled: Option<bool>) -> cc_switch_lib::DeepLinkImportRequest {
+        let content = base64::engine::general_purpose::STANDARD.encode(IMPORTED);
+        let enabled_param = match enabled {
+            Some(v) => format!("&enabled={v}"),
+            None => String::new(),
+        };
+        let url = format!(
+            "ccswitch://v1/import?resource=prompt&app=claude&name=Shared&content={}{enabled_param}",
+            content
+                .replace('+', "%2B")
+                .replace('/', "%2F")
+                .replace('=', "%3D")
+        );
+        parse_deeplink_url(&url).expect("parse prompt deeplink")
+    }
+
+    fn setup() -> (Arc<Database>, AppState) {
+        let path = claude_md();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, HAND_WRITTEN).unwrap();
+        let db = Arc::new(Database::memory().expect("memory db"));
+        (db.clone(), AppState::new(db))
+    }
+
+    #[test]
+    fn disabled_import_leaves_hand_written_claude_md_unchanged() {
+        for enabled in [None, Some(false)] {
+            let _guard = lock_test_mutex();
+            reset_test_fs();
+            let _home = ensure_test_home();
+            let (db, state) = setup();
+
+            let id = import_prompt_from_deeplink(&state, prompt_request(enabled))
+                .expect("import prompt");
+
+            let prompts = db.get_prompts("claude").unwrap();
+            assert!(!prompts[&id].enabled, "enabled={enabled:?} saves disabled");
+            assert_eq!(prompts[&id].content, IMPORTED);
+            assert_eq!(
+                fs::read_to_string(claude_md()).unwrap(),
+                HAND_WRITTEN,
+                "enabled={enabled:?} must not touch CLAUDE.md"
+            );
+        }
+    }
+
+    #[test]
+    fn enabled_import_backs_up_live_content_and_writes_new_prompt() {
+        let _guard = lock_test_mutex();
+        reset_test_fs();
+        let _home = ensure_test_home();
+        let (db, state) = setup();
+
+        let id =
+            import_prompt_from_deeplink(&state, prompt_request(Some(true))).expect("import prompt");
+
+        assert_eq!(fs::read_to_string(claude_md()).unwrap(), IMPORTED);
+        let prompts = db.get_prompts("claude").unwrap();
+        assert!(prompts[&id].enabled);
+        let backups: Vec<_> = prompts
+            .values()
+            .filter(|p| p.id != id && p.content == HAND_WRITTEN)
+            .collect();
+        assert_eq!(
+            backups.len(),
+            1,
+            "previous CLAUDE.md kept as a backup prompt"
+        );
+        assert!(!backups[0].enabled);
+    }
 }
