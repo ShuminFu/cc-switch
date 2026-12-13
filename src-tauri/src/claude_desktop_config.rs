@@ -1054,6 +1054,18 @@ fn read_json_or_empty(path: &Path) -> Result<Value, AppError> {
     }
 }
 
+/// Every file a provider apply may write on this platform (errors on unsupported
+/// platforms, like [`apply_provider`]).
+pub(crate) fn live_file_paths() -> Result<Vec<PathBuf>, AppError> {
+    let paths = current_platform_paths()?;
+    Ok(vec![
+        paths.normal_config_path,
+        paths.threep_config_path,
+        paths.profile_path,
+        paths.meta_path,
+    ])
+}
+
 fn snapshot_files(paths: &ClaudeDesktopPaths) -> Result<Vec<FileSnapshot>, AppError> {
     [
         &paths.normal_config_path,

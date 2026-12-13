@@ -33,7 +33,7 @@ pub(crate) use live::sanitize_claude_settings_for_live;
 pub(crate) use live::{
     build_effective_settings_with_common_config, normalize_provider_common_config_for_storage,
     provider_exists_in_live_config, strip_common_config_from_live_settings,
-    sync_current_provider_for_app_to_live, write_live_with_common_config,
+    sync_current_provider_for_app_to_live, write_live_then_commit, write_live_with_common_config,
 };
 
 // Internal re-exports
@@ -893,6 +893,162 @@ command = "legacy-cmd"
             extracted.contains("web_search = \"enabled\""),
             "a user-set web_search value is a shareable preference, got: {extracted}"
         );
+    }
+
+    fn gemini_provider(id: &str, key: Option<&str>) -> Provider {
+        let mut env = serde_json::Map::new();
+        env.insert(
+            "GOOGLE_GEMINI_BASE_URL".into(),
+            json!(format!("https://{id}.example")),
+        );
+        if let Some(key) = key {
+            env.insert("GEMINI_API_KEY".into(), json!(key));
+        }
+        Provider::with_id(
+            id.into(),
+            format!("Gemini {id}"),
+            json!({ "env": env, "config": {} }),
+            None,
+        )
+    }
+
+    fn read_bytes(path: &Path) -> Option<Vec<u8>> {
+        fs::read(path).ok()
+    }
+
+    fn gemini_live_bytes() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        (
+            read_bytes(&crate::gemini_config::get_gemini_env_path()),
+            read_bytes(&crate::gemini_config::get_gemini_settings_path()),
+        )
+    }
+
+    #[test]
+    #[serial]
+    fn failed_gemini_switch_keeps_current_and_live_files() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        db.save_provider("gemini", &gemini_provider("a", Some("key-a")))
+            .unwrap();
+        db.save_provider("gemini", &gemini_provider("b", None))
+            .unwrap();
+        ProviderService::switch(&state, AppType::Gemini, "a").expect("switch to a");
+        // 用户在 live 中手动改过注释/格式：失败的切换也不得改动任何字节
+        let settings_path = crate::gemini_config::get_gemini_settings_path();
+        fs::write(&settings_path, "{\n  // mine\n  \"ui\": {}\n}\n").unwrap();
+        let before = gemini_live_bytes();
+        assert!(before.0.is_some());
+
+        ProviderService::switch(&state, AppType::Gemini, "b")
+            .expect_err("switching to a provider without GEMINI_API_KEY must fail");
+
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Gemini).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            db.get_current_provider("gemini").unwrap().as_deref(),
+            Some("a")
+        );
+        assert_eq!(gemini_live_bytes(), before);
+        // b's row must not have absorbed a's live credentials
+        let b = db.get_provider_by_id("b", "gemini").unwrap().unwrap();
+        assert!(b.settings_config["env"].get("GEMINI_API_KEY").is_none());
+    }
+
+    #[test]
+    #[serial]
+    fn switch_restores_live_files_when_db_commit_fails() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        let provider = |id: &str| {
+            Provider::with_id(
+                id.into(),
+                format!("Claude {id}"),
+                json!({ "env": {
+                    "ANTHROPIC_AUTH_TOKEN": format!("token-{id}"),
+                    "ANTHROPIC_BASE_URL": format!("https://{id}.example")
+                }}),
+                None,
+            )
+        };
+        db.save_provider("claude", &provider("a")).unwrap();
+        db.save_provider("claude", &provider("b")).unwrap();
+        ProviderService::switch(&state, AppType::Claude, "a").expect("switch to a");
+        let live_path = get_claude_settings_path();
+        let before = fs::read(&live_path).expect("live written");
+
+        {
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch(
+                "CREATE TRIGGER fail_current_b BEFORE UPDATE OF is_current ON providers
+                 WHEN NEW.id = 'b' AND NEW.is_current = 1
+                 BEGIN SELECT RAISE(ABORT, 'forced commit failure'); END;",
+            )
+            .unwrap();
+        }
+
+        let err = ProviderService::switch(&state, AppType::Claude, "b")
+            .expect_err("DB commit failure must fail the switch");
+        assert!(err.to_string().contains("forced commit failure"), "{err}");
+
+        assert_eq!(fs::read(&live_path).unwrap(), before, "live restored");
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some("a"),
+            "local current rolled back"
+        );
+        assert_eq!(
+            db.get_current_provider("claude").unwrap().as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn add_first_provider_with_failing_live_write_marks_nothing_current() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        ProviderService::add(&state, AppType::Gemini, gemini_provider("b", None), true)
+            .expect_err("live write must fail without GEMINI_API_KEY");
+
+        assert_eq!(db.get_current_provider("gemini").unwrap(), None);
+        assert_eq!(
+            gemini_live_bytes(),
+            (None, None),
+            "no live files left behind"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn update_current_provider_with_failing_live_write_keeps_row() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        db.save_provider("gemini", &gemini_provider("a", Some("key-a")))
+            .unwrap();
+        ProviderService::switch(&state, AppType::Gemini, "a").expect("switch to a");
+        let row_before = db.get_provider_by_id("a", "gemini").unwrap().unwrap();
+        let live_before = gemini_live_bytes();
+
+        ProviderService::update(&state, AppType::Gemini, None, gemini_provider("a", None))
+            .expect_err("live write must fail without GEMINI_API_KEY");
+
+        let row_after = db.get_provider_by_id("a", "gemini").unwrap().unwrap();
+        assert_eq!(row_after.settings_config, row_before.settings_config);
+        assert_eq!(gemini_live_bytes(), live_before);
     }
 
     #[tokio::test]
@@ -2013,11 +2169,11 @@ impl ProviderService {
             Self::set_provider_live_config_managed(&mut provider, add_to_live);
         }
 
-        // Save to database
-        state.db.save_provider(app_type.as_str(), &provider)?;
-
         // Additive mode apps (OpenCode, OpenClaw): optionally write to live config.
         if app_type.is_additive_mode() {
+            // Save to database
+            state.db.save_provider(app_type.as_str(), &provider)?;
+
             // OMO / OMO Slim providers use exclusive mode and write to dedicated config file.
             if matches!(app_type, AppType::OpenCode)
                 && matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim"))
@@ -2036,11 +2192,17 @@ impl ProviderService {
         // For other apps: Check if sync is needed (if this is current provider, or no current provider)
         let current = state.db.get_current_provider(app_type.as_str())?;
         if current.is_none() {
-            // No current provider, set as current and sync
-            state
-                .db
-                .set_current_provider(app_type.as_str(), &provider.id)?;
-            write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
+            // No current provider: write live first, then persist the row and mark it
+            // current. A failed live write leaves the DB untouched and the live files
+            // restored, so no provider is left marked current without being applied.
+            write_live_then_commit(state.db.as_ref(), &app_type, &provider, || {
+                state.db.save_provider(app_type.as_str(), &provider)?;
+                state
+                    .db
+                    .set_current_provider(app_type.as_str(), &provider.id)
+            })?;
+        } else {
+            state.db.save_provider(app_type.as_str(), &provider)?;
         }
 
         Ok(true)
@@ -2195,15 +2357,14 @@ impl ProviderService {
             return Ok(true);
         }
 
-        // Save to database
-        state.db.save_provider(app_type.as_str(), &provider)?;
-
         // For other apps: Check if this is current provider (use effective current, not just DB)
         let effective_current =
             crate::settings::get_effective_current_provider(&state.db, &app_type)?;
         let is_current = effective_current.as_deref() == Some(provider.id.as_str());
 
-        if is_current {
+        if !is_current {
+            state.db.save_provider(app_type.as_str(), &provider)?;
+        } else {
             // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
             // - 不直接走普通 Live 写入逻辑
             // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
@@ -2221,6 +2382,7 @@ impl ProviderService {
             let should_sync_via_proxy = has_live_backup || live_taken_over;
 
             if should_sync_via_proxy {
+                state.db.save_provider(app_type.as_str(), &provider)?;
                 if matches!(app_type, AppType::ClaudeDesktop) {
                     write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
                 } else {
@@ -2256,7 +2418,11 @@ impl ProviderService {
                     }
                 }
             } else {
-                write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
+                // 先写 live 再保存行：live 写入失败时行保持不变，live 从快照恢复，
+                // 避免下次切走时回填把旧 live 覆盖进用户刚保存的编辑。
+                write_live_then_commit(state.db.as_ref(), &app_type, &provider, || {
+                    state.db.save_provider(app_type.as_str(), &provider)
+                })?;
                 // 重写 live 后只重投影本应用的 MCP：全量 sync_all_enabled 会把
                 // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）牵连进保存
                 // 流程。走到这里 DB 与 live 都已按新配置落盘，保存事实上已
@@ -2534,6 +2700,7 @@ impl ProviderService {
         }
 
         let mut result = SwitchResult::default();
+        let mut backfill: Option<Provider> = None;
 
         // Backfill: Backfill current live config to current provider
         // Use effective current provider (validated existence) to ensure backfill targets valid provider
@@ -2579,31 +2746,36 @@ impl ProviderService {
                                     &current_provider,
                                     live_config,
                                 );
-                            if let Err(e) =
-                                state.db.save_provider(app_type.as_str(), &current_provider)
-                            {
-                                log::warn!("Backfill failed: {e}");
-                                result
-                                    .warnings
-                                    .push(format!("backfill_failed:{current_id}"));
-                            }
+                            // 回填行延后到切换提交成功后再保存：切换失败时 live 仍是
+                            // 当前供应商的配置，下次切走会重新回填。
+                            backfill = Some(current_provider);
                         }
                     }
                 }
             }
         }
 
-        // Additive mode apps skip setting is_current (no such concept)
-        if !app_type.is_additive_mode() {
-            // Update local settings (device-level, takes priority)
-            crate::settings::set_current_provider(&app_type, Some(id))?;
-
-            // Update database is_current (as default for new devices)
-            state.db.set_current_provider(app_type.as_str(), id)?;
+        if app_type.is_additive_mode() {
+            // Additive mode apps skip setting is_current (no such concept)
+            write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+        } else {
+            // Write live first (write_gemini_live performs the strict per-app checks),
+            // then commit the current provider. Any failure restores the previous
+            // live files from a snapshot and leaves both current-provider stores as
+            // they were, so the UI never shows a provider the CLI is not using.
+            write_live_then_commit(state.db.as_ref(), &app_type, provider, || {
+                Self::commit_current_provider(state, &app_type, id)
+            })?;
         }
 
-        // Sync to live (write_gemini_live handles security flag internally for Gemini)
-        write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+        if let Some(current_provider) = backfill {
+            if let Err(e) = state.db.save_provider(app_type.as_str(), &current_provider) {
+                log::warn!("Backfill failed: {e}");
+                result
+                    .warnings
+                    .push(format!("backfill_failed:{}", current_provider.id));
+            }
+        }
 
         // Hermes is additive, so "switching" doesn't overwrite a live config file
         // — we instead update the top-level `model:` section to point at this
@@ -2671,6 +2843,29 @@ impl ProviderService {
         }
 
         Ok(result)
+    }
+
+    /// Persist `id` as current in device settings (takes priority) and the DB
+    /// (default for new devices). If the DB step fails, device settings are rolled back.
+    fn commit_current_provider(
+        state: &AppState,
+        app_type: &AppType,
+        id: &str,
+    ) -> Result<(), AppError> {
+        let previous_local = crate::settings::get_current_provider(app_type);
+        crate::settings::set_current_provider(app_type, Some(id))?;
+        if let Err(err) = state.db.set_current_provider(app_type.as_str(), id) {
+            if let Err(rollback_err) =
+                crate::settings::set_current_provider(app_type, previous_local.as_deref())
+            {
+                log::error!(
+                    "Failed to roll back local current provider for {}: {rollback_err}",
+                    app_type.as_str()
+                );
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Sync current provider to live configuration (re-export)

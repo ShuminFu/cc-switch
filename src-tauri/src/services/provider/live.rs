@@ -2,8 +2,6 @@
 //!
 //! Handles reading and writing live configuration files for Claude, Codex, and Gemini.
 
-use std::collections::HashMap;
-
 use serde_json::{json, Value};
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -937,77 +935,97 @@ pub(crate) fn normalize_provider_common_config_for_storage(
     Ok(())
 }
 
-/// Live configuration snapshot for backup/restore
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) enum LiveSnapshot {
-    Claude {
-        settings: Option<Value>,
-    },
-    Codex {
-        auth: Option<Value>,
-        config: Option<String>,
-    },
-    Gemini {
-        env: Option<HashMap<String, String>>,
-        config: Option<Value>,
-    },
+/// Byte-exact copy of every live file a provider write for one app may touch.
+///
+/// Used to commit "write live, then persist current provider" atomically: if the
+/// live write or the later commit fails, [`LiveSnapshot::restore`] puts every file
+/// back exactly as it was (or removes files that did not exist).
+pub(crate) struct LiveSnapshot {
+    files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
 }
 
 impl LiveSnapshot {
-    #[allow(dead_code)]
-    pub(crate) fn restore(&self) -> Result<(), AppError> {
-        match self {
-            LiveSnapshot::Claude { settings } => {
-                let path = get_claude_settings_path();
-                if let Some(value) = settings {
-                    write_json_file(&path, value)?;
-                } else if path.exists() {
-                    delete_file(&path)?;
-                }
-            }
-            LiveSnapshot::Codex { auth, config } => {
-                let auth_path = get_codex_auth_path();
-                let config_path = get_codex_config_path();
-                if let Some(value) = auth {
-                    write_json_file(&auth_path, value)?;
-                } else if auth_path.exists() {
-                    delete_file(&auth_path)?;
-                }
-
-                if let Some(text) = config {
-                    crate::config::write_text_file(&config_path, text)?;
-                } else if config_path.exists() {
-                    delete_file(&config_path)?;
-                }
-            }
-            LiveSnapshot::Gemini { env, .. } => {
-                use crate::gemini_config::{
-                    get_gemini_env_path, get_gemini_settings_path, write_gemini_env_atomic,
+    pub(crate) fn capture(app_type: &AppType) -> Result<Self, AppError> {
+        let paths = match app_type {
+            AppType::Claude => vec![get_claude_settings_path()],
+            AppType::Codex => vec![
+                get_codex_auth_path(),
+                get_codex_config_path(),
+                crate::codex_config::get_codex_model_catalog_path(),
+            ],
+            AppType::Gemini => vec![
+                crate::gemini_config::get_gemini_env_path(),
+                crate::gemini_config::get_gemini_settings_path(),
+            ],
+            AppType::GrokBuild => vec![crate::grok_config::get_grok_config_path()],
+            AppType::ClaudeDesktop => crate::claude_desktop_config::live_file_paths()?,
+            // Additive apps share one file across providers and never commit a
+            // "current" provider; they are not snapshotted here.
+            _ => Vec::new(),
+        };
+        let files = paths
+            .into_iter()
+            .map(|path| {
+                let content = if path.exists() {
+                    Some(std::fs::read(&path).map_err(|e| AppError::io(&path, e))?)
+                } else {
+                    None
                 };
-                let path = get_gemini_env_path();
-                if let Some(env_map) = env {
-                    write_gemini_env_atomic(env_map)?;
-                } else if path.exists() {
-                    delete_file(&path)?;
-                }
+                Ok((path, content))
+            })
+            .collect::<Result<_, AppError>>()?;
+        Ok(Self { files })
+    }
 
-                let settings_path = get_gemini_settings_path();
-                match self {
-                    LiveSnapshot::Gemini {
-                        config: Some(cfg), ..
-                    } => {
-                        write_json_file(&settings_path, cfg)?;
+    pub(crate) fn restore(&self) -> Result<(), AppError> {
+        for (path, content) in &self.files {
+            match content {
+                Some(bytes) => {
+                    let unchanged = std::fs::read(path).is_ok_and(|current| &current == bytes);
+                    if !unchanged {
+                        crate::config::atomic_write(path, bytes)?;
                     }
-                    LiveSnapshot::Gemini { config: None, .. } if settings_path.exists() => {
-                        delete_file(&settings_path)?;
-                    }
-                    _ => {}
                 }
+                None if path.exists() => delete_file(path)?,
+                None => {}
             }
         }
         Ok(())
     }
+}
+
+/// Write `provider` to the app's live files, then run `commit` (persisting the
+/// current provider / row). If either step fails, the live files are restored
+/// byte for byte from a snapshot taken before the write.
+pub(crate) fn write_live_then_commit(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+    commit: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    let snapshot = LiveSnapshot::capture(app_type)?;
+    let rollback = |err: AppError| -> AppError {
+        match snapshot.restore() {
+            Ok(()) => err,
+            Err(restore_err) => {
+                log::error!(
+                    "Failed to restore {} live config after error: {restore_err}",
+                    app_type.as_str()
+                );
+                AppError::Message(format!(
+                    "{err}; additionally failed to restore the previous live config: {restore_err}"
+                ))
+            }
+        }
+    };
+
+    if let Err(err) = write_live_with_common_config(db, app_type, provider) {
+        return Err(rollback(err));
+    }
+    if let Err(err) = commit() {
+        return Err(rollback(err));
+    }
+    Ok(())
 }
 
 /// Write live configuration snapshot for a provider

@@ -11,6 +11,7 @@ import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import {
   invalidateAfterProviderChange,
   invalidateSettings,
+  providerKeys,
   sessionKeys,
   usageKeys,
 } from "@/lib/query/keys";
@@ -212,6 +213,16 @@ export const useSwitchProviderMutation = (appId: AppId) => {
   return useMutation({
     mutationFn: async (providerId: string): Promise<SwitchResult> => {
       return await providersApi.switch(providerId, appId);
+    },
+    // A failed switch must refetch too: the backend keeps (or rolls back to)
+    // the real current provider, and the list must show it rather than a
+    // stale guess. Successful switches refetch via invalidateAfterProviderChange.
+    onSettled: async (_data, error) => {
+      if (error) {
+        await queryClient.invalidateQueries({
+          queryKey: providerKeys.list(appId),
+        });
+      }
     },
     onSuccess: async () => {
       await invalidateAfterProviderChange(queryClient, appId);
