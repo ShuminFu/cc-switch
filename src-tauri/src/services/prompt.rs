@@ -15,6 +15,53 @@ fn get_unix_timestamp() -> Result<i64, AppError> {
         .map_err(|e| AppError::Message(format!("Failed to get system time: {e}")))
 }
 
+/// Read the live prompt file; `None` when it does not exist.
+fn read_live_prompt(path: &std::path::Path) -> Result<Option<String>, AppError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|e| AppError::io(path, e))
+}
+
+/// Save `live_content` as a new disabled `backup-<ts>` prompt, unless some
+/// prompt already holds the same text.
+fn backup_live_prompt(
+    state: &AppState,
+    app: &AppType,
+    prompts: &IndexMap<String, Prompt>,
+    live_content: String,
+) -> Result<(), AppError> {
+    if prompts
+        .values()
+        .any(|p| p.content.trim() == live_content.trim())
+    {
+        return Ok(());
+    }
+    let timestamp = get_unix_timestamp()?;
+    let mut backup_id = format!("backup-{timestamp}");
+    let mut suffix = 1;
+    while prompts.contains_key(&backup_id) {
+        backup_id = format!("backup-{timestamp}-{suffix}");
+        suffix += 1;
+    }
+    let backup_prompt = Prompt {
+        id: backup_id.clone(),
+        name: format!(
+            "原始提示词 {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M")
+        ),
+        content: live_content,
+        description: Some("自动备份的原始提示词".to_string()),
+        enabled: false,
+        created_at: Some(timestamp),
+        updated_at: Some(timestamp),
+    };
+    log::info!("回填 live 提示词内容，创建备份: {backup_id}");
+    state.db.save_prompt(app.as_str(), &backup_prompt)
+}
+
 pub struct PromptService;
 
 impl PromptService {
@@ -25,33 +72,77 @@ impl PromptService {
         state.db.get_prompts(app.as_str())
     }
 
+    /// Save a prompt and keep the live prompt file (CLAUDE.md / AGENTS.md ...) in step.
+    ///
+    /// The live file is only touched when the saved prompt is, or was, the
+    /// enabled one; saving any other disabled prompt (new, edited or deep-linked)
+    /// never modifies it. External edits to the live file are never dropped:
+    /// - disabling the enabled prompt first backfills the live text into it;
+    /// - saving the enabled prompt keeps diverged live text as a backup prompt.
     pub fn upsert_prompt(
         state: &AppState,
         app: AppType,
-        _id: &str,
-        prompt: Prompt,
+        id: &str,
+        mut prompt: Prompt,
     ) -> Result<(), AppError> {
-        // 检查是否为已启用的提示词
-        let is_enabled = prompt.enabled;
+        if id != prompt.id {
+            return Err(AppError::InvalidInput(format!(
+                "提示词 id 不一致: {id} != {}",
+                prompt.id
+            )));
+        }
 
+        let prompts = state.db.get_prompts(app.as_str())?;
+        let previous = prompts.get(id);
+        let was_enabled = previous.is_some_and(|p| p.enabled);
+
+        if prompt.enabled && !was_enabled {
+            // Becoming the enabled prompt: reuse enable_prompt (backfill + exclusivity).
+            prompt.enabled = false;
+            state.db.save_prompt(app.as_str(), &prompt)?;
+            return Self::enable_prompt(state, app, id);
+        }
+
+        if !was_enabled {
+            // Disabled before and after: the live file belongs to someone else.
+            state.db.save_prompt(app.as_str(), &prompt)?;
+            return Ok(());
+        }
+
+        let target_path = prompt_file_path(&app)?;
+        let stored_content = previous.map(|p| p.content.as_str()).unwrap_or_default();
+        let external_edit = read_live_prompt(&target_path)?
+            .filter(|live| !live.trim().is_empty() && live.trim() != stored_content.trim());
+
+        if prompt.enabled {
+            // Saving the enabled prompt: keep external edits as a backup prompt.
+            if let Some(live) = external_edit {
+                backup_live_prompt(state, &app, &prompts, live)?;
+            }
+            state.db.save_prompt(app.as_str(), &prompt)?;
+            write_text_file(&target_path, &prompt.content)?;
+            return Ok(());
+        }
+
+        // Disabling the enabled prompt: backfill external edits before clearing.
+        if let Some(live) = external_edit {
+            if prompt.content.trim() == stored_content.trim() {
+                log::info!("回填 live 提示词内容到即将禁用的提示词: {id}");
+                prompt.content = live;
+                prompt.updated_at = Some(get_unix_timestamp()?);
+            } else {
+                backup_live_prompt(state, &app, &prompts, live)?;
+            }
+        }
         state.db.save_prompt(app.as_str(), &prompt)?;
 
-        if is_enabled {
-            // 启用提示词：写入内容到文件
-            let target_path = prompt_file_path(&app)?;
-            write_text_file(&target_path, &prompt.content)?;
-        } else {
-            // 禁用提示词：检查是否还有其他已启用的提示词
-            let prompts = state.db.get_prompts(app.as_str())?;
-            let any_enabled = prompts.values().any(|p| p.enabled);
-
-            if !any_enabled {
-                // 所有提示词都已禁用，清空文件
-                let target_path = prompt_file_path(&app)?;
-                if target_path.exists() {
-                    write_text_file(&target_path, "")?;
-                }
-            }
+        let any_enabled = state
+            .db
+            .get_prompts(app.as_str())?
+            .values()
+            .any(|p| p.enabled);
+        if !any_enabled && target_path.exists() {
+            write_text_file(&target_path, "")?;
         }
 
         Ok(())
@@ -91,30 +182,7 @@ impl PromptService {
                         state.db.save_prompt(app.as_str(), enabled_prompt)?;
                     } else {
                         // 没有已启用的提示词，则创建一次备份（避免重复备份）
-                        let content_exists = prompts
-                            .values()
-                            .any(|p| p.content.trim() == live_content.trim());
-                        if !content_exists {
-                            let timestamp = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs() as i64;
-                            let backup_id = format!("backup-{timestamp}");
-                            let backup_prompt = Prompt {
-                                id: backup_id.clone(),
-                                name: format!(
-                                    "原始提示词 {}",
-                                    chrono::Local::now().format("%Y-%m-%d %H:%M")
-                                ),
-                                content: live_content,
-                                description: Some("自动备份的原始提示词".to_string()),
-                                enabled: false,
-                                created_at: Some(timestamp),
-                                updated_at: Some(timestamp),
-                            };
-                            log::info!("回填 live 提示词内容，创建备份: {backup_id}");
-                            state.db.save_prompt(app.as_str(), &backup_prompt)?;
-                        }
+                        backup_live_prompt(state, &app, &prompts, live_content)?;
                     }
                 }
             }
@@ -238,5 +306,147 @@ impl PromptService {
 
         log::info!("自动导入完成: {}", app.as_str());
         Ok(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::Database;
+    use std::sync::Arc;
+
+    struct Fixture {
+        _home: crate::test_support::TestHome,
+        state: AppState,
+        live: std::path::PathBuf,
+    }
+
+    fn fixture(app: AppType) -> Fixture {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let live = prompt_file_path(&app).unwrap();
+        std::fs::create_dir_all(live.parent().unwrap()).unwrap();
+        Fixture {
+            _home: home,
+            state,
+            live,
+        }
+    }
+
+    fn prompt(id: &str, content: &str, enabled: bool) -> Prompt {
+        Prompt {
+            id: id.to_string(),
+            name: id.to_string(),
+            content: content.to_string(),
+            description: None,
+            enabled,
+            created_at: Some(1),
+            updated_at: Some(1),
+        }
+    }
+
+    fn stored(f: &Fixture, app: &AppType) -> IndexMap<String, Prompt> {
+        f.state.db.get_prompts(app.as_str()).unwrap()
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn saving_disabled_prompts_never_touches_live_file() {
+        let f = fixture(AppType::Codex);
+        let handwritten = "# my AGENTS.md\n\nhand written\n";
+        std::fs::write(&f.live, handwritten).unwrap();
+
+        PromptService::upsert_prompt(&f.state, AppType::Codex, "p1", prompt("p1", "first", false))
+            .unwrap();
+        PromptService::upsert_prompt(
+            &f.state,
+            AppType::Codex,
+            "p1",
+            prompt("p1", "edited", false),
+        )
+        .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&f.live).unwrap(), handwritten);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn disabling_enabled_prompt_backfills_external_edits_then_clears() {
+        let f = fixture(AppType::Claude);
+        PromptService::upsert_prompt(&f.state, AppType::Claude, "p", prompt("p", "base", false))
+            .unwrap();
+        PromptService::enable_prompt(&f.state, AppType::Claude, "p").unwrap();
+        assert_eq!(std::fs::read_to_string(&f.live).unwrap(), "base");
+
+        // Claude Code's memory feature appends to CLAUDE.md.
+        std::fs::write(&f.live, "base\n- remember this\n").unwrap();
+
+        let mut current = stored(&f, &AppType::Claude)["p"].clone();
+        current.enabled = false;
+        PromptService::upsert_prompt(&f.state, AppType::Claude, "p", current).unwrap();
+
+        let prompts = stored(&f, &AppType::Claude);
+        assert_eq!(prompts["p"].content, "base\n- remember this\n");
+        assert!(!prompts["p"].enabled);
+        assert_eq!(std::fs::read_to_string(&f.live).unwrap(), "");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn saving_enabled_prompt_keeps_diverged_live_text_as_backup() {
+        let f = fixture(AppType::Claude);
+        PromptService::upsert_prompt(&f.state, AppType::Claude, "p", prompt("p", "v1", false))
+            .unwrap();
+        PromptService::enable_prompt(&f.state, AppType::Claude, "p").unwrap();
+        std::fs::write(&f.live, "v1 plus external edit").unwrap();
+
+        PromptService::upsert_prompt(&f.state, AppType::Claude, "p", prompt("p", "v2", true))
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&f.live).unwrap(), "v2");
+        let prompts = stored(&f, &AppType::Claude);
+        let backup = prompts
+            .values()
+            .find(|p| p.id.starts_with("backup-"))
+            .expect("backup prompt for the external edit");
+        assert_eq!(backup.content, "v1 plus external edit");
+        assert!(!backup.enabled);
+        assert!(prompts["p"].enabled);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn deep_link_import_without_enable_leaves_live_file_alone() {
+        use base64::Engine;
+
+        let f = fixture(AppType::Codex);
+        std::fs::write(&f.live, "keep me").unwrap();
+        let request = crate::deeplink::DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "prompt".to_string(),
+            app: Some("codex".to_string()),
+            name: Some("Linked".to_string()),
+            content: Some(base64::engine::general_purpose::STANDARD.encode("from link")),
+            enabled: Some(false),
+            ..Default::default()
+        };
+        crate::deeplink::import_prompt_from_deeplink(&f.state, request).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&f.live).unwrap(), "keep me");
+        assert!(stored(&f, &AppType::Codex)
+            .values()
+            .any(|p| p.content == "from link" && !p.enabled));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn mismatched_id_is_rejected() {
+        let f = fixture(AppType::Claude);
+        let err =
+            PromptService::upsert_prompt(&f.state, AppType::Claude, "a", prompt("b", "x", false))
+                .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)));
+        assert!(stored(&f, &AppType::Claude).is_empty());
     }
 }
