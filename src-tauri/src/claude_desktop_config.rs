@@ -1217,7 +1217,7 @@ fn meta_has_profile_entry(path: &Path) -> bool {
         })
 }
 
-fn is_supported_platform() -> bool {
+pub(crate) fn is_supported_platform() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
@@ -1319,7 +1319,7 @@ fn proxy_origin_from_parts(listen_address: &str, listen_port: u16) -> String {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn unsupported_platform_error() -> AppError {
+pub(crate) fn unsupported_platform_error() -> AppError {
     AppError::localized(
         "claude_desktop.unsupported_platform",
         "当前平台暂不支持 Claude Desktop 3P 配置。第一阶段仅支持 macOS 和 Windows。",

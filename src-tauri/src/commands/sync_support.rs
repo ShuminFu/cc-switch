@@ -9,9 +9,10 @@ use crate::store::AppState;
 ///
 /// 使用应用托管的 [`AppState`]（而不是新建一个），以共享正在运行的代理服务与切换锁。
 pub(crate) fn run_post_import_sync(state: &AppState) -> Result<(), AppError> {
-    ProviderService::sync_current_to_live(state)?;
+    // live 同步失败（已按应用聚合）也要重载设置，再把同步错误交给调用方作为警告
+    let sync_result = ProviderService::sync_current_to_live(state);
     settings::reload_settings()?;
-    Ok(())
+    sync_result
 }
 
 fn post_sync_warning<E: std::fmt::Display>(err: E) -> String {
@@ -57,6 +58,50 @@ pub(crate) fn success_payload_with_warning(backup_id: String, warning: Option<St
 mod tests {
     use super::{attach_warning, post_sync_warning_from_result};
     use serde_json::json;
+
+    #[test]
+    #[serial_test::serial]
+    fn run_post_import_sync_reloads_settings_even_when_live_sync_fails() {
+        use crate::app_config::AppType;
+        use crate::provider::Provider;
+        use std::sync::Arc;
+
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().unwrap();
+        let db = Arc::new(crate::Database::memory().unwrap());
+        let state = crate::store::AppState::new(db.clone());
+        // Gemini current provider without GEMINI_API_KEY: its live sync fails
+        db.save_provider(
+            "gemini",
+            &Provider::with_id(
+                "nokey".into(),
+                "No key".into(),
+                json!({
+                    "env": { "GOOGLE_GEMINI_BASE_URL": "https://relay.example" },
+                    "config": {}
+                }),
+                None,
+            ),
+        )
+        .unwrap();
+        db.set_current_provider("gemini", "nokey").unwrap();
+
+        // 磁盘上的设置（例如刚恢复的备份）与内存不同：必须被重新加载
+        let settings_dir = home.path().join(".cc-switch");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        std::fs::write(
+            settings_dir.join("settings.json"),
+            r#"{ "currentProviderClaude": "from-disk" }"#,
+        )
+        .unwrap();
+
+        let err = super::run_post_import_sync(&state).expect_err("gemini sync fails");
+        assert!(err.to_string().contains("gemini"), "{err}");
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some("from-disk")
+        );
+    }
 
     #[test]
     fn post_sync_warning_from_result_returns_none_on_success() {

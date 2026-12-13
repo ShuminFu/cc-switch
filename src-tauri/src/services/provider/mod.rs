@@ -1051,6 +1051,175 @@ command = "legacy-cmd"
         assert_eq!(gemini_live_bytes(), live_before);
     }
 
+    fn codex_provider(id: &str) -> Provider {
+        Provider::with_id(
+            id.into(),
+            format!("Codex {id}"),
+            json!({
+                "auth": { "OPENAI_API_KEY": format!("key-{id}") },
+                "config": format!(
+                    "model_provider = \"{id}\"\nmodel = \"gpt-5\"\n\n[model_providers.{id}]\nname = \"{id}\"\nbase_url = \"https://{id}.example/v1\"\nwire_api = \"responses\"\n"
+                ),
+            }),
+            None,
+        )
+    }
+
+    fn set_current(db: &Database, app: AppType, id: &str) {
+        db.set_current_provider(app.as_str(), id).unwrap();
+        crate::settings::set_current_provider(&app, Some(id)).unwrap();
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    #[serial]
+    fn sync_current_to_live_skips_unsupported_claude_desktop_and_syncs_the_rest() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        // 例如从 macOS 设备同步下来的 Claude Desktop 当前供应商
+        let desktop = Provider::with_id(
+            "desktop".into(),
+            "Desktop".into(),
+            json!({ "env": {} }),
+            None,
+        );
+        db.save_provider("claude-desktop", &desktop).unwrap();
+        set_current(&db, AppType::ClaudeDesktop, "desktop");
+        db.save_provider("codex", &codex_provider("relay")).unwrap();
+        set_current(&db, AppType::Codex, "relay");
+        db.save_provider("gemini", &gemini_provider("g", Some("key-g")))
+            .unwrap();
+        set_current(&db, AppType::Gemini, "g");
+
+        db.save_mcp_server(&crate::app_config::McpServer {
+            id: "echo".into(),
+            name: "Echo".into(),
+            server: json!({ "type": "stdio", "command": "echo" }),
+            apps: crate::app_config::McpApps {
+                gemini: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        })
+        .unwrap();
+
+        let ssot = crate::services::skill::SkillService::get_ssot_dir().unwrap();
+        fs::create_dir_all(ssot.join("demo")).unwrap();
+        fs::write(ssot.join("demo/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        db.save_skill(&crate::app_config::InstalledSkill {
+            id: "local:demo".into(),
+            name: "demo".into(),
+            description: None,
+            directory: "demo".into(),
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: crate::app_config::SkillApps {
+                codex: true,
+                ..Default::default()
+            },
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        })
+        .unwrap();
+
+        sync_current_to_live(&state).expect("unsupported Claude Desktop is skipped, not an error");
+
+        let auth: serde_json::Value =
+            read_json_file(&crate::codex_config::get_codex_auth_path()).expect("codex auth");
+        assert_eq!(auth["OPENAI_API_KEY"], "key-relay");
+        let env = fs::read_to_string(crate::gemini_config::get_gemini_env_path()).unwrap();
+        assert!(env.contains("GEMINI_API_KEY=key-g"), "{env}");
+        let settings =
+            fs::read_to_string(crate::gemini_config::get_gemini_settings_path()).unwrap();
+        assert!(settings.contains("\"echo\""), "MCP synced: {settings}");
+        let skill_dir =
+            crate::services::skill::SkillService::get_app_skills_dir(&AppType::Codex).unwrap();
+        assert!(skill_dir.join("demo/SKILL.md").exists(), "skill synced");
+    }
+
+    #[test]
+    #[serial]
+    fn sync_current_to_live_names_every_failed_app() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        db.save_provider(
+            "claude",
+            &Provider::with_id(
+                "c".into(),
+                "Claude".into(),
+                json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "t" } }),
+                None,
+            ),
+        )
+        .unwrap();
+        set_current(&db, AppType::Claude, "c");
+        db.save_provider(
+            "codex",
+            &Provider::with_id("broken".into(), "Broken".into(), json!({}), None),
+        )
+        .unwrap();
+        set_current(&db, AppType::Codex, "broken");
+        db.save_provider("gemini", &gemini_provider("nokey", None))
+            .unwrap();
+        set_current(&db, AppType::Gemini, "nokey");
+
+        let err = sync_current_to_live(&state).expect_err("two apps fail");
+        let message = err.to_string();
+        assert!(message.contains("codex"), "{message}");
+        assert!(message.contains("gemini"), "{message}");
+        assert!(!message.contains("claude:"), "{message}");
+        // 其余应用仍被同步
+        assert!(get_claude_settings_path().exists());
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    #[serial]
+    fn claude_desktop_switch_and_add_are_rejected_on_unsupported_platforms() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+        let desktop = Provider::with_id("d".into(), "D".into(), json!({ "env": {} }), None);
+        db.save_provider("claude-desktop", &desktop).unwrap();
+
+        let err = ProviderService::switch(&state, AppType::ClaudeDesktop, "d").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "claude_desktop.unsupported_platform",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::ClaudeDesktop),
+            None
+        );
+        assert_eq!(db.get_current_provider("claude-desktop").unwrap(), None);
+
+        let other = Provider::with_id("e".into(), "E".into(), json!({ "env": {} }), None);
+        assert!(ProviderService::add(&state, AppType::ClaudeDesktop, other, true).is_err());
+        assert!(db
+            .get_provider_by_id("e", "claude-desktop")
+            .unwrap()
+            .is_none());
+    }
+
     #[tokio::test]
     #[serial]
     async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_without_backup()
@@ -2152,6 +2321,17 @@ impl ProviderService {
             .map(|opt| opt.unwrap_or_default())
     }
 
+    /// Claude Desktop 3P config only exists on macOS/Windows: reject operations that
+    /// would make it current before any state is changed.
+    fn ensure_app_supported_on_platform(app_type: &AppType) -> Result<(), AppError> {
+        if matches!(app_type, AppType::ClaudeDesktop)
+            && !crate::claude_desktop_config::is_supported_platform()
+        {
+            return Err(crate::claude_desktop_config::unsupported_platform_error());
+        }
+        Ok(())
+    }
+
     /// Add a new provider
     pub fn add(
         state: &AppState,
@@ -2159,6 +2339,7 @@ impl ProviderService {
         provider: Provider,
         add_to_live: bool,
     ) -> Result<bool, AppError> {
+        Self::ensure_app_supported_on_platform(&app_type)?;
         let mut provider = provider;
         // Normalize Claude model keys
         Self::normalize_provider_if_claude(&app_type, &mut provider);
@@ -2579,6 +2760,8 @@ impl ProviderService {
     ///    d. Write target provider config to live files
     ///    e. Sync MCP configuration
     pub fn switch(state: &AppState, app_type: AppType, id: &str) -> Result<SwitchResult, AppError> {
+        Self::ensure_app_supported_on_platform(&app_type)?;
+
         // Check if provider exists
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers

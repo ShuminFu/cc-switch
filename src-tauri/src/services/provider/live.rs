@@ -1292,16 +1292,28 @@ fn sync_current_provider_for_app_respecting_takeover(
 ///
 /// For additive mode apps (OpenCode), all providers are synced instead of just the current one.
 pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
-    // Sync providers based on mode
+    // 逐应用同步并收集失败：一个应用（例如不支持当前平台的 Claude Desktop、
+    // 或 live 文件损坏的应用）失败不得阻断其余应用、MCP 与 Skill 的同步。
+    let mut failures: Vec<(AppType, AppError)> = Vec::new();
     for app_type in AppType::all() {
-        if app_type.is_additive_mode() {
+        if matches!(app_type, AppType::ClaudeDesktop)
+            && !crate::claude_desktop_config::is_supported_platform()
+        {
+            log::debug!("跳过 Claude Desktop live 同步：当前平台不支持");
+            continue;
+        }
+        let result = if app_type.is_additive_mode() {
             // Additive mode: sync ALL providers
-            sync_all_providers_to_live(state, &app_type)?;
+            sync_all_providers_to_live(state, &app_type)
         } else {
             // Switch mode: sync only current provider. During proxy takeover,
             // update the restore backup instead of rewriting the taken-over
             // live file.
-            sync_current_provider_for_app_respecting_takeover(state, &app_type)?;
+            sync_current_provider_for_app_respecting_takeover(state, &app_type)
+        };
+        if let Err(err) = result {
+            log::warn!("同步 {} live 配置失败: {err}", app_type.as_str());
+            failures.push((app_type, err));
         }
     }
 
@@ -1318,7 +1330,27 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
         }
     }
 
-    mcp_result
+    if failures.is_empty() {
+        return mcp_result;
+    }
+
+    let mut zh_parts: Vec<String> = failures
+        .iter()
+        .map(|(app, err)| format!("{}: {err}", app.as_str()))
+        .collect();
+    let mut en_parts = zh_parts.clone();
+    if let Err(mcp_err) = mcp_result {
+        zh_parts.push(format!("MCP: {mcp_err}"));
+        en_parts.push(format!("MCP: {mcp_err}"));
+    }
+    Err(AppError::localized(
+        "provider.sync_live.partial_failure",
+        format!("以下应用的 live 配置同步失败：{}", zh_parts.join("；")),
+        format!(
+            "Failed to sync the live config of these apps: {}",
+            en_parts.join("; ")
+        ),
+    ))
 }
 
 /// Read current live settings for an app type
