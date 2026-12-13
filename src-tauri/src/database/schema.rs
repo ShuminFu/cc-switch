@@ -511,6 +511,11 @@ impl Database {
                         Self::migrate_v14_to_v15(conn)?;
                         Self::set_user_version(conn, 15)?;
                     }
+                    15 => {
+                        log::info!("迁移数据库从 v15 到 v16（模型定价 ID 统一为规范化小写形式）");
+                        Self::migrate_v15_to_v16(conn)?;
+                        Self::set_user_version(conn, 16)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1511,6 +1516,51 @@ impl Database {
                 "enabled_grokbuild",
                 "BOOLEAN NOT NULL DEFAULT 0",
             )?;
+        }
+        Ok(())
+    }
+
+    /// v15 -> v16: rewrite `model_pricing.model_id` to the normalized form used by
+    /// every pricing lookup (lowercase, provider prefix stripped, ...).
+    ///
+    /// Before v16 the manual save path stored IDs as typed, so a non-normalized row
+    /// can only come from the user. When it collides with an already-normalized row
+    /// (a seed or models.dev import), the user's prices win. Zero-cost usage rows are
+    /// repriced by the startup cost backfill that runs after migrations.
+    fn migrate_v15_to_v16(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "model_pricing")? {
+            return Ok(());
+        }
+        let rows = {
+            let mut stmt = conn
+                .prepare("SELECT rowid, model_id FROM model_pricing ORDER BY rowid")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| AppError::Database(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            rows
+        };
+
+        for (rowid, model_id) in rows {
+            let normalized = crate::services::usage_stats::normalize_pricing_model_id(&model_id);
+            if normalized == model_id || normalized.is_empty() {
+                continue;
+            }
+            conn.execute(
+                "DELETE FROM model_pricing WHERE model_id = ?1 AND rowid <> ?2",
+                rusqlite::params![normalized, rowid],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            conn.execute(
+                "UPDATE model_pricing SET model_id = ?1 WHERE rowid = ?2",
+                rusqlite::params![normalized, rowid],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            log::info!("模型定价 ID 已规范化: {model_id} -> {normalized}");
         }
         Ok(())
     }
@@ -2976,6 +3026,53 @@ mod tests {
         )?;
         assert_eq!(codex_values, (1, 9));
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v15_to_v16_normalizes_pricing_ids_and_keeps_user_row() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('glm-4.5-air', 'seed', '1', '2');
+             INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('GLM-4.5-Air', 'mine', '7', '8');
+             INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('Kimi-K2-Instruct', 'Kimi', '3', '4');",
+        )?;
+        Database::set_user_version(&conn, 15)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let not_lower: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM model_pricing WHERE model_id <> lower(model_id)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(not_lower, 0);
+        let glm: Vec<(String, String, String)> = conn
+            .prepare(
+                "SELECT model_id, display_name, input_cost_per_million FROM model_pricing
+                 WHERE lower(model_id) = 'glm-4.5-air'",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(
+            glm,
+            vec![(
+                "glm-4.5-air".to_string(),
+                "mine".to_string(),
+                "7".to_string()
+            )]
+        );
+        let kimi: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM model_pricing WHERE model_id = 'kimi-k2-instruct'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(kimi, 1);
         Ok(())
     }
 

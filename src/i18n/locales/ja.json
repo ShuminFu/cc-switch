@@ -1556,6 +1556,7 @@
     "expand": "展開",
     "collapse": "折りたたむ",
     "modelIdPlaceholder": "例: claude-3-5-sonnet-20241022",
+    "modelIdNormalizedHint": "モデル ID は大文字と小文字を区別せずに照合され、小文字で保存されます。\"vendor/\" のようなプロバイダー接頭辞は除去されます。",
     "displayNamePlaceholder": "例: Claude 3.5 Sonnet",
     "appType": "アプリ種別",
     "statusCode": "ステータスコード",

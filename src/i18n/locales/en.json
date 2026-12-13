@@ -1556,6 +1556,7 @@
     "expand": "Expand",
     "collapse": "Collapse",
     "modelIdPlaceholder": "e.g., claude-3-5-sonnet-20241022",
+    "modelIdNormalizedHint": "Model IDs are matched case-insensitively and saved in lowercase; a provider prefix such as \"vendor/\" is removed.",
     "displayNamePlaceholder": "e.g., Claude 3.5 Sonnet",
     "appType": "App Type",
     "statusCode": "Status Code",

@@ -1556,6 +1556,7 @@
     "expand": "展開",
     "collapse": "收起",
     "modelIdPlaceholder": "例如: claude-3-5-sonnet-20241022",
+    "modelIdNormalizedHint": "模型 ID 比對不區分大小寫，儲存時會轉為小寫，並移除 \"vendor/\" 這類供應商前綴。",
     "displayNamePlaceholder": "例如: Claude 3.5 Sonnet",
     "appType": "應用程式類型",
     "statusCode": "狀態碼",

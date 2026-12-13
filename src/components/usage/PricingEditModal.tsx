@@ -149,6 +149,12 @@ export function PricingEditModal({
               })}
               required
             />
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "usage.modelIdNormalizedHint",
+                'Model IDs are matched case-insensitively and saved in lowercase; a provider prefix such as "vendor/" is removed.',
+              )}
+            </p>
           </div>
         )}
 

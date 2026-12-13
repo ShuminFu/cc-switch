@@ -1713,6 +1713,60 @@ impl Database {
     }
 
     /// 仅回填指定 model_id 相关的零成本行；用于单条定价更新后的精准回填。
+    /// Save (insert or replace) a model price under its normalized model ID and
+    /// backfill zero-cost usage rows for it. Returns the stored model ID.
+    pub(crate) fn save_model_pricing(
+        &self,
+        model_id: &str,
+        display_name: &str,
+        prices: [&str; 4],
+    ) -> Result<String, AppError> {
+        let model_id = normalize_pricing_model_id(model_id);
+        if model_id.is_empty() {
+            return Err(AppError::localized(
+                "usage.modelIdRequired",
+                "模型 ID 不能为空",
+                "Model ID is required",
+            ));
+        }
+        {
+            let conn = lock_conn!(self.conn);
+            conn.execute(
+                "INSERT OR REPLACE INTO model_pricing (
+                    model_id, display_name, input_cost_per_million, output_cost_per_million,
+                    cache_read_cost_per_million, cache_creation_cost_per_million
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    model_id,
+                    display_name,
+                    prices[0].trim(),
+                    prices[1].trim(),
+                    prices[2].trim(),
+                    prices[3].trim()
+                ],
+            )
+            .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
+        }
+
+        if let Err(e) = self.backfill_missing_usage_costs_for_model(&model_id) {
+            log::warn!("模型定价更新后回填历史用量成本失败 (model_id={model_id}): {e}");
+        }
+        Ok(model_id)
+    }
+
+    /// Delete a model price, matching both the given and the normalized model ID.
+    pub(crate) fn delete_model_pricing(&self, model_id: &str) -> Result<(), AppError> {
+        let raw = model_id.trim();
+        let normalized = normalize_pricing_model_id(raw);
+        let conn = lock_conn!(self.conn);
+        conn.execute(
+            "DELETE FROM model_pricing WHERE model_id IN (?1, ?2)",
+            params![raw, normalized],
+        )
+        .map_err(|e| AppError::Database(format!("删除模型定价失败: {e}")))?;
+        Ok(())
+    }
+
     pub(crate) fn backfill_missing_usage_costs_for_model(
         &self,
         model_id: &str,
@@ -2080,6 +2134,13 @@ fn model_pricing_candidates(model_id: &str) -> Vec<String> {
     }
 
     candidates
+}
+
+/// Canonical form of a `model_pricing.model_id`: the same cleaning every lookup
+/// candidate goes through (provider prefix and `:variant` stripped, `@` → `-`,
+/// lowercase), so a saved price is always reachable by `find_model_pricing_row`.
+pub(crate) fn normalize_pricing_model_id(model_id: &str) -> String {
+    clean_model_id_for_pricing(model_id)
 }
 
 fn clean_model_id_for_pricing(model_id: &str) -> String {
@@ -2576,6 +2637,73 @@ mod tests {
             params![model, prices[0], prices[1], prices[2], prices[3]],
         )
         .expect("insert pricing");
+    }
+
+    #[test]
+    fn test_save_model_pricing_normalizes_id_and_backfills_mixed_case_logs() -> Result<(), AppError>
+    {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn,
+                "glm-mixed",
+                "claude",
+                "p1",
+                "GLM-4.5-Air",
+                "proxy",
+                1000,
+                1_000_000,
+                0,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+
+        let stored = db.save_model_pricing("GLM-4.5-Air", "GLM 4.5 Air", ["2", "4", "0", "0"])?;
+        assert_eq!(stored, "glm-4.5-air");
+
+        let conn = lock_conn!(db.conn);
+        let ids: Vec<String> = conn
+            .prepare("SELECT model_id FROM model_pricing WHERE lower(model_id) = 'glm-4.5-air'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(ids, vec!["glm-4.5-air".to_string()]);
+        let total: String = conn.query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'glm-mixed'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(total, "2.000000");
+
+        assert!(db
+            .save_model_pricing("  ", "x", ["1", "1", "0", "0"])
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_pricing_lookup_resolves_case_and_provider_variants() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.save_model_pricing("Kimi-K2-Instruct", "Kimi K2", ["0.6", "2.5", "0", "0"])?;
+        let conn = lock_conn!(db.conn);
+        let expected = find_model_pricing_row(&conn, "kimi-k2-instruct")?;
+        assert!(expected.is_some());
+        for variant in ["Kimi-K2-Instruct", "provider/Kimi-K2-Instruct"] {
+            assert_eq!(
+                find_model_pricing_row(&conn, variant)?,
+                expected,
+                "{variant}"
+            );
+        }
+        drop(conn);
+
+        db.delete_model_pricing("Kimi-K2-Instruct")?;
+        let conn = lock_conn!(db.conn);
+        assert_eq!(find_model_pricing_row(&conn, "kimi-k2-instruct")?, None);
+        Ok(())
     }
 
     #[test]
