@@ -8,6 +8,9 @@ import type {
 } from "@/types";
 import type { AppId } from "./types";
 
+/** Partial settings for save_settings (see settingsApi.save). */
+export type SettingsPatch = Partial<Settings>;
+
 export interface ConfigTransferResult {
   success: boolean;
   message: string;
@@ -36,7 +39,20 @@ export const settingsApi = {
     return await invoke("get_settings");
   },
 
-  async save(settings: Settings): Promise<boolean> {
+  /**
+   * Save a settings patch. Keys present replace the stored value, `undefined`
+   * / `null` reset the field, absent keys keep the stored value. The backend
+   * merges under its settings lock and ignores backend-owned fields
+   * (current provider IDs, migration markers, sync status).
+   */
+  async save(patch: SettingsPatch): Promise<boolean> {
+    // JSON drops undefined; send null so a cleared field reaches the backend.
+    const settings = Object.fromEntries(
+      Object.entries(patch).map(([key, value]) => [
+        key,
+        value === undefined ? null : value,
+      ]),
+    );
     return await invoke("save_settings", { settings });
   },
 

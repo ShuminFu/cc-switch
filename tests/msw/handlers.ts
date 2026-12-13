@@ -213,8 +213,18 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/check_env_conflicts`, () => success([])),
 
   http.post(`${TAURI_ENDPOINT}/save_settings`, async ({ request }) => {
-    const { settings } = await withJson<{ settings: Settings }>(request);
-    setSettings(settings);
+    // save_settings takes a patch: present keys replace, null resets.
+    const { settings: patch } = await withJson<{
+      settings: Record<string, unknown>;
+    }>(request);
+    setSettings(
+      Object.fromEntries(
+        Object.entries(patch).map(([key, value]) => [
+          key,
+          value === null ? undefined : value,
+        ]),
+      ) as Partial<Settings>,
+    );
     return success(true);
   }),
 

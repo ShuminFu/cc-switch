@@ -420,7 +420,9 @@ describe("useSettings hook", () => {
     });
 
     // 修复生效：读的是缓存实时值 true，payload=false，差异触发 clear_claude_config
-    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({ official: true });
+    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({
+      official: true,
+    });
     expect(syncCurrentProvidersLiveMock).toHaveBeenCalled();
   });
 
@@ -502,5 +504,64 @@ describe("useSettings hook", () => {
 
     expect(setAppConfigDirOverrideMock).not.toHaveBeenCalled();
     expect(metadataMock.setRequiresRestart).not.toHaveBeenCalledWith(true);
+  });
+
+  it("auto-save sends only the changed key, never cached current-provider IDs (CCS-031)", async () => {
+    // Cache still says A; the backend already switched to B.
+    serverSettings = { ...serverSettings, currentProviderClaude: "A" };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, language: "zh" },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ showInTray: false });
+    });
+
+    expect(mutateAsyncMock).toHaveBeenCalledTimes(1);
+    const payload = mutateAsyncMock.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload).toEqual({ showInTray: false });
+    expect(
+      Object.keys(payload).some((key) => key.startsWith("currentProvider")),
+    ).toBe(false);
+  });
+
+  it("auto-save does not persist an unsaved directory edit; saveSettings then syncs live (CCS-031)", async () => {
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        claudeConfigDir: "/edited/claude",
+        currentProviderClaude: "A",
+        language: "zh",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ minimizeToTrayOnClose: false });
+    });
+    const autoPayload = mutateAsyncMock.mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(autoPayload).not.toHaveProperty("claudeConfigDir");
+    expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.saveSettings(undefined, { silent: true });
+    });
+    const savePayload = mutateAsyncMock.mock.calls[1][0] as Record<
+      string,
+      unknown
+    >;
+    expect(savePayload.claudeConfigDir).toBe("/edited/claude");
+    expect(savePayload).not.toHaveProperty("currentProviderClaude");
+    expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
   });
 });

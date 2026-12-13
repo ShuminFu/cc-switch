@@ -213,4 +213,38 @@ describe("useSettingsForm Hook", () => {
 
     expect(changeLanguageSpy).not.toHaveBeenCalled();
   });
+
+  it("keeps a pending directory edit when ['settings'] refetches with a new sync status (CCS-031)", async () => {
+    const base = {
+      showInTray: true,
+      claudeConfigDir: "/server/claude",
+      language: "en",
+      webdavSync: { status: { lastSyncAt: 1 } },
+    };
+    let data: Record<string, unknown> = base;
+    useSettingsQueryMock.mockImplementation(() => ({ data, isLoading: false }));
+
+    const { result, rerender } = renderHook(() => useSettingsForm());
+    await waitFor(() => expect(result.current.settings).not.toBeNull());
+
+    act(() => {
+      result.current.updateSettings({ claudeConfigDir: "/pending/claude" });
+    });
+
+    data = {
+      ...base,
+      showInTray: false,
+      webdavSync: { status: { lastSyncAt: 2 } },
+    };
+    rerender();
+
+    await waitFor(() =>
+      expect(result.current.settings?.webdavSync).toEqual({
+        status: { lastSyncAt: 2 },
+      }),
+    );
+    expect(result.current.settings?.claudeConfigDir).toBe("/pending/claude");
+    // Untouched fields follow the server.
+    expect(result.current.settings?.showInTray).toBe(false);
+  });
 });

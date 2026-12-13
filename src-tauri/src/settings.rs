@@ -762,14 +762,34 @@ pub fn get_settings_for_frontend() -> AppSettings {
 
 pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
     new_settings.normalize_paths();
-    save_settings_file(&new_settings)?;
-
+    // 先拿写锁再写文件：与 mutate_settings 并发时文件与内存保持一致
     let mut guard = settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    save_settings_file(&new_settings)?;
     *guard = new_settings;
     Ok(())
+}
+
+/// Replace the settings with `build(current)` while holding the write lock for
+/// the whole read-merge-write, so a concurrent `mutate_settings` (current
+/// provider, migration markers, sync status) is never lost or replayed.
+/// Returns `(previous, saved)`.
+pub fn replace_settings_with<F>(build: F) -> Result<(AppSettings, AppSettings), AppError>
+where
+    F: FnOnce(&AppSettings) -> Result<AppSettings, AppError>,
+{
+    let mut guard = settings_store().write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    });
+    let previous = guard.clone();
+    let mut next = build(&previous)?;
+    next.normalize_paths();
+    save_settings_file(&next)?;
+    *guard = next.clone();
+    Ok((previous, next))
 }
 
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>

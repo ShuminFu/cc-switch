@@ -27,8 +27,7 @@ export function FirstRunNoticeDialog() {
   const handleAcknowledge = async () => {
     if (!settings) return;
     try {
-      const { webdavSync: _, ...rest } = settings;
-      await settingsApi.save({ ...rest, firstRunNoticeConfirmed: true });
+      await settingsApi.save({ firstRunNoticeConfirmed: true });
       await invalidateSettings(queryClient);
     } catch (error) {
       console.error("Failed to save firstRunNoticeConfirmed:", error);

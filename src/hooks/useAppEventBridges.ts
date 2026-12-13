@@ -32,6 +32,9 @@ export function useAppEventBridges(
   const queryClient = useQueryClient();
 
   useTauriEvent<ProviderSwitchEvent>("provider-switched", async (event) => {
+    // The switch also rewrote currentProvider* in settings; keep the cached
+    // settings fresh (open forms keep pending edits, see useSettingsForm).
+    await invalidateSettings(queryClient);
     if (event.appType === activeApp) {
       await refetchProviders();
     }

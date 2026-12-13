@@ -48,7 +48,83 @@ fn merge_settings_for_save(
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
     // 重新开启时被"复活"的标记挡住而漏迁。
     incoming.local_migrations = existing.local_migrations.clone();
+    // 当前供应商 ID 同样是后端状态（切换/热切换/故障转移写入，前端从不编辑）。
+    // 透传会让过期的前端缓存把旧 ID 写回，导致后续回填覆盖错误供应商的凭据。
+    incoming.current_provider_claude = existing.current_provider_claude.clone();
+    incoming.current_provider_claude_desktop = existing.current_provider_claude_desktop.clone();
+    incoming.current_provider_codex = existing.current_provider_codex.clone();
+    incoming.current_provider_gemini = existing.current_provider_gemini.clone();
+    incoming.current_provider_grokbuild = existing.current_provider_grokbuild.clone();
+    incoming.current_provider_opencode = existing.current_provider_opencode.clone();
+    incoming.current_provider_openclaw = existing.current_provider_openclaw.clone();
+    incoming.current_provider_hermes = existing.current_provider_hermes.clone();
+    // 同步状态（上次同步时间/错误）只由同步服务写入
+    if let (Some(incoming_sync), Some(existing_sync)) =
+        (incoming.webdav_sync.as_mut(), existing.webdav_sync.as_ref())
+    {
+        incoming_sync.status = existing_sync.status.clone();
+    }
+    if let (Some(incoming_sync), Some(existing_sync)) =
+        (incoming.s3_sync.as_mut(), existing.s3_sync.as_ref())
+    {
+        incoming_sync.status = existing_sync.status.clone();
+    }
     incoming
+}
+
+/// Overlay a settings patch (camelCase keys, as the frontend sends them) on
+/// `existing`: keys present replace the current value, `null` resets the field
+/// to its default, absent keys keep the current value. Backend-owned fields
+/// and secrets are then restored by [`merge_settings_for_save`].
+fn apply_settings_patch(
+    existing: &crate::settings::AppSettings,
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Result<crate::settings::AppSettings, crate::error::AppError> {
+    let mut base = serde_json::to_value(existing)
+        .map_err(|source| crate::error::AppError::JsonSerialize { source })?;
+    let fields = base
+        .as_object_mut()
+        .ok_or_else(|| crate::error::AppError::Message("settings is not an object".into()))?;
+    for (key, value) in patch {
+        if value.is_null() {
+            fields.remove(key);
+        } else {
+            fields.insert(key.clone(), value.clone());
+        }
+    }
+    let incoming: crate::settings::AppSettings = serde_json::from_value(base)
+        .map_err(|e| crate::error::AppError::Message(format!("无效的设置: {e}")))?;
+    Ok(merge_settings_for_save(incoming, existing))
+}
+
+/// Merge `patch` into the settings under the settings write lock and persist.
+/// Returns `(previous, saved)`.
+pub(crate) fn save_settings_patch(
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(crate::settings::AppSettings, crate::settings::AppSettings), crate::error::AppError> {
+    crate::settings::replace_settings_with(|current| apply_settings_patch(current, patch))
+}
+
+/// Undo one patch: every key it touched goes back to its value in `previous`,
+/// other fields (changed concurrently by the backend) are kept.
+fn revert_settings_patch(
+    patch: &serde_json::Map<String, serde_json::Value>,
+    previous: &crate::settings::AppSettings,
+) -> Result<(), crate::error::AppError> {
+    let previous = serde_json::to_value(previous)
+        .map_err(|source| crate::error::AppError::JsonSerialize { source })?;
+    let restore: serde_json::Map<String, serde_json::Value> = patch
+        .keys()
+        .map(|key| {
+            let value = previous
+                .get(key)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            (key.clone(), value)
+        })
+        .collect();
+    crate::settings::replace_settings_with(|current| apply_settings_patch(current, &restore))
+        .map(|_| ())
 }
 
 /// 获取设置
@@ -61,14 +137,17 @@ pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {
 #[tauri::command]
 pub async fn save_settings(
     state: tauri::State<'_, crate::store::AppState>,
-    settings: crate::settings::AppSettings,
+    settings: serde_json::Value,
 ) -> Result<bool, String> {
-    let existing = crate::settings::get_settings();
-    let merged = merge_settings_for_save(settings, &existing);
+    // 前端发送的是补丁（只含要修改的字段）；在设置写锁内与当前值合并，
+    // 后端拥有的字段（当前供应商、迁移标记、同步状态、密钥）始终取现有值。
+    let serde_json::Value::Object(patch) = settings else {
+        return Err("settings must be a JSON object".to_string());
+    };
+    let (existing, merged) = save_settings_patch(&patch).map_err(|e| e.to_string())?;
     let unify_codex_changed =
         merged.unify_codex_session_history != existing.unify_codex_session_history;
     let unify_codex_enabled = merged.unify_codex_session_history;
-    crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
 
     // 统一会话开关变更时立即重写当前官方 Codex 供应商的 live 配置，
     // 不必等下一次切换才生效。
@@ -82,7 +161,7 @@ pub async fn save_settings(
             crate::services::provider::reapply_current_codex_official_live(state.inner())
         {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
-            if let Err(rollback_err) = crate::settings::update_settings(existing) {
+            if let Err(rollback_err) = revert_settings_patch(&patch, &existing) {
                 log::error!("回滚统一会话开关设置失败: {rollback_err}");
             }
             return Err(format!(
@@ -628,6 +707,155 @@ mod tests {
         let merged = merge_settings_for_save(incoming, &existing);
 
         assert!(merged.local_migrations.is_none());
+    }
+
+    fn all_current_providers(id: &str) -> AppSettings {
+        let id = Some(id.to_string());
+        AppSettings {
+            current_provider_claude: id.clone(),
+            current_provider_claude_desktop: id.clone(),
+            current_provider_codex: id.clone(),
+            current_provider_gemini: id.clone(),
+            current_provider_grokbuild: id.clone(),
+            current_provider_opencode: id.clone(),
+            current_provider_openclaw: id.clone(),
+            current_provider_hermes: id,
+            ..AppSettings::default()
+        }
+    }
+
+    fn current_providers(s: &AppSettings) -> [Option<String>; 8] {
+        [
+            s.current_provider_claude.clone(),
+            s.current_provider_claude_desktop.clone(),
+            s.current_provider_codex.clone(),
+            s.current_provider_gemini.clone(),
+            s.current_provider_grokbuild.clone(),
+            s.current_provider_opencode.clone(),
+            s.current_provider_openclaw.clone(),
+            s.current_provider_hermes.clone(),
+        ]
+    }
+
+    #[test]
+    fn merge_keeps_existing_current_provider_for_every_app() {
+        let existing = all_current_providers("B");
+        let incoming = all_current_providers("A");
+        let merged = merge_settings_for_save(incoming, &existing);
+        assert_eq!(
+            current_providers(&merged),
+            std::array::from_fn(|_| Some("B".to_string()))
+        );
+
+        // A stale payload without the fields must not clear them either.
+        let merged = merge_settings_for_save(AppSettings::default(), &existing);
+        assert_eq!(
+            current_providers(&merged),
+            std::array::from_fn(|_| Some("B".to_string()))
+        );
+    }
+
+    #[test]
+    fn merge_keeps_backend_sync_status() {
+        let mut existing_webdav = WebDavSyncSettings {
+            base_url: "https://dav.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        existing_webdav.status.last_error = Some("fresh".to_string());
+        let mut existing_s3 = S3SyncSettings {
+            bucket: "b".to_string(),
+            ..S3SyncSettings::default()
+        };
+        existing_s3.status.last_error = Some("fresh-s3".to_string());
+        let existing = AppSettings {
+            webdav_sync: Some(existing_webdav.clone()),
+            s3_sync: Some(existing_s3.clone()),
+            ..AppSettings::default()
+        };
+
+        let mut stale_webdav = existing_webdav;
+        stale_webdav.status.last_error = Some("stale".to_string());
+        let mut stale_s3 = existing_s3;
+        stale_s3.status.last_error = Some("stale".to_string());
+        let incoming = AppSettings {
+            webdav_sync: Some(stale_webdav),
+            s3_sync: Some(stale_s3),
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(incoming, &existing);
+        assert_eq!(
+            merged.webdav_sync.unwrap().status.last_error.as_deref(),
+            Some("fresh")
+        );
+        assert_eq!(
+            merged.s3_sync.unwrap().status.last_error.as_deref(),
+            Some("fresh-s3")
+        );
+    }
+
+    #[test]
+    fn patch_changes_only_given_keys_and_null_resets() {
+        let existing = AppSettings {
+            show_in_tray: true,
+            claude_config_dir: Some("/custom/claude".to_string()),
+            codex_config_dir: Some("/custom/codex".to_string()),
+            ..all_current_providers("B")
+        };
+        let patch = serde_json::json!({
+            "showInTray": false,
+            "codexConfigDir": null,
+            "currentProviderClaude": "A"
+        });
+        let merged = super::apply_settings_patch(&existing, patch.as_object().unwrap()).unwrap();
+
+        assert!(!merged.show_in_tray);
+        assert_eq!(merged.claude_config_dir.as_deref(), Some("/custom/claude"));
+        assert_eq!(merged.codex_config_dir, None);
+        assert_eq!(merged.current_provider_claude.as_deref(), Some("B"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn concurrent_save_and_set_current_provider_keep_file_and_memory_in_sync() {
+        use crate::app_config::AppType;
+
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(AppSettings::default()).unwrap();
+
+        const ROUNDS: usize = 60;
+        let saver = std::thread::spawn(|| {
+            for i in 0..ROUNDS {
+                let patch = serde_json::json!({ "showInTray": i % 2 == 0 });
+                super::save_settings_patch(patch.as_object().unwrap()).unwrap();
+            }
+        });
+        let switcher = std::thread::spawn(|| {
+            for i in 0..ROUNDS {
+                let id = format!("p{i}");
+                crate::settings::set_current_provider(&AppType::Claude, Some(&id)).unwrap();
+            }
+        });
+        saver.join().unwrap();
+        switcher.join().unwrap();
+
+        let memory = crate::settings::get_settings();
+        let path = crate::config::get_home_dir()
+            .join(".cc-switch")
+            .join("settings.json");
+        let file: AppSettings =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let last = format!("p{}", ROUNDS - 1);
+        assert_eq!(
+            memory.current_provider_claude.as_deref(),
+            Some(last.as_str())
+        );
+        assert_eq!(
+            serde_json::to_value(&file).unwrap(),
+            serde_json::to_value(&memory).unwrap()
+        );
     }
 }
 

@@ -3,8 +3,9 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
 import type { DeleteSessionOptions } from "@/lib/api/sessions";
+import type { SettingsPatch } from "@/lib/api/settings";
 import type { SwitchResult } from "@/lib/api/providers";
-import type { Provider, SessionMeta, Settings } from "@/types";
+import type { Provider, SessionMeta } from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { generateUUID } from "@/utils/uuid";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
@@ -307,8 +308,8 @@ export const useSaveSettingsMutation = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (settings: Settings) => {
-      await settingsApi.save(settings);
+    mutationFn: async (patch: SettingsPatch) => {
+      await settingsApi.save(patch);
     },
     onSuccess: async () => {
       await invalidateSettings(queryClient);

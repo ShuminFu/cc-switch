@@ -6,6 +6,7 @@ import { providersApi, settingsApi } from "@/lib/api";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
 import { useSettingsQuery, useSaveSettingsMutation } from "@/lib/query";
 import type { Settings } from "@/types";
+import type { SettingsPatch } from "@/lib/api/settings";
 import { useSettingsForm, type SettingsFormState } from "./useSettingsForm";
 import {
   useDirectorySettings,
@@ -51,6 +52,54 @@ const sanitizeDir = (value?: string | null): string | undefined => {
   if (!value) return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+};
+
+/**
+ * Settings fields only the backend writes (provider switches, migrations,
+ * sync services). They are never sent back, so a stale query cache cannot
+ * overwrite them; the backend ignores them too.
+ */
+const BACKEND_OWNED_KEYS = [
+  "currentProviderClaude",
+  "currentProviderClaudeDesktop",
+  "currentProviderCodex",
+  "currentProviderGemini",
+  "currentProviderGrokbuild",
+  "currentProviderOpencode",
+  "currentProviderOpenclaw",
+  "currentProviderHermes",
+  "localMigrations",
+  "webdavSync",
+  "s3Sync",
+] as const;
+
+const omitBackendOwned = (
+  values: Partial<SettingsFormState>,
+): SettingsPatch => {
+  const patch: Record<string, unknown> = { ...values };
+  for (const key of BACKEND_OWNED_KEYS) delete patch[key];
+  return patch as SettingsPatch;
+};
+
+const DIRECTORY_KEYS = [
+  "claudeConfigDir",
+  "codexConfigDir",
+  "geminiConfigDir",
+  "grokConfigDir",
+  "opencodeConfigDir",
+  "openclawConfigDir",
+  "hermesConfigDir",
+] as const;
+
+/** Patch with only the given keys (directories sanitized). */
+const buildSettingsPatch = (
+  updates: Partial<SettingsFormState>,
+): SettingsPatch => {
+  const patch = omitBackendOwned(updates) as Record<string, unknown>;
+  for (const key of DIRECTORY_KEYS) {
+    if (key in patch) patch[key] = sanitizeDir(patch[key] as string);
+  }
+  return patch as SettingsPatch;
 };
 
 /**
@@ -182,36 +231,13 @@ export function useSettings(): UseSettingsResult {
   // 保存基础配置 + 独立的系统 API 调用（开机自启）
   const autoSaveSettings = useCallback(
     async (updates: Partial<SettingsFormState>): Promise<SaveResult | null> => {
-      const mergedSettings = settings ? { ...settings, ...updates } : null;
-      if (!mergedSettings) return null;
+      if (!settings) return null;
 
       try {
-        const sanitizedClaudeDir = sanitizeDir(mergedSettings.claudeConfigDir);
-        const sanitizedCodexDir = sanitizeDir(mergedSettings.codexConfigDir);
-        const sanitizedGeminiDir = sanitizeDir(mergedSettings.geminiConfigDir);
-        const sanitizedGrokDir = sanitizeDir(mergedSettings.grokConfigDir);
-        const sanitizedOpencodeDir = sanitizeDir(
-          mergedSettings.opencodeConfigDir,
-        );
-        const sanitizedOpenclawDir = sanitizeDir(
-          mergedSettings.openclawConfigDir,
-        );
-        const {
-          webdavSync: _ignoredWebdavSync,
-          s3Sync: _ignoredS3Sync,
-          ...restSettings
-        } = mergedSettings;
-
-        const payload: Settings = {
-          ...restSettings,
-          claudeConfigDir: sanitizedClaudeDir,
-          codexConfigDir: sanitizedCodexDir,
-          geminiConfigDir: sanitizedGeminiDir,
-          grokConfigDir: sanitizedGrokDir,
-          opencodeConfigDir: sanitizedOpencodeDir,
-          openclawConfigDir: sanitizedOpenclawDir,
-          language: mergedSettings.language,
-        };
+        // Send only the keys being auto-saved: a full form would also persist
+        // unsaved edits (e.g. a directory typed on the Advanced tab) and replay
+        // stale backend-owned values from the query cache.
+        const payload = buildSettingsPatch(updates);
 
         // 在 mutate 之前从实时缓存捕获上一次持久化的插件集成状态，
         // 避免 closure 里的 data 因 React 尚未 re-render 而滞后
@@ -336,14 +362,8 @@ export function useSettings(): UseSettingsResult {
         const previousGrokDir = sanitizeDir(data?.grokConfigDir);
         const previousOpencodeDir = sanitizeDir(data?.opencodeConfigDir);
         const previousOpenclawDir = sanitizeDir(data?.openclawConfigDir);
-        const {
-          webdavSync: _ignoredWebdavSync,
-          s3Sync: _ignoredS3Sync,
-          ...restSettings
-        } = mergedSettings;
-
-        const payload: Settings = {
-          ...restSettings,
+        const payload: SettingsPatch = {
+          ...omitBackendOwned(mergedSettings),
           claudeConfigDir: sanitizedClaudeDir,
           codexConfigDir: sanitizedCodexDir,
           geminiConfigDir: sanitizedGeminiDir,

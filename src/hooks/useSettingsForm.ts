@@ -51,6 +51,30 @@ const sanitizeDir = (value?: string | null): string | undefined => {
   return trimmed.length > 0 ? trimmed : undefined;
 };
 
+const sameValue = (a: unknown, b: unknown): boolean =>
+  a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Apply a new server snapshot to the form, keeping fields the user edited
+ * relative to the previous snapshot. Without a previous snapshot (first load)
+ * the server values are taken as is.
+ */
+export const rebaseFormState = (
+  form: SettingsFormState | null,
+  previousServer: SettingsFormState | null,
+  nextServer: SettingsFormState,
+): SettingsFormState => {
+  if (!form || !previousServer) return nextServer;
+  const rebased: Record<string, unknown> = { ...nextServer };
+  const keys = new Set([...Object.keys(form), ...Object.keys(previousServer)]);
+  for (const key of keys) {
+    const edited = (form as Record<string, unknown>)[key];
+    const before = (previousServer as Record<string, unknown>)[key];
+    if (!sameValue(edited, before)) rebased[key] = edited;
+  }
+  return rebased as SettingsFormState;
+};
+
 export interface UseSettingsFormResult {
   settings: SettingsFormState | null;
   isLoading: boolean;
@@ -78,6 +102,9 @@ export function useSettingsForm(): UseSettingsFormResult {
   );
 
   const initialLanguageRef = useRef<Language>("zh");
+  // Last server snapshot applied to the form; used to tell pending user
+  // edits apart from values that simply came from the server.
+  const serverSnapshotRef = useRef<SettingsFormState | null>(null);
 
   const readPersistedLanguage = useCallback((): Language => {
     if (typeof window !== "undefined") {
@@ -128,7 +155,14 @@ export function useSettingsForm(): UseSettingsFormResult {
       language: normalizedLanguage,
     };
 
-    setSettingsState(normalized);
+    // A refetch (e.g. a sync-status update invalidating ['settings']) must
+    // not drop unsaved edits: keep every field the user changed since the
+    // previous snapshot, take the rest from the server.
+    const previousSnapshot = serverSnapshotRef.current;
+    serverSnapshotRef.current = normalized;
+    setSettingsState((prev) =>
+      rebaseFormState(prev, previousSnapshot, normalized),
+    );
     initialLanguageRef.current = normalizedLanguage;
     syncLanguage(normalizedLanguage);
   }, [data, readPersistedLanguage, syncLanguage]);
@@ -195,6 +229,7 @@ export function useSettingsForm(): UseSettingsFormResult {
         language: normalizedLanguage,
       };
 
+      serverSnapshotRef.current = normalized;
       setSettingsState(normalized);
       syncLanguage(initialLanguageRef.current);
     },
