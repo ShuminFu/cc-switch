@@ -847,6 +847,12 @@ fn model_pricing_seed_repairs_known_outdated_builtin_prices() {
             [],
         )
         .expect("restore old DeepSeek price");
+        // Simulate a seed revision bump so the repair runs again.
+        conn.execute(
+            "DELETE FROM settings WHERE key = 'model_pricing_seed_revision'",
+            [],
+        )
+        .expect("reset seed revision");
         conn.execute(
             "UPDATE model_pricing
              SET input_cost_per_million = '9',

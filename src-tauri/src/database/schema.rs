@@ -3,8 +3,14 @@
 //! 负责数据库表结构的创建和版本迁移。
 
 use super::{lock_conn, Database, SCHEMA_VERSION};
+
+/// Revision of the built-in model pricing seed/repair data. Bump it whenever
+/// `seed_model_pricing` or `repair_current_model_pricing` changes so existing
+/// databases pick up the new data once (deleted built-ins stay deleted).
+pub(crate) const MODEL_PRICING_SEED_REVISION: i64 = 1;
+const MODEL_PRICING_SEED_REVISION_KEY: &str = "model_pricing_seed_revision";
 use crate::error::AppError;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 #[cfg(test)]
@@ -246,6 +252,16 @@ impl Database {
             cache_read_cost_per_million TEXT NOT NULL DEFAULT '0',
             cache_creation_cost_per_million TEXT NOT NULL DEFAULT '0'
         )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // 11b. 被用户删除的内置模型定价（墓碑），后续定价种子修订不会再把它们加回来
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS model_pricing_deleted_seeds (
+                model_id TEXT PRIMARY KEY,
+                deleted_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+            )",
             [],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -1568,7 +1584,11 @@ impl Database {
     /// 插入默认模型定价数据
     /// 格式: (model_id, display_name, input, output, cache_read, cache_creation)
     /// 注意: model_id 使用短横线格式（如 claude-haiku-4-5），与 API 返回的模型名称标准化后一致
+    ///
+    /// 修改本函数或 `repair_current_model_pricing` 的数据后，必须递增
+    /// [`MODEL_PRICING_SEED_REVISION`]，否则已有数据库不会收到新的内置定价。
     fn seed_model_pricing(conn: &Connection) -> Result<(), AppError> {
+        let deleted = Self::deleted_seed_model_ids(conn)?;
         let pricing_data = [
             // Claude Fable 5（Opus 之上的新档）
             (
@@ -2435,6 +2455,9 @@ impl Database {
             )
             .map_err(|e| AppError::Database(format!("准备模型定价语句失败: {e}")))?;
         for (model_id, display_name, input, output, cache_read, cache_creation) in pricing_data {
+            if deleted.contains(model_id) {
+                continue;
+            }
             stmt.execute(rusqlite::params![
                 model_id,
                 display_name,
@@ -2797,16 +2820,57 @@ impl Database {
         Ok(())
     }
 
-    /// 确保模型定价表具备默认数据
-    pub fn ensure_model_pricing_seeded(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::ensure_model_pricing_seeded_on_conn(&conn)
+    /// 用户删除过的内置定价 ID（墓碑表不存在时为空，例如旧版迁移过程中）。
+    fn deleted_seed_model_ids(
+        conn: &Connection,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        if !Self::table_exists(conn, "model_pricing_deleted_seeds")? {
+            return Ok(Default::default());
+        }
+        let mut stmt = conn
+            .prepare("SELECT model_id FROM model_pricing_deleted_seeds")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(ids)
     }
 
-    fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
-        // 每次启动都执行 INSERT OR IGNORE，增量追加新模型；仅修复仍等于旧内置值的定价。
+    /// 确保模型定价表具备默认数据（每个种子修订只执行一次）
+    pub fn ensure_model_pricing_seeded(&self) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        Self::ensure_model_pricing_seeded_on_conn(&conn, MODEL_PRICING_SEED_REVISION)
+    }
+
+    pub(crate) fn ensure_model_pricing_seeded_on_conn(
+        conn: &Connection,
+        revision: i64,
+    ) -> Result<(), AppError> {
+        let stored = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [MODEL_PRICING_SEED_REVISION_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .and_then(|value| value.trim().parse::<i64>().ok());
+        if stored.is_some_and(|stored| stored >= revision) {
+            return Ok(());
+        }
+
+        // 新修订：INSERT OR IGNORE 追加新模型（跳过用户删除过的 ID）；
+        // 仅修复仍等于旧内置值的定价。
         Self::seed_model_pricing(conn)?;
-        Self::repair_current_model_pricing(conn)
+        Self::repair_current_model_pricing(conn)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![MODEL_PRICING_SEED_REVISION_KEY, revision.to_string()],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
     }
 
     // --- 辅助方法 ---

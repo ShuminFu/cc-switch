@@ -1746,6 +1746,12 @@ impl Database {
                 ],
             )
             .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
+            // 用户重新添加了之前删除的内置模型：撤销墓碑
+            conn.execute(
+                "DELETE FROM model_pricing_deleted_seeds WHERE model_id = ?1",
+                params![model_id],
+            )
+            .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
         }
 
         if let Err(e) = self.backfill_missing_usage_costs_for_model(&model_id) {
@@ -1755,6 +1761,9 @@ impl Database {
     }
 
     /// Delete a model price, matching both the given and the normalized model ID.
+    ///
+    /// The deletion is recorded as a tombstone so later built-in pricing seed
+    /// revisions do not bring a deleted built-in price back.
     pub(crate) fn delete_model_pricing(&self, model_id: &str) -> Result<(), AppError> {
         let raw = model_id.trim();
         let normalized = normalize_pricing_model_id(raw);
@@ -1764,6 +1773,16 @@ impl Database {
             params![raw, normalized],
         )
         .map_err(|e| AppError::Database(format!("删除模型定价失败: {e}")))?;
+        for id in [raw, normalized.as_str()] {
+            if id.is_empty() {
+                continue;
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO model_pricing_deleted_seeds (model_id) VALUES (?1)",
+                params![id],
+            )
+            .map_err(|e| AppError::Database(format!("删除模型定价失败: {e}")))?;
+        }
         Ok(())
     }
 

@@ -27,6 +27,8 @@ pub(crate) mod backup;
 mod dao;
 mod migration;
 mod schema;
+#[cfg(test)]
+pub(crate) use schema::MODEL_PRICING_SEED_REVISION;
 
 #[cfg(test)]
 mod tests;

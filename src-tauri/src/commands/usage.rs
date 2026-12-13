@@ -123,10 +123,16 @@ pub fn get_request_detail(
 /// 获取模型定价列表
 #[tauri::command]
 pub fn get_model_pricing(state: State<'_, AppState>) -> Result<Vec<ModelPricingInfo>, AppError> {
-    log::info!("获取模型定价列表");
-    state.db.ensure_model_pricing_seeded()?;
+    list_model_pricing(&state.db)
+}
 
-    let db = state.db.clone();
+/// 读取模型定价列表。只读：内置定价只在启动/恢复时按种子修订写入一次，
+/// 读取不再重新播种（否则用户删除的内置定价会立即被加回来）。
+pub(crate) fn list_model_pricing(
+    db: &crate::database::Database,
+) -> Result<Vec<ModelPricingInfo>, AppError> {
+    log::info!("获取模型定价列表");
+
     let conn = crate::database::lock_conn!(db.conn);
 
     // 检查表是否存在
@@ -321,4 +327,125 @@ pub struct ModelPricingInfo {
     pub output_cost_per_million: String,
     pub cache_read_cost_per_million: String,
     pub cache_creation_cost_per_million: String,
+}
+
+#[cfg(test)]
+mod pricing_seed_tests {
+    use super::*;
+    use crate::database::Database;
+
+    fn has_pricing(db: &Database, model_id: &str) -> bool {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM model_pricing WHERE model_id = ?1",
+            [model_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+            > 0
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn deleted_builtin_price_stays_deleted_across_database_init() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let original = std::env::var("CC_SWITCH_TEST_HOME").ok();
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+        let result = std::panic::catch_unwind(|| {
+            let db = Database::init().unwrap();
+            assert!(has_pricing(&db, "deepseek-v4-pro"));
+            db.delete_model_pricing("deepseek-v4-pro").unwrap();
+            list_model_pricing(&db).unwrap();
+            assert!(!has_pricing(&db, "deepseek-v4-pro"));
+            drop(db);
+
+            let reopened = Database::init().unwrap();
+            assert!(!has_pricing(&reopened, "deepseek-v4-pro"));
+        });
+
+        match original {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[test]
+    fn listing_model_pricing_performs_no_writes() {
+        let db = Database::memory().unwrap();
+        let total_changes = || -> i64 {
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT total_changes()", [], |row| row.get(0))
+                .unwrap()
+        };
+        let before = total_changes();
+        let rows = list_model_pricing(&db).unwrap();
+        assert!(!rows.is_empty());
+        assert_eq!(total_changes(), before);
+    }
+
+    #[test]
+    fn deleted_builtin_price_stays_deleted_after_list_and_reseed() {
+        let db = Database::memory().unwrap();
+        assert!(has_pricing(&db, "deepseek-v4-pro"));
+
+        db.delete_model_pricing("deepseek-v4-pro").unwrap();
+        list_model_pricing(&db).unwrap();
+        db.ensure_model_pricing_seeded().unwrap();
+        assert!(!has_pricing(&db, "deepseek-v4-pro"));
+
+        // A newer seed revision adds built-ins that are missing but not deleted,
+        // and still repairs untouched old values; the deleted ID stays absent.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("DELETE FROM model_pricing WHERE model_id = 'glm-4.7'", [])
+                .unwrap();
+            conn.execute(
+                "UPDATE model_pricing SET input_cost_per_million = '0.28',
+                     output_cost_per_million = '1.11', cache_read_cost_per_million = '0.03',
+                     cache_creation_cost_per_million = '0'
+                 WHERE model_id = 'glm-4.6'",
+                [],
+            )
+            .unwrap();
+            // Same revision: nothing happens.
+            Database::ensure_model_pricing_seeded_on_conn(
+                &conn,
+                crate::database::MODEL_PRICING_SEED_REVISION,
+            )
+            .unwrap();
+        }
+        assert!(!has_pricing(&db, "glm-4.7"));
+        {
+            let conn = db.conn.lock().unwrap();
+            Database::ensure_model_pricing_seeded_on_conn(
+                &conn,
+                crate::database::MODEL_PRICING_SEED_REVISION + 1,
+            )
+            .unwrap();
+            let glm_46: String = conn
+                .query_row(
+                    "SELECT input_cost_per_million FROM model_pricing WHERE model_id = 'glm-4.6'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(glm_46, "0.6", "untouched old value is repaired");
+        }
+        assert!(has_pricing(&db, "glm-4.7"), "new built-in is added");
+        assert!(
+            !has_pricing(&db, "deepseek-v4-pro"),
+            "deleted built-in stays deleted"
+        );
+
+        // Re-adding the price by hand lifts the tombstone.
+        db.save_model_pricing("deepseek-v4-pro", "DeepSeek V4 Pro", ["1", "2", "0", "0"])
+            .unwrap();
+        assert!(has_pricing(&db, "deepseek-v4-pro"));
+    }
 }
