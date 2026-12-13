@@ -547,6 +547,7 @@ fn append_responses_input_as_chat_messages(
     let mut pending_tool_calls = Vec::new();
     let mut pending_reasoning: Option<String> = None;
     let mut last_assistant_index: Option<usize> = None;
+    let mut pending_tool_media: Vec<Value> = Vec::new();
 
     match input {
         Value::String(text) => {
@@ -563,6 +564,7 @@ fn append_responses_input_as_chat_messages(
                     &mut pending_tool_calls,
                     &mut pending_reasoning,
                     &mut last_assistant_index,
+                    &mut pending_tool_media,
                     tool_context,
                 )?;
             }
@@ -574,12 +576,14 @@ fn append_responses_input_as_chat_messages(
                 &mut pending_tool_calls,
                 &mut pending_reasoning,
                 &mut last_assistant_index,
+                &mut pending_tool_media,
                 tool_context,
             )?;
         }
         _ => {}
     }
 
+    flush_pending_tool_media(messages, &mut pending_tool_media);
     flush_pending_tool_calls(
         messages,
         &mut pending_tool_calls,
@@ -605,9 +609,18 @@ fn append_responses_item_as_chat_message(
     pending_tool_calls: &mut Vec<Value>,
     pending_reasoning: &mut Option<String>,
     last_assistant_index: &mut Option<usize>,
+    pending_tool_media: &mut Vec<Value>,
     tool_context: &CodexToolContext,
 ) -> Result<(), ProxyError> {
     let item_type = item.get("type").and_then(|v| v.as_str());
+    // 工具结果里的图片/文件在整组 role:tool 消息之后以一条 user 消息补发；
+    // 遇到组外的任何条目时先把它们落地（tool 消息必须紧跟 assistant tool_calls）
+    if !matches!(
+        item_type,
+        Some("function_call_output" | "custom_tool_call_output" | "tool_search_output")
+    ) {
+        flush_pending_tool_media(messages, pending_tool_media);
+    }
     match item_type {
         Some("function_call") => {
             append_unique_pending_reasoning(pending_reasoning, responses_item_reasoning_text(item));
@@ -632,18 +645,30 @@ fn append_responses_item_as_chat_message(
                 last_assistant_index,
             );
             let call_id = item.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
-            let output = match item.get("output") {
-                Some(Value::String(s)) => canonicalize_json_string_if_parseable(s),
-                Some(v) => canonical_json_string(v),
-                None => String::new(),
-            };
+            let output = tool_output_to_chat_content(item.get("output"), pending_tool_media);
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call_id,
                 "content": output
             }));
         }
-        Some("custom_tool_call_output") | Some("tool_search_output") => {
+        Some("custom_tool_call_output") => {
+            flush_pending_tool_calls(
+                messages,
+                pending_tool_calls,
+                pending_reasoning,
+                last_assistant_index,
+            );
+            // custom 工具（apply_patch 等）的结果就是 output 本身，不再包一层条目 JSON
+            let call_id = item.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
+            let output = tool_output_to_chat_content(item.get("output"), pending_tool_media);
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": output
+            }));
+        }
+        Some("tool_search_output") => {
             flush_pending_tool_calls(
                 messages,
                 pending_tool_calls,
@@ -743,6 +768,80 @@ fn append_responses_item_as_chat_message(
     }
 
     Ok(())
+}
+
+/// 把 Responses 工具结果（function_call_output / custom_tool_call_output 的 `output`）
+/// 转成 role:tool 的文本内容。
+///
+/// - 字符串：原样（可解析的 JSON 规范化，保持缓存前缀稳定）
+/// - 内容数组（每个元素都带 type）：input_text / output_text 按顺序以换行拼接；input_image / input_file
+///   不能放进 tool 文本（base64 会变成海量 token 且模型看不到图），改为放入
+///   `pending_tool_media`，在工具消息组之后以 user 消息补发，tool 文本中留一个占位说明。
+///   text-only 模型由 media_sanitizer 在发送前/报错重试时把这些图片替换为标记。
+/// - 其他形状：规范化 JSON 文本
+fn tool_output_to_chat_content(
+    output: Option<&Value>,
+    pending_tool_media: &mut Vec<Value>,
+) -> String {
+    let parts = match output {
+        Some(Value::String(text)) => return canonicalize_json_string_if_parseable(text),
+        // 仅当每个元素都是带 type 的内容分片时才按内容数组处理；普通 JSON 数组
+        // （如 ["main.rs","lib.rs"]）仍按规范化 JSON 文本回传
+        Some(Value::Array(parts))
+            if parts
+                .iter()
+                .all(|part| part.get("type").and_then(Value::as_str).is_some()) =>
+        {
+            parts
+        }
+        Some(other) => return canonical_json_string(other),
+        None => return String::new(),
+    };
+
+    let mut texts: Vec<String> = Vec::new();
+    for part in parts {
+        match part.get("type").and_then(Value::as_str) {
+            Some("input_text" | "output_text" | "text") => {
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    texts.push(text.to_string());
+                }
+            }
+            Some(kind @ ("input_image" | "input_file")) => {
+                let converted =
+                    responses_content_to_chat_content("user", &Value::Array(vec![part.clone()]));
+                match converted {
+                    Value::Array(media) if !media.is_empty() => {
+                        pending_tool_media.extend(media);
+                        let label = if kind == "input_image" {
+                            "image"
+                        } else {
+                            "file"
+                        };
+                        texts.push(format!("[{label} attached in the following user message]"));
+                    }
+                    _ => texts.push(canonical_json_string(part)),
+                }
+            }
+            _ => texts.push(canonical_json_string(part)),
+        }
+    }
+    texts.join("\n")
+}
+
+/// 把累积的工具结果媒体作为一条 user 消息追加（位于整组 tool 消息之后）
+fn flush_pending_tool_media(messages: &mut Vec<Value>, pending_tool_media: &mut Vec<Value>) {
+    if pending_tool_media.is_empty() {
+        return;
+    }
+    let mut content = vec![json!({
+        "type": "text",
+        "text": "Attachments returned by the tool call(s) above:"
+    })];
+    content.append(pending_tool_media);
+    messages.push(json!({
+        "role": "user",
+        "content": content
+    }));
 }
 
 fn flush_pending_tool_calls(
@@ -2900,6 +2999,111 @@ mod tests {
             r#"{"a":1,"b":2}"#
         );
         assert_eq!(messages[1]["content"], r#"{"a":[2,1],"z":true}"#);
+    }
+
+    #[test]
+    fn responses_request_to_chat_moves_tool_output_images_out_of_tool_content() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "input": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "screenshot",
+                    "arguments": "{}"
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_2",
+                    "name": "read_file",
+                    "arguments": "{}"
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": [
+                        {"type": "input_text", "text": "ok"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgoAAAA"}
+                    ]
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_2",
+                    "output": "file body"
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "next"}]
+                }
+            ]
+        });
+
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+
+        for message in messages.iter().filter(|m| m["role"] == "tool") {
+            assert!(
+                !message["content"].as_str().unwrap().contains("base64"),
+                "tool content must not carry base64: {message}"
+            );
+        }
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert!(messages[1]["content"].as_str().unwrap().starts_with("ok\n"));
+        // 整组 tool 消息保持连续，图片以其后的 user 消息补发
+        assert_eq!(messages[2]["role"], "tool");
+        assert_eq!(messages[2]["tool_call_id"], "call_2");
+        assert_eq!(messages[3]["role"], "user");
+        assert_eq!(messages[3]["content"][1]["type"], "image_url");
+        assert_eq!(
+            messages[3]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgoAAAA"
+        );
+        assert_eq!(messages[4]["role"], "user");
+        assert_eq!(messages[4]["content"], "next");
+    }
+
+    #[test]
+    fn responses_request_to_chat_joins_text_only_tool_output_parts() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "input": [
+                {"type": "function_call", "call_id": "call_1", "name": "mcp", "arguments": "{}"},
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": [
+                        {"type": "input_text", "text": "line 1"},
+                        {"type": "output_text", "text": "line 2"}
+                    ]
+                }
+            ]
+        });
+
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["content"], "line 1\nline 2");
+    }
+
+    #[test]
+    fn responses_request_to_chat_uses_custom_tool_call_output_text() {
+        let input = json!({
+            "model": "gpt-5.4",
+            "input": [
+                {"type": "custom_tool_call", "call_id": "call_1", "name": "apply_patch", "input": "*** Begin Patch"},
+                {"type": "custom_tool_call_output", "call_id": "call_1", "output": "Success"}
+            ]
+        });
+
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert_eq!(messages[1]["content"], "Success");
     }
 
     #[test]
