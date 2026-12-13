@@ -361,7 +361,9 @@ export function WebdavSyncSection({
   const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
   const [remoteUnreadable, setRemoteUnreadable] = useState(false);
   const [s3RemoteUnreadable, setS3RemoteUnreadable] = useState(false);
-  const [showAutoSyncConfirm, setShowAutoSyncConfirm] = useState(false);
+  // Which backend's auto-sync switch is waiting on the first-time confirmation.
+  const [autoSyncConfirmTarget, setAutoSyncConfirmTarget] =
+    useState<SyncType | null>(null);
 
   const closeDialog = useCallback(() => {
     setDialogType(null);
@@ -471,10 +473,19 @@ export function WebdavSyncSection({
     }
   }, [form.baseUrl, presetId]);
 
+  const markS3Dirty = useCallback(() => {
+    setS3Dirty(true);
+    setS3JustSaved(false);
+    if (s3JustSavedTimerRef.current) {
+      clearTimeout(s3JustSavedTimerRef.current);
+      s3JustSavedTimerRef.current = null;
+    }
+  }, []);
+
   const handleAutoSyncChange = useCallback(
     (checked: boolean) => {
       if (checked && !settings?.autoSyncConfirmed) {
-        setShowAutoSyncConfirm(true);
+        setAutoSyncConfirmTarget("webdav");
         return;
       }
       setForm((prev) => ({ ...prev, autoSync: checked }));
@@ -489,8 +500,14 @@ export function WebdavSyncSection({
   );
 
   const handleAutoSyncConfirm = useCallback(async () => {
-    setShowAutoSyncConfirm(false);
+    const target = autoSyncConfirmTarget;
+    setAutoSyncConfirmTarget(null);
     await onAutoSave?.({ autoSyncConfirmed: true });
+    if (target === "s3") {
+      setS3AutoSync(true);
+      markS3Dirty();
+      return;
+    }
     setForm((prev) => ({ ...prev, autoSync: true }));
     setDirty(true);
     setJustSaved(false);
@@ -498,7 +515,21 @@ export function WebdavSyncSection({
       clearTimeout(justSavedTimerRef.current);
       justSavedTimerRef.current = null;
     }
-  }, [onAutoSave]);
+  }, [autoSyncConfirmTarget, markS3Dirty, onAutoSave]);
+
+  const handleS3AutoSyncChange = useCallback(
+    (checked: boolean) => {
+      // S3 bills per PUT request, so it goes through the same first-time
+      // confirmation as WebDAV auto-sync.
+      if (checked && !settings?.autoSyncConfirmed) {
+        setAutoSyncConfirmTarget("s3");
+        return;
+      }
+      setS3AutoSync(checked);
+      markS3Dirty();
+    },
+    [markS3Dirty, settings?.autoSyncConfirmed],
+  );
 
   const buildSettings = useCallback((): WebDavSyncSettings | null => {
     const baseUrl = form.baseUrl.trim();
@@ -606,9 +637,11 @@ export function WebdavSyncSection({
         setRemoteInfo(info);
       }
       setDialogType("upload");
-    } catch {
+    } catch (error) {
       setRemoteInfo(null);
-      toast.error(t("settings.webdavSync.fetchRemoteFailed"));
+      toast.error(t("settings.webdavSync.fetchRemoteFailed"), {
+        description: (error as Error)?.message ?? String(error),
+      });
       setActionState("idle");
       return;
     }
@@ -707,15 +740,6 @@ export function WebdavSyncSection({
   }, [closeDialog, dirty, queryClient, t]);
 
   // ─── S3 helpers ────────────────────────────────────────────
-
-  const markS3Dirty = useCallback(() => {
-    setS3Dirty(true);
-    setS3JustSaved(false);
-    if (s3JustSavedTimerRef.current) {
-      clearTimeout(s3JustSavedTimerRef.current);
-      s3JustSavedTimerRef.current = null;
-    }
-  }, []);
 
   const handleS3PresetChange = useCallback(
     (id: string) => {
@@ -832,9 +856,11 @@ export function WebdavSyncSection({
         setS3RemoteInfo(info);
       }
       setS3DialogType("upload");
-    } catch {
+    } catch (error) {
       setS3RemoteInfo(null);
-      toast.error(t("settings.s3Sync.fetchRemoteFailed"));
+      toast.error(t("settings.s3Sync.fetchRemoteFailed"), {
+        description: (error as Error)?.message ?? String(error),
+      });
       setS3ActionState("idle");
       return;
     }
@@ -886,7 +912,10 @@ export function WebdavSyncSection({
       if (!info.compatible) {
         toast.error(
           t("settings.s3Sync.incompatibleVersion", {
-            version: info.version,
+            protocolVersion: info.protocolVersion,
+            dbCompatVersion:
+              formatDbCompatVersion(info.dbCompatVersion) ??
+              t("common.unknown"),
           }),
         );
         return;
@@ -961,6 +990,16 @@ export function WebdavSyncSection({
           autoSync: false,
         };
         await settingsApi.webdavSyncSaveSettings(disabledWebdav, false);
+        // Re-enable a previously saved S3 config so Upload/Download work
+        // right away; auto-sync stays off until the user turns it on.
+        if (s3Config?.bucket?.trim() && s3Config?.accessKeyId?.trim()) {
+          await settingsApi.s3SyncSaveSettings(
+            { ...s3Config, enabled: true, autoSync: false },
+            false,
+          );
+          setS3Enabled(true);
+          setS3AutoSync(false);
+        }
       } else {
         // Disable S3
         const disabledS3: S3SyncSettings = {
@@ -971,6 +1010,14 @@ export function WebdavSyncSection({
         await settingsApi.s3SyncSaveSettings(disabledS3, false);
         setS3Enabled(false);
         setS3AutoSync(false);
+        // Re-enable a previously saved WebDAV config (it was disabled when
+        // switching to S3); auto-sync stays off until the user turns it on.
+        if (config?.baseUrl?.trim() && config?.username?.trim()) {
+          await settingsApi.webdavSyncSaveSettings(
+            { ...config, enabled: true, autoSync: false },
+            false,
+          );
+        }
       }
       await queryClient.invalidateQueries();
       setSyncType(pendingSyncType);
@@ -983,6 +1030,49 @@ export function WebdavSyncSection({
     }
     setPendingSyncType(null);
   }, [pendingSyncType, closeDialog, config, s3Config, queryClient, t]);
+
+  /** One-click enable for a saved-but-disabled WebDAV config. */
+  const handleEnableWebdav = useCallback(async () => {
+    if (!config) return;
+    setActionState("saving");
+    try {
+      await settingsApi.webdavSyncSaveSettings(
+        { ...config, enabled: true },
+        false,
+      );
+      await queryClient.invalidateQueries();
+    } catch (error) {
+      toast.error(
+        t("settings.webdavSync.saveFailed", {
+          error: (error as Error)?.message ?? String(error),
+        }),
+      );
+    } finally {
+      setActionState("idle");
+    }
+  }, [config, queryClient, t]);
+
+  /** One-click enable for a saved-but-disabled S3 config. */
+  const handleEnableS3 = useCallback(async () => {
+    if (!s3Config) return;
+    setS3ActionState("saving");
+    try {
+      await settingsApi.s3SyncSaveSettings(
+        { ...s3Config, enabled: true },
+        false,
+      );
+      setS3Enabled(true);
+      await queryClient.invalidateQueries();
+    } catch (error) {
+      toast.error(
+        t("settings.s3Sync.saveFailed", {
+          error: (error as Error)?.message ?? String(error),
+        }),
+      );
+    } finally {
+      setS3ActionState("idle");
+    }
+  }, [s3Config, queryClient, t]);
 
   const handleMutualExclusionCancel = useCallback(() => {
     closeDialog();
@@ -999,6 +1089,12 @@ export function WebdavSyncSection({
   const hasS3SavedConfig = Boolean(
     s3Config?.bucket?.trim() && s3Config?.accessKeyId?.trim(),
   );
+  // The backend rejects upload/download/fetch for disabled configs, so a
+  // saved-but-disabled config must not look usable.
+  const webdavSyncDisabled = hasSavedConfig && config?.enabled === false;
+  const s3SyncDisabled = hasS3SavedConfig && s3Config?.enabled !== true;
+  const canSyncWebdav = hasSavedConfig && !webdavSyncDisabled;
+  const canSyncS3 = hasS3SavedConfig && !s3SyncDisabled;
 
   const lastSyncAt = config?.status?.lastSyncAt;
   const lastSyncDisplay = lastSyncAt
@@ -1204,7 +1300,7 @@ export function WebdavSyncSection({
           )}
           {remoteConflict && (
             <SyncConflictBanner
-              disabled={actionState !== "idle" || !hasSavedConfig}
+              disabled={actionState !== "idle" || !canSyncWebdav}
               onDownload={handleDownloadClick}
               onOverwrite={handleUploadClick}
             />
@@ -1267,7 +1363,7 @@ export function WebdavSyncSection({
               type="button"
               size="sm"
               onClick={handleUploadClick}
-              disabled={!hasSavedConfig}
+              disabled={!canSyncWebdav}
               actionState={actionState}
               targetState="uploading"
               alsoActiveFor={["fetching_remote"]}
@@ -1284,7 +1380,7 @@ export function WebdavSyncSection({
               variant="secondary"
               size="sm"
               onClick={handleDownloadClick}
-              disabled={!hasSavedConfig}
+              disabled={!canSyncWebdav}
               actionState={actionState}
               targetState="downloading"
               alsoActiveFor={["fetching_remote"]}
@@ -1301,6 +1397,20 @@ export function WebdavSyncSection({
             <p className="text-xs text-muted-foreground">
               {t("settings.webdavSync.saveBeforeSync")}
             </p>
+          )}
+          {webdavSyncDisabled && (
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <span>{t("settings.webdavSync.syncDisabled")}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleEnableWebdav()}
+                disabled={isLoading || dirty}
+              >
+                {t("settings.webdavSync.enableSync")}
+              </Button>
+            </div>
           )}
         </div>
       )}
@@ -1482,10 +1592,7 @@ export function WebdavSyncSection({
               <div className="pt-1">
                 <Switch
                   checked={s3AutoSync}
-                  onCheckedChange={(checked) => {
-                    setS3AutoSync(checked);
-                    markS3Dirty();
-                  }}
+                  onCheckedChange={handleS3AutoSyncChange}
                   aria-label={t("settings.s3Sync.autoSync")}
                   disabled={isS3Loading}
                 />
@@ -1522,7 +1629,7 @@ export function WebdavSyncSection({
           )}
           {s3RemoteConflict && (
             <SyncConflictBanner
-              disabled={s3ActionState !== "idle" || !hasS3SavedConfig}
+              disabled={s3ActionState !== "idle" || !canSyncS3}
               onDownload={handleS3DownloadClick}
               onOverwrite={handleS3UploadClick}
             />
@@ -1587,7 +1694,7 @@ export function WebdavSyncSection({
               type="button"
               size="sm"
               onClick={handleS3UploadClick}
-              disabled={!hasS3SavedConfig}
+              disabled={!canSyncS3}
               actionState={s3ActionState}
               targetState="uploading"
               alsoActiveFor={["fetching_remote"]}
@@ -1604,7 +1711,7 @@ export function WebdavSyncSection({
               variant="secondary"
               size="sm"
               onClick={handleS3DownloadClick}
-              disabled={!hasS3SavedConfig}
+              disabled={!canSyncS3}
               actionState={s3ActionState}
               targetState="downloading"
               alsoActiveFor={["fetching_remote"]}
@@ -1621,6 +1728,20 @@ export function WebdavSyncSection({
             <p className="text-xs text-muted-foreground">
               {t("settings.s3Sync.saveBeforeSync")}
             </p>
+          )}
+          {s3SyncDisabled && (
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <span>{t("settings.s3Sync.syncDisabled")}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleEnableS3()}
+                disabled={isS3Loading || s3Dirty}
+              >
+                {t("settings.s3Sync.enableSync")}
+              </Button>
+            </div>
           )}
         </div>
       )}
@@ -1950,13 +2071,13 @@ export function WebdavSyncSection({
 
       {/* ─── Auto-sync confirmation dialog ────────────────── */}
       <ConfirmDialog
-        isOpen={showAutoSyncConfirm}
+        isOpen={autoSyncConfirmTarget !== null}
         variant="info"
         title={t("confirm.autoSync.title")}
         message={t("confirm.autoSync.message")}
         confirmText={t("confirm.autoSync.confirm")}
         onConfirm={() => void handleAutoSyncConfirm()}
-        onCancel={() => setShowAutoSyncConfirm(false)}
+        onCancel={() => setAutoSyncConfirmTarget(null)}
       />
     </section>
   );
