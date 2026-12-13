@@ -1984,6 +1984,12 @@ impl RequestForwarder {
             is_copilot,
         );
 
+        // RFC 9110 §7.6.1: hop-by-hop headers (Connection, Keep-Alive, TE, Upgrade, ...
+        // and any header the client named in Connection) describe the client↔proxy
+        // connection only. Forwarding e.g. the client's `Connection: close` would make the
+        // upstream close its side early; the body is always re-framed with Content-Length.
+        super::response_processor::strip_hop_by_hop_headers(&mut ordered_headers);
+
         reject_proxy_placeholder_for_managed_account_upstream(&url, &ordered_headers)?;
 
         // 输出请求信息日志

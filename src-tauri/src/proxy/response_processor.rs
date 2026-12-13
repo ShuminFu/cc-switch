@@ -32,8 +32,8 @@ use tokio::sync::Mutex;
 // 响应头处理
 // ============================================================================
 
-/// RFC 2616 / RFC 7230 中定义的不应被代理继续转发的响应头。
-const HOP_BY_HOP_RESPONSE_HEADERS: &[&str] = &[
+/// RFC 9110 §7.6.1 中定义的不应被代理继续转发的 hop-by-hop 头（请求与响应通用）。
+const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
     "keep-alive",
     "proxy-authenticate",
@@ -48,6 +48,13 @@ const HOP_BY_HOP_RESPONSE_HEADERS: &[&str] = &[
 
 /// 移除响应侧 hop-by-hop 头，以及 `Connection` 中点名的扩展头。
 pub(crate) fn strip_hop_by_hop_response_headers(headers: &mut HeaderMap) {
+    strip_hop_by_hop_headers(headers);
+}
+
+/// 移除 hop-by-hop 头以及 `Connection` 中点名的扩展头（RFC 9110 §7.6.1）。
+///
+/// 请求侧（发往上游前）与响应侧（返回客户端前）共用。
+pub(crate) fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
     let connection_listed_headers: Vec<HeaderName> = headers
         .get_all(axum::http::header::CONNECTION)
         .iter()
@@ -58,7 +65,7 @@ pub(crate) fn strip_hop_by_hop_response_headers(headers: &mut HeaderMap) {
         .filter_map(|name| HeaderName::from_bytes(name.as_bytes()).ok())
         .collect();
 
-    for name in HOP_BY_HOP_RESPONSE_HEADERS {
+    for name in HOP_BY_HOP_HEADERS {
         headers.remove(*name);
     }
 

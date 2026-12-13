@@ -660,6 +660,83 @@ async fn raw_path_keeps_client_header_case_and_order_end_to_end() {
     server.stop().await.unwrap();
 }
 
+/// Hop-by-hop headers from the client (RFC 9110 §7.6.1) never reach the upstream on the
+/// raw path, including extension headers the client named in `Connection`.
+#[tokio::test]
+#[serial_test::serial]
+async fn raw_path_strips_hop_by_hop_request_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _home = crate::test_support::TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let upstream = MockUpstream::always(Reply::json(200, OK_MESSAGE)).await;
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let provider = claude_provider("raw", &upstream.url());
+    db.save_provider("claude", &provider).unwrap();
+    db.set_current_provider("claude", "raw").unwrap();
+    let token = super::caller_auth::get_or_create_token(&db).unwrap();
+    let server = super::server::ProxyServer::new(
+        super::types::ProxyConfig {
+            listen_address: "127.0.0.1".to_string(),
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    );
+    let info = server.start().await.expect("proxy starts");
+
+    let body = messages_body().to_string();
+    let request = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: claude-cli/2.0 (external, cli)\r\nX-Api-Key: {token}\r\nConnection: close, X-Hop-Ext\r\nKeep-Alive: timeout=5\r\nProxy-Connection: keep-alive\r\nTE: trailers\r\nTrailer: X-Checksum\r\nX-Hop-Ext: secret\r\nAnthropic-Version: 2023-06-01\r\nContent-Type: application/json\r\nX-Custom: kept\r\nContent-Length: {len}\r\n\r\n{body}",
+        port = info.port,
+        len = body.len()
+    );
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", info.port))
+        .await
+        .unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut response))
+        .await
+        .expect("proxy answers")
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+
+    let received = upstream.last_request();
+    for hop in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "x-hop-ext",
+    ] {
+        assert_eq!(
+            received.header(hop),
+            None,
+            "{hop} must not be forwarded: {:?}",
+            received.header_names()
+        );
+    }
+    assert_eq!(received.header("x-custom"), Some("kept"));
+    assert_eq!(received.header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(
+        received.header("content-length"),
+        Some(received.body.len().to_string().as_str()),
+        "the body is re-framed with Content-Length"
+    );
+
+    server.stop().await.unwrap();
+}
+
 // ==================== streaming passthrough timeouts and usage ====================
 
 fn passthrough(
