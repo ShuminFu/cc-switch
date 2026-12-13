@@ -701,6 +701,7 @@ function ProviderFormFull({
     handleCommonConfigSnippetChange,
     isExtracting: isClaudeExtracting,
     handleExtract: handleClaudeExtract,
+    clearCommonConfigError: clearClaudeCommonConfigError,
   } = useCommonConfigSnippet({
     settingsConfig: watchedSettingsConfig,
     getSettingsConfig,
@@ -2480,6 +2481,7 @@ function ProviderFormFull({
                 commonConfigSnippet={commonConfigSnippet}
                 onCommonConfigSnippetChange={handleCommonConfigSnippetChange}
                 commonConfigError={commonConfigError}
+                onCommonConfigErrorClear={clearClaudeCommonConfigError}
                 onEditClick={() => setIsCommonConfigModalOpen(true)}
                 isModalOpen={isCommonConfigModalOpen}
                 onModalClose={() => setIsCommonConfigModalOpen(false)}

@@ -274,83 +274,79 @@ export function useCommonConfigSnippet({
     [readSettingsConfig, commonConfigSnippet, onConfigChange, describeError],
   );
 
-  // 处理通用配置片段变化
+  // 保存通用配置片段（仅在弹窗点击保存时调用）：
+  // 校验 → 持久化一次 → 成功后再把新片段应用到当前表单配置。
+  // 返回 false 时弹窗保持打开，且不会写入任何内容。
   const handleCommonConfigSnippetChange = useCallback(
-    (value: string) => {
+    async (value: string): Promise<boolean> => {
       const previousSnippet = commonConfigSnippet;
-      setCommonConfigSnippetState(value);
+      const isClearing = !value.trim();
 
-      if (!value.trim()) {
-        setCommonConfigError("");
-        // 保存到 config.json（清空）
-        configApi
-          .setCommonConfigSnippet("claude", "")
-          .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
-            setCommonConfigError(
-              t("claudeConfig.saveFailed", { error: String(error) }),
-            );
-          });
-
-        if (useCommonConfig) {
-          const { updatedConfig } = updateCommonConfigSnippet(
-            readSettingsConfig(),
-            previousSnippet,
-            false,
-          );
-          onConfigChange(updatedConfig);
-          setUseCommonConfig(false);
+      if (!isClearing) {
+        const validationError = validateJsonConfig(value);
+        if (validationError) {
+          setCommonConfigError(describeError(validationError));
+          return false;
         }
-        return;
       }
 
-      // 验证JSON格式
-      const validationError = validateJsonConfig(value);
-      if (validationError) {
-        setCommonConfigError(describeError(validationError));
-      } else {
-        setCommonConfigError("");
-        // 保存到 config.json
-        configApi
-          .setCommonConfigSnippet("claude", value)
-          .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
-            setCommonConfigError(
-              t("claudeConfig.saveFailed", { error: String(error) }),
-            );
-          });
-      }
-
-      // 若当前启用通用配置且格式正确，需要替换为最新片段
-      if (useCommonConfig && !validationError) {
+      // 先在内存中算出新的表单配置，确保持久化前就能发现错误
+      let nextConfig: string | null = null;
+      if (useCommonConfig) {
+        const currentConfig = readSettingsConfig();
         const removeResult = updateCommonConfigSnippet(
-          readSettingsConfig(),
+          currentConfig,
           previousSnippet,
           false,
         );
-        if (removeResult.error) {
-          setCommonConfigError(describeError(removeResult.error));
-          return;
+        if (isClearing) {
+          nextConfig = removeResult.error
+            ? currentConfig
+            : removeResult.updatedConfig;
+        } else {
+          if (removeResult.error) {
+            setCommonConfigError(describeError(removeResult.error));
+            return false;
+          }
+          const addResult = updateCommonConfigSnippet(
+            removeResult.updatedConfig,
+            value,
+            true,
+          );
+          if (addResult.error) {
+            setCommonConfigError(describeError(addResult.error));
+            return false;
+          }
+          nextConfig = addResult.updatedConfig;
         }
-        const addResult = updateCommonConfigSnippet(
-          removeResult.updatedConfig,
-          value,
-          true,
+      }
+
+      try {
+        await configApi.setCommonConfigSnippet(
+          "claude",
+          isClearing ? "" : value,
         );
+      } catch (error) {
+        console.error("保存通用配置失败:", error);
+        setCommonConfigError(
+          t("claudeConfig.saveFailed", { error: String(error) }),
+        );
+        return false;
+      }
 
-        if (addResult.error) {
-          setCommonConfigError(describeError(addResult.error));
-          return;
-        }
-
+      setCommonConfigError("");
+      setCommonConfigSnippetState(isClearing ? "" : value);
+      if (nextConfig !== null) {
         // 标记正在通过通用配置更新，避免触发状态检查
         isUpdatingFromCommonConfig.current = true;
-        onConfigChange(addResult.updatedConfig);
+        onConfigChange(nextConfig);
+        if (isClearing) setUseCommonConfig(false);
         // 在下一个事件循环中重置标记
         setTimeout(() => {
           isUpdatingFromCommonConfig.current = false;
         }, 0);
       }
+      return true;
     },
     [
       commonConfigSnippet,
@@ -361,6 +357,10 @@ export function useCommonConfigSnippet({
       t,
     ],
   );
+
+  const clearCommonConfigError = useCallback(() => {
+    setCommonConfigError("");
+  }, []);
 
   // 当配置变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）
   useEffect(() => {
@@ -421,5 +421,6 @@ export function useCommonConfigSnippet({
     handleCommonConfigToggle,
     handleCommonConfigSnippetChange,
     handleExtract,
+    clearCommonConfigError,
   };
 }

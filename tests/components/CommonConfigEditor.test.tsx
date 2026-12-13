@@ -53,7 +53,7 @@ function renderEditor(value: string, onChange = vi.fn()) {
       useCommonConfig={false}
       onCommonConfigToggle={() => {}}
       commonConfigSnippet="{}"
-      onCommonConfigSnippetChange={() => {}}
+      onCommonConfigSnippetChange={() => true}
       commonConfigError=""
       onEditClick={() => {}}
       isModalOpen={false}

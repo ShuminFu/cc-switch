@@ -12,8 +12,13 @@ interface CommonConfigEditorProps {
   useCommonConfig: boolean;
   onCommonConfigToggle: (checked: boolean) => void;
   commonConfigSnippet: string;
-  onCommonConfigSnippetChange: (value: string) => void;
+  /**
+   * Persists the modal draft. Called only on Save; the modal closes only when
+   * it resolves to true.
+   */
+  onCommonConfigSnippetChange: (value: string) => boolean | Promise<boolean>;
   commonConfigError: string;
+  onCommonConfigErrorClear?: () => void;
   onEditClick: () => void;
   isModalOpen: boolean;
   onModalClose: () => void;
@@ -29,6 +34,7 @@ export function CommonConfigEditor({
   commonConfigSnippet,
   onCommonConfigSnippetChange,
   commonConfigError,
+  onCommonConfigErrorClear,
   onEditClick,
   isModalOpen,
   onModalClose,
@@ -52,6 +58,34 @@ export function CommonConfigEditor({
 
     return () => observer.disconnect();
   }, []);
+
+  // The modal edits a draft; nothing is persisted until Save succeeds and
+  // Cancel discards it.
+  const [draftSnippet, setDraftSnippet] = useState(commonConfigSnippet);
+  const [isSavingSnippet, setIsSavingSnippet] = useState(false);
+
+  useEffect(() => {
+    if (isModalOpen) {
+      setDraftSnippet(commonConfigSnippet);
+    }
+  }, [isModalOpen, commonConfigSnippet]);
+
+  const handleModalCancel = useCallback(() => {
+    setDraftSnippet(commonConfigSnippet);
+    onCommonConfigErrorClear?.();
+    onModalClose();
+  }, [commonConfigSnippet, onCommonConfigErrorClear, onModalClose]);
+
+  const handleModalSave = useCallback(async () => {
+    setIsSavingSnippet(true);
+    try {
+      if (await onCommonConfigSnippetChange(draftSnippet)) {
+        onModalClose();
+      }
+    } finally {
+      setIsSavingSnippet(false);
+    }
+  }, [draftSnippet, onCommonConfigSnippetChange, onModalClose]);
 
   // Mirror value prop to local state so checkbox toggles and JsonEditor stay in sync
   // (parent uses form.getValues which doesn't trigger re-renders)
@@ -268,7 +302,7 @@ export function CommonConfigEditor({
         title={t("claudeConfig.editCommonConfigTitle", {
           defaultValue: "编辑通用配置片段",
         })}
-        onClose={onModalClose}
+        onClose={handleModalCancel}
         footer={
           <>
             {onExtract && (
@@ -289,10 +323,15 @@ export function CommonConfigEditor({
                 })}
               </Button>
             )}
-            <Button type="button" variant="outline" onClick={onModalClose}>
+            <Button type="button" variant="outline" onClick={handleModalCancel}>
               {t("common.cancel")}
             </Button>
-            <Button type="button" onClick={onModalClose} className="gap-2">
+            <Button
+              type="button"
+              onClick={handleModalSave}
+              disabled={isSavingSnippet}
+              className="gap-2"
+            >
               <Save className="w-4 h-4" />
               {t("common.save")}
             </Button>
@@ -317,9 +356,9 @@ export function CommonConfigEditor({
               {t("commonConfig.guideReassurance")}
             </p>
           </div>
-          {(!commonConfigSnippet ||
-            commonConfigSnippet.trim() === "" ||
-            commonConfigSnippet.trim() === "{}") && (
+          {(!draftSnippet ||
+            draftSnippet.trim() === "" ||
+            draftSnippet.trim() === "{}") && (
             <div className="flex flex-col items-center justify-center py-6 text-center text-muted-foreground">
               <Package className="h-8 w-8 mb-2 opacity-40" />
               <p className="text-sm font-medium">
@@ -329,8 +368,8 @@ export function CommonConfigEditor({
             </div>
           )}
           <JsonEditor
-            value={commonConfigSnippet}
-            onChange={onCommonConfigSnippetChange}
+            value={draftSnippet}
+            onChange={setDraftSnippet}
             placeholder={`{
   "env": {
     "ANTHROPIC_BASE_URL": "https://your-api-endpoint.com"
