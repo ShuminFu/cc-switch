@@ -9,15 +9,27 @@ import { hermesProviderPresets } from "@/config/hermesProviderPresets";
 import { openclawProviderPresets } from "@/config/openclawProviderPresets";
 import { opencodeProviderPresets } from "@/config/opencodeProviderPresets";
 import { universalProviderPresets } from "@/config/universalProviderPresets";
-import { getIcon, getIconMetadata } from "@/icons/extracted";
+import { getIcon, getIconMetadata, hasIcon } from "@/icons/extracted";
 import {
   DARK_MUTED_BACKGROUND,
   MIN_ICON_CONTRAST,
   contrastRatio,
 } from "@/lib/iconContrast";
 
+import en from "@/i18n/locales/en.json";
+import ja from "@/i18n/locales/ja.json";
+import zh from "@/i18n/locales/zh.json";
+import zhTW from "@/i18n/locales/zh-TW.json";
+
 interface CatalogEntry {
   name: string;
+  nameKey?: string;
+  websiteUrl?: string;
+  apiKeyUrl?: string;
+  category?: string;
+  isPartner?: boolean;
+  partnerPromotionKey?: string;
+  endpointCandidates?: string[];
   icon?: string;
   iconColor?: string;
 }
@@ -228,4 +240,177 @@ describe("preset catalogs: monochrome icon colors", () => {
       }
     },
   );
+});
+
+const LOCALES: Record<string, unknown> = { en, zh, "zh-TW": zhTW, ja };
+
+const hasLocaleKey = (locale: unknown, key: string) =>
+  key
+    .split(".")
+    .reduce<unknown>(
+      (node, part) =>
+        node && typeof node === "object"
+          ? (node as Record<string, unknown>)[part]
+          : undefined,
+      locale,
+    ) !== undefined;
+
+/** The URL each app actually writes as the provider base URL. */
+function baseUrlOf(app: string, preset: unknown): string | undefined {
+  const p = preset as Record<string, any>;
+  switch (app) {
+    case "claude":
+      return p.settingsConfig?.env?.ANTHROPIC_BASE_URL;
+    case "claudeDesktop":
+      return p.baseUrl;
+    case "codex":
+      return /^base_url\s*=\s*"([^"]*)"/m.exec(p.config ?? "")?.[1];
+    case "gemini":
+      return p.settingsConfig?.env?.GOOGLE_GEMINI_BASE_URL ?? p.baseURL;
+    case "opencode":
+      return p.settingsConfig?.options?.baseURL;
+    case "openclaw":
+      return p.settingsConfig?.baseUrl;
+    case "hermes":
+      return p.settingsConfig?.base_url;
+    default:
+      return undefined;
+  }
+}
+
+const isTemplated = (url: string) => url.includes("${") || url.includes("{");
+const pathShape = (url: string) =>
+  new URL(url).pathname.replace(/\/+$/, "") || "/";
+
+// Promotion keys that drive behaviour instead of a promo text.
+const BEHAVIOUR_PROMOTION_KEYS = new Set(["google-official"]);
+
+describe("preset catalogs: shared invariants", () => {
+  it.each(Object.entries(CATALOGS))("%s: names are unique", (_app, presets) => {
+    const names = presets.map((p) => p.name);
+    const duplicates = names.filter((n, i) => names.indexOf(n) !== i);
+    expect(duplicates).toEqual([]);
+  });
+
+  const withCategory = allEntries.filter(({ app }) => app !== "universal");
+  it.each(
+    withCategory.map(({ app, preset }) => [`${app} / ${preset.name}`, preset]),
+  )("%s: has a category", (_label, preset) => {
+    expect(preset.category).toBeTruthy();
+  });
+
+  it.each(
+    allEntries
+      .filter(({ preset }) => preset.icon)
+      .map(({ app, preset }) => [`${app} / ${preset.name}`, preset.icon!]),
+  )("%s: icon %s exists", (_label, icon) => {
+    expect(hasIcon(icon)).toBe(true);
+  });
+
+  it.each(
+    allEntries
+      .filter(({ preset }) => preset.isPartner)
+      .map(({ app, preset }) => [`${app} / ${preset.name}`, preset]),
+  )("%s: partner has a promotion key", (_label, preset) => {
+    expect(preset.partnerPromotionKey).toBeTruthy();
+  });
+
+  it.each(
+    allEntries.flatMap(({ app, preset }) => {
+      const keys: string[] = [];
+      if (preset.nameKey) keys.push(preset.nameKey);
+      if (
+        preset.partnerPromotionKey &&
+        !BEHAVIOUR_PROMOTION_KEYS.has(preset.partnerPromotionKey)
+      ) {
+        keys.push(
+          `providerForm.partnerPromotion.${preset.partnerPromotionKey}`,
+        );
+      }
+      return keys.map((key) => [`${app} / ${preset.name}`, key]);
+    }),
+  )("%s: i18n key %s exists in every locale", (_label, key) => {
+    for (const [lang, locale] of Object.entries(LOCALES)) {
+      expect(hasLocaleKey(locale, key), `${lang}: ${key}`).toBe(true);
+    }
+  });
+
+  it.each(
+    allEntries.flatMap(({ app, preset }) =>
+      [
+        preset.websiteUrl,
+        preset.apiKeyUrl,
+        baseUrlOf(app, preset),
+        ...(preset.endpointCandidates ?? []),
+      ]
+        .filter((url): url is string => !!url && !isTemplated(url))
+        .map((url) => [`${app} / ${preset.name}`, url]),
+    ),
+  )("%s: %s is an https URL", (_label, url) => {
+    expect(new URL(url).protocol).toBe("https:");
+  });
+
+  it.each(
+    allEntries.flatMap(({ app, preset }) => {
+      const base = baseUrlOf(app, preset);
+      if (!base || isTemplated(base)) return [];
+      return (preset.endpointCandidates ?? [])
+        .filter((url) => !isTemplated(url))
+        .map((url) => [`${app} / ${preset.name}`, url, base]);
+    }),
+  )(
+    "%s: endpoint candidate %s has the same path as %s",
+    (_label, candidate, base) => {
+      expect(pathShape(candidate)).toBe(pathShape(base));
+    },
+  );
+});
+
+describe("preset catalogs: suggestedDefaults reference declared models", () => {
+  it.each(
+    openclawProviderPresets
+      .filter((p) => p.suggestedDefaults)
+      .map((p) => [p.name, p] as const),
+  )("OpenClaw %s", (_name, preset) => {
+    const ids = new Set((preset.settingsConfig.models ?? []).map((m) => m.id));
+    const defaults = preset.suggestedDefaults!;
+    const refs = [
+      defaults.model?.primary,
+      ...(defaults.model?.fallbacks ?? []),
+      ...Object.keys(defaults.modelCatalog ?? {}),
+    ].filter((ref): ref is string => !!ref);
+    for (const ref of refs) {
+      const modelId = ref.slice(ref.indexOf("/") + 1);
+      expect(ids.has(modelId), ref).toBe(true);
+    }
+  });
+
+  it.each(
+    hermesProviderPresets
+      .filter((p) => p.suggestedDefaults && p.settingsConfig.models?.length)
+      .map((p) => [p.name, p] as const),
+  )("Hermes %s", (_name, preset) => {
+    const ids = (preset.settingsConfig.models ?? []).map((m) => m.id);
+    expect(ids).toContain(preset.suggestedDefaults!.model.default);
+  });
+});
+
+describe("preset catalogs: Claude Desktop mirrors Claude Code", () => {
+  const claudeByName = new Map(providerPresets.map((p) => [p.name, p]));
+  it.each(
+    claudeDesktopProviderPresets
+      .filter((p) => claudeByName.has(p.name))
+      .map((p) => [p.name, p] as const),
+  )("%s shares base URL and partner metadata", (name, desktop) => {
+    const claude = claudeByName.get(name)!;
+    const claudeBase = baseUrlOf("claude", claude);
+    if (claudeBase && desktop.baseUrl) {
+      expect(desktop.baseUrl.replace(/\/+$/, "")).toBe(
+        claudeBase.replace(/\/+$/, ""),
+      );
+    }
+    expect(desktop.websiteUrl).toBe(claude.websiteUrl);
+    expect(desktop.partnerPromotionKey).toBe(claude.partnerPromotionKey);
+    expect(desktop.icon).toBe(claude.icon);
+  });
 });

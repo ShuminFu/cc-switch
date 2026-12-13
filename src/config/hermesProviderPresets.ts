@@ -552,8 +552,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       ],
     },
     category: "aggregator",
-    icon: "together",
-    iconColor: "#0F6FFF",
+    // No bundled "together" icon yet: omit it so the card uses initials
+    // explicitly instead of a dangling icon name.
     suggestedDefaults: {
       model: {
         default: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
