@@ -1,5 +1,6 @@
 import React from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,28 @@ interface FullScreenPanelProps {
 }
 
 const DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px - match App.tsx
+
+// 打开中的面板栈（嵌套时只有栈顶面板响应 ESC）以及 body 滚动锁的引用计数。
+// 每个面板都在 window 上挂监听器，stopPropagation 拦不住同一目标上的其他监听器，
+// 所以必须由栈来决定谁处理 ESC；滚动锁在最后一个面板关闭时才恢复。
+const openPanelStack: string[] = [];
+let scrollLockCount = 0;
+let savedBodyOverflow = "";
+
+function lockBodyScroll() {
+  if (scrollLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  scrollLockCount += 1;
+}
+
+function unlockBodyScroll() {
+  scrollLockCount = Math.max(0, scrollLockCount - 1);
+  if (scrollLockCount === 0) {
+    document.body.style.overflow = savedBodyOverflow;
+  }
+}
 const HEADER_HEIGHT = 64; // px - match App.tsx
 
 /**
@@ -41,14 +64,36 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   footer,
   contentClassName,
 }) => {
+  const { t } = useTranslation();
+  const panelId = React.useId();
+  const titleId = `${panelId}-title`;
+  const containerRef = React.useRef<HTMLDivElement>(null);
+
+  // 入栈 + 滚动锁 + 焦点管理：打开时把焦点移入面板，关闭时还给打开者
   React.useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = "hidden";
+    if (!isOpen) return;
+
+    openPanelStack.push(panelId);
+    lockBodyScroll();
+
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const container = containerRef.current;
+    if (container && !container.contains(document.activeElement)) {
+      container.focus({ preventScroll: true });
     }
+
     return () => {
-      document.body.style.overflow = "";
+      const index = openPanelStack.lastIndexOf(panelId);
+      if (index !== -1) openPanelStack.splice(index, 1);
+      unlockBodyScroll();
+      if (opener && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
     };
-  }, [isOpen]);
+  }, [isOpen, panelId]);
 
   // ESC 键关闭面板
   const onCloseRef = React.useRef(onClose);
@@ -67,11 +112,18 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
           return;
         }
 
+        // 嵌套时只让最上层面板处理
+        if (openPanelStack[openPanelStack.length - 1] !== panelId) {
+          return;
+        }
+
         if (isTextEditableTarget(event.target)) {
           return; // 让输入框自己处理 ESC（比如清空、失焦等）
         }
 
-        event.stopPropagation(); // 阻止事件继续冒泡到 window，避免触发 App.tsx 的全局监听
+        // preventDefault 让 App.tsx 的全局监听（检查 defaultPrevented）跳过此事件
+        event.preventDefault();
+        event.stopPropagation();
         onCloseRef.current();
       }
     };
@@ -81,7 +133,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     return () => {
       window.removeEventListener("keydown", handleKeyDown, false);
     };
-  }, [isOpen]);
+  }, [isOpen, panelId]);
 
   return createPortal(
     <AnimatePresence>
@@ -91,7 +143,12 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-[60] flex flex-col"
+          ref={containerRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          tabIndex={-1}
+          className="fixed inset-0 z-[60] flex flex-col outline-none"
           style={{ backgroundColor: "hsl(var(--background))" }}
         >
           {/* Drag region - match App.tsx. Linux 上 DRAG_BAR_HEIGHT=0，
@@ -130,12 +187,16 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                 variant="outline"
                 size="icon"
                 onClick={onClose}
+                aria-label={t("common.back")}
                 className="rounded-lg select-none"
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
                 <ArrowLeft className="h-4 w-4" />
               </Button>
-              <h2 className="text-lg font-semibold text-foreground select-none">
+              <h2
+                id={titleId}
+                className="text-lg font-semibold text-foreground select-none"
+              >
                 {title}
               </h2>
             </div>
