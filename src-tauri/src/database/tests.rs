@@ -919,3 +919,119 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
 }
+
+// ===== Database::init 原子性与版本保护（CCS-009 / persistence-analytics#6） =====
+
+fn sqlite_master_snapshot(conn: &Connection) -> Vec<(String, String, Option<String>)> {
+    let mut stmt = conn
+        .prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+        .expect("prepare sqlite_master");
+    let rows = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("query sqlite_master")
+        .map(|r| r.expect("row"))
+        .collect();
+    rows
+}
+
+const LEGACY_SINGLETON_PROXY_CONFIG_SQL: &str = r#"
+    CREATE TABLE proxy_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0,
+        listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
+        listen_port INTEGER NOT NULL DEFAULT 5000,
+        max_retries INTEGER NOT NULL DEFAULT 3,
+        request_timeout INTEGER NOT NULL DEFAULT 300,
+        enable_logging INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO proxy_config (id, enabled) VALUES (1, 0);
+"#;
+
+/// 在测试 HOME 下写入 v3.8（user_version=1）数据库，返回主库路径。
+fn write_v3_8_fixture_db() -> std::path::PathBuf {
+    let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).expect("create config dir");
+    let conn = Connection::open(&db_path).expect("open fixture db");
+    conn.execute_batch(V3_8_SCHEMA_V1_SQL)
+        .expect("seed v3.8 schema");
+    conn.execute_batch(LEGACY_SINGLETON_PROXY_CONFIG_SQL)
+        .expect("seed singleton proxy_config");
+    Database::set_user_version(&conn, 1).expect("set user_version=1");
+    db_path
+}
+
+#[test]
+#[serial_test::serial]
+fn init_rejects_future_schema_without_touching_file() {
+    let _home = crate::test_support::TestHome::new();
+    let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).expect("create config dir");
+    {
+        let conn = Connection::open(&db_path).expect("open db");
+        conn.execute_batch("CREATE TABLE future_only (id INTEGER PRIMARY KEY);")
+            .expect("seed future table");
+        Database::set_user_version(&conn, SCHEMA_VERSION + 1).expect("set future version");
+    }
+    let before = sqlite_master_snapshot(&Connection::open(&db_path).unwrap());
+
+    assert!(Database::init().is_err(), "future schema must be rejected");
+
+    let conn = Connection::open(&db_path).expect("reopen db");
+    assert_eq!(sqlite_master_snapshot(&conn), before);
+    assert_eq!(
+        Database::get_user_version(&conn).unwrap(),
+        SCHEMA_VERSION + 1
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn init_rolls_back_all_ddl_when_a_migration_step_fails() {
+    let _home = crate::test_support::TestHome::new();
+    let db_path = write_v3_8_fixture_db();
+    let before = sqlite_master_snapshot(&Connection::open(&db_path).unwrap());
+
+    crate::database::schema::FAIL_MIGRATION_FROM_VERSION.with(|v| v.set(Some(3)));
+    let result = Database::init();
+    crate::database::schema::FAIL_MIGRATION_FROM_VERSION.with(|v| v.set(None));
+    assert!(result.is_err(), "injected migration failure must surface");
+    drop(result);
+
+    let conn = Connection::open(&db_path).expect("reopen db");
+    assert_eq!(sqlite_master_snapshot(&conn), before);
+    assert_eq!(Database::get_user_version(&conn).unwrap(), 1);
+}
+
+#[test]
+#[serial_test::serial]
+fn pre_migration_backup_keeps_legacy_singleton_proxy_config() {
+    let _home = crate::test_support::TestHome::new();
+    write_v3_8_fixture_db();
+
+    let db = Database::init().expect("migrate v3.8 fixture");
+    {
+        let conn = db.conn.lock().unwrap();
+        assert!(Database::has_column(&conn, "proxy_config", "app_type").unwrap());
+    }
+
+    // init 之后还可能有其他备份（例如 auto_vacuum 重建前的备份）；
+    // 预迁移备份是唯一一个仍停留在 user_version=1 的文件。
+    let backups_dir = crate::config::get_app_config_dir().join("backups");
+    let pre_migration: Vec<Connection> = std::fs::read_dir(&backups_dir)
+        .expect("backups dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "db"))
+        .map(|p| Connection::open(p).expect("open backup"))
+        .filter(|conn| Database::get_user_version(conn).unwrap() == 1)
+        .collect();
+    assert_eq!(pre_migration.len(), 1, "exactly one pre-migration backup");
+    let conn = &pre_migration[0];
+    assert!(Database::table_exists(conn, "proxy_config").unwrap());
+    assert!(
+        !Database::has_column(conn, "proxy_config", "app_type").unwrap(),
+        "pre-migration backup must keep the singleton proxy_config"
+    );
+}

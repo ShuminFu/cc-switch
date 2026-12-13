@@ -7,6 +7,13 @@ use crate::error::AppError;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 
+#[cfg(test)]
+thread_local! {
+    /// 测试专用：让迁移在从指定版本升级时失败，用于验证迁移的原子性。
+    pub(crate) static FAIL_MIGRATION_FROM_VERSION: std::cell::Cell<Option<i32>> =
+        const { std::cell::Cell::new(None) };
+}
+
 #[derive(Serialize)]
 struct LegacySkillMigrationRow {
     directory: String,
@@ -405,12 +412,6 @@ impl Database {
         Ok(())
     }
 
-    /// 应用 Schema 迁移
-    pub(crate) fn apply_schema_migrations(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::apply_schema_migrations_on_conn(&conn)
-    }
-
     /// 在指定连接上应用 Schema 迁移
     pub(crate) fn apply_schema_migrations_on_conn(conn: &Connection) -> Result<(), AppError> {
         conn.execute("SAVEPOINT schema_migration;", [])
@@ -421,13 +422,17 @@ impl Database {
         if version > SCHEMA_VERSION {
             conn.execute("ROLLBACK TO schema_migration;", []).ok();
             conn.execute("RELEASE schema_migration;", []).ok();
-            return Err(AppError::Database(format!(
-                "数据库版本过新（{version}），当前应用仅支持 {SCHEMA_VERSION}，请升级应用后再尝试。"
-            )));
+            return Err(Self::future_schema_version_error(version));
         }
 
         let result = (|| {
             while version < SCHEMA_VERSION {
+                #[cfg(test)]
+                if FAIL_MIGRATION_FROM_VERSION.with(|v| v.get()) == Some(version) {
+                    return Err(AppError::Database(format!(
+                        "injected migration failure at v{version}"
+                    )));
+                }
                 match version {
                     0 => {
                         log::info!("检测到 user_version=0，迁移到 1（补齐缺失列并设置版本）");

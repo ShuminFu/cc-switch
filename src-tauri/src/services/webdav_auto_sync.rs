@@ -36,6 +36,13 @@ impl Drop for AutoSyncSuppressionGuard {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试专用：本线程中通过了抑制与表过滤、会被投递给自动同步 worker 的变更信号数。
+    pub(crate) static ACCEPTED_CHANGE_SIGNALS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn is_auto_sync_suppressed() -> bool {
     AUTO_SYNC_SUPPRESS_DEPTH.load(Ordering::SeqCst) > 0
 }
@@ -142,6 +149,8 @@ pub fn notify_db_changed(table: &str) {
     if !should_trigger_for_table(table) {
         return;
     }
+    #[cfg(test)]
+    ACCEPTED_CHANGE_SIGNALS.with(|count| count.set(count.get() + 1));
     let Some(tx) = DB_CHANGE_TX.get() else {
         return;
     };
@@ -213,6 +222,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn suppression_guard_enables_and_restores_state() {
         assert!(!is_auto_sync_suppressed());
         {

@@ -116,29 +116,35 @@ impl Database {
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+
+        // 在执行任何 DDL 之前拒绝版本过新的数据库，确保其 schema 与 user_version 不被改动
+        let version = Self::get_user_version(&conn)?;
+        if version > SCHEMA_VERSION {
+            return Err(Self::future_schema_version_error(version));
+        }
+
         register_db_change_hook(&conn);
 
         let db = Self {
             conn: Mutex::new(conn),
         };
-        db.create_tables()?;
 
-        // Pre-migration backup: only when upgrading from an existing database
-        {
-            let conn = lock_conn!(db.conn);
-            let version = Self::get_user_version(&conn)?;
-            drop(conn);
-            if version > 0 && version < SCHEMA_VERSION {
-                log::info!(
-                    "Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})"
-                );
-                if let Err(e) = db.backup_database_file() {
-                    log::warn!("Pre-migration backup failed, continuing migration: {e}");
-                }
+        // Pre-migration backup: only when upgrading from an existing database.
+        // 必须在 create_tables 之前执行：create_tables 本身也会做兼容性 DDL
+        // （例如把单例 proxy_config 转为按应用的结构），备份需保留升级前的原貌。
+        if db_exists && version > 0 && version < SCHEMA_VERSION {
+            log::info!("Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})");
+            if let Err(e) = db.backup_database_file() {
+                log::warn!("Pre-migration backup failed, continuing migration: {e}");
             }
         }
 
-        db.apply_schema_migrations()?;
+        // create_tables + 迁移放在同一个 savepoint 中：任一步失败都整体回滚，
+        // 不会留下“半迁移”的 schema。
+        {
+            let conn = lock_conn!(db.conn);
+            Self::create_tables_and_migrate_on_conn(&conn)?;
+        }
         if let Err(e) = db.ensure_incremental_auto_vacuum() {
             log::warn!("Failed to ensure incremental auto-vacuum: {e}");
         }
@@ -160,6 +166,30 @@ impl Database {
         }
 
         Ok(db)
+    }
+
+    /// 在单个 savepoint 中执行 create_tables 与 schema 迁移，失败时整体回滚。
+    pub(crate) fn create_tables_and_migrate_on_conn(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch("SAVEPOINT db_init_schema;")
+            .map_err(|e| AppError::Database(format!("开启初始化 savepoint 失败: {e}")))?;
+        let result = Self::create_tables_on_conn(conn)
+            .and_then(|_| Self::apply_schema_migrations_on_conn(conn));
+        match result {
+            Ok(()) => conn
+                .execute_batch("RELEASE db_init_schema;")
+                .map_err(|e| AppError::Database(format!("提交初始化 savepoint 失败: {e}"))),
+            Err(e) => {
+                conn.execute_batch("ROLLBACK TO db_init_schema; RELEASE db_init_schema;")
+                    .ok();
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn future_schema_version_error(version: i32) -> AppError {
+        AppError::Database(format!(
+            "数据库版本过新（{version}），当前应用仅支持 {SCHEMA_VERSION}，请升级应用后再尝试。"
+        ))
     }
 
     /// 读取磁盘上数据库的 `user_version`；仅当它比应用支持的 [`SCHEMA_VERSION`]

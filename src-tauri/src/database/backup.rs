@@ -8,7 +8,7 @@ use crate::error::AppError;
 use chrono::{Local, Utc};
 use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -296,6 +296,12 @@ impl Database {
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
+        self.backup_database_file_keeping(&[])
+    }
+
+    /// 同 [`Self::backup_database_file`]，但轮转时绝不删除 `keep` 中的文件
+    /// （例如正在被恢复的备份）。
+    fn backup_database_file_keeping(&self, keep: &[&Path]) -> Result<Option<PathBuf>, AppError> {
         let db_path = get_app_config_dir().join("cc-switch.db");
         if !db_path.exists() {
             return Ok(None);
@@ -329,22 +335,47 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
 
-        Self::cleanup_db_backups(&backup_dir)?;
+        Self::cleanup_db_backups(&backup_dir, keep)?;
         Ok(Some(backup_path))
     }
 
-    /// 清理旧的数据库备份，保留最新的 N 个
-    fn cleanup_db_backups(dir: &Path) -> Result<(), AppError> {
+    /// 是否为自动生成的备份文件名：`db_backup_YYYYMMDD_HHMMSS[_N].db`。
+    /// 只有这类文件参与轮转；用户重命名过的备份被视为“已固定”，永不自动删除。
+    fn is_auto_generated_backup_name(name: &str) -> bool {
+        let Some(stem) = name
+            .strip_prefix("db_backup_")
+            .and_then(|rest| rest.strip_suffix(".db"))
+        else {
+            return false;
+        };
+        let mut parts = stem.split('_');
+        let date = parts.next().unwrap_or_default();
+        let time = parts.next().unwrap_or_default();
+        let counter = parts.next();
+        let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        date.len() == 8
+            && all_digits(date)
+            && time.len() == 6
+            && all_digits(time)
+            && counter.is_none_or(all_digits)
+            && parts.next().is_none()
+    }
+
+    /// 清理旧的自动备份，保留最新的 N 个；`keep` 中的文件与重命名过的备份不会被删除。
+    fn cleanup_db_backups(dir: &Path, keep: &[&Path]) -> Result<(), AppError> {
         let retain = crate::settings::effective_backup_retain_count();
         let entries = match fs::read_dir(dir) {
             Ok(iter) => iter
                 .filter_map(|entry| entry.ok())
                 .filter(|entry| {
                     entry
-                        .path()
-                        .extension()
-                        .map(|ext| ext == "db")
-                        .unwrap_or(false)
+                        .file_name()
+                        .to_str()
+                        .is_some_and(Self::is_auto_generated_backup_name)
+                })
+                .filter(|entry| {
+                    let path = entry.path();
+                    !keep.contains(&path.as_path())
                 })
                 .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
@@ -564,38 +595,101 @@ impl Database {
         let backup_dir = get_app_config_dir().join("backups");
         let backup_path = backup_dir.join(filename);
 
-        if !backup_path.exists() {
-            return Err(AppError::InvalidInput(format!(
-                "Backup file not found: {filename}"
-            )));
+        match fs::metadata(&backup_path) {
+            Ok(meta) if meta.is_file() => {
+                if meta.len() == 0 {
+                    return Err(AppError::InvalidInput(format!(
+                        "Backup file is empty: {filename}"
+                    )));
+                }
+            }
+            _ => {
+                return Err(AppError::InvalidInput(format!(
+                    "Backup file not found: {filename}"
+                )));
+            }
         }
 
-        // Step 1: Create safety backup of current database
-        let safety_backup = self.backup_database_file()?;
+        // 恢复期间（含 create_tables 的 seed 写入）不触发 WebDAV/S3 自动上传
+        let _webdav_suppression =
+            crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
+        let _s3_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
+
+        // Step 1: 以只读方式打开备份，复制到临时库并在临时库上完成校验与迁移。
+        // 任何失败都发生在改动主库与创建安全备份之前。
+        let (_staged_file, staged_conn) = Self::stage_backup_for_restore(&backup_path)?;
+
+        // Step 2: 创建当前数据库的安全备份；轮转时保留恢复源
+        let safety_backup = self.backup_database_file_keeping(&[backup_path.as_path()])?;
         let safety_id = safety_backup
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
 
-        // Step 2: Open the backup file and restore it to the main database
-        let source_conn =
-            Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
-
+        // Step 3: 将已校验的临时库整体写回主库
         {
             let mut main_conn = lock_conn!(self.conn);
-            let backup = Backup::new(&source_conn, &mut main_conn)
+            let backup = Backup::new(&staged_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             backup
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-
-        // Step 3: Run schema migrations (backup may be from an older version)
-        self.create_tables()?;
-        self.apply_schema_migrations()?;
         self.ensure_model_pricing_seeded()?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
         Ok(safety_id)
+    }
+
+    /// 只读打开备份文件，复制到临时数据库，并在其上执行完整性检查、版本检查、
+    /// 建表/迁移与基础校验。返回临时文件（需保持存活）与其连接。
+    fn stage_backup_for_restore(
+        backup_path: &Path,
+    ) -> Result<(NamedTempFile, Connection), AppError> {
+        let invalid = |detail: String| {
+            AppError::InvalidInput(format!(
+                "Backup file is not a valid CC Switch database: {detail}"
+            ))
+        };
+
+        // 只读且不带 CREATE：源文件不存在时不会被创建，也绝不会被修改
+        let source_conn = Connection::open_with_flags(
+            backup_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+
+        let quick_check: String = source_conn
+            .query_row("PRAGMA quick_check;", [], |row| row.get(0))
+            .map_err(|e| invalid(e.to_string()))?;
+        if quick_check != "ok" {
+            return Err(invalid(quick_check));
+        }
+
+        let version = Self::get_user_version(&source_conn)?;
+        if version > super::SCHEMA_VERSION {
+            return Err(Self::future_schema_version_error(version));
+        }
+
+        let staged_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
+            context: "创建临时数据库文件失败".to_string(),
+            source: e,
+        })?;
+        let mut staged_conn =
+            Connection::open(staged_file.path()).map_err(|e| AppError::Database(e.to_string()))?;
+        {
+            let backup = Backup::new(&source_conn, &mut staged_conn)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            backup
+                .step(-1)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        drop(source_conn);
+
+        Self::create_tables_and_migrate_on_conn(&staged_conn)?;
+        Self::validate_basic_state(&staged_conn)
+            .map_err(|_| invalid("backup contains no providers or MCP servers".to_string()))?;
+
+        Ok((staged_file, staged_conn))
     }
 
     /// Rename a backup file. Returns the new filename.
@@ -695,7 +789,10 @@ mod tests {
     use serial_test::serial;
 
     #[test]
+    #[serial]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
+        // import 会在真实 HOME 下的主库存在时创建安全备份：隔离到临时 HOME
+        let _home = crate::test_support::TestHome::new();
         let remote_db = Database::memory()?;
         {
             let conn = crate::database::lock_conn!(remote_db.conn);
@@ -846,5 +943,266 @@ mod tests {
         assert_eq!(rollups, 1, "old request logs should be rolled up");
 
         Ok(())
+    }
+
+    // ===== restore / rotation (CCS-009) =====
+
+    use crate::provider::Provider;
+    use crate::test_support::TestHome;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    fn set_retain(retain: u32) {
+        update_settings(AppSettings {
+            backup_retain_count: Some(retain),
+            ..AppSettings::default()
+        })
+        .expect("set retain count");
+    }
+
+    fn backups_dir() -> PathBuf {
+        crate::config::get_app_config_dir().join("backups")
+    }
+
+    fn list_backup_files() -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(backups_dir())
+            .map(|iter| {
+                iter.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn save_provider(db: &Database, id: &str) {
+        let provider = Provider::with_id(
+            id.to_string(),
+            format!("Provider {id}"),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": format!("key-{id}") } }),
+            None,
+        );
+        db.save_provider("claude", &provider)
+            .expect("save provider");
+    }
+
+    fn provider_ids(db: &Database) -> Vec<String> {
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn
+            .prepare("SELECT id FROM providers ORDER BY id")
+            .expect("prepare");
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect();
+        ids
+    }
+
+    fn set_mtime(path: &Path, secs_ago: u64) {
+        let file = fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for mtime");
+        file.set_modified(SystemTime::now() - Duration::from_secs(secs_ago))
+            .expect("set mtime");
+    }
+
+    /// 生成 `count` 个自动备份；每个备份创建后立即设置一个严格递增的 mtime
+    /// （越早创建越旧），使轮转顺序确定。
+    fn make_backups(db: &Database, count: usize) -> Vec<PathBuf> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SECS_AGO: AtomicU64 = AtomicU64::new(500_000);
+        let mut paths = Vec::new();
+        for _ in 0..count {
+            let path = db
+                .backup_database_file()
+                .expect("backup")
+                .expect("main db exists");
+            set_mtime(&path, SECS_AGO.fetch_sub(10, Ordering::SeqCst));
+            paths.push(path);
+        }
+        paths
+    }
+
+    fn restore_oldest_with_retain(retain: u32) {
+        let _home = TestHome::new();
+        set_retain(retain);
+        let db = Database::init().expect("init file db");
+
+        // 最旧的备份只包含 provider "old"
+        save_provider(&db, "old");
+        let mut backups = make_backups(&db, 1);
+        // 之后新增 provider "new"，再把目录补满到 retain 个备份
+        save_provider(&db, "new");
+        let more = make_backups(&db, retain as usize - 1);
+        backups.extend(more);
+        assert_eq!(list_backup_files().len(), retain as usize);
+
+        let source = backups[0].clone();
+        let filename = source.file_name().unwrap().to_string_lossy().to_string();
+        db.restore_from_backup(&filename).expect("restore oldest");
+
+        assert_eq!(provider_ids(&db), vec!["old".to_string()]);
+        assert!(source.exists(), "restore source must survive rotation");
+        let meta = fs::metadata(&source).expect("source metadata");
+        assert!(meta.len() > 0, "restore source must not be truncated");
+        update_settings(AppSettings::default()).expect("reset settings");
+    }
+
+    #[test]
+    #[serial]
+    fn restore_oldest_backup_with_retain_one_keeps_source_and_data() {
+        restore_oldest_with_retain(1);
+    }
+
+    #[test]
+    #[serial]
+    fn restore_oldest_backup_with_retain_ten_keeps_source_and_data() {
+        restore_oldest_with_retain(10);
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_missing_empty_and_non_sqlite_files_without_side_effects() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        save_provider(&db, "keep");
+        fs::create_dir_all(backups_dir()).expect("create backups dir");
+
+        fs::write(backups_dir().join("empty.db"), b"").expect("write empty");
+        fs::write(
+            backups_dir().join("garbage.db"),
+            b"this is not sqlite at all, sorry",
+        )
+        .expect("write garbage");
+        let before = list_backup_files();
+
+        for name in ["missing.db", "empty.db", "garbage.db"] {
+            let err = db
+                .restore_from_backup(name)
+                .expect_err("invalid backup must be rejected");
+            assert!(
+                matches!(err, AppError::InvalidInput(_)),
+                "{name}: unexpected error {err:?}"
+            );
+            assert_eq!(provider_ids(&db), vec!["keep".to_string()], "{name}");
+            assert_eq!(list_backup_files(), before, "{name}: no new files");
+        }
+        assert!(!backups_dir().join("missing.db").exists());
+        assert_eq!(
+            fs::metadata(backups_dir().join("empty.db")).unwrap().len(),
+            0,
+            "empty source must not be modified"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_newer_schema_backup_and_leaves_main_unchanged() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        save_provider(&db, "keep");
+        let backup = make_backups(&db, 1).remove(0);
+        {
+            let conn = rusqlite::Connection::open(&backup).expect("open backup");
+            Database::set_user_version(&conn, super::super::SCHEMA_VERSION + 1)
+                .expect("bump version");
+            conn.execute("DELETE FROM providers", []).expect("clear");
+        }
+        let before = list_backup_files();
+        let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+
+        db.restore_from_backup(&filename)
+            .expect_err("newer backup must be rejected");
+
+        assert_eq!(provider_ids(&db), vec!["keep".to_string()]);
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            Database::get_user_version(&conn).unwrap(),
+            super::super::SCHEMA_VERSION
+        );
+        drop(conn);
+        assert_eq!(list_backup_files(), before);
+    }
+
+    #[test]
+    #[serial]
+    fn renamed_backups_are_never_rotated() {
+        let _home = TestHome::new();
+        set_retain(2);
+        let db = Database::init().expect("init file db");
+        save_provider(&db, "p");
+
+        let first = make_backups(&db, 1).remove(0);
+        let first_name = first.file_name().unwrap().to_string_lossy().to_string();
+        let pinned = Database::rename_backup(&first_name, "my pinned backup").expect("rename");
+        // 重命名保留旧 mtime：让它看起来是最旧的文件
+        set_mtime(&backups_dir().join(&pinned), 10_000_000);
+
+        make_backups(&db, 5);
+
+        let files = list_backup_files();
+        assert!(files.contains(&pinned), "pinned backup deleted: {files:?}");
+        let auto_count = files
+            .iter()
+            .filter(|f| Database::is_auto_generated_backup_name(f))
+            .count();
+        assert_eq!(auto_count, 2, "auto backups rotate to retain: {files:?}");
+        update_settings(AppSettings::default()).expect("reset settings");
+    }
+
+    #[test]
+    fn auto_generated_backup_name_detection() {
+        assert!(Database::is_auto_generated_backup_name(
+            "db_backup_20250101_120000.db"
+        ));
+        assert!(Database::is_auto_generated_backup_name(
+            "db_backup_20250101_120000_3.db"
+        ));
+        assert!(!Database::is_auto_generated_backup_name(
+            "db_backup_mine.db"
+        ));
+        assert!(!Database::is_auto_generated_backup_name("pinned.db"));
+        assert!(!Database::is_auto_generated_backup_name(
+            "db_backup_20250101_120000.sql"
+        ));
+    }
+
+    #[test]
+    #[serial]
+    fn restore_does_not_enqueue_auto_sync_uploads() {
+        use crate::services::{s3_auto_sync, webdav_auto_sync};
+        let read = || {
+            (
+                webdav_auto_sync::ACCEPTED_CHANGE_SIGNALS.with(|c| c.get()),
+                s3_auto_sync::ACCEPTED_CHANGE_SIGNALS.with(|c| c.get()),
+            )
+        };
+
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        save_provider(&db, "p");
+        let backup = make_backups(&db, 1).remove(0);
+        // 让恢复过程中的 create_tables 有需要 seed 的内容
+        {
+            let conn = rusqlite::Connection::open(&backup).expect("open backup");
+            conn.execute("DELETE FROM proxy_config", []).expect("clear");
+        }
+
+        // 探针自检：普通写入会产生信号
+        let start = read();
+        save_provider(&db, "q");
+        let after_write = read();
+        assert!(after_write.0 > start.0 && after_write.1 > start.1);
+
+        let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+        db.restore_from_backup(&filename).expect("restore");
+        assert_eq!(read(), after_write, "restore must not signal auto-sync");
     }
 }
