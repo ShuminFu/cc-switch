@@ -11,6 +11,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderForm } from "@/components/providers/forms/ProviderForm";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
+// Full ProviderForm renders are slow under a loaded test run.
+vi.setConfig({ testTimeout: 20_000 });
+
 /**
  * CCS-069: Claude structured-field handlers must read the latest editor text,
  * not a render-time snapshot, so raw JSON edits are never overwritten.

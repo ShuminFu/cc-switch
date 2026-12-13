@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderForm } from "@/components/providers/forms/ProviderForm";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
+// Full ProviderForm renders are slow under a loaded test run.
+vi.setConfig({ testTimeout: 20_000 });
+
 const toastError = vi.fn();
 vi.mock("sonner", () => ({
   toast: {

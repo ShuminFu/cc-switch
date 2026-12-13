@@ -306,9 +306,6 @@ function ProviderFormFull({
     setSelectedPresetId(initialData ? null : "custom");
     setActivePreset(null);
 
-    if (!initialData) {
-      setDraftCustomEndpoints([]);
-    }
     setEndpointAutoSelect(initialData?.meta?.endpointAutoSelect ?? true);
     setLocalIsFullUrl(
       supportsFullUrl ? (initialData?.meta?.isFullUrl ?? false) : false,
@@ -1639,8 +1636,42 @@ function ProviderFormFull({
     initialData,
   });
 
+  /**
+   * Reset state that belongs to the chosen preset (not to the form fields), so
+   * nothing leaks from a previously selected preset: Claude apiFormat / key
+   * field, full-URL mode, draft custom endpoints and the Codex → Anthropic
+   * options. Shared by every preset branch (including "custom") and new-mode
+   * initialisation.
+   */
+  const resetPresetScopedState = useCallback(
+    (preset: PresetEntry["preset"] | null) => {
+      const claudePreset =
+        appId === "claude" ? (preset as ProviderPreset | null) : null;
+      setLocalApiFormat(claudePreset?.apiFormat ?? "anthropic");
+      setLocalApiKeyField(claudePreset?.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
+      setLocalIsFullUrl(false);
+      setDraftCustomEndpoints([]);
+      setLocalCodexAnthropicAuthField("ANTHROPIC_AUTH_TOKEN");
+      setLocalCodexImpersonateClaudeCode(false);
+      setLocalCodexMaxOutputTokens("");
+    },
+    [appId],
+  );
+
+  // New mode: start from the same clean preset-scoped state a preset switch uses.
+  useEffect(() => {
+    if (!initialData) {
+      resetPresetScopedState(null);
+    }
+  }, [appId, initialData, resetPresetScopedState]);
+
   const handlePresetChange = (value: string) => {
     setSelectedPresetId(value);
+    resetPresetScopedState(
+      value === "custom"
+        ? null
+        : (presetEntries.find((item) => item.id === value)?.preset ?? null),
+    );
     if (value === "custom") {
       setActivePreset(null);
       form.reset(defaultValues);
@@ -1802,15 +1833,6 @@ function ProviderFormFull({
       preset.settingsConfig,
       preset.templateValues,
     );
-
-    if (preset.apiFormat) {
-      setLocalApiFormat(preset.apiFormat);
-    } else {
-      setLocalApiFormat("anthropic");
-    }
-
-    setLocalApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
-    setLocalIsFullUrl(false);
 
     form.reset({
       name: preset.nameKey ? t(preset.nameKey) : preset.name,
