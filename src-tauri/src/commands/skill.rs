@@ -301,10 +301,12 @@ pub fn get_skill_repos(app_state: State<'_, AppState>) -> Result<Vec<SkillRepo>,
 /// 添加技能仓库
 #[tauri::command]
 pub fn add_skill_repo(repo: SkillRepo, app_state: State<'_, AppState>) -> Result<bool, String> {
-    app_state
-        .db
-        .save_skill_repo(&repo)
-        .map_err(|e| e.to_string())?;
+    add_skill_repo_inner(&app_state.db, &repo)
+}
+
+fn add_skill_repo_inner(db: &crate::database::Database, repo: &SkillRepo) -> Result<bool, String> {
+    repo.validate().map_err(|e| e.to_string())?;
+    db.save_skill_repo(repo).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -333,4 +335,38 @@ pub fn install_skills_from_zip(
     let path = std::path::Path::new(&file_path);
 
     SkillService::install_from_zip(&app_state.db, path, &app_type).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::Database;
+
+    fn repo(branch: &str) -> SkillRepo {
+        SkillRepo {
+            owner: "evil".to_string(),
+            name: "x".to_string(),
+            branch: branch.to_string(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn add_skill_repo_rejects_unsafe_branches() {
+        let db = Database::memory().expect("memory db");
+        for bad in [
+            "../../../releases/download/v1/payload",
+            "a?b",
+            "a#b",
+            "a%2e",
+            "a\\b",
+            "a b",
+            "a\nb",
+            "-x",
+            "/main",
+        ] {
+            assert!(add_skill_repo_inner(&db, &repo(bad)).is_err(), "{bad:?}");
+        }
+        assert!(add_skill_repo_inner(&db, &repo("feature/ok")).expect("valid branch"));
+    }
 }

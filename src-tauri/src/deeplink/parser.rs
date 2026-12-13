@@ -336,8 +336,18 @@ fn parse_skill_deeplink(
         )));
     }
 
+    let (owner, name) = repo.split_once('/').unwrap_or_default();
+    for (kind, value) in [("owner", owner), ("name", name)] {
+        crate::services::skill_archive::validate_repo_segment(kind, value)
+            .map_err(AppError::InvalidInput)?;
+    }
+
     let directory = params.get("directory").cloned();
     let branch = params.get("branch").cloned();
+    if let Some(branch) = branch.as_deref() {
+        crate::services::skill_archive::validate_branch_name(branch)
+            .map_err(AppError::InvalidInput)?;
+    }
 
     Ok(DeepLinkImportRequest {
         version,

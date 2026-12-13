@@ -19,6 +19,7 @@ pub mod session_usage_codex;
 pub mod session_usage_gemini;
 pub mod session_usage_opencode;
 pub mod skill;
+pub(crate) mod skill_archive;
 pub mod speedtest;
 pub mod sql_helpers;
 pub mod stream_check;

@@ -19,6 +19,7 @@ use crate::app_config::{AppType, InstalledSkill, SkillApps, UnmanagedSkill};
 use crate::config::get_app_config_dir;
 use crate::database::Database;
 use crate::error::format_skill_error;
+use crate::services::skill_archive;
 
 // ========== 数据结构 ==========
 
@@ -109,6 +110,16 @@ pub struct SkillRepo {
     pub branch: String,
     /// 是否启用
     pub enabled: bool,
+}
+
+impl SkillRepo {
+    /// 校验 owner/name/branch，防止通过分支名拼出任意 GitHub URL（见 CCS-010）。
+    pub fn validate(&self) -> std::result::Result<(), crate::error::AppError> {
+        skill_archive::validate_repo_segment("owner", &self.owner)
+            .and_then(|_| skill_archive::validate_repo_segment("name", &self.name))
+            .and_then(|_| skill_archive::validate_branch_name(&self.branch))
+            .map_err(crate::error::AppError::InvalidInput)
+    }
 }
 
 /// 技能安装状态（旧版兼容）
@@ -265,6 +276,17 @@ struct SkillBackupMetadata {
 }
 
 const SKILL_BACKUP_RETAIN_COUNT: usize = 20;
+
+/// Drop 时删除目录（尽力而为）
+struct RemoveDirOnDrop(PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+/// 仓库下载 / 本地 ZIP 解压所用临时目录的前缀（便于测试统计残留）
+const SKILL_DOWNLOAD_TEMP_PREFIX: &str = "cc-switch-skill-";
 
 /// 技能元数据 (从 SKILL.md 解析)
 #[derive(Debug, Clone, Deserialize)]
@@ -2197,13 +2219,27 @@ impl SkillService {
     }
 
     /// 下载仓库
+    ///
+    /// 每次分支尝试都使用独立的临时目录；失败（含超时导致的 future 被丢弃）时临时目录
+    /// 随 `TempDir` 一起删除，只有成功时才保留并交给调用方清理。
     async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
-        let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep();
+        let base = url::Url::parse("https://github.com/").expect("static url");
+        self.download_repo_from(&base, repo).await
+    }
+
+    async fn download_repo_from(
+        &self,
+        base: &url::Url,
+        repo: &SkillRepo,
+    ) -> Result<(PathBuf, String)> {
+        skill_archive::validate_repo_segment("owner", &repo.owner).map_err(anyhow::Error::msg)?;
+        skill_archive::validate_repo_segment("name", &repo.name).map_err(anyhow::Error::msg)?;
 
         let mut branches = Vec::new();
-        if !repo.branch.is_empty() && !repo.branch.eq_ignore_ascii_case("HEAD") {
+        if !repo.branch.is_empty()
+            && !repo.branch.eq_ignore_ascii_case("HEAD")
+            && skill_archive::validate_branch_name(&repo.branch).is_ok()
+        {
             branches.push(repo.branch.as_str());
         }
         if !branches.contains(&"main") {
@@ -2215,16 +2251,17 @@ impl SkillService {
 
         let mut last_error = None;
         for branch in branches {
-            let url = format!(
-                "https://github.com/{}/{}/archive/refs/heads/{}.zip",
-                repo.owner, repo.name, branch
-            );
+            let url = skill_archive::build_archive_url(base, &repo.owner, &repo.name, branch)?;
+            let temp_dir = tempfile::Builder::new()
+                .prefix(SKILL_DOWNLOAD_TEMP_PREFIX)
+                .tempdir()?;
 
-            match self.download_and_extract(&url, &temp_path).await {
+            match self.download_and_extract(&url, temp_dir.path()).await {
                 Ok(_) => {
-                    return Ok((temp_path, branch.to_string()));
+                    return Ok((temp_dir.keep(), branch.to_string()));
                 }
                 Err(e) => {
+                    // temp_dir 在此处被丢弃并删除
                     last_error = Some(e);
                     continue;
                 }
@@ -2234,10 +2271,31 @@ impl SkillService {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 
-    /// 下载并解压 ZIP
-    async fn download_and_extract(&self, url: &str, dest: &Path) -> Result<()> {
-        let client = crate::proxy::http_client::get();
-        let response = client.get(url).send().await?;
+    /// 仓库归档下载专用客户端：沿用全局代理配置，但只允许重定向到 GitHub 归档主机。
+    fn archive_http_client() -> Result<reqwest::Client> {
+        let policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if skill_archive::is_allowed_archive_redirect(attempt.url()) {
+                attempt.follow()
+            } else {
+                let host = attempt.url().host_str().unwrap_or_default().to_string();
+                attempt.error(format!("redirect to disallowed host '{host}' refused"))
+            }
+        });
+        let builder = reqwest::Client::builder()
+            .redirect(policy)
+            .timeout(std::time::Duration::from_secs(600))
+            .connect_timeout(std::time::Duration::from_secs(30));
+        let builder =
+            crate::proxy::http_client::apply_current_proxy(builder).map_err(anyhow::Error::msg)?;
+        Ok(builder.build()?)
+    }
+
+    /// 下载并解压 ZIP（流式写入临时文件，超出大小上限立即中止）
+    async fn download_and_extract(&self, url: &url::Url, dest: &Path) -> Result<()> {
+        let client = Self::archive_http_client()?;
+        let mut response = client.get(url.clone()).send().await?;
         if !response.status().is_success() {
             let status = response.status().as_u16().to_string();
             return Err(anyhow::anyhow!(format_skill_error(
@@ -2252,59 +2310,36 @@ impl SkillService {
             )));
         }
 
-        let bytes = response.bytes().await?;
-        let cursor = std::io::Cursor::new(bytes);
-        let mut archive = zip::ZipArchive::new(cursor)?;
-
-        let root_name = if !archive.is_empty() {
-            let first_file = archive.by_index(0)?;
-            let name = first_file.name();
-            name.split('/').next().unwrap_or("").to_string()
-        } else {
-            return Err(anyhow::anyhow!(format_skill_error(
-                "EMPTY_ARCHIVE",
-                &[],
-                Some("checkRepoUrl"),
-            )));
-        };
-
-        // 第一遍：解压普通文件和目录，收集 symlink 条目
-        let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let file_path = file.name().to_string();
-
-            let relative_path =
-                if let Some(stripped) = file_path.strip_prefix(&format!("{root_name}/")) {
-                    stripped
-                } else {
-                    continue;
-                };
-
-            if relative_path.is_empty() {
-                continue;
-            }
-
-            let outpath = dest.join(relative_path);
-
-            if file.is_symlink() {
-                // 读取 symlink 目标路径
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
-            } else if file.is_dir() {
-                fs::create_dir_all(&outpath)?;
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
-            }
+        let limit = skill_archive::MAX_SKILL_ARCHIVE_DOWNLOAD_BYTES;
+        if response.content_length().is_some_and(|len| len > limit) {
+            return Err(skill_archive::download_too_large_error(limit));
         }
 
-        // 第二遍：解析 symlink，将目标内容复制到 symlink 位置
+        let mut archive_file = tempfile::tempfile()?;
+        let mut received: u64 = 0;
+        while let Some(chunk) = response.chunk().await? {
+            received = received.saturating_add(chunk.len() as u64);
+            if received > limit {
+                return Err(skill_archive::download_too_large_error(limit));
+            }
+            std::io::Write::write_all(&mut archive_file, &chunk)?;
+        }
+        std::io::Seek::rewind(&mut archive_file)?;
+
+        let mut archive = zip::ZipArchive::new(archive_file)?;
+        let extract_dest = dest.to_path_buf();
+        let symlinks = tokio::task::spawn_blocking(move || {
+            skill_archive::extract_zip_safely(
+                &mut archive,
+                &extract_dest,
+                true,
+                skill_archive::ExtractLimits::default(),
+            )
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("extract task failed: {e}"))??;
+
+        // 解析 symlink，将目标内容复制到 symlink 位置（仅限仓库内）
         Self::resolve_symlinks_in_dir(dest, &symlinks)?;
 
         Ok(())
@@ -2535,6 +2570,8 @@ impl SkillService {
     ) -> Result<Vec<InstalledSkill>> {
         // 解压到临时目录
         let temp_dir = Self::extract_local_zip(zip_path)?;
+        // 任何提前返回（包括 `?`）都会清理解压临时目录
+        let _temp_cleanup = RemoveDirOnDrop(temp_dir.clone());
 
         // 扫描所有包含 SKILL.md 的目录
         let skill_dirs = Self::scan_skills_in_dir(&temp_dir)?;
@@ -2670,7 +2707,7 @@ impl SkillService {
         Ok(installed)
     }
 
-    /// 解压本地 ZIP 文件到临时目录
+    /// 解压本地 ZIP 文件到临时目录（与仓库下载共用同一个安全解压器）
     fn extract_local_zip(zip_path: &Path) -> Result<PathBuf> {
         let file = fs::File::open(zip_path)
             .with_context(|| format!("Failed to open ZIP file: {}", zip_path.display()))?;
@@ -2678,48 +2715,20 @@ impl SkillService {
         let mut archive = zip::ZipArchive::new(file)
             .with_context(|| format!("Failed to read ZIP file: {}", zip_path.display()))?;
 
-        if archive.is_empty() {
-            return Err(anyhow!(format_skill_error(
-                "EMPTY_ARCHIVE",
-                &[],
-                Some("checkZipContent"),
-            )));
-        }
+        // 失败时 TempDir 被丢弃并删除；成功后由调用方清理
+        let temp_dir = tempfile::Builder::new()
+            .prefix(SKILL_DOWNLOAD_TEMP_PREFIX)
+            .tempdir()?;
 
-        let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep(); // Keep the directory, we'll clean up later
+        let symlinks = skill_archive::extract_zip_safely(
+            &mut archive,
+            temp_dir.path(),
+            false,
+            skill_archive::ExtractLimits::default(),
+        )?;
+        Self::resolve_symlinks_in_dir(temp_dir.path(), &symlinks)?;
 
-        let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let file_path = match file.enclosed_name() {
-                Some(path) => path.to_owned(),
-                None => continue,
-            };
-
-            let outpath = temp_path.join(&file_path);
-
-            if file.is_symlink() {
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
-            } else if file.is_dir() {
-                fs::create_dir_all(&outpath)?;
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
-            }
-        }
-
-        // 解析 symlink
-        Self::resolve_symlinks_in_dir(&temp_path, &symlinks)?;
-
-        Ok(temp_path)
+        Ok(temp_dir.keep())
     }
 
     /// 递归扫描目录查找包含 SKILL.md 的技能目录
@@ -3133,5 +3142,213 @@ mod tests {
             dest.join("SKILL.md").is_file(),
             "existing destination skill should be preserved"
         );
+    }
+
+    // ===== CCS-010: 下载 / 解压安全 =====
+
+    /// 本地一次性 HTTP 服务：对每个连接返回 `responses` 中的下一个响应（None 表示挂起不回）。
+    fn spawn_http_server(responses: Vec<Option<String>>) -> url::Url {
+        spawn_http_server_bytes(
+            responses
+                .into_iter()
+                .map(|r| r.map(String::into_bytes))
+                .collect(),
+        )
+    }
+
+    fn spawn_http_server_bytes(responses: Vec<Option<Vec<u8>>>) -> url::Url {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                match response {
+                    Some(body) => {
+                        let _ = stream.write_all(&body);
+                    }
+                    None => {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                    }
+                }
+            }
+        });
+        url::Url::parse(&format!("http://{addr}/")).unwrap()
+    }
+
+    fn count_skill_temp_dirs() -> usize {
+        fs::read_dir(std::env::temp_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .starts_with(SKILL_DOWNLOAD_TEMP_PREFIX)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn loopback_no_proxy() -> crate::test_support::EnvVarGuard {
+        let mut env = crate::test_support::EnvVarGuard::new();
+        env.set("NO_PROXY", "127.0.0.1,localhost")
+            .set("no_proxy", "127.0.0.1,localhost");
+        env
+    }
+
+    fn test_repo(branch: &str) -> SkillRepo {
+        SkillRepo {
+            owner: "owner".to_string(),
+            name: "repo".to_string(),
+            branch: branch.to_string(),
+            enabled: true,
+        }
+    }
+
+    const NOT_FOUND: &str =
+        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn failed_downloads_and_branch_fallbacks_leave_no_temp_dirs() {
+        let _env = loopback_no_proxy();
+        let before = count_skill_temp_dirs();
+        // dev -> main -> master 三次尝试全部 404
+        let base = spawn_http_server(vec![
+            Some(NOT_FOUND.to_string()),
+            Some(NOT_FOUND.to_string()),
+            Some(NOT_FOUND.to_string()),
+        ]);
+        let err = SkillService::new()
+            .download_repo_from(&base, &test_repo("dev"))
+            .await
+            .expect_err("all branches 404");
+        assert!(err.to_string().contains("DOWNLOAD_FAILED"), "{err}");
+        assert_eq!(count_skill_temp_dirs(), before);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn timed_out_download_leaves_no_temp_dirs() {
+        let _env = loopback_no_proxy();
+        let before = count_skill_temp_dirs();
+        let base = spawn_http_server(vec![None]);
+        let service = SkillService::new();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            service.download_repo_from(&base, &test_repo("main")),
+        )
+        .await;
+        assert!(result.is_err(), "download should time out");
+        assert_eq!(count_skill_temp_dirs(), before);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn oversized_download_is_rejected_and_cleaned_up() {
+        let _env = loopback_no_proxy();
+        let before = count_skill_temp_dirs();
+        let too_big = skill_archive::MAX_SKILL_ARCHIVE_DOWNLOAD_BYTES + 1;
+        let response =
+            format!("HTTP/1.1 200 OK\r\ncontent-length: {too_big}\r\nconnection: close\r\n\r\n");
+        let base = spawn_http_server(vec![
+            Some(response.clone()),
+            Some(response.clone()),
+            Some(response),
+        ]);
+        let err = SkillService::new()
+            .download_repo_from(&base, &test_repo("main"))
+            .await
+            .expect_err("oversized download");
+        assert!(err.to_string().contains("DOWNLOAD_TOO_LARGE"), "{err}");
+        assert_eq!(count_skill_temp_dirs(), before);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn redirects_to_foreign_hosts_are_refused() {
+        let _env = loopback_no_proxy();
+        let redirect = "HTTP/1.1 302 Found\r\nlocation: https://evil.example.com/payload.zip\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string();
+        let base = spawn_http_server(vec![
+            Some(redirect.clone()),
+            Some(redirect.clone()),
+            Some(redirect),
+        ]);
+        let err = SkillService::new()
+            .download_repo_from(&base, &test_repo("main"))
+            .await
+            .expect_err("redirect must be refused");
+        assert!(
+            format!("{err:#}").contains("disallowed host"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let file = fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for (name, data) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn local_zip_rejects_traversal_entries_and_cleans_up() {
+        let temp = tempdir().unwrap();
+        let zip_path = temp.path().join("evil.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("root/SKILL.md", b"---\nname: x\n---\n"),
+                ("root/../x", b"pwned"),
+            ],
+        );
+        let before = count_skill_temp_dirs();
+        let err = SkillService::extract_local_zip(&zip_path).expect_err("must reject");
+        assert!(err.to_string().contains("UNSAFE_ARCHIVE_ENTRY"), "{err}");
+        assert_eq!(count_skill_temp_dirs(), before);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn github_path_rejects_traversal_entries_via_shared_extractor() {
+        let _env = loopback_no_proxy();
+        let temp = tempdir().unwrap();
+        let zip_path = temp.path().join("evil.zip");
+        write_zip(
+            &zip_path,
+            &[("root/SKILL.md", b"ok"), ("root/../x", b"pwned")],
+        );
+        let body = fs::read(&zip_path).unwrap();
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&body);
+
+        let before = count_skill_temp_dirs();
+        let base = spawn_http_server_bytes(vec![
+            Some(response.clone()),
+            Some(response.clone()),
+            Some(response),
+        ]);
+        let err = SkillService::new()
+            .download_repo_from(&base, &test_repo("main"))
+            .await
+            .expect_err("must reject crafted archive");
+        assert!(err.to_string().contains("UNSAFE_ARCHIVE_ENTRY"), "{err}");
+        assert_eq!(count_skill_temp_dirs(), before);
     }
 }

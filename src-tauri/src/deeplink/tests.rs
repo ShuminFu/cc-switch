@@ -809,6 +809,48 @@ fn test_parse_skill_deeplink() {
     assert_eq!(request.branch.unwrap(), "dev");
 }
 
+#[test]
+fn test_parse_skill_deeplink_rejects_unsafe_repo_and_branch() {
+    for (repo, branch) in [
+        ("evil/x", "../../../releases/download/v1/payload"),
+        ("evil/x", "a?b"),
+        ("evil/x", "a%23b"),
+        ("evil/x", "a%5Cb"),
+        ("evil/x", "a%20b"),
+        ("evil/x", "a%09b"),
+        ("evil/x", "-flag"),
+        ("evil/x", "%2Fmain"),
+        ("..%2Fx", "main"),
+        ("evil/..", "main"),
+    ] {
+        let url = format!("ccswitch://v1/import?resource=skill&repo={repo}&branch={branch}");
+        assert!(
+            parse_deeplink_url(&url).is_err(),
+            "repo={repo} branch={branch} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn test_import_skill_deeplink_rejects_unsafe_branch() {
+    let _home = crate::test_support::TestHome::new();
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let state = AppState::new(db.clone());
+    let request = DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "skill".to_string(),
+        repo: Some("evil/x".to_string()),
+        branch: Some("../../../releases/download/v1/payload".to_string()),
+        ..Default::default()
+    };
+    assert!(super::skill::import_skill_from_deeplink(&state, request).is_err());
+    assert!(db
+        .get_skill_repos()
+        .expect("repos")
+        .iter()
+        .all(|r| r.owner != "evil"));
+}
+
 // =============================================================================
 // Multiple Endpoints Tests
 // =============================================================================

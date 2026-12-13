@@ -41,6 +41,7 @@ pub fn import_skill_from_deeplink(
         branch: request.branch.unwrap_or_else(|| "main".to_string()),
         enabled: request.enabled.unwrap_or(true),
     };
+    repo.validate()?;
 
     // Save using Database
     state.db.save_skill_repo(&repo)?;

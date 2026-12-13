@@ -212,6 +212,21 @@ pub fn is_proxy_enabled() -> bool {
     get_current_proxy_url().is_some()
 }
 
+/// 按当前全局代理设置配置一个独立的 ClientBuilder（供需要自定义重定向等策略的调用方使用）。
+pub fn apply_current_proxy(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::ClientBuilder, String> {
+    match get_current_proxy_url() {
+        Some(url) => {
+            let proxy = reqwest::Proxy::all(&url)
+                .map_err(|e| format!("Invalid proxy URL '{}': {}", mask_url(&url), e))?;
+            Ok(builder.proxy(proxy))
+        }
+        None if system_proxy_points_to_loopback() => Ok(builder.no_proxy()),
+        None => Ok(builder),
+    }
+}
+
 /// 构建 HTTP 客户端
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
     let mut builder = Client::builder()

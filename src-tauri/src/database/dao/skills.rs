@@ -215,6 +215,7 @@ impl Database {
 
     /// 保存 Skill 仓库
     pub fn save_skill_repo(&self, repo: &SkillRepo) -> Result<(), AppError> {
+        repo.validate()?;
         let conn = lock_conn!(self.conn);
         conn.execute(
             "INSERT OR REPLACE INTO skill_repos (owner, name, branch, enabled) VALUES (?1, ?2, ?3, ?4)",
@@ -260,5 +261,39 @@ impl Database {
 
         self.set_setting(INITIALIZED_KEY, "true")?;
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::database::Database;
+    use crate::services::skill::SkillRepo;
+
+    #[test]
+    fn save_skill_repo_rejects_unsafe_values() {
+        let db = Database::memory().expect("memory db");
+        let make = |owner: &str, name: &str, branch: &str| SkillRepo {
+            owner: owner.to_string(),
+            name: name.to_string(),
+            branch: branch.to_string(),
+            enabled: true,
+        };
+        for bad in [
+            make("evil", "x", "../../../releases/download/v1/payload"),
+            make("evil", "x", "a?b"),
+            make("evil", "x", "a#b"),
+            make("evil", "x", "a%b"),
+            make("evil", "x", "a\\b"),
+            make("evil", "x", "a b"),
+            make("evil", "x", "a\u{1}b"),
+            make("evil", "x", "-b"),
+            make("evil", "x", "/b"),
+            make("..", "x", "main"),
+            make("evil", "a/b", "main"),
+        ] {
+            assert!(db.save_skill_repo(&bad).is_err(), "{bad:?}");
+        }
+        db.save_skill_repo(&make("anthropics", "skills", "main"))
+            .expect("valid repo saves");
     }
 }
