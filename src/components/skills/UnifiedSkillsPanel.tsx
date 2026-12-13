@@ -96,10 +96,11 @@ const UnifiedSkillsPanel = React.forwardRef<
   const importMutation = useImportSkillsFromApps();
   const installFromZipMutation = useInstallSkillsFromZip();
   const {
-    data: skillUpdates,
+    data: skillUpdateCheck,
     refetch: checkUpdates,
     isFetching: isCheckingUpdates,
   } = useCheckSkillUpdates();
+  const skillUpdates = skillUpdateCheck?.updates;
   const updateSkillMutation = useUpdateSkill();
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
 
@@ -231,9 +232,25 @@ const UnifiedSkillsPanel = React.forwardRef<
 
   const handleCheckUpdates = async () => {
     try {
-      const result = await checkUpdates();
-      const updates = result.data || [];
-      if (updates.length === 0) {
+      // refetch() resolves even when the query fails, so surface errors explicitly.
+      const result = await checkUpdates({ throwOnError: true });
+      if (result.isError) throw result.error;
+      const updates = result.data?.updates ?? [];
+      const failed = result.data?.failed ?? [];
+      if (failed.length > 0) {
+        toast.warning(
+          t("skills.updatesCheckPartial", {
+            count: updates.length,
+            failed: failed.length,
+          }),
+          {
+            description: failed
+              .map((f) => `${f.name} (${f.repo}): ${f.error}`)
+              .join("\n"),
+            closeButton: true,
+          },
+        );
+      } else if (updates.length === 0) {
         toast.success(t("skills.noUpdates"), { closeButton: true });
       } else {
         toast.info(t("skills.updatesFound", { count: updates.length }), {
@@ -241,7 +258,9 @@ const UnifiedSkillsPanel = React.forwardRef<
         });
       }
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("skills.checkUpdatesFailed"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
     }
   };
 

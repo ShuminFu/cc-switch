@@ -99,6 +99,20 @@ export interface SkillUpdateInfo {
   remoteHash: string;
 }
 
+/** 无法完成更新检测的 Skill */
+export interface SkillUpdateCheckFailure {
+  skillId: string;
+  name: string;
+  repo: string;
+  error: string;
+}
+
+/** Skill 更新检测结果 */
+export interface SkillUpdateCheckResult {
+  updates: SkillUpdateInfo[];
+  failed: SkillUpdateCheckFailure[];
+}
+
 /** 存储位置迁移结果 */
 export interface MigrationResult {
   migratedCount: number;
@@ -197,7 +211,7 @@ export const skillsApi = {
   },
 
   /** 检查 Skills 更新 */
-  async checkUpdates(): Promise<SkillUpdateInfo[]> {
+  async checkUpdates(): Promise<SkillUpdateCheckResult> {
     return await invoke("check_skill_updates");
   },
 

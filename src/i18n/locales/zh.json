@@ -2270,6 +2270,8 @@
     "checkUpdates": "检查更新",
     "checkingUpdates": "检查中...",
     "noUpdates": "所有技能已是最新版本",
+    "updatesCheckPartial": "发现 {{count}} 个更新；{{failed}} 个技能无法检查",
+    "checkUpdatesFailed": "检查更新失败",
     "updatesFound": "发现 {{count}} 个技能有可用更新",
     "updateAll": "全部更新 ({{count}})",
     "updatingAll": "更新中...",

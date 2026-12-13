@@ -197,6 +197,48 @@ pub struct SkillUpdateInfo {
     pub remote_hash: String,
 }
 
+/// 无法完成更新检测的 Skill（下载失败、超时或哈希计算失败）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateCheckFailure {
+    /// Skill ID
+    pub skill_id: String,
+    /// Skill 名称
+    pub name: String,
+    /// 来源仓库（owner/name）
+    pub repo: String,
+    /// 失败原因
+    pub error: String,
+}
+
+/// Skill 更新检测汇总结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateCheckResult {
+    /// 有可用更新的 Skill
+    pub updates: Vec<SkillUpdateInfo>,
+    /// 无法检测的 Skill
+    pub failed: Vec<SkillUpdateCheckFailure>,
+}
+
+/// 将仓库级别的失败展开为组内每个 Skill 的失败记录
+fn repo_check_failures(
+    owner: &str,
+    name: &str,
+    skills: &[InstalledSkill],
+    error: &str,
+) -> Vec<SkillUpdateCheckFailure> {
+    skills
+        .iter()
+        .map(|skill| SkillUpdateCheckFailure {
+            skill_id: skill.id.clone(),
+            name: skill.name.clone(),
+            repo: format!("{owner}/{name}"),
+            error: error.to_string(),
+        })
+        .collect()
+}
+
 /// Skill 存储位置迁移结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -891,9 +933,12 @@ impl SkillService {
     ///
     /// 仅检查有 repo_owner 的 Skill（本地 Skill 跳过），
     /// 按仓库分组下载，避免重复下载同一仓库。
-    pub async fn check_updates(&self, db: &Arc<Database>) -> Result<Vec<SkillUpdateInfo>> {
+    /// 无法下载的仓库及哈希计算失败的 Skill 记录在 `failed` 中，
+    /// 而不是被静默跳过。
+    pub async fn check_updates(&self, db: &Arc<Database>) -> Result<SkillUpdateCheckResult> {
         let skills = db.get_all_installed_skills()?;
         let mut updates = Vec::new();
+        let mut failed = Vec::new();
 
         // 按 (owner, name, branch) 分组
         let mut repo_groups: HashMap<(String, String, String), Vec<InstalledSkill>> =
@@ -932,10 +977,22 @@ impl SkillService {
                 Ok(Ok(result)) => result,
                 Ok(Err(e)) => {
                     log::warn!("检查更新时下载 {}/{} 失败: {e}", owner, name);
+                    failed.extend(repo_check_failures(
+                        owner,
+                        name,
+                        group_skills,
+                        &e.to_string(),
+                    ));
                     continue;
                 }
                 Err(_) => {
                     log::warn!("检查更新时下载 {}/{} 超时", owner, name);
+                    failed.extend(repo_check_failures(
+                        owner,
+                        name,
+                        group_skills,
+                        "download timed out after 60s",
+                    ));
                     continue;
                 }
             };
@@ -965,6 +1022,12 @@ impl SkillService {
                     Ok(h) => h,
                     Err(e) => {
                         log::warn!("计算远程哈希失败 {}: {e}", skill.id);
+                        failed.extend(repo_check_failures(
+                            owner,
+                            name,
+                            std::slice::from_ref(skill),
+                            &e.to_string(),
+                        ));
                         continue;
                     }
                 };
@@ -1001,7 +1064,7 @@ impl SkillService {
             let _ = fs::remove_dir_all(&temp_dir);
         }
 
-        Ok(updates)
+        Ok(SkillUpdateCheckResult { updates, failed })
     }
 
     /// 更新单个 Skill（重新下载并替换本地文件）
@@ -3165,6 +3228,57 @@ mod tests {
             "skills dir must live under the overridden test home, got {}",
             dir.display()
         );
+    }
+
+    fn installed_skill(id: &str, name: &str) -> InstalledSkill {
+        InstalledSkill {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: None,
+            directory: name.to_string(),
+            repo_owner: Some("owner".to_string()),
+            repo_name: Some("repo".to_string()),
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps::default(),
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn repo_check_failures_reports_every_skill_in_the_failed_repo() {
+        // 回归（CCS-081）：仓库下载失败曾被静默跳过，前端据空结果提示"全部最新"。
+        let skills = vec![
+            installed_skill("owner/repo:a", "a"),
+            installed_skill("owner/repo:b", "b"),
+        ];
+        let failed = repo_check_failures("owner", "repo", &skills, "network down");
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[0].skill_id, "owner/repo:a");
+        assert_eq!(failed[1].name, "b");
+        assert!(failed
+            .iter()
+            .all(|f| f.repo == "owner/repo" && f.error == "network down"));
+    }
+
+    #[test]
+    fn skill_update_check_result_serializes_updates_and_failed() {
+        let result = SkillUpdateCheckResult {
+            updates: vec![],
+            failed: repo_check_failures(
+                "owner",
+                "repo",
+                &[installed_skill("owner/repo:a", "a")],
+                "timeout",
+            ),
+        };
+        let json = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(json["updates"], serde_json::json!([]));
+        assert_eq!(json["failed"][0]["skillId"], "owner/repo:a");
+        assert_eq!(json["failed"][0]["repo"], "owner/repo");
+        assert_eq!(json["failed"][0]["error"], "timeout");
     }
 
     #[test]

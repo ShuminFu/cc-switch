@@ -2270,6 +2270,8 @@
     "checkUpdates": "更新を確認",
     "checkingUpdates": "確認中...",
     "noUpdates": "すべてのスキルは最新です",
+    "updatesCheckPartial": "{{count}} 件の更新が見つかりました。{{failed}} 個のスキルは確認できませんでした",
+    "checkUpdatesFailed": "更新を確認できませんでした",
     "updatesFound": "{{count}} 個のスキルに更新があります",
     "updateAll": "すべて更新 ({{count}})",
     "updatingAll": "更新中...",

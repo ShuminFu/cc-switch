@@ -2270,6 +2270,8 @@
     "checkUpdates": "Check Updates",
     "checkingUpdates": "Checking...",
     "noUpdates": "All skills are up to date",
+    "updatesCheckPartial": "{{count}} update(s) found; {{failed}} skill(s) could not be checked",
+    "checkUpdatesFailed": "Could not check for updates",
     "updatesFound": "{{count}} skill(s) have updates available",
     "updateAll": "Update All ({{count}})",
     "updatingAll": "Updating...",
