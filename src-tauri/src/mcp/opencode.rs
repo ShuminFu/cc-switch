@@ -12,13 +12,14 @@
 //! | `type: "sse"/"http"` | `type: "remote"`    |
 //! | `url`                | `url`               |
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-use crate::app_config::{McpApps, McpServer, MultiAppConfig};
+use crate::app_config::{AppType, McpServer, MultiAppConfig};
 use crate::error::AppError;
 use crate::opencode_config;
 
+use super::target::{servers_from_import, McpLiveDoc, McpTarget};
 use super::validation::validate_server_spec;
 use super::ImportSkips;
 
@@ -206,67 +207,100 @@ fn merge_opencode_spec(existing: Option<&Value>, new_spec: Value) -> Value {
     Value::Object(result)
 }
 
-/// Sync a single MCP server to OpenCode live config (merge-on-write)
-pub fn sync_single_server_to_opencode(
-    _config: &MultiAppConfig,
-    id: &str,
-    server_spec: &Value,
-) -> Result<(), AppError> {
-    if !should_sync_opencode_mcp() {
-        return Ok(());
+// ============================================================================
+// McpTarget
+// ============================================================================
+
+pub(crate) struct OpenCodeTarget;
+
+impl McpTarget for OpenCodeTarget {
+    fn app(&self) -> AppType {
+        AppType::OpenCode
     }
 
-    // Convert to OpenCode format
-    let opencode_spec = convert_to_opencode_format(server_spec)?;
-    let existing = opencode_config::get_mcp_servers()?;
-    let merged = merge_opencode_spec(existing.get(id), opencode_spec);
+    fn should_sync(&self) -> bool {
+        should_sync_opencode_mcp()
+    }
 
-    // Set in OpenCode config
-    opencode_config::set_mcp_server(id, merged)
+    fn keeps_disabled_entries(&self) -> bool {
+        true
+    }
+
+    fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
+        let raw = opencode_config::read_opencode_config_text()?;
+        let config = opencode_config::parse_opencode_config(raw.as_deref())?;
+        let original = config
+            .get("mcp")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        Ok(Box::new(OpenCodeDoc {
+            raw,
+            config,
+            mcp: original.clone(),
+            original,
+        }))
+    }
 }
 
-/// Disable a server in OpenCode via its native `enabled: false` flag, keeping
-/// the entry and all its other keys. Does nothing when the entry is absent.
-pub fn disable_server_in_opencode(id: &str) -> Result<(), AppError> {
-    if !should_sync_opencode_mcp() {
-        return Ok(());
-    }
-    let existing = opencode_config::get_mcp_servers()?;
-    let Some(Value::Object(entry)) = existing.get(id) else {
-        return Ok(());
-    };
-    if entry.get("enabled") == Some(&json!(false)) {
-        return Ok(());
-    }
-    let mut entry = entry.clone();
-    entry.insert("enabled".into(), json!(false));
-    opencode_config::set_mcp_server(id, Value::Object(entry))
+/// opencode.json; `mcp` holds OpenCode-native entries.
+struct OpenCodeDoc {
+    raw: Option<String>,
+    config: Value,
+    original: Map<String, Value>,
+    mcp: Map<String, Value>,
 }
 
-/// Remove a single MCP server from OpenCode live config
-pub fn remove_server_from_opencode(id: &str) -> Result<(), AppError> {
-    if !should_sync_opencode_mcp() {
-        return Ok(());
+impl McpLiveDoc for OpenCodeDoc {
+    fn read_servers(&self, skips: &mut ImportSkips) -> Result<Vec<McpServer>, AppError> {
+        servers_from_import(|cfg| import_opencode_map(self.original.clone(), cfg, skips))
     }
 
-    // Nothing to remove: don't touch (or create) opencode.json.
-    if !opencode_config::get_mcp_servers()?.contains_key(id) {
-        return Ok(());
+    fn upsert(&mut self, id: &str, spec: &Value) -> Result<(), AppError> {
+        let opencode_spec = convert_to_opencode_format(spec)?;
+        let merged = merge_opencode_spec(self.mcp.get(id), opencode_spec);
+        self.mcp.insert(id.to_string(), merged);
+        Ok(())
     }
-    opencode_config::remove_mcp_server(id)
+
+    fn disable(&mut self, id: &str) -> Result<(), AppError> {
+        if let Some(Value::Object(entry)) = self.mcp.get_mut(id) {
+            entry.insert("enabled".into(), json!(false));
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, id: &str) -> Result<(), AppError> {
+        self.mcp.remove(id);
+        Ok(())
+    }
+
+    fn save(self: Box<Self>) -> Result<bool, AppError> {
+        let OpenCodeDoc {
+            raw,
+            mut config,
+            original,
+            mcp,
+        } = *self;
+        if mcp == original {
+            return Ok(false);
+        }
+        let Some(root) = config.as_object_mut() else {
+            return Err(AppError::Config(
+                "OpenCode config root must be a JSON object".to_string(),
+            ));
+        };
+        root.insert("mcp".into(), Value::Object(mcp));
+        opencode_config::write_opencode_config_over(raw, &config)
+    }
 }
 
-/// Import MCP servers from OpenCode config to unified structure
-///
-/// Existing servers will have OpenCode app enabled without overwriting other fields.
-///
-/// `(id, reason)` for every OpenCode entry that could not be imported is
-/// appended to `skips`.
-pub fn import_from_opencode_with_skips(
+/// Import already-read OpenCode `mcp` entries.
+fn import_opencode_map(
+    mcp_map: Map<String, Value>,
     config: &mut MultiAppConfig,
     skips: &mut ImportSkips,
 ) -> Result<usize, AppError> {
-    let mcp_map = opencode_config::get_mcp_servers()?;
     if mcp_map.is_empty() {
         return Ok(0);
     }
@@ -309,26 +343,9 @@ pub fn import_from_opencode_with_skips(
             }
         } else {
             // New server: default to only OpenCode enabled
-            servers.insert(
-                id.clone(),
-                McpServer {
-                    id: id.clone(),
-                    name: id.clone(),
-                    server: unified_spec,
-                    apps: McpApps {
-                        claude: false,
-                        codex: false,
-                        gemini: false,
-                        grokbuild: false,
-                        opencode: enabled,
-                        hermes: false,
-                    },
-                    description: None,
-                    homepage: None,
-                    docs: None,
-                    tags: Vec::new(),
-                },
-            );
+            let mut server = McpServer::imported(&id, unified_spec, &AppType::OpenCode);
+            server.apps.set_enabled_for(&AppType::OpenCode, enabled);
+            servers.insert(id.clone(), server);
             changed += 1;
             log::info!("Imported new MCP server '{id}' from OpenCode");
         }

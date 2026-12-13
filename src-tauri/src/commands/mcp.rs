@@ -29,13 +29,15 @@ pub async fn upsert_mcp_server(
     state: State<'_, AppState>,
     server: McpServer,
 ) -> Result<(), String> {
-    McpService::upsert_server(&state, server).map_err(|e| e.to_string())
+    let state = state.inner().clone();
+    run_blocking(move || McpService::upsert_server(&state, server)).await
 }
 
 /// 删除 MCP 服务器
 #[tauri::command]
 pub async fn delete_mcp_server(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    McpService::delete_server(&state, &id).map_err(|e| e.to_string())
+    let state = state.inner().clone();
+    run_blocking(move || McpService::delete_server(&state, &id)).await
 }
 
 /// 切换 MCP 服务器在指定应用的启用状态
@@ -47,7 +49,8 @@ pub async fn toggle_mcp_app(
     enabled: bool,
 ) -> Result<(), String> {
     let app_ty = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    McpService::toggle_app(&state, &server_id, app_ty, enabled).map_err(|e| e.to_string())
+    let state = state.inner().clone();
+    run_blocking(move || McpService::toggle_app(&state, &server_id, app_ty, enabled)).await
 }
 
 /// 从所有应用导入 MCP 服务器（复用已有的导入逻辑）
@@ -55,5 +58,16 @@ pub async fn toggle_mcp_app(
 pub async fn import_mcp_from_apps(
     state: State<'_, AppState>,
 ) -> Result<crate::services::mcp::McpImportReport, String> {
-    Ok(McpService::import_from_all_apps_with_report(&state))
+    let state = state.inner().clone();
+    run_blocking(move || Ok(McpService::import_from_all_apps_with_report(&state))).await
+}
+
+/// Run live-config file I/O off the async runtime's worker threads.
+async fn run_blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, crate::error::AppError> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }

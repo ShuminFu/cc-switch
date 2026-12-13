@@ -3,10 +3,9 @@ use std::path::PathBuf;
 
 use crate::error::AppError;
 use crate::gemini_config::{get_gemini_settings_path, read_gemini_settings};
-use crate::jsonc_document::JsoncDocument;
 
 /// 获取 Gemini MCP 配置文件路径（~/.gemini/settings.json）
-fn user_config_path() -> PathBuf {
+pub(crate) fn user_config_path() -> PathBuf {
     get_gemini_settings_path()
 }
 
@@ -23,6 +22,15 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
     }
 
     let root = read_gemini_settings()?;
+    Ok(unified_servers_from_root(
+        root.as_object().unwrap_or(&Map::new()),
+    ))
+}
+
+/// `mcpServers` of a parsed settings.json root, converted to the unified format.
+pub(crate) fn unified_servers_from_root(
+    root: &Map<String, Value>,
+) -> std::collections::HashMap<String, Value> {
     let mut servers: std::collections::HashMap<String, Value> = root
         .get("mcpServers")
         .and_then(|v| v.as_object())
@@ -49,11 +57,11 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
         }
     }
 
-    Ok(servers)
+    servers
 }
 
 /// 将统一格式的 MCP 规范转换为 Gemini settings.json 中的条目。
-fn to_gemini_entry(id: &str, spec: &Value) -> Result<Value, AppError> {
+pub(crate) fn to_gemini_entry(id: &str, spec: &Value) -> Result<Value, AppError> {
     let mut obj = if let Some(map) = spec.as_object() {
         map.clone()
     } else {
@@ -121,46 +129,25 @@ fn to_gemini_entry(id: &str, spec: &Value) -> Result<Value, AppError> {
     Ok(Value::Object(obj))
 }
 
-/// 在 settings.json 的 mcpServers 中逐条编辑，其余条目原样保留（不做任何格式转换）。
-fn edit_mcp_servers(edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), AppError> {
-    let mut doc = JsoncDocument::load(&user_config_path())?;
-    let mut servers = doc
-        .root()
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-    edit(&mut servers);
-    doc.set_root_entry("mcpServers", &Value::Object(servers))?;
-    doc.save()?;
-    Ok(())
-}
-
 /// 写入（新增或替换）单个 MCP 服务器；其他服务器条目原样保留。
-pub fn upsert_mcp_server(id: &str, spec: &Value) -> Result<(), AppError> {
-    let entry = to_gemini_entry(id, spec)?;
-    edit_mcp_servers(|servers| {
-        servers.insert(id.to_string(), entry);
-    })
+/// 生产路径经 `mcp::GeminiTarget` 批量编辑；这里供测试直接驱动同一实现。
+#[cfg(test)]
+pub(crate) fn upsert_mcp_server(id: &str, spec: &Value) -> Result<(), AppError> {
+    let mut doc = crate::mcp::target(&crate::app_config::AppType::Gemini)
+        .expect("gemini target")
+        .load()?;
+    doc.upsert(id, spec)?;
+    doc.save().map(|_| ())
 }
 
 /// 移除单个 MCP 服务器；其他服务器条目原样保留。文件中没有该条目时不写盘。
-pub fn remove_mcp_server(id: &str) -> Result<(), AppError> {
-    let path = user_config_path();
-    if !path.exists() {
-        return Ok(());
-    }
-    let present = JsoncDocument::load(&path)?
-        .root()
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .is_some_and(|m| m.contains_key(id));
-    if !present {
-        return Ok(());
-    }
-    edit_mcp_servers(|servers| {
-        servers.remove(id);
-    })
+#[cfg(test)]
+pub(crate) fn remove_mcp_server(id: &str) -> Result<(), AppError> {
+    let mut doc = crate::mcp::target(&crate::app_config::AppType::Gemini)
+        .expect("gemini target")
+        .load()?;
+    doc.remove(id)?;
+    doc.save().map(|_| ())
 }
 
 #[cfg(test)]

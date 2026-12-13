@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::app_config::{AppType, McpApps, McpServer};
 use crate::error::AppError;
-use crate::mcp;
+use crate::mcp::{self, McpLiveDoc, McpTarget};
 use crate::store::AppState;
 
 /// 导入时无法处理的一项（或整体失败的一个应用，此时 `id` 为空）。
@@ -155,54 +155,28 @@ impl McpService {
             .collect()
     }
 
-    /// 将 MCP 服务器同步到指定应用
+    /// 将 MCP 服务器同步到指定应用（读一次、写至多一次）
     fn sync_server_to_app(
         _state: &AppState,
         server: &McpServer,
         app: &AppType,
     ) -> Result<(), AppError> {
-        Self::sync_server_to_app_no_config(server, app)
+        Self::edit_app(app, |doc| doc.upsert(&server.id, &server.server))
     }
 
-    fn sync_server_to_app_no_config(server: &McpServer, app: &AppType) -> Result<(), AppError> {
-        match app {
-            AppType::Claude => {
-                mcp::sync_single_server_to_claude(&Default::default(), &server.id, &server.server)?;
-            }
-            AppType::ClaudeDesktop => {
-                log::debug!("Claude Desktop 3P profiles do not use CC Switch MCP sync, skipping");
-            }
-            AppType::Codex => {
-                // Codex uses TOML format, must use the correct function
-                mcp::sync_single_server_to_codex(&Default::default(), &server.id, &server.server)?;
-            }
-            AppType::Gemini => {
-                mcp::sync_single_server_to_gemini(&Default::default(), &server.id, &server.server)?;
-            }
-            AppType::GrokBuild => {
-                mcp::sync_single_server_to_grokbuild(
-                    &Default::default(),
-                    &server.id,
-                    &server.server,
-                )?;
-            }
-            AppType::OpenCode => {
-                mcp::sync_single_server_to_opencode(
-                    &Default::default(),
-                    &server.id,
-                    &server.server,
-                )?;
-            }
-            AppType::OpenClaw => {
-                // OpenClaw MCP support is still in development (Issue #4834)
-                // Skip for now
-                log::debug!("OpenClaw MCP support is still in development, skipping sync");
-            }
-            AppType::Hermes => {
-                mcp::sync_single_server_to_hermes(&Default::default(), &server.id, &server.server)?;
+    /// 在 `app` 的 live 配置上执行一组编辑：读取一次、保存一次（无变化不写盘）。
+    /// 没有 MCP live 配置的应用（Claude Desktop、OpenClaw）或未安装的应用直接跳过。
+    fn edit_app(
+        app: &AppType,
+        ops: impl FnOnce(&mut dyn McpLiveDoc) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        match mcp::target(app) {
+            Some(target) => mcp::edit_target(target, ops).map(|_| ()),
+            None => {
+                log::debug!("{} 不使用 CC Switch MCP 同步，跳过", app.as_str());
+                Ok(())
             }
         }
-        Ok(())
     }
 
     /// 从所有曾启用过该服务器的应用中移除（逐应用 best-effort），返回失败的应用。
@@ -222,15 +196,19 @@ impl McpService {
         }
         let mut single = IndexMap::new();
         single.insert(id.to_string(), server.clone());
-        for app in [AppType::OpenCode, AppType::Hermes] {
-            if server.apps.is_enabled_for(&app) {
+        for target in mcp::targets() {
+            let app = target.app();
+            if !target.keeps_disabled_entries() || server.apps.is_enabled_for(&app) {
                 continue;
             }
-            // 用户自己的同 id 定义（导入冲突）不是 CC Switch 的，不删
-            if Self::foreign_live_entries(&app, &single).contains(id) {
-                continue;
-            }
-            if let Err(err) = Self::remove_server_from_app(state, id, &app) {
+            let result = Self::edit_app(&app, |doc| {
+                // 用户自己的同 id 定义（导入冲突）不是 CC Switch 的，不删
+                if Self::foreign_live_entries(doc, &app, &single).contains(id) {
+                    return Ok(());
+                }
+                doc.remove(id)
+            });
+            if let Err(err) = result {
                 log::warn!(
                     "清理 {} 中已停用的 MCP 服务器 '{id}' 失败: {err}",
                     app.as_str()
@@ -252,39 +230,16 @@ impl McpService {
 
     /// 在某个应用中停用服务器（服务器本身仍存在）。
     ///
-    /// OpenCode 和 Hermes 有原生的 `enabled` 开关：写 `enabled: false` 并保留
+    /// 有原生 `enabled` 开关的应用（OpenCode、Hermes）写 `enabled: false` 并保留
     /// 条目及其应用专属字段（timeout、oauth/auth、tools…），重新启用时不丢配置。
     /// 其他应用没有该开关，从 live 中移除条目。
-    fn disable_server_in_app(state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
-        match app {
-            AppType::OpenCode => mcp::disable_server_in_opencode(id),
-            AppType::Hermes => mcp::disable_server_in_hermes(id),
-            _ => Self::remove_server_from_app(state, id, app),
-        }
+    fn disable_server_in_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
+        Self::edit_app(app, |doc| doc.disable(id))
     }
 
     /// 从某个应用的 live 配置中彻底移除服务器条目（删除服务器时使用）。
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
-        match app {
-            AppType::Claude => mcp::remove_server_from_claude(id)?,
-            AppType::ClaudeDesktop => {
-                log::debug!("Claude Desktop 3P profiles do not use CC Switch MCP sync, skipping");
-            }
-            AppType::Codex => mcp::remove_server_from_codex(id)?,
-            AppType::Gemini => mcp::remove_server_from_gemini(id)?,
-            AppType::GrokBuild => mcp::remove_server_from_grokbuild(id)?,
-            AppType::OpenCode => {
-                mcp::remove_server_from_opencode(id)?;
-            }
-            AppType::OpenClaw => {
-                // OpenClaw MCP support is still in development
-                log::debug!("OpenClaw MCP support is still in development, skipping remove");
-            }
-            AppType::Hermes => {
-                mcp::remove_server_from_hermes(id)?;
-            }
-        }
-        Ok(())
+        Self::edit_app(app, |doc| doc.remove(id))
     }
 
     /// 手动同步所有启用的 MCP 服务器到对应的应用。
@@ -325,13 +280,14 @@ impl McpService {
     /// 数据库中未为 `app` 启用、但该应用 live 里存在同 id 且定义不同的条目
     /// （用户自己的定义，见导入冲突）。读取失败时返回空集，沿用原行为。
     fn foreign_live_entries(
+        doc: &dyn McpLiveDoc,
         app: &AppType,
         servers: &IndexMap<String, McpServer>,
     ) -> std::collections::HashSet<String> {
         if !servers.values().any(|s| !s.apps.is_enabled_for(app)) {
             return Default::default();
         }
-        let Ok(live) = Self::read_live_servers(app, &mut Vec::new()) else {
+        let Ok(live) = doc.read_servers(&mut Vec::new()) else {
             return Default::default();
         };
         live.into_iter()
@@ -345,32 +301,42 @@ impl McpService {
     }
 
     fn project_servers_to_app(
-        state: &AppState,
+        _state: &AppState,
         servers: &IndexMap<String, McpServer>,
         app: &AppType,
     ) -> Result<(), AppError> {
-        if matches!(app, AppType::OpenClaw | AppType::ClaudeDesktop) {
-            return Ok(());
+        match mcp::target(app) {
+            Some(target) => Self::project_servers_to_target(target, servers).map(|_| ()),
+            None => Ok(()),
         }
+    }
 
-        let foreign = Self::foreign_live_entries(app, servers);
-        for server in servers.values() {
-            if server.apps.is_enabled_for(app) {
-                Self::sync_server_to_app(state, server, app)?;
-            } else if foreign.contains(&server.id) {
-                // 该应用里同 id 的条目是用户自己的另一份定义（导入冲突），
-                // 不是 CC Switch 写的：不删除、不停用。
-                log::debug!(
-                    "跳过 {} 中与数据库定义不同的 MCP 条目 '{}'",
-                    app.as_str(),
-                    server.id
-                );
-            } else {
-                Self::disable_server_in_app(state, &server.id, app)?;
+    /// 把数据库中的启用状态投影到一个应用：live 文件读取一次，所有 upsert /
+    /// 停用在内存中完成，最后至多写一次（无变化不写）。返回是否写盘。
+    fn project_servers_to_target(
+        target: &dyn McpTarget,
+        servers: &IndexMap<String, McpServer>,
+    ) -> Result<bool, AppError> {
+        let app = target.app();
+        mcp::edit_target(target, |doc| {
+            let foreign = Self::foreign_live_entries(doc, &app, servers);
+            for server in servers.values() {
+                if server.apps.is_enabled_for(&app) {
+                    doc.upsert(&server.id, &server.server)?;
+                } else if foreign.contains(&server.id) {
+                    // 该应用里同 id 的条目是用户自己的另一份定义（导入冲突），
+                    // 不是 CC Switch 写的：不删除、不停用。
+                    log::debug!(
+                        "跳过 {} 中与数据库定义不同的 MCP 条目 '{}'",
+                        app.as_str(),
+                        server.id
+                    );
+                } else {
+                    doc.disable(&server.id)?;
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 从 Claude 导入 MCP（v3.7.0 已更新为统一结构）
@@ -409,23 +375,10 @@ impl McpService {
         app: &AppType,
         skips: &mut mcp::ImportSkips,
     ) -> Result<Vec<McpServer>, AppError> {
-        let mut temp_config = crate::app_config::MultiAppConfig::default();
-        match app {
-            AppType::Claude => mcp::import_from_claude_with_skips(&mut temp_config, skips)?,
-            AppType::Codex => mcp::import_from_codex_with_skips(&mut temp_config, skips)?,
-            AppType::Gemini => mcp::import_from_gemini_with_skips(&mut temp_config, skips)?,
-            AppType::GrokBuild => mcp::import_from_grokbuild_with_skips(&mut temp_config, skips)?,
-            AppType::OpenCode => mcp::import_from_opencode_with_skips(&mut temp_config, skips)?,
-            AppType::Hermes => mcp::import_from_hermes_with_skips(&mut temp_config, skips)?,
-            AppType::ClaudeDesktop | AppType::OpenClaw => 0,
-        };
-        let mut servers: Vec<McpServer> = temp_config
-            .mcp
-            .servers
-            .map(|m| m.into_values().collect())
-            .unwrap_or_default();
-        servers.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(servers)
+        match mcp::target(app) {
+            Some(target) => target.load()?.read_servers(skips),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// 所有应用共用的导入循环：把 `app` live 配置中的服务器写入数据库，
@@ -542,14 +495,7 @@ impl McpService {
     /// 被跳过的条目（含原因）以及整体失败的应用，供 UI 逐项展示。
     pub fn import_from_all_apps_with_report(state: &AppState) -> McpImportReport {
         let mut report = McpImportReport::default();
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-            AppType::OpenCode,
-            AppType::Hermes,
-        ] {
+        for app in mcp::targets().iter().map(|t| t.app()) {
             match Self::import_from_app(state, &app, &mut report) {
                 Ok(count) => report.imported += count,
                 Err(err) => {
@@ -563,5 +509,160 @@ impl McpService {
             }
         }
         report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// Shared state of an in-memory target that counts loads and actual writes.
+    #[derive(Default)]
+    struct Counters {
+        live: Mutex<BTreeMap<String, Value>>,
+        loads: AtomicUsize,
+        writes: AtomicUsize,
+    }
+
+    #[derive(Default)]
+    struct CountingTarget(Arc<Counters>);
+
+    struct CountingDoc {
+        counters: Arc<Counters>,
+        original: BTreeMap<String, Value>,
+        servers: BTreeMap<String, Value>,
+    }
+
+    impl McpTarget for CountingTarget {
+        fn app(&self) -> AppType {
+            AppType::Claude
+        }
+        fn should_sync(&self) -> bool {
+            true
+        }
+        fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
+            self.0.loads.fetch_add(1, Ordering::SeqCst);
+            let original = self.0.live.lock().unwrap().clone();
+            Ok(Box::new(CountingDoc {
+                counters: Arc::clone(&self.0),
+                servers: original.clone(),
+                original,
+            }))
+        }
+    }
+
+    impl McpLiveDoc for CountingDoc {
+        fn read_servers(&self, _skips: &mut mcp::ImportSkips) -> Result<Vec<McpServer>, AppError> {
+            Ok(self
+                .original
+                .iter()
+                .map(|(id, spec)| McpServer::imported(id, spec.clone(), &AppType::Claude))
+                .collect())
+        }
+        fn upsert(&mut self, id: &str, spec: &Value) -> Result<(), AppError> {
+            self.servers.insert(id.to_string(), spec.clone());
+            Ok(())
+        }
+        fn remove(&mut self, id: &str) -> Result<(), AppError> {
+            self.servers.remove(id);
+            Ok(())
+        }
+        fn save(self: Box<Self>) -> Result<bool, AppError> {
+            if self.servers == self.original {
+                return Ok(false);
+            }
+            self.counters.writes.fetch_add(1, Ordering::SeqCst);
+            *self.counters.live.lock().unwrap() = self.servers;
+            Ok(true)
+        }
+    }
+
+    fn servers(n: usize, enabled: impl Fn(usize) -> bool) -> IndexMap<String, McpServer> {
+        (0..n)
+            .map(|i| {
+                let id = format!("srv-{i:02}");
+                let mut server = McpServer::imported(
+                    &id,
+                    json!({"type": "stdio", "command": format!("cmd{i}")}),
+                    &AppType::Claude,
+                );
+                server.apps.set_enabled_for(&AppType::Claude, enabled(i));
+                (id, server)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn projection_loads_once_and_writes_at_most_once_per_target() {
+        let target = CountingTarget::default();
+        let counters = Arc::clone(&target.0);
+        let all = servers(20, |i| i % 2 == 0);
+
+        assert!(McpService::project_servers_to_target(&target, &all).unwrap());
+        assert_eq!(counters.loads.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.live.lock().unwrap().len(), 10);
+
+        // Nothing changed: still one load, but no write.
+        assert!(!McpService::project_servers_to_target(&target, &all).unwrap());
+        assert_eq!(counters.loads.load(Ordering::SeqCst), 2);
+        assert_eq!(counters.writes.load(Ordering::SeqCst), 1);
+
+        // Disabling everything is again a single write.
+        let none = servers(20, |_| false);
+        assert!(McpService::project_servers_to_target(&target, &none).unwrap());
+        assert_eq!(counters.writes.load(Ordering::SeqCst), 2);
+        assert!(counters.live.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    fn inode(path: &std::path::Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).unwrap().ino()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn real_targets_write_once_then_skip_unchanged_projection() {
+        let home = crate::test_support::TestHome::new();
+        std::fs::create_dir_all(home.path().join(".codex")).unwrap();
+        std::fs::create_dir_all(home.path().join(".gemini")).unwrap();
+        let codex_path = crate::codex_config::get_codex_config_path();
+        std::fs::write(&codex_path, "# keep me\nmodel = \"x\"\n").unwrap();
+
+        let mut all = servers(20, |_| false);
+        for server in all.values_mut() {
+            server.apps.set_enabled_for(&AppType::Codex, true);
+            server.apps.set_enabled_for(&AppType::Gemini, true);
+        }
+
+        for app in [AppType::Codex, AppType::Gemini] {
+            let target = mcp::target(&app).unwrap();
+            assert!(McpService::project_servers_to_target(target, &all).unwrap());
+        }
+        let codex_text = std::fs::read_to_string(&codex_path).unwrap();
+        assert!(codex_text.starts_with("# keep me"), "{codex_text}");
+        assert_eq!(
+            codex_text.matches("[mcp_servers.").count(),
+            20,
+            "{codex_text}"
+        );
+        let gemini_path = crate::gemini_mcp::user_config_path();
+        let gemini: Value =
+            serde_json::from_str(&std::fs::read_to_string(&gemini_path).unwrap()).unwrap();
+        assert_eq!(gemini["mcpServers"].as_object().unwrap().len(), 20);
+
+        // Re-projecting the same state does not touch either file.
+        let before = (inode(&codex_path), inode(&gemini_path));
+        for app in [AppType::Codex, AppType::Gemini] {
+            let target = mcp::target(&app).unwrap();
+            assert!(!McpService::project_servers_to_target(target, &all).unwrap());
+        }
+        assert_eq!((inode(&codex_path), inode(&gemini_path)), before);
     }
 }

@@ -5,10 +5,11 @@
 
 use serde_json::{json, Value};
 
-use crate::app_config::{McpApps, McpServer, MultiAppConfig};
+use crate::app_config::{AppType, McpServer, MultiAppConfig};
 use crate::error::AppError;
 
-use super::codex::json_server_to_toml_table;
+use super::codex::{json_server_to_toml_table, TomlConfigDoc};
+use super::target::{edit_target as edit, servers_from_import, McpLiveDoc, McpTarget};
 use super::validation::validate_server_spec;
 use super::ImportSkips;
 
@@ -77,20 +78,19 @@ fn toml_server_to_json(entry: &toml::value::Table) -> Value {
 }
 
 pub fn import_from_grokbuild(config: &mut MultiAppConfig) -> Result<usize, AppError> {
-    import_from_grokbuild_with_skips(config, &mut Vec::new())
+    import_grokbuild_text(&read_config_text()?, config, &mut Vec::new())
 }
 
-/// Same as [`import_from_grokbuild`], additionally collecting `(id, reason)` for every
-/// Grok Build entry that could not be imported into `skips`.
-pub fn import_from_grokbuild_with_skips(
+/// Import `[mcp_servers]` from already-read ~/.grok/config.toml text.
+fn import_grokbuild_text(
+    text: &str,
     config: &mut MultiAppConfig,
     skips: &mut ImportSkips,
 ) -> Result<usize, AppError> {
-    let text = read_config_text()?;
     if text.trim().is_empty() {
         return Ok(0);
     }
-    let root: toml::Table = toml::from_str(&text)
+    let root: toml::Table = toml::from_str(text)
         .map_err(|e| AppError::McpValidation(format!("解析 ~/.grok/config.toml 失败: {e}")))?;
     let Some(entries) = root.get("mcp_servers").and_then(toml::Value::as_table) else {
         return Ok(0);
@@ -120,19 +120,7 @@ pub fn import_from_grokbuild_with_skips(
         } else {
             servers.insert(
                 id.clone(),
-                McpServer {
-                    id: id.clone(),
-                    name: id.clone(),
-                    server: spec,
-                    apps: McpApps {
-                        grokbuild: true,
-                        ..Default::default()
-                    },
-                    description: None,
-                    homepage: None,
-                    docs: None,
-                    tags: Vec::new(),
-                },
+                McpServer::imported(id, spec, &AppType::GrokBuild),
             );
             changed += 1;
         }
@@ -145,50 +133,64 @@ pub fn sync_single_server_to_grokbuild(
     id: &str,
     server_spec: &Value,
 ) -> Result<(), AppError> {
-    if !should_sync_grokbuild_mcp() {
-        return Ok(());
-    }
-    use toml_edit::Item;
-
-    let path = crate::grok_config::get_grok_config_path();
-    let text = read_config_text()?;
-    let mut doc = if text.trim().is_empty() {
-        toml_edit::DocumentMut::new()
-    } else {
-        text.parse::<toml_edit::DocumentMut>().map_err(|e| {
-            AppError::McpValidation(format!("解析 Grok Build config.toml 失败: {e}"))
-        })?
-    };
-    if !doc.contains_key("mcp_servers") {
-        doc["mcp_servers"] = toml_edit::table();
-    }
-    doc["mcp_servers"][id] = Item::Table(json_server_to_grokbuild_toml_table(server_spec)?);
-    crate::config::write_text_file(&path, &doc.to_string())
+    edit(&GrokBuildTarget, |doc| doc.upsert(id, server_spec)).map(|_| ())
 }
 
 pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
-    if !should_sync_grokbuild_mcp() {
-        return Ok(());
+    edit(&GrokBuildTarget, |doc| doc.remove(id)).map(|_| ())
+}
+
+pub(crate) struct GrokBuildTarget;
+
+impl McpTarget for GrokBuildTarget {
+    fn app(&self) -> AppType {
+        AppType::GrokBuild
     }
-    let path = crate::grok_config::get_grok_config_path();
-    if !path.exists() {
-        return Ok(());
+
+    fn should_sync(&self) -> bool {
+        should_sync_grokbuild_mcp()
     }
-    let text = read_config_text()?;
-    let mut doc = match text.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(error) => {
-            log::warn!("解析 Grok Build config.toml 失败: {error}，跳过删除操作");
-            return Ok(());
+
+    fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
+        Ok(Box::new(GrokBuildDoc(TomlConfigDoc::load(
+            crate::grok_config::get_grok_config_path(),
+        )?)))
+    }
+}
+
+struct GrokBuildDoc(TomlConfigDoc);
+
+impl McpLiveDoc for GrokBuildDoc {
+    fn read_servers(&self, skips: &mut ImportSkips) -> Result<Vec<McpServer>, AppError> {
+        servers_from_import(|cfg| import_grokbuild_text(self.0.raw(), cfg, skips))
+    }
+
+    fn upsert(&mut self, id: &str, spec: &Value) -> Result<(), AppError> {
+        let table = json_server_to_grokbuild_toml_table(spec)?;
+        let doc = self.0.for_upsert("Grok Build config.toml")?;
+        if !doc.contains_key("mcp_servers") {
+            doc["mcp_servers"] = toml_edit::table();
         }
-    };
-    if let Some(servers) = doc
-        .get_mut("mcp_servers")
-        .and_then(toml_edit::Item::as_table_mut)
-    {
-        servers.remove(id);
+        doc["mcp_servers"][id] = toml_edit::Item::Table(table);
+        Ok(())
     }
-    crate::config::write_text_file(&path, &doc.to_string())
+
+    fn remove(&mut self, id: &str) -> Result<(), AppError> {
+        let Some(doc) = self.0.for_remove("Grok Build config.toml") else {
+            return Ok(());
+        };
+        if let Some(servers) = doc
+            .get_mut("mcp_servers")
+            .and_then(toml_edit::Item::as_table_mut)
+        {
+            servers.remove(id);
+        }
+        Ok(())
+    }
+
+    fn save(self: Box<Self>) -> Result<bool, AppError> {
+        self.0.save()
+    }
 }
 
 #[cfg(test)]

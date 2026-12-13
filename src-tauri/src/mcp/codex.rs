@@ -8,9 +8,10 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-use crate::app_config::{McpApps, McpServer, MultiAppConfig};
+use crate::app_config::{AppType, McpServer, MultiAppConfig};
 use crate::error::AppError;
 
+use super::target::{edit_target as edit, servers_from_import, McpLiveDoc, McpTarget};
 use super::validation::validate_server_spec;
 use super::ImportSkips;
 
@@ -28,21 +29,25 @@ fn should_sync_codex_mcp() -> bool {
 ///
 /// 已存在的服务器将启用 Codex 应用，不覆盖其他字段和应用状态
 pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError> {
-    import_from_codex_with_skips(config, &mut Vec::new())
+    import_codex_text(
+        &crate::codex_config::read_codex_config_text()?,
+        config,
+        &mut Vec::new(),
+    )
 }
 
-/// 同 [`import_from_codex`]，并把无法导入的条目 `(id, 原因)` 收集到 `skips`，
-/// 供导入结果展示给用户（而非只写日志）。
-pub fn import_from_codex_with_skips(
+/// Import `[mcp_servers]` / legacy `[mcp.servers]` from already-read config.toml text.
+fn import_codex_text(
+    text: &str,
     config: &mut MultiAppConfig,
     skips: &mut ImportSkips,
 ) -> Result<usize, AppError> {
-    let text = crate::codex_config::read_and_validate_codex_config_text()?;
+    crate::codex_config::validate_config_toml(text)?;
     if text.trim().is_empty() {
         return Ok(0);
     }
 
-    let root: toml::Table = toml::from_str(&text)
+    let root: toml::Table = toml::from_str(text)
         .map_err(|e| AppError::McpValidation(format!("解析 ~/.codex/config.toml 失败: {e}")))?;
 
     // 确保新结构存在
@@ -218,26 +223,7 @@ pub fn import_from_codex_with_skips(
                 }
             } else {
                 // 新建服务器：默认仅启用 Codex
-                servers.insert(
-                    id.clone(),
-                    McpServer {
-                        id: id.clone(),
-                        name: id.clone(),
-                        server: spec_v,
-                        apps: McpApps {
-                            claude: false,
-                            codex: true,
-                            gemini: false,
-                            grokbuild: false,
-                            opencode: false,
-                            hermes: false,
-                        },
-                        description: None,
-                        homepage: None,
-                        docs: None,
-                        tags: Vec::new(),
-                    },
-                );
+                servers.insert(id.clone(), McpServer::imported(id, spec_v, &AppType::Codex));
                 changed += 1;
                 log::info!("导入新 MCP 服务器 '{id}'");
             }
@@ -273,27 +259,104 @@ pub fn sync_single_server_to_codex(
     id: &str,
     server_spec: &Value,
 ) -> Result<(), AppError> {
-    if !should_sync_codex_mcp() {
-        return Ok(());
+    edit(&CodexTarget, |doc| doc.upsert(id, server_spec)).map(|_| ())
+}
+
+/// 从 Codex live 配置中移除单个 MCP 服务器
+/// 从正确的 [mcp_servers] 表中删除，同时清理可能存在于错误位置 [mcp.servers] 的数据
+pub fn remove_server_from_codex(id: &str) -> Result<(), AppError> {
+    edit(&CodexTarget, |doc| doc.remove(id)).map(|_| ())
+}
+
+// ============================================================================
+// McpTarget
+// ============================================================================
+
+/// A TOML config file (Codex / Grok Build) loaded once and parsed with
+/// `toml_edit` on first edit, so comments and unrelated tables survive.
+pub(super) struct TomlConfigDoc {
+    path: std::path::PathBuf,
+    exists: bool,
+    raw: String,
+    parsed: Option<Result<toml_edit::DocumentMut, String>>,
+}
+
+impl TomlConfigDoc {
+    pub(super) fn load(path: std::path::PathBuf) -> Result<Self, AppError> {
+        let exists = path.exists();
+        let raw = if exists {
+            std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?
+        } else {
+            String::new()
+        };
+        Ok(Self {
+            path,
+            exists,
+            raw,
+            parsed: None,
+        })
     }
-    use toml_edit::Item;
 
-    // 读取现有的 config.toml
-    let config_path = crate::codex_config::get_codex_config_path();
+    pub(super) fn raw(&self) -> &str {
+        &self.raw
+    }
 
-    let mut doc = if config_path.exists() {
-        let content =
-            std::fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?;
-        // 解析失败必须报错而不是用空文档顶替：写回空文档会把用户
-        // config.toml 里的其它段落（model/model_providers/注释等）整体清空
-        content
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| AppError::McpValidation(format!("解析 config.toml 失败: {e}")))?
-    } else {
-        toml_edit::DocumentMut::new()
-    };
+    fn parsed(&mut self) -> &mut Result<toml_edit::DocumentMut, String> {
+        if self.parsed.is_none() {
+            let parsed = if self.raw.trim().is_empty() {
+                Ok(toml_edit::DocumentMut::new())
+            } else {
+                self.raw
+                    .parse::<toml_edit::DocumentMut>()
+                    .map_err(|e| e.to_string())
+            };
+            self.parsed = Some(parsed);
+        }
+        self.parsed.as_mut().expect("parsed above")
+    }
 
-    // 清理可能存在的错误格式 [mcp.servers]
+    /// The document for an upsert. Parse failures are errors: writing an empty
+    /// document back would wipe the user's other tables and comments.
+    pub(super) fn for_upsert(
+        &mut self,
+        label: &str,
+    ) -> Result<&mut toml_edit::DocumentMut, AppError> {
+        self.parsed()
+            .as_mut()
+            .map_err(|e| AppError::McpValidation(format!("解析 {label} 失败: {e}")))
+    }
+
+    /// The document for a removal, or `None` when there is nothing to remove
+    /// from (no file, or a file that does not parse — logged and skipped).
+    pub(super) fn for_remove(&mut self, label: &str) -> Option<&mut toml_edit::DocumentMut> {
+        if !self.exists {
+            return None;
+        }
+        match self.parsed() {
+            Ok(doc) => Some(doc),
+            Err(e) => {
+                log::warn!("解析 {label} 失败: {e}，跳过删除操作");
+                None
+            }
+        }
+    }
+
+    /// Write the file if the text changed; never create an empty file.
+    pub(super) fn save(self) -> Result<bool, AppError> {
+        let Some(Ok(doc)) = self.parsed else {
+            return Ok(false);
+        };
+        let new_text = doc.to_string();
+        if new_text == self.raw || (!self.exists && new_text.trim().is_empty()) {
+            return Ok(false);
+        }
+        crate::config::write_text_file(&self.path, &new_text)?;
+        Ok(true)
+    }
+}
+
+/// 清理可能存在的错误格式 [mcp.servers]
+fn drop_legacy_mcp_servers(doc: &mut toml_edit::DocumentMut) {
     if let Some(mcp_item) = doc.get_mut("mcp") {
         if let Some(tbl) = mcp_item.as_table_like_mut() {
             if tbl.contains_key("servers") {
@@ -302,68 +365,67 @@ pub fn sync_single_server_to_codex(
             }
         }
     }
-
-    // 确保 [mcp_servers] 表存在
-    if !doc.contains_key("mcp_servers") {
-        doc["mcp_servers"] = toml_edit::table();
-    }
-
-    // 将 JSON 服务器规范转换为 TOML 表
-    let toml_table = json_server_to_toml_table(server_spec)?;
-
-    // 使用唯一正确的格式：[mcp_servers]
-    doc["mcp_servers"][id] = Item::Table(toml_table);
-
-    // 写回文件
-    let new_text = doc.to_string();
-    crate::config::write_text_file(&config_path, &new_text)?;
-
-    Ok(())
 }
 
-/// 从 Codex live 配置中移除单个 MCP 服务器
-/// 从正确的 [mcp_servers] 表中删除，同时清理可能存在于错误位置 [mcp.servers] 的数据
-pub fn remove_server_from_codex(id: &str) -> Result<(), AppError> {
-    if !should_sync_codex_mcp() {
-        return Ok(());
-    }
-    let config_path = crate::codex_config::get_codex_config_path();
+pub(crate) struct CodexTarget;
 
-    if !config_path.exists() {
-        return Ok(()); // 文件不存在，无需删除
+impl McpTarget for CodexTarget {
+    fn app(&self) -> AppType {
+        AppType::Codex
     }
 
-    let content =
-        std::fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?;
+    fn should_sync(&self) -> bool {
+        should_sync_codex_mcp()
+    }
 
-    // 尝试解析现有配置，如果失败则直接返回（无法删除不存在的内容）
-    let mut doc = match content.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(e) => {
-            log::warn!("解析 Codex config.toml 失败: {e}，跳过删除操作");
-            return Ok(());
+    fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
+        Ok(Box::new(CodexDoc(TomlConfigDoc::load(
+            crate::codex_config::get_codex_config_path(),
+        )?)))
+    }
+}
+
+struct CodexDoc(TomlConfigDoc);
+
+impl McpLiveDoc for CodexDoc {
+    fn read_servers(&self, skips: &mut ImportSkips) -> Result<Vec<McpServer>, AppError> {
+        servers_from_import(|cfg| import_codex_text(self.0.raw(), cfg, skips))
+    }
+
+    fn upsert(&mut self, id: &str, spec: &Value) -> Result<(), AppError> {
+        let doc = self.0.for_upsert("config.toml")?;
+        drop_legacy_mcp_servers(doc);
+        // 确保 [mcp_servers] 表存在
+        if !doc.contains_key("mcp_servers") {
+            doc["mcp_servers"] = toml_edit::table();
         }
-    };
-
-    // 从正确的位置删除：[mcp_servers]
-    if let Some(mcp_servers) = doc.get_mut("mcp_servers").and_then(|s| s.as_table_mut()) {
-        mcp_servers.remove(id);
+        // 使用唯一正确的格式：[mcp_servers]
+        doc["mcp_servers"][id] = toml_edit::Item::Table(json_server_to_toml_table(spec)?);
+        Ok(())
     }
 
-    // 同时清理可能存在于错误位置的数据：[mcp.servers]（如果存在）
-    if let Some(mcp_table) = doc.get_mut("mcp").and_then(|t| t.as_table_mut()) {
-        if let Some(servers) = mcp_table.get_mut("servers").and_then(|s| s.as_table_mut()) {
-            if servers.remove(id).is_some() {
-                log::warn!("从错误的 MCP 格式 [mcp.servers] 中清理了服务器 '{id}'");
+    fn remove(&mut self, id: &str) -> Result<(), AppError> {
+        let Some(doc) = self.0.for_remove("Codex config.toml") else {
+            return Ok(());
+        };
+        // 从正确的位置删除：[mcp_servers]
+        if let Some(mcp_servers) = doc.get_mut("mcp_servers").and_then(|s| s.as_table_mut()) {
+            mcp_servers.remove(id);
+        }
+        // 同时清理可能存在于错误位置的数据：[mcp.servers]（如果存在）
+        if let Some(mcp_table) = doc.get_mut("mcp").and_then(|t| t.as_table_mut()) {
+            if let Some(servers) = mcp_table.get_mut("servers").and_then(|s| s.as_table_mut()) {
+                if servers.remove(id).is_some() {
+                    log::warn!("从错误的 MCP 格式 [mcp.servers] 中清理了服务器 '{id}'");
+                }
             }
         }
+        Ok(())
     }
 
-    // 写回文件
-    let new_text = doc.to_string();
-    crate::config::write_text_file(&config_path, &new_text)?;
-
-    Ok(())
+    fn save(self: Box<Self>) -> Result<bool, AppError> {
+        self.0.save()
+    }
 }
 
 // ============================================================================

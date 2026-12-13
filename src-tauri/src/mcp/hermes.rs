@@ -17,10 +17,11 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-use crate::app_config::{McpApps, McpServer, MultiAppConfig};
+use crate::app_config::{AppType, McpServer, MultiAppConfig};
 use crate::error::AppError;
 use crate::hermes_config;
 
+use super::target::{servers_from_import, McpLiveDoc, McpTarget};
 use super::validation::validate_server_spec;
 use super::ImportSkips;
 
@@ -169,46 +170,6 @@ fn convert_from_hermes_format(id: &str, spec: &Value) -> Result<Value, AppError>
 // Public API: Sync Functions
 // ============================================================================
 
-/// Sync a single MCP server to Hermes live config (merge-on-write)
-///
-/// Strategy:
-/// 1. Read existing mcp_servers from config.yaml
-/// 2. If server already exists, merge: keep Hermes-specific fields, overwrite core fields
-/// 3. Set `enabled: true`
-/// 4. Write back
-pub fn sync_single_server_to_hermes(
-    _config: &MultiAppConfig,
-    id: &str,
-    server_spec: &Value,
-) -> Result<(), AppError> {
-    if !should_sync_hermes_mcp() {
-        return Ok(());
-    }
-
-    let hermes_spec = convert_to_hermes_format(server_spec)?;
-    let id_owned = id.to_string();
-
-    hermes_config::update_mcp_servers_yaml(|servers| {
-        let id_yaml = serde_yaml::Value::String(id_owned.clone());
-
-        let mut merged_json = if let Some(existing_yaml) = servers.get(&id_yaml) {
-            let existing_json = hermes_config::yaml_to_json(existing_yaml)?;
-            merge_hermes_spec(&existing_json, &hermes_spec)
-        } else {
-            hermes_spec.clone()
-        };
-        // CC Switch enables the server for Hermes: this overrides an on-disk
-        // `enabled: false` (the other Hermes-specific fields still win).
-        if let Some(obj) = merged_json.as_object_mut() {
-            obj.insert("enabled".into(), json!(true));
-        }
-
-        let merged_yaml_value = hermes_config::json_to_yaml(&merged_json)?;
-        servers.insert(id_yaml, merged_yaml_value);
-        Ok(())
-    })
-}
-
 /// Merge new spec into existing Hermes spec, preserving Hermes-specific fields.
 ///
 /// Core fields (command, args, env, url, headers) come from `new_spec`.
@@ -240,70 +201,129 @@ fn merge_hermes_spec(existing: &Value, new_spec: &Value) -> Value {
     Value::Object(result)
 }
 
-/// Disable a server in Hermes via its native `enabled: false` flag, keeping the
-/// entry with its `auth`, `tools`, timeouts, etc. Does nothing when absent.
-pub fn disable_server_in_hermes(id: &str) -> Result<(), AppError> {
-    if !should_sync_hermes_mcp() {
-        return Ok(());
+// ============================================================================
+// McpTarget
+// ============================================================================
+
+pub(crate) struct HermesTarget;
+
+impl McpTarget for HermesTarget {
+    fn app(&self) -> AppType {
+        AppType::Hermes
     }
 
-    // Skip the write when there is nothing to change (absent or already off).
-    let id_yaml = serde_yaml::Value::String(id.to_string());
-    let enabled_key = serde_yaml::Value::String("enabled".into());
-    let needs_write = match hermes_config::get_mcp_servers_yaml()?.get(&id_yaml) {
-        Some(serde_yaml::Value::Mapping(entry)) => {
-            entry.get(&enabled_key) != Some(&serde_yaml::Value::Bool(false))
-        }
-        _ => false,
-    };
-    if !needs_write {
-        return Ok(());
+    fn should_sync(&self) -> bool {
+        should_sync_hermes_mcp()
     }
 
-    let id_owned = id.to_string();
-    hermes_config::update_mcp_servers_yaml(|servers| {
-        let id_yaml = serde_yaml::Value::String(id_owned.clone());
-        if let Some(serde_yaml::Value::Mapping(entry)) = servers.get_mut(&id_yaml) {
-            entry.insert(
-                serde_yaml::Value::String("enabled".into()),
-                serde_yaml::Value::Bool(false),
-            );
-        }
-        Ok(())
-    })
+    fn keeps_disabled_entries(&self) -> bool {
+        true
+    }
+
+    fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
+        let original = hermes_config::get_mcp_servers_yaml()?;
+        Ok(Box::new(HermesDoc {
+            servers: original.clone(),
+            original,
+            ops: Vec::new(),
+        }))
+    }
 }
 
-/// Remove a single MCP server from Hermes live config
-pub fn remove_server_from_hermes(id: &str) -> Result<(), AppError> {
-    if !should_sync_hermes_mcp() {
-        return Ok(());
-    }
-
-    // Nothing to remove: don't rewrite config.yaml.
-    if !hermes_config::get_mcp_servers_yaml()?
-        .contains_key(serde_yaml::Value::String(id.to_string()))
-    {
-        return Ok(());
-    }
-
-    let id_owned = id.to_string();
-    hermes_config::update_mcp_servers_yaml(|servers| {
-        servers.remove(serde_yaml::Value::String(id_owned.clone()));
-        Ok(())
-    })
+/// One edit to the `mcp_servers` mapping. Edits are applied to the loaded copy
+/// (to know whether anything changes) and replayed on save inside Hermes'
+/// locked read-modify-write, so a concurrent edit to config.yaml is not lost.
+enum HermesOp {
+    /// `(id, Hermes-format spec)`
+    Upsert(String, Value),
+    Disable(String),
+    Remove(String),
 }
 
-/// Import MCP servers from Hermes config to unified structure
-///
-/// Existing servers will have Hermes app enabled without overwriting other fields.
-///
-/// `(id, reason)` for every Hermes entry that could not be imported is
-/// appended to `skips`.
-pub fn import_from_hermes_with_skips(
+fn apply_hermes_op(servers: &mut serde_yaml::Mapping, op: &HermesOp) -> Result<(), AppError> {
+    match op {
+        HermesOp::Upsert(id, hermes_spec) => {
+            let id_yaml = serde_yaml::Value::String(id.clone());
+            let mut merged_json = if let Some(existing_yaml) = servers.get(&id_yaml) {
+                let existing_json = hermes_config::yaml_to_json(existing_yaml)?;
+                merge_hermes_spec(&existing_json, hermes_spec)
+            } else {
+                hermes_spec.clone()
+            };
+            // CC Switch enables the server for Hermes: this overrides an on-disk
+            // `enabled: false` (the other Hermes-specific fields still win).
+            if let Some(obj) = merged_json.as_object_mut() {
+                obj.insert("enabled".into(), json!(true));
+            }
+            servers.insert(id_yaml, hermes_config::json_to_yaml(&merged_json)?);
+        }
+        HermesOp::Disable(id) => {
+            let id_yaml = serde_yaml::Value::String(id.clone());
+            if let Some(serde_yaml::Value::Mapping(entry)) = servers.get_mut(&id_yaml) {
+                entry.insert(
+                    serde_yaml::Value::String("enabled".into()),
+                    serde_yaml::Value::Bool(false),
+                );
+            }
+        }
+        HermesOp::Remove(id) => {
+            servers.remove(serde_yaml::Value::String(id.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// config.yaml's `mcp_servers` section.
+struct HermesDoc {
+    original: serde_yaml::Mapping,
+    servers: serde_yaml::Mapping,
+    ops: Vec<HermesOp>,
+}
+
+impl HermesDoc {
+    fn push(&mut self, op: HermesOp) -> Result<(), AppError> {
+        apply_hermes_op(&mut self.servers, &op)?;
+        self.ops.push(op);
+        Ok(())
+    }
+}
+
+impl McpLiveDoc for HermesDoc {
+    fn read_servers(&self, skips: &mut ImportSkips) -> Result<Vec<McpServer>, AppError> {
+        servers_from_import(|cfg| import_hermes_mapping(&self.original, cfg, skips))
+    }
+
+    fn upsert(&mut self, id: &str, spec: &Value) -> Result<(), AppError> {
+        let hermes_spec = convert_to_hermes_format(spec)?;
+        self.push(HermesOp::Upsert(id.to_string(), hermes_spec))
+    }
+
+    fn disable(&mut self, id: &str) -> Result<(), AppError> {
+        self.push(HermesOp::Disable(id.to_string()))
+    }
+
+    fn remove(&mut self, id: &str) -> Result<(), AppError> {
+        self.push(HermesOp::Remove(id.to_string()))
+    }
+
+    fn save(self: Box<Self>) -> Result<bool, AppError> {
+        if self.servers == self.original {
+            return Ok(false);
+        }
+        let ops = self.ops;
+        hermes_config::update_mcp_servers_yaml(|servers| {
+            ops.iter().try_for_each(|op| apply_hermes_op(servers, op))
+        })?;
+        Ok(true)
+    }
+}
+
+/// Import an already-read Hermes `mcp_servers` mapping.
+fn import_hermes_mapping(
+    yaml_map: &serde_yaml::Mapping,
     config: &mut MultiAppConfig,
     skips: &mut ImportSkips,
 ) -> Result<usize, AppError> {
-    let yaml_map = hermes_config::get_mcp_servers_yaml()?;
     if yaml_map.is_empty() {
         return Ok(0);
     }
@@ -314,7 +334,7 @@ pub fn import_from_hermes_with_skips(
     let mut changed = 0;
     let mut errors = Vec::new();
 
-    for (key, spec_yaml) in &yaml_map {
+    for (key, spec_yaml) in yaml_map {
         let id = match key.as_str() {
             Some(s) => s.to_string(),
             None => {
@@ -365,26 +385,9 @@ pub fn import_from_hermes_with_skips(
             }
         } else {
             // New server: default to only Hermes enabled
-            servers.insert(
-                id.clone(),
-                McpServer {
-                    id: id.clone(),
-                    name: id.clone(),
-                    server: unified_spec,
-                    apps: McpApps {
-                        claude: false,
-                        codex: false,
-                        gemini: false,
-                        grokbuild: false,
-                        opencode: false,
-                        hermes: enabled,
-                    },
-                    description: None,
-                    homepage: None,
-                    docs: None,
-                    tags: Vec::new(),
-                },
-            );
+            let mut server = McpServer::imported(&id, unified_spec, &AppType::Hermes);
+            server.apps.set_enabled_for(&AppType::Hermes, enabled);
+            servers.insert(id.clone(), server);
             changed += 1;
             log::info!("Imported new MCP server '{id}' from Hermes");
         }

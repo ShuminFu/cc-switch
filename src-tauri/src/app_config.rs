@@ -258,6 +258,25 @@ pub struct McpServer {
     pub tags: Vec<String>,
 }
 
+impl McpServer {
+    /// A server newly imported from `app`'s live config: named after its id
+    /// and enabled for that app only.
+    pub fn imported(id: &str, spec: serde_json::Value, app: &AppType) -> Self {
+        let mut apps = McpApps::default();
+        apps.set_enabled_for(app, true);
+        Self {
+            id: id.to_string(),
+            name: id.to_string(),
+            server: spec,
+            apps,
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }
+    }
+}
+
 /// MCP 配置：单客户端维度（v3.6.x 及以前，保留用于向后兼容）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct McpConfig {

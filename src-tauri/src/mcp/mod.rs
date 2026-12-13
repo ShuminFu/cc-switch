@@ -10,6 +10,7 @@
 //! - `gemini` - Gemini MCP 同步和导入
 //! - `opencode` - OpenCode MCP 同步和导入（含 local/remote 格式转换）
 //! - `hermes` - Hermes MCP 同步和导入
+//! - `target` - `McpTarget` 注册表：每个应用一次读取、一次写入的 live 配置投影
 
 mod claude;
 mod codex;
@@ -17,35 +18,20 @@ mod gemini;
 mod grokbuild;
 mod hermes;
 mod opencode;
+mod target;
 mod validation;
 
 pub use validation::specs_equivalent;
+
+pub(crate) use target::{edit_target, target, targets, McpLiveDoc, McpTarget};
 
 /// Live entries an importer could not import, as `(id, reason)` pairs.
 pub type ImportSkips = Vec<(String, String)>;
 
 // 重新导出公共 API
-pub use claude::{
-    import_from_claude, import_from_claude_with_skips, remove_server_from_claude,
-    sync_single_server_to_claude,
-};
-pub use codex::{
-    import_from_codex, import_from_codex_with_skips, remove_server_from_codex,
-    sync_single_server_to_codex,
-};
-pub use gemini::{
-    import_from_gemini, import_from_gemini_with_skips, remove_server_from_gemini,
-    sync_single_server_to_gemini,
-};
+pub use claude::{import_from_claude, remove_server_from_claude, sync_single_server_to_claude};
+pub use codex::{import_from_codex, remove_server_from_codex, sync_single_server_to_codex};
+pub use gemini::{import_from_gemini, remove_server_from_gemini, sync_single_server_to_gemini};
 pub use grokbuild::{
-    import_from_grokbuild, import_from_grokbuild_with_skips, remove_server_from_grokbuild,
-    sync_single_server_to_grokbuild,
-};
-pub use hermes::{
-    disable_server_in_hermes, import_from_hermes_with_skips, remove_server_from_hermes,
-    sync_single_server_to_hermes,
-};
-pub use opencode::{
-    disable_server_in_opencode, import_from_opencode_with_skips, remove_server_from_opencode,
-    sync_single_server_to_opencode,
+    import_from_grokbuild, remove_server_from_grokbuild, sync_single_server_to_grokbuild,
 };

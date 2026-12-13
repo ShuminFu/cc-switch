@@ -167,36 +167,12 @@ pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
     Ok(true)
 }
 
-/// 读取 ~/.claude.json 中的 mcpServers 映射
-pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>, AppError> {
-    let path = user_config_path();
-    if !path.exists() {
-        return Ok(std::collections::HashMap::new());
-    }
-
-    let root = read_json_value(&path)?;
-    let servers = root
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default();
-
-    Ok(servers)
-}
-
-/// 将给定的启用 MCP 服务器映射写入到用户级 ~/.claude.json 的 mcpServers 字段
-/// 仅覆盖 mcpServers，其他字段保持不变
-pub fn set_mcp_servers_map(
+/// 构建写入 ~/.claude.json 的 `mcpServers` 对象：移除 UI 辅助字段（enabled/source 等），
+/// 仅保留实际 MCP 规范；非 WSL 目标在 Windows 上把 npx/npm 等命令包装为 `cmd /c`。
+pub(crate) fn mcp_servers_object(
     servers: &std::collections::HashMap<String, Value>,
-) -> Result<(), AppError> {
+) -> Result<Map<String, Value>, AppError> {
     let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
-
-    // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     // 检测目标路径是否为 WSL，若是则跳过 cmd /c 包装
     let is_wsl_target = is_wsl_path(&path);
     if is_wsl_target {
@@ -235,16 +211,18 @@ pub fn set_mcp_servers_map(
 
         out.insert(id.clone(), Value::Object(obj));
     }
+    Ok(out)
+}
 
-    {
-        let obj = root
-            .as_object_mut()
-            .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), Value::Object(out));
-    }
+/// 解析 ~/.claude.json 文本（与写入路径相同的错误语义）。
+pub(crate) fn parse_user_config(text: &str) -> Result<Value, AppError> {
+    let path = user_config_path();
+    serde_json::from_str(text).map_err(|e| AppError::json(&path, e))
+}
 
-    write_json_value(&path, &root)?;
-    Ok(())
+/// 原子写入 ~/.claude.json。
+pub(crate) fn write_user_config(root: &Value) -> Result<(), AppError> {
+    write_json_value(&user_config_path(), root)
 }
 
 #[cfg(test)]
