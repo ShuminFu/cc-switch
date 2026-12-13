@@ -666,6 +666,10 @@ export function ClaudeDesktopProviderForm({
       ...(initialData?.meta ?? {}),
       claudeDesktopMode: mode,
       apiFormat: mode === "proxy" ? apiFormat : "anthropic",
+      isPartner: activePreset?.isPartner ? true : initialData?.meta?.isPartner,
+      partnerPromotionKey:
+        activePreset?.partnerPromotionKey ??
+        initialData?.meta?.partnerPromotionKey,
     };
 
     meta.claudeDesktopModelRoutes = routeMap;

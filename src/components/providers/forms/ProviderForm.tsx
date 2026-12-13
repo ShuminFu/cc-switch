@@ -1371,9 +1371,6 @@ function ProviderFormFull({
       if (activePreset.category) {
         payload.presetCategory = activePreset.category;
       }
-      if (activePreset.isPartner) {
-        payload.isPartner = activePreset.isPartner;
-      }
       // OpenClaw: align preset model refs with the actual submitted provider key.
       if (activePreset.suggestedDefaults) {
         payload.suggestedDefaults =
@@ -1399,29 +1396,10 @@ function ProviderFormFull({
         {} as Record<string, import("@/types").CustomEndpoint>,
       );
 
-      const hadEndpoints =
-        initialData?.meta?.custom_endpoints &&
-        Object.keys(initialData.meta.custom_endpoints).length > 0;
-      const needsClearEndpoints =
-        hadEndpoints && draftCustomEndpoints.length === 0;
-
-      let mergedMeta = needsClearEndpoints
-        ? mergeProviderMeta(initialData?.meta, {})
-        : mergeProviderMeta(initialData?.meta, customEndpointsToSave);
-
-      if (activePreset?.isPartner) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          isPartner: true,
-        };
-      }
-
-      if (activePreset?.partnerPromotionKey) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          partnerPromotionKey: activePreset.partnerPromotionKey,
-        };
-      }
+      const mergedMeta = mergeProviderMeta(
+        initialData?.meta,
+        customEndpointsToSave,
+      );
 
       if (mergedMeta !== undefined) {
         payload.meta = mergedMeta;
@@ -1437,6 +1415,11 @@ function ProviderFormFull({
 
     const nextMeta: ProviderMeta = {
       ...(baseMeta ?? {}),
+      // Partner metadata comes from the preset for new providers, independent
+      // of draft endpoints; editing keeps whatever is already stored.
+      isPartner: activePreset?.isPartner ? true : baseMeta?.isPartner,
+      partnerPromotionKey:
+        activePreset?.partnerPromotionKey ?? baseMeta?.partnerPromotionKey,
       commonConfigEnabled:
         appId === "claude"
           ? useCommonConfig
@@ -2583,7 +2566,6 @@ function ProviderFormFull({
 export type ProviderFormValues = ProviderFormData & {
   presetId?: string;
   presetCategory?: ProviderCategory;
-  isPartner?: boolean;
   meta?: ProviderMeta;
   providerKey?: string; // OpenCode/OpenClaw: user-defined provider key
   suggestedDefaults?: OpenClawSuggestedDefaults; // OpenClaw: suggested default model configuration

@@ -391,7 +391,6 @@ export function GrokBuildProviderForm({
       settingsConfig: JSON.stringify({ config: finalConfig }),
       presetId: selectedPresetId ?? undefined,
       presetCategory: category ?? "custom",
-      isPartner,
       meta,
     };
 
