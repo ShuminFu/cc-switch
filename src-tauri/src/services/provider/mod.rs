@@ -1317,12 +1317,12 @@ command = "legacy-cmd"
             updated.settings_config.get("permissions"),
             "provider edits should propagate into Claude live config during takeover"
         );
-        assert_eq!(
+        assert!(
             live.get("env")
                 .and_then(|env| env.get("ANTHROPIC_API_KEY"))
-                .and_then(|v| v.as_str()),
-            Some("PROXY_MANAGED"),
-            "takeover placeholder should stay intact"
+                .and_then(|v| v.as_str())
+                .is_some_and(crate::proxy::caller_auth::is_proxy_token),
+            "takeover token should stay intact"
         );
         assert_eq!(
             live.get("env")

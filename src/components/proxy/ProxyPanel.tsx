@@ -122,6 +122,18 @@ export function ProxyPanel({
     }
   };
 
+  const handleAllowUnauthenticatedChange = async (enabled: boolean) => {
+    if (!globalConfig) return;
+    try {
+      await updateGlobalConfig.mutateAsync({
+        ...globalConfig,
+        allowUnauthenticatedCallers: enabled,
+      });
+    } catch {
+      // useUpdateGlobalProxyConfig already reports the error.
+    }
+  };
+
   const handleSaveBasicConfig = async () => {
     if (!globalConfig) return;
 
@@ -410,6 +422,25 @@ export function ProxyPanel({
                   <Switch
                     checked={globalConfig?.enableLogging ?? true}
                     onCheckedChange={handleLoggingChange}
+                    disabled={updateGlobalConfig.isPending}
+                  />
+                </div>
+                <div className="mt-2 flex items-center justify-between rounded-md border border-border bg-background/60 px-3 py-2">
+                  <div className="space-y-0.5">
+                    <Label className="text-sm font-medium">
+                      {t(
+                        "proxy.settings.fields.allowUnauthenticatedCallers.label",
+                      )}
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      {t(
+                        "proxy.settings.fields.allowUnauthenticatedCallers.description",
+                      )}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={globalConfig?.allowUnauthenticatedCallers ?? false}
+                    onCheckedChange={handleAllowUnauthenticatedChange}
                     disabled={updateGlobalConfig.isPending}
                   />
                 </div>

@@ -2598,6 +2598,10 @@
           "label": "啟用日誌紀錄",
           "description": "紀錄所有路由請求，便於排查問題"
         },
+        "allowUnauthenticatedCallers": {
+          "label": "允許未認證的本機呼叫方",
+          "description": "相容模式：接受不攜帶 CC Switch 每安裝權杖的請求。僅在手動設定的工具需要時開啟；開啟後任何本機程式（路由監聽區域網路時還包括區域網路裝置）都能使用你的供應商。"
+        },
         "streamingFirstByteTimeout": {
           "label": "串流首位元組逾時（秒）",
           "description": "等待首個資料區塊的最大時間"

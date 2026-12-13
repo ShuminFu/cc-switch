@@ -163,6 +163,10 @@ pub struct GlobalProxyConfig {
     pub listen_port: u16,
     /// 是否启用日志
     pub enable_logging: bool,
+    /// 兼容开关：允许不带调用方 token 的本地请求（默认关闭）。
+    /// 存在 settings 表中，而非 proxy_config 表。
+    #[serde(default)]
+    pub allow_unauthenticated_callers: bool,
 }
 
 /// 应用级代理配置（每个 app 独立）

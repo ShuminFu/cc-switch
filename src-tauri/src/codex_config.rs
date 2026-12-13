@@ -19,7 +19,6 @@ pub const CC_SWITCH_CODEX_MODEL_PROVIDER_ID: &str = "custom";
 /// cleaned up without mistaking a user's own local provider for takeover.
 pub const CC_SWITCH_CODEX_OFFICIAL_PROXY_PROVIDER_ID: &str = "cc-switch-official";
 pub const CC_SWITCH_CODEX_MODEL_CATALOG_FILENAME: &str = "cc-switch-model-catalog.json";
-const CODEX_PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 
 /// Top-level `config.toml` key that controls Codex's built-in web-search tool.
 pub(crate) const CODEX_WEB_SEARCH_FIELD: &str = "web_search";
@@ -1376,6 +1375,15 @@ fn codex_official_provider_table(
     table["wire_api"] = toml_edit::value("responses");
     if let Some(base_url) = base_url {
         table["base_url"] = toml_edit::value(base_url.trim_end_matches('/'));
+        // Proxy route: Authorization carries the user's ChatGPT login, so the
+        // local proxy's caller token travels in its own header. The placeholder
+        // is replaced with the per-install token when the live file is written.
+        let mut headers = toml_edit::InlineTable::new();
+        headers.insert(
+            crate::proxy::caller_auth::PROXY_TOKEN_HEADER,
+            crate::proxy::caller_auth::PROXY_TOKEN_PLACEHOLDER.into(),
+        );
+        table["http_headers"] = toml_edit::value(headers);
     }
     table
 }
@@ -1390,7 +1398,7 @@ fn remove_codex_proxy_placeholders_from_providers(providers: &mut toml_edit::Tab
             let should_remove = table
                 .get("experimental_bearer_token")
                 .and_then(|item| item.as_str())
-                == Some(CODEX_PROXY_AUTH_PLACEHOLDER);
+                .is_some_and(crate::proxy::caller_auth::is_proxy_token);
             if should_remove {
                 table.remove("experimental_bearer_token");
             }
@@ -1398,7 +1406,7 @@ fn remove_codex_proxy_placeholders_from_providers(providers: &mut toml_edit::Tab
             let should_remove = table
                 .get("experimental_bearer_token")
                 .and_then(|value| value.as_str())
-                == Some(CODEX_PROXY_AUTH_PLACEHOLDER);
+                .is_some_and(crate::proxy::caller_auth::is_proxy_token);
             if should_remove {
                 table.remove("experimental_bearer_token");
             }

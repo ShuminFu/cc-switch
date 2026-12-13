@@ -9,6 +9,7 @@
 //! a direct (non-proxied) CLI request.
 
 use super::{
+    caller_auth,
     failover_switch::FailoverSwitchManager,
     handlers,
     log_codes::srv as log_srv,
@@ -393,6 +394,14 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
+            // Host/Origin 校验 + 调用方 token 认证（/health 除外），见 caller_auth 模块文档
+            .layer(axum::middleware::from_fn_with_state(
+                caller_auth::AccessGuard {
+                    state: self.state.clone(),
+                    loopback_bind: caller_auth::is_loopback_bind(&self.config.listen_address),
+                },
+                caller_auth::access_guard,
+            ))
             .with_state(self.state.clone())
     }
 
@@ -437,16 +446,13 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
-    fn test_router() -> Router {
-        let db = Arc::new(Database::memory().expect("memory db"));
-        ProxyServer::new(ProxyConfig::default(), db, None).build_router()
-    }
-
     /// Accept connections on an ephemeral port and serve them like the real accept loop.
     async fn spawn_test_server(header_read_timeout: Duration) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = test_router();
+        let db = Arc::new(Database::memory().expect("memory db"));
+        crate::proxy::caller_auth::set_allow_unauthenticated(&db, true).unwrap();
+        let app = ProxyServer::new(ProxyConfig::default(), db, None).build_router();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 tokio::spawn(serve_proxy_connection(
@@ -480,8 +486,9 @@ mod tests {
         let addr = spawn_test_server(Duration::from_secs(5)).await;
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let declared = crate::proxy::request_body::MAX_PROXY_BODY_BYTES + 1;
+        // Compat mode lets the unauthenticated request reach the handler's body read.
         let head = format!(
-            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\n\r\n"
+            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nx-api-key: anything\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\n\r\n"
         );
         stream.write_all(head.as_bytes()).await.unwrap();
         stream.write_all(b"{\"model\":").await.unwrap();
@@ -534,5 +541,241 @@ mod tests {
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
+    }
+
+    // ==================== CCS-023: caller auth + Host/Origin guard ====================
+
+    use crate::provider::Provider;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Mock upstream that counts requests and answers 200 with an Anthropic message.
+    async fn spawn_counting_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let mut seen = Vec::new();
+                    loop {
+                        let Ok(n) = socket.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        seen.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&seen);
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let len = text[..end]
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if seen.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let body = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (addr, hits)
+    }
+
+    struct GuardFixture {
+        router: Router,
+        db: Arc<Database>,
+        hits: Arc<AtomicUsize>,
+        _home: crate::test_support::TestHome,
+    }
+
+    async fn guard_fixture(listen_address: &str, port: u16) -> GuardFixture {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (upstream, hits) = spawn_counting_upstream().await;
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let provider = Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            serde_json::json!({"env": {
+                "ANTHROPIC_BASE_URL": format!("http://{upstream}"),
+                "ANTHROPIC_API_KEY": "sk-upstream"
+            }}),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", "p1").unwrap();
+        let config = ProxyConfig {
+            listen_address: listen_address.to_string(),
+            listen_port: port,
+            ..ProxyConfig::default()
+        };
+        let server = ProxyServer::new(config, db.clone(), None);
+        server.state.status.write().await.port = port;
+        GuardFixture {
+            router: server.build_router(),
+            db,
+            hits,
+            _home: home,
+        }
+    }
+
+    fn messages_request(host: &str, extra: &[(&str, &str)]) -> http::Request<axum::body::Body> {
+        let mut builder = http::Request::builder()
+            .method("POST")
+            .uri("/v1/messages")
+            .header("host", host)
+            .header("content-type", "application/json");
+        for (name, value) in extra {
+            builder = builder.header(*name, *value);
+        }
+        let body = serde_json::json!({
+            "model": "claude-test",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        builder
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn status_of(router: &Router, request: http::Request<axum::body::Body>) -> u16 {
+        // axum's Router is always ready, so calling it directly matches `oneshot`.
+        let mut router = router.clone();
+        <Router as tower::Service<http::Request<axum::body::Body>>>::call(&mut router, request)
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    fn token(db: &Database) -> String {
+        crate::proxy::caller_auth::get_or_create_token(db).unwrap()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cross_site_origin_is_403_and_never_reaches_upstream() {
+        let fx = guard_fixture("127.0.0.1", 15721).await;
+        let token = token(&fx.db);
+        for extra in [
+            vec![
+                ("origin", "https://evil.example"),
+                ("x-api-key", token.as_str()),
+            ],
+            vec![
+                ("sec-fetch-site", "cross-site"),
+                ("x-api-key", token.as_str()),
+            ],
+        ] {
+            let status = status_of(&fx.router, messages_request("127.0.0.1:15721", &extra)).await;
+            assert_eq!(status, 403);
+        }
+        assert_eq!(fx.hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn loopback_bind_rejects_foreign_host_and_accepts_loopback_names() {
+        let fx = guard_fixture("127.0.0.1", 15721).await;
+        let token = token(&fx.db);
+        let auth = [("x-api-key", token.as_str())];
+        for bad in [
+            "attacker.example:15721",
+            "evil.example:15721",
+            "127.0.0.1:1",
+        ] {
+            assert_eq!(
+                status_of(&fx.router, messages_request(bad, &auth)).await,
+                403
+            );
+        }
+        assert_eq!(fx.hits.load(Ordering::SeqCst), 0);
+        for good in ["127.0.0.1:15721", "localhost:15721", "[::1]:15721"] {
+            assert_eq!(
+                status_of(&fx.router, messages_request(good, &auth)).await,
+                200,
+                "{good} should be accepted"
+            );
+        }
+        assert_eq!(fx.hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn llm_routes_require_caller_token_and_health_stays_open() {
+        let fx = guard_fixture("0.0.0.0", 15721).await;
+        let token = token(&fx.db);
+        let host = "192.168.1.20:15721";
+
+        assert_eq!(
+            status_of(&fx.router, messages_request(host, &[])).await,
+            401
+        );
+        let wrong = [("x-api-key", "PROXY_MANAGED")];
+        assert_eq!(
+            status_of(&fx.router, messages_request(host, &wrong)).await,
+            401
+        );
+        assert_eq!(
+            fx.hits.load(Ordering::SeqCst),
+            0,
+            "rejected before upstream"
+        );
+
+        let bearer = format!("Bearer {token}");
+        for auth in [
+            [("x-api-key", token.as_str())],
+            [("authorization", bearer.as_str())],
+            [("x-cc-switch-token", token.as_str())],
+        ] {
+            assert_eq!(
+                status_of(&fx.router, messages_request(host, &auth)).await,
+                200
+            );
+        }
+        assert_eq!(fx.hits.load(Ordering::SeqCst), 3);
+
+        let health = http::Request::builder()
+            .uri("/health")
+            .header("host", "anything.example")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(status_of(&fx.router, health).await, 200);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn compat_setting_allows_unauthenticated_local_callers() {
+        let fx = guard_fixture("127.0.0.1", 15721).await;
+        crate::proxy::caller_auth::set_allow_unauthenticated(&fx.db, true).unwrap();
+        let status = status_of(
+            &fx.router,
+            messages_request("127.0.0.1:15721", &[("x-api-key", "PROXY_MANAGED")]),
+        )
+        .await;
+        assert_eq!(status, 200);
+        // Origin / Host checks still apply in compat mode.
+        let status = status_of(
+            &fx.router,
+            messages_request("127.0.0.1:15721", &[("origin", "https://evil.example")]),
+        )
+        .await;
+        assert_eq!(status, 403);
     }
 }

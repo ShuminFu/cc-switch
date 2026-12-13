@@ -260,7 +260,13 @@ pub fn update_api_key(config_toml: &str, api_key: &str) -> Result<String, AppErr
 pub fn has_proxy_placeholder(config_toml: &str, token_placeholder: &str) -> bool {
     extract_model_config(config_toml)
         .and_then(|config| config.api_key)
-        .is_some_and(|api_key| api_key == token_placeholder)
+        .is_some_and(|api_key| {
+            // Per-install takeover tokens are `<placeholder>_<suffix>`.
+            api_key == token_placeholder
+                || api_key
+                    .strip_prefix(token_placeholder)
+                    .is_some_and(|rest| rest.starts_with('_') && rest.len() > 1)
+        })
 }
 
 pub fn base_url_matches(config_toml: &str, predicate: impl FnOnce(&str) -> bool) -> bool {

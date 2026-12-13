@@ -1619,6 +1619,7 @@ fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
         ProxyError::InvalidRequest(_) => "cc_switch_invalid_request",
         ProxyError::PayloadTooLarge(_) => "cc_switch_payload_too_large",
         ProxyError::AuthError(_) => "cc_switch_auth_error",
+        ProxyError::Forbidden(_) => "cc_switch_forbidden",
         ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
         ProxyError::UpstreamFailure { .. } => "cc_switch_upstream_failure",
         ProxyError::DatabaseError(_) => "cc_switch_database_error",

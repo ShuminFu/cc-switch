@@ -72,14 +72,19 @@ impl Database {
                         listen_address: row.get(1)?,
                         listen_port: row.get::<_, i32>(2)? as u16,
                         enable_logging: row.get::<_, i32>(3)? != 0,
+                        allow_unauthenticated_callers: false,
                     })
                 },
             )
         };
         // conn 已在 block 结束时释放
 
+        let allow_unauthenticated_callers = crate::proxy::caller_auth::allow_unauthenticated(self);
         match result {
-            Ok(config) => Ok(config),
+            Ok(config) => Ok(GlobalProxyConfig {
+                allow_unauthenticated_callers,
+                ..config
+            }),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 // 如果不存在，创建默认配置
                 self.init_proxy_config_rows().await?;
@@ -88,6 +93,7 @@ impl Database {
                     listen_address: "127.0.0.1".to_string(),
                     listen_port: 15721,
                     enable_logging: true,
+                    allow_unauthenticated_callers,
                 })
             }
             Err(e) => Err(AppError::Database(e.to_string())),
@@ -99,6 +105,10 @@ impl Database {
         &self,
         config: GlobalProxyConfig,
     ) -> Result<(), AppError> {
+        crate::proxy::caller_auth::set_allow_unauthenticated(
+            self,
+            config.allow_unauthenticated_callers,
+        )?;
         let conn = lock_conn!(self.conn);
 
         conn.execute(

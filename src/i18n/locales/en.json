@@ -2598,6 +2598,10 @@
           "label": "Enable Logging",
           "description": "Log all routing requests for troubleshooting"
         },
+        "allowUnauthenticatedCallers": {
+          "label": "Allow unauthenticated local callers",
+          "description": "Compatibility mode: accept requests that do not carry CC Switch's per-install token. Only enable this for tools you configured by hand; any local program (or LAN device, if the router listens on the network) can then use your providers."
+        },
         "streamingFirstByteTimeout": {
           "label": "Streaming First Byte Timeout (sec)",
           "description": "Maximum time to wait for the first data chunk"

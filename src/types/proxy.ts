@@ -122,6 +122,8 @@ export interface GlobalProxyConfig {
   listenAddress: string;
   listenPort: number;
   enableLogging: boolean;
+  /** 兼容开关：允许不带每安装调用方 token 的本地请求（默认关闭） */
+  allowUnauthenticatedCallers?: boolean;
 }
 
 // 应用级代理配置（每个 app 独立）
