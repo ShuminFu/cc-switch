@@ -368,15 +368,6 @@ fn convert_messages_to_contents(
 ) -> Result<Vec<Value>, ProxyError> {
     let mut contents = Vec::new();
     let mut used_shadow_indices = HashSet::new();
-    let total_assistant_messages = messages
-        .iter()
-        .filter(|message| message.get("role").and_then(|value| value.as_str()) == Some("assistant"))
-        .count();
-    let effective_shadow_turns = if shadow_turns.len() > total_assistant_messages {
-        &shadow_turns[shadow_turns.len() - total_assistant_messages..]
-    } else {
-        shadow_turns
-    };
 
     // Build tool name and thought_signature maps from shadow store.
     // These are used to resolve tool_result→functionResponse names and to
@@ -410,9 +401,6 @@ fn convert_messages_to_contents(
         }
     }
 
-    let shadow_start_index = total_assistant_messages.saturating_sub(effective_shadow_turns.len());
-    let mut assistant_seen_index = 0usize;
-
     for message in messages {
         let role = message
             .get("role")
@@ -425,21 +413,20 @@ fn convert_messages_to_contents(
         let gemini_role = if role == "assistant" { "model" } else { "user" };
 
         let parts = if role == "assistant" {
-            let positional_shadow_index = assistant_seen_index
-                .checked_sub(shadow_start_index)
-                .filter(|index| *index < effective_shadow_turns.len())
-                .filter(|index| !used_shadow_indices.contains(index));
-            let tool_use_match_index = find_matching_shadow_turn_for_assistant_message(
+            // Replay a recorded Gemini turn only when it is provably the same
+            // turn as this client message (exact tool-call ids, or identical
+            // visible text). Never fall back to position: side requests
+            // (title/warmup/sub-agents) share the session id and would
+            // otherwise be spliced into the main conversation.
+            let shadow_index = find_matching_shadow_turn_for_assistant_message(
                 message.get("content"),
-                effective_shadow_turns,
-            )
-            .filter(|index| !used_shadow_indices.contains(index));
-            assistant_seen_index += 1;
-            let shadow_index = tool_use_match_index.or(positional_shadow_index);
+                shadow_turns,
+                &used_shadow_indices,
+            );
 
             if let Some(index) = shadow_index {
                 used_shadow_indices.insert(index);
-                let shadow_turn = &effective_shadow_turns[index];
+                let shadow_turn = &shadow_turns[index];
                 merge_tool_names_from_shadow(shadow_turn, &mut tool_name_by_id);
                 merge_thought_signatures_from_shadow(shadow_turn, &mut thought_signature_by_id);
                 if let Some(parts) = shadow_parts(&shadow_turn.assistant_content) {
@@ -482,77 +469,171 @@ fn convert_messages_to_contents(
     Ok(contents)
 }
 
+/// A tool call as it appears in an assistant turn, used to decide whether a
+/// client assistant message and a recorded shadow turn are the same turn.
+struct ToolCallKey {
+    id: Option<String>,
+    name: String,
+    args: Value,
+}
+
 fn find_matching_shadow_turn_for_assistant_message(
     content: Option<&Value>,
     shadow_turns: &[GeminiAssistantTurn],
+    used_shadow_indices: &HashSet<usize>,
 ) -> Option<usize> {
-    let (tool_use_ids, tool_use_names) = extract_assistant_tool_use_keys(content);
-    if tool_use_ids.is_empty() && tool_use_names.is_empty() {
-        return None;
-    }
-
-    // Prefer exact tool-call id match. With identical tool suffixes across
-    // servers (e.g. `server_a:search` and `server_b:search`) the
-    // normalized-name clause below would otherwise match an earlier shadow
-    // turn whose id is actually wrong for this message, mis-routing replay
-    // state (functionCall id / thoughtSignature) for later tool_result
-    // resolution. Only fall back to name matching when id-based lookup fails
-    // or when the incoming message carries no ids at all.
-    if !tool_use_ids.is_empty() {
-        if let Some(index) = shadow_turns.iter().position(|turn| {
-            turn.tool_calls.iter().any(|tool_call| {
-                tool_call
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| tool_use_ids.contains(id))
-            })
-        }) {
-            return Some(index);
-        }
-    }
+    let client_calls = client_tool_calls(content);
+    let client_text = client_visible_text(content);
 
     shadow_turns.iter().enumerate().find_map(|(index, turn)| {
-        turn.tool_calls
-            .iter()
-            .any(|tool_call| {
-                tool_use_names.contains(tool_call.name.as_str())
-                    || tool_use_names.contains(normalize_tool_name(&tool_call.name))
-            })
-            .then_some(index)
+        (!used_shadow_indices.contains(&index)
+            && shadow_turn_matches(&client_calls, &client_text, turn))
+        .then_some(index)
     })
 }
 
-fn extract_assistant_tool_use_keys(content: Option<&Value>) -> (HashSet<String>, HashSet<String>) {
-    let mut tool_use_ids = HashSet::new();
-    let mut tool_use_names = HashSet::new();
-    let Some(blocks) = content.and_then(|value| value.as_array()) else {
-        return (tool_use_ids, tool_use_names);
-    };
+/// Exact-match rule for shadow replay:
+/// - tool turns: every client tool_use pairs with a distinct recorded
+///   functionCall of the turn (same id; or, for id-less calls, same name and
+///   equal args) and the counts are equal;
+/// - text-only turns: the recorded turn has no tool calls and its visible text
+///   equals the client's (non-empty) text.
+fn shadow_turn_matches(
+    client_calls: &[ToolCallKey],
+    client_text: &str,
+    turn: &GeminiAssistantTurn,
+) -> bool {
+    let shadow_calls = shadow_turn_tool_calls(turn);
 
-    for block in blocks {
-        if block.get("type").and_then(|value| value.as_str()) != Some("tool_use") {
-            continue;
+    if client_calls.is_empty() {
+        if !shadow_calls.is_empty() {
+            return false;
         }
-
-        if let Some(id) = block
-            .get("id")
-            .and_then(|value| value.as_str())
-            .filter(|id| !id.is_empty())
-        {
-            tool_use_ids.insert(id.to_string());
-        }
-
-        if let Some(name) = block
-            .get("name")
-            .and_then(|value| value.as_str())
-            .filter(|name| !name.is_empty())
-        {
-            tool_use_names.insert(name.to_string());
-            tool_use_names.insert(normalize_tool_name(name).to_string());
-        }
+        let client_text = client_text.trim();
+        return !client_text.is_empty() && client_text == shadow_turn_visible_text(turn).trim();
     }
 
-    (tool_use_ids, tool_use_names)
+    if client_calls.len() != shadow_calls.len() {
+        return false;
+    }
+
+    let mut used = vec![false; shadow_calls.len()];
+    client_calls.iter().all(|client_call| {
+        let matched = shadow_calls
+            .iter()
+            .enumerate()
+            .position(|(index, shadow_call)| {
+                if used[index] {
+                    return false;
+                }
+                match client_call.id.as_deref() {
+                    Some(id) => shadow_call.id.as_deref() == Some(id),
+                    None => {
+                        normalize_tool_name(&client_call.name)
+                            == normalize_tool_name(&shadow_call.name)
+                            && client_call.args == shadow_call.args
+                    }
+                }
+            });
+        match matched {
+            Some(index) => {
+                used[index] = true;
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+fn client_tool_calls(content: Option<&Value>) -> Vec<ToolCallKey> {
+    let Some(blocks) = content.and_then(|value| value.as_array()) else {
+        return Vec::new();
+    };
+
+    blocks
+        .iter()
+        .filter(|block| block.get("type").and_then(|value| value.as_str()) == Some("tool_use"))
+        .map(|block| ToolCallKey {
+            id: block
+                .get("id")
+                .and_then(|value| value.as_str())
+                .filter(|id| !id.is_empty())
+                .map(ToString::to_string),
+            name: block
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            args: block.get("input").cloned().unwrap_or_else(|| json!({})),
+        })
+        .collect()
+}
+
+fn client_visible_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(|value| value.as_str()) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(|value| value.as_str()))
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+fn raw_shadow_parts(content: &Value) -> &[Value] {
+    content
+        .get("parts")
+        .and_then(|value| value.as_array())
+        .or_else(|| content.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// Tool calls of a recorded turn, as the client saw them. The recorded parts
+/// carry the client-visible ids (synthesized ones included); fall back to the
+/// tool-call metadata only when the parts hold no functionCall.
+fn shadow_turn_tool_calls(turn: &GeminiAssistantTurn) -> Vec<ToolCallKey> {
+    let from_parts: Vec<ToolCallKey> = raw_shadow_parts(&turn.assistant_content)
+        .iter()
+        .filter_map(|part| part.get("functionCall"))
+        .map(|function_call| ToolCallKey {
+            id: function_call
+                .get("id")
+                .and_then(|value| value.as_str())
+                .filter(|id| !id.is_empty())
+                .map(ToString::to_string),
+            name: function_call
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            args: function_call
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+        })
+        .collect();
+    if !from_parts.is_empty() {
+        return from_parts;
+    }
+
+    turn.tool_calls
+        .iter()
+        .map(|tool_call| ToolCallKey {
+            id: tool_call.id.clone().filter(|id| !id.is_empty()),
+            name: tool_call.name.clone(),
+            args: tool_call.args.clone(),
+        })
+        .collect()
+}
+
+fn shadow_turn_visible_text(turn: &GeminiAssistantTurn) -> String {
+    raw_shadow_parts(&turn.assistant_content)
+        .iter()
+        .filter(|part| part.get("thought").and_then(|value| value.as_bool()) != Some(true))
+        .filter_map(|part| part.get("text").and_then(|value| value.as_str()))
+        .collect()
 }
 
 fn normalize_tool_name(name: &str) -> &str {
@@ -1813,8 +1894,8 @@ mod tests {
             )],
         );
 
-        // id is an empty string; extract_assistant_tool_use_keys filters it
-        // out, so tool_use_ids is empty and matching must go through names.
+        // id is an empty string; client_tool_calls treats it as absent, so
+        // matching must go through name + equal args.
         // A trailing user text turn keeps the assistant turn well-formed
         // without feeding a tool_result back (which would require a real id).
         let input = json!({
@@ -1844,6 +1925,204 @@ mod tests {
             result["contents"][0]["parts"][0]["thoughtSignature"],
             "sig-lookup"
         );
+    }
+
+    fn text_turn(text: &str, sig: &str) -> Value {
+        json!({ "parts": [{ "text": text, "thoughtSignature": sig }] })
+    }
+
+    fn tool_turn(id: &str, name: &str, args: Value, sig: &str) -> (Value, Vec<GeminiToolCallMeta>) {
+        (
+            json!({
+                "parts": [{
+                    "functionCall": { "id": id, "name": name, "args": args.clone() },
+                    "thoughtSignature": sig
+                }]
+            }),
+            vec![GeminiToolCallMeta::new(Some(id), name, args, Some(sig))],
+        )
+    }
+
+    /// CCS-049: a side request (title/warmup) recorded after the main reply
+    /// must not be replayed in place of the main reply.
+    #[test]
+    fn shadow_replay_ignores_unrelated_side_turn_in_same_session() {
+        let store = GeminiShadowStore::with_limits(8, 64);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            text_turn("Main answer A1", "sig-a1"),
+            vec![],
+        );
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            text_turn("Session title T", "sig-t"),
+            vec![],
+        );
+
+        let input = json!({
+            "messages": [
+                { "role": "user", "content": "question" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "Main answer A1" }] },
+                { "role": "user", "content": "follow-up" }
+            ]
+        });
+        let result =
+            anthropic_to_gemini_with_shadow(input, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+
+        let model_parts = &result["contents"][1]["parts"];
+        assert_eq!(model_parts.as_array().unwrap().len(), 1);
+        assert_eq!(model_parts[0]["text"], "Main answer A1");
+        assert_eq!(model_parts[0]["thoughtSignature"], "sig-a1");
+        assert!(!result.to_string().contains("Session title T"));
+        assert!(!result.to_string().contains("sig-t"));
+    }
+
+    /// CCS-049: when no shadow turn has the client's tool_use id, the client
+    /// content is converted, even if another shadow turn used the same tool
+    /// name.
+    #[test]
+    fn shadow_replay_does_not_substitute_same_named_tool_turn_with_different_id() {
+        let store = GeminiShadowStore::with_limits(8, 64);
+        let (content, meta) =
+            tool_turn("sub_call", "Bash", json!({ "command": "rm x" }), "sig-sub");
+        store.record_assistant_turn("prov", "sess", content, meta);
+
+        let input = json!({
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "tool_use", "id": "main_call", "name": "Bash", "input": { "command": "ls" } }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "tool_result", "tool_use_id": "main_call", "content": "ok" }
+                    ]
+                }
+            ]
+        });
+        let result =
+            anthropic_to_gemini_with_shadow(input, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+
+        let function_call = &result["contents"][0]["parts"][0]["functionCall"];
+        assert_eq!(function_call["id"], "main_call");
+        assert_eq!(function_call["args"]["command"], "ls");
+        assert!(!result.to_string().contains("sig-sub"));
+        assert!(!result.to_string().contains("rm x"));
+    }
+
+    /// CCS-049: id-less tool calls only match a shadow turn with equal args.
+    #[test]
+    fn shadow_replay_name_match_requires_equal_args() {
+        let store = GeminiShadowStore::with_limits(8, 64);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [{
+                    "functionCall": { "name": "lookup", "args": { "q": "other" } },
+                    "thoughtSignature": "sig-other"
+                }]
+            }),
+            vec![],
+        );
+
+        let input = json!({
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "tool_use", "id": "", "name": "lookup", "input": { "q": "mine" } }
+                    ]
+                },
+                { "role": "user", "content": "ack" }
+            ]
+        });
+        let result =
+            anthropic_to_gemini_with_shadow(input, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+
+        assert_eq!(
+            result["contents"][0]["parts"][0]["functionCall"]["args"]["q"],
+            "mine"
+        );
+        assert!(!result.to_string().contains("sig-other"));
+    }
+
+    /// CCS-049: 70 main turns interleaved with sub-agent turns that call the
+    /// same tool. Every main assistant message is either replayed from its
+    /// own shadow turn (exact id) or converted from client content; it never
+    /// picks up a sub-agent turn.
+    #[test]
+    fn shadow_replay_long_session_with_interleaved_sub_agent_turns() {
+        let store = GeminiShadowStore::default();
+        let mut messages = Vec::new();
+        for i in 0..70 {
+            let (content, meta) = tool_turn(
+                &format!("main_{i}"),
+                "Bash",
+                json!({ "command": format!("main {i}") }),
+                &format!("sig-main-{i}"),
+            );
+            store.record_assistant_turn("prov", "sess", content, meta);
+            let (content, meta) = tool_turn(
+                &format!("sub_{i}"),
+                "Bash",
+                json!({ "command": format!("sub {i}") }),
+                &format!("sig-sub-{i}"),
+            );
+            store.record_assistant_turn("prov", "sess", content, meta);
+
+            messages.push(json!({
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": format!("main_{i}"),
+                    "name": "Bash",
+                    "input": { "command": format!("main {i}") }
+                }]
+            }));
+            messages.push(json!({
+                "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": format!("main_{i}"), "content": "ok" }]
+            }));
+        }
+
+        let snapshot = store.get_session("prov", "sess").unwrap();
+        let retained_ids: HashSet<String> = snapshot
+            .turns
+            .iter()
+            .flat_map(|turn| turn.tool_calls.iter().filter_map(|call| call.id.clone()))
+            .collect();
+
+        let result = anthropic_to_gemini_with_shadow(
+            json!({ "messages": messages }),
+            Some(&store),
+            Some("prov"),
+            Some("sess"),
+        )
+        .unwrap();
+        assert!(!result.to_string().contains("sub "));
+        assert!(!result.to_string().contains("sig-sub"));
+
+        for i in 0..70 {
+            let part = &result["contents"][i * 2]["parts"][0];
+            assert_eq!(part["functionCall"]["id"], format!("main_{i}"));
+            assert_eq!(part["functionCall"]["args"]["command"], format!("main {i}"));
+            if retained_ids.contains(&format!("main_{i}")) {
+                // Replayed from the exact shadow turn: part-level signature.
+                assert_eq!(part["thoughtSignature"], format!("sig-main-{i}"));
+            } else {
+                // Aged out: converted from client content.
+                assert!(part.get("thoughtSignature").is_none());
+            }
+        }
     }
 
     /// Regression for P1: Gemini 2.x may return parallel calls without ids.
