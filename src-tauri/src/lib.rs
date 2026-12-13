@@ -2054,4 +2054,87 @@ mod tests {
 
         assert_eq!(apps, vec!["grokbuild"]);
     }
+
+    /// Crash window: the app died with a backup saved, the live config taken over and
+    /// enabled=1. The next launch must restore from the backup, then take over again.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn crash_recovery_then_startup_restore_retakes_over_from_the_original_live() {
+        use crate::app_config::AppType;
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("initialize database"));
+        let mut proxy_config = db.get_proxy_config().await.unwrap();
+        proxy_config.listen_port = 0;
+        db.update_proxy_config(proxy_config).await.unwrap();
+
+        let original = json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://claude.example.com",
+                "ANTHROPIC_AUTH_TOKEN": "sk-claude-real"
+            }
+        });
+        let provider = crate::provider::Provider::with_id(
+            "claude-a".to_string(),
+            "Claude A".to_string(),
+            original.clone(),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", "claude-a").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("claude-a")).unwrap();
+        db.save_live_backup("claude", &original.to_string())
+            .await
+            .unwrap();
+        db.set_takeover_enabled("claude", true).unwrap();
+        let path = crate::config::get_claude_settings_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::config::write_json_file(
+            &path,
+            &json!({"env": {
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+                "ANTHROPIC_AUTH_TOKEN": crate::proxy::caller_auth::PROXY_TOKEN_PLACEHOLDER
+            }}),
+        )
+        .unwrap();
+
+        let state = crate::store::AppState::new(db.clone());
+        assert!(state.proxy_service.detect_takeover_in_live_configs());
+        state
+            .proxy_service
+            .recover_from_crash()
+            .await
+            .expect("recover from crash");
+        let recovered: serde_json::Value = crate::config::read_json_file(&path).unwrap();
+        assert_eq!(recovered, original, "crash recovery restores the backup");
+        assert!(!db.has_any_live_backup().await.unwrap());
+
+        super::restore_proxy_state_on_startup(&state).await;
+
+        let status = state.proxy_service.get_status().await.unwrap();
+        assert!(status.running, "startup restore starts the proxy");
+        let live: serde_json::Value = crate::config::read_json_file(&path).unwrap();
+        assert_eq!(
+            live["env"]["ANTHROPIC_BASE_URL"],
+            json!(format!("http://127.0.0.1:{}", status.port))
+        );
+        let backup = db
+            .get_live_backup("claude")
+            .await
+            .unwrap()
+            .expect("a fresh backup is taken");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&backup.original_config).unwrap(),
+            original,
+            "the fresh backup is the original live, not the stale takeover"
+        );
+        assert!(db.get_proxy_config_for_app("claude").await.unwrap().enabled);
+
+        state.proxy_service.stop_with_restore().await.unwrap();
+        let restored: serde_json::Value = crate::config::read_json_file(&path).unwrap();
+        assert_eq!(restored, original);
+    }
 }

@@ -7484,4 +7484,286 @@ wire_api = "responses"
             Some("a-key")
         );
     }
+
+    // ==================== CCS-087: quit restore, crash recovery, per-app round trips ====================
+
+    async fn takeover_fixture() -> (TestHome, Arc<Database>, ProxyService) {
+        let home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        (home, db, service)
+    }
+
+    fn save_current(db: &Database, app: AppType, provider: &Provider) {
+        db.save_provider(app.as_str(), provider)
+            .expect("save provider");
+        db.set_current_provider(app.as_str(), &provider.id)
+            .expect("set db current");
+        crate::settings::set_current_provider(&app, Some(&provider.id)).expect("set local current");
+    }
+
+    fn claude_live_original() -> Value {
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://claude.example.com",
+                "ANTHROPIC_AUTH_TOKEN": "sk-claude-real"
+            },
+            "permissions": { "allow": ["Bash(ls:*)"] }
+        })
+    }
+
+    fn seed_claude(db: &Database) -> Value {
+        let original = claude_live_original();
+        let path = crate::config::get_claude_settings_path();
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create claude dir");
+        crate::config::write_json_file(&path, &original).expect("write claude live");
+        let provider = Provider::with_id(
+            "claude-a".to_string(),
+            "Claude A".to_string(),
+            json!({ "env": original["env"].clone() }),
+            None,
+        );
+        save_current(db, AppType::Claude, &provider);
+        original
+    }
+
+    fn read_claude_live_file() -> Value {
+        crate::config::read_json_file(&crate::config::get_claude_settings_path())
+            .expect("read claude live")
+    }
+
+    async fn proxy_origin(service: &ProxyService) -> String {
+        let status = service.get_status().await.expect("status");
+        assert!(status.running, "takeover starts the proxy");
+        format!("http://127.0.0.1:{}", status.port)
+    }
+
+    async fn assert_takeover_cleared(db: &Database, app: &str) {
+        assert!(
+            db.get_live_backup(app).await.unwrap().is_none(),
+            "{app} backup removed"
+        );
+        assert!(
+            !db.get_proxy_config_for_app(app).await.unwrap().enabled,
+            "{app} takeover flag cleared"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_takeover_round_trip_restores_original_live() {
+        let (_home, db, service) = takeover_fixture().await;
+        let original = seed_claude(&db);
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("enable claude takeover");
+        let live = read_claude_live_file();
+        assert_eq!(
+            live["env"]["ANTHROPIC_BASE_URL"],
+            json!(proxy_origin(&service).await)
+        );
+        assert_eq!(
+            live["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!(service.proxy_caller_token()),
+            "the real key is replaced by the proxy caller token"
+        );
+        assert!(db.get_proxy_config_for_app("claude").await.unwrap().enabled);
+        assert!(db.get_live_backup("claude").await.unwrap().is_some());
+
+        service
+            .set_takeover_for_app("claude", false)
+            .await
+            .expect("disable claude takeover");
+        assert_eq!(read_claude_live_file(), original);
+        assert_takeover_cleared(&db, "claude").await;
+        let _ = service.stop().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn gemini_takeover_round_trip_restores_the_exact_env_map() {
+        let (_home, db, service) = takeover_fixture().await;
+        let original: std::collections::HashMap<String, String> = [
+            ("GOOGLE_GEMINI_BASE_URL", "https://gemini.example.com"),
+            ("GEMINI_API_KEY", "gemini-real-key"),
+            ("GEMINI_MODEL", "gemini-2.5-pro"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        std::fs::create_dir_all(crate::gemini_config::get_gemini_dir()).expect("gemini dir");
+        crate::gemini_config::write_gemini_env_atomic(&original).expect("seed gemini env");
+        let provider = Provider::with_id(
+            "gemini-a".to_string(),
+            "Gemini A".to_string(),
+            json!({ "env": original.clone() }),
+            None,
+        );
+        save_current(&db, AppType::Gemini, &provider);
+
+        service
+            .set_takeover_for_app("gemini", true)
+            .await
+            .expect("enable gemini takeover");
+        let live = crate::gemini_config::read_gemini_env().expect("read gemini env");
+        assert_eq!(
+            live.get("GOOGLE_GEMINI_BASE_URL"),
+            Some(&proxy_origin(&service).await)
+        );
+        assert_eq!(
+            live.get("GEMINI_API_KEY"),
+            Some(&service.proxy_caller_token())
+        );
+        assert_eq!(
+            live.get("GEMINI_MODEL").map(String::as_str),
+            Some("gemini-2.5-pro")
+        );
+
+        service
+            .set_takeover_for_app("gemini", false)
+            .await
+            .expect("disable gemini takeover");
+        assert_eq!(
+            crate::gemini_config::read_gemini_env().expect("read restored env"),
+            original,
+            "the restored env map equals the map from before takeover"
+        );
+        assert_takeover_cleared(&db, "gemini").await;
+        let _ = service.stop().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn grokbuild_takeover_round_trip_restores_original_config() {
+        let (_home, db, service) = takeover_fixture().await;
+        let settings = grok_provider_config("https://grok.example.com/v1", "grok-real-key");
+        let original = settings["config"].as_str().unwrap().to_string();
+        let path = crate::grok_config::get_grok_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).expect("grok dir");
+        std::fs::write(&path, &original).expect("seed grok config");
+        let provider =
+            Provider::with_id("grok-a".to_string(), "Grok A".to_string(), settings, None);
+        save_current(&db, AppType::GrokBuild, &provider);
+
+        service
+            .set_takeover_for_app("grokbuild", true)
+            .await
+            .expect("enable grok takeover");
+        let live = std::fs::read_to_string(&path).expect("read grok live");
+        let doc: toml::Value = toml::from_str(&live).expect("grok toml");
+        let model = &doc["model"]["grok-4.5"];
+        assert_eq!(
+            model["base_url"].as_str(),
+            Some(format!("{}/grokbuild/v1", proxy_origin(&service).await).as_str())
+        );
+        assert_eq!(
+            model["api_key"].as_str(),
+            Some(service.proxy_caller_token().as_str())
+        );
+
+        service
+            .set_takeover_for_app("grokbuild", false)
+            .await
+            .expect("disable grok takeover");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_takeover_cleared(&db, "grokbuild").await;
+        let _ = service.stop().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn quit_restore_keeps_takeover_state_and_other_apps_tuning() {
+        let (_home, db, service) = takeover_fixture().await;
+        let original = seed_claude(&db);
+        // Distinct tuning on apps that are not taken over must survive the quit cleanup.
+        let mut gemini_tuning = db.get_proxy_config_for_app("gemini").await.unwrap();
+        gemini_tuning.max_retries = 9;
+        gemini_tuning.non_streaming_timeout = 321;
+        db.update_proxy_config_for_app((&gemini_tuning).into())
+            .await
+            .unwrap();
+        let snapshot = |config: crate::proxy::types::AppProxyConfig| {
+            serde_json::to_value(config).expect("serialize proxy config")
+        };
+        let gemini_before = snapshot(db.get_proxy_config_for_app("gemini").await.unwrap());
+        let codex_before = snapshot(db.get_proxy_config_for_app("codex").await.unwrap());
+
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("enable claude takeover");
+        let claude_before = snapshot(db.get_proxy_config_for_app("claude").await.unwrap());
+
+        service
+            .stop_with_restore_keep_state()
+            .await
+            .expect("quit restore");
+
+        assert!(!service.is_running().await);
+        assert_eq!(read_claude_live_file(), original, "live config restored");
+        assert!(
+            !db.has_any_live_backup().await.unwrap(),
+            "backups are deleted after restore"
+        );
+        assert_eq!(
+            snapshot(db.get_proxy_config_for_app("claude").await.unwrap()),
+            claude_before,
+            "claude keeps enabled=1 for the next launch"
+        );
+        assert_eq!(
+            snapshot(db.get_proxy_config_for_app("gemini").await.unwrap()),
+            gemini_before
+        );
+        assert_eq!(
+            snapshot(db.get_proxy_config_for_app("codex").await.unwrap()),
+            codex_before
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn recover_from_crash_restores_a_valid_backup_and_deletes_it() {
+        let (_home, db, service) = takeover_fixture().await;
+        let original = seed_claude(&db);
+        db.save_live_backup("claude", &original.to_string())
+            .await
+            .unwrap();
+        // Live left taken over by a crashed session.
+        let mut stale = original.clone();
+        stale["env"]["ANTHROPIC_BASE_URL"] = json!("http://127.0.0.1:15721");
+        stale["env"]["ANTHROPIC_AUTH_TOKEN"] = json!(PROXY_TOKEN_PLACEHOLDER);
+        crate::config::write_json_file(&crate::config::get_claude_settings_path(), &stale).unwrap();
+        assert!(service.detect_takeover_in_live_configs());
+
+        service.recover_from_crash().await.expect("recover");
+
+        assert_eq!(read_claude_live_file(), original);
+        assert!(!db.has_any_live_backup().await.unwrap());
+        assert!(!service.detect_takeover_in_live_configs());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn recover_from_crash_with_corrupt_backup_surfaces_the_error_and_keeps_it() {
+        let (_home, db, service) = takeover_fixture().await;
+        seed_claude(&db);
+        db.save_live_backup("claude", "{not json").await.unwrap();
+
+        let error = service
+            .recover_from_crash()
+            .await
+            .expect_err("a corrupt backup cannot be restored");
+
+        assert!(error.contains("claude"), "{error}");
+        let kept = db
+            .get_live_backup("claude")
+            .await
+            .unwrap()
+            .expect("the backup is kept for a later attempt");
+        assert_eq!(kept.original_config, "{not json");
+    }
 }
