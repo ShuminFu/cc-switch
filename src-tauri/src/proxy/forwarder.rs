@@ -275,6 +275,7 @@ impl RequestForwarder {
         let is_provider_error = match &retry_err {
             ProxyError::Timeout(_) | ProxyError::ForwardFailed(_) => true,
             ProxyError::UpstreamError { status, .. } => *status >= 500,
+            ProxyError::UpstreamFailure { kind, .. } => kind.http_status() >= 500,
             _ => false,
         };
 
@@ -2118,6 +2119,8 @@ impl RequestForwarder {
             Ok((response, resolved_claude_api_format, outbound_model))
         } else {
             let status_code = status.as_u16();
+            // 保留客户端退避/排障需要的上游头（retry-after、request-id、ratelimit 等）
+            let relayed_headers = UpstreamHeaders::from_response(response.headers());
             // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
             // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
             // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
@@ -2136,6 +2139,7 @@ impl RequestForwarder {
             Err(ProxyError::UpstreamError {
                 status: status_code,
                 body: body_text,
+                headers: relayed_headers,
             })
         }
     }
@@ -2191,10 +2195,8 @@ impl RequestForwarder {
             None => raw.to_vec(),
         };
 
-        if let Some(message) = codex_anthropic_error_envelope_message(&decoded) {
-            return Err(ProxyError::TransformError(format!(
-                "Anthropic upstream returned a 2xx error envelope: {message}"
-            )));
+        if let Some(error) = codex_anthropic_error_envelope_failure(&decoded, &headers) {
+            return Err(error);
         }
 
         Ok(ProxyResponse::buffered(status, headers, raw))
@@ -2216,10 +2218,10 @@ impl RequestForwarder {
             None => raw.to_vec(),
         };
 
-        if let Some(message) = responses_error_envelope_message(&decoded) {
-            return Err(ProxyError::TransformError(format!(
-                "Responses upstream returned a 2xx failure: {message}"
-            )));
+        if let Some(error) =
+            responses_error_envelope_failure(&decoded, UpstreamHeaders::from_response(&headers))
+        {
+            return Err(error);
         }
 
         Ok(ProxyResponse::buffered(status, headers, raw))
@@ -2459,6 +2461,13 @@ impl RequestForwarder {
                         status: 401 | 403,
                         ..
                     }
+                )
+                || matches!(
+                    error,
+                    ProxyError::UpstreamFailure {
+                        kind: UpstreamFailureKind::Authentication | UpstreamFailureKind::Permission,
+                        ..
+                    }
                 ))
         {
             return ErrorCategory::NonRetryable;
@@ -2488,6 +2497,14 @@ impl RequestForwarder {
             // Provider 级配置/转换问题：换一个 Provider 可能就能成功
             ProxyError::ConfigError(_) => ErrorCategory::Retryable,
             ProxyError::TransformError(_) => ErrorCategory::Retryable,
+            // 上游 2xx 语义失败：按类型分桶。请求非法（含上下文超长）换哪家都会失败。
+            ProxyError::UpstreamFailure { kind, .. } => {
+                if kind.is_retryable() {
+                    ErrorCategory::Retryable
+                } else {
+                    ErrorCategory::NonRetryable
+                }
+            }
             ProxyError::AuthError(_) => ErrorCategory::Retryable,
             ProxyError::StreamIdleTimeout(_) => ErrorCategory::Retryable,
             // 无可用供应商：所有供应商都试过了，无法重试
@@ -2563,7 +2580,7 @@ fn build_terminal_failure_log(
 
 fn summarize_proxy_error(error: &ProxyError) -> String {
     match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             let body_summary = body
                 .as_deref()
                 .map(summarize_upstream_body)
@@ -2583,6 +2600,16 @@ fn summarize_proxy_error(error: &ProxyError) -> String {
         ProxyError::TransformError(message) => {
             format!("响应转换失败: {}", summarize_text_for_log(message, 180))
         }
+        ProxyError::UpstreamFailure {
+            kind,
+            code,
+            message,
+            ..
+        } => format!(
+            "上游返回失败 ({}): {}",
+            code.as_deref().unwrap_or(kind.error_type()),
+            summarize_text_for_log(message, 180)
+        ),
         ProxyError::ConfigError(message) => {
             format!("配置错误: {}", summarize_text_for_log(message, 180))
         }
@@ -2734,23 +2761,25 @@ fn is_codex_client_fingerprint_header(key_str: &str) -> bool {
         || key_str.starts_with("x-codex-")
 }
 
-fn codex_anthropic_error_envelope_message(body: &[u8]) -> Option<String> {
+fn codex_anthropic_error_envelope_failure(
+    body: &[u8],
+    headers: &axum::http::HeaderMap,
+) -> Option<ProxyError> {
     let value: Value = serde_json::from_slice(body).ok()?;
     if value.get("type").and_then(Value::as_str) != Some("error") && value.get("error").is_none() {
         return None;
     }
     let error = value.get("error").unwrap_or(&value);
-    let error_type = error.get("type").and_then(Value::as_str).unwrap_or("error");
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| error.as_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| error.to_string());
-    Some(format!("{error_type}: {message}"))
+    let fallback_message = error.to_string();
+    Some(ProxyError::upstream_failure(
+        error,
+        None,
+        &fallback_message,
+        UpstreamHeaders::from_response(headers),
+    ))
 }
 
-fn responses_error_envelope_message(body: &[u8]) -> Option<String> {
+fn responses_error_envelope_failure(body: &[u8], headers: UpstreamHeaders) -> Option<ProxyError> {
     let value: Value = serde_json::from_slice(body).ok()?;
     let status = value.get("status").and_then(Value::as_str);
     let has_error = value.get("error").is_some_and(|error| !error.is_null());
@@ -2759,21 +2788,16 @@ fn responses_error_envelope_message(body: &[u8]) -> Option<String> {
     }
 
     let error = value.get("error").unwrap_or(&value);
-    let error_type = error
-        .get("type")
-        .and_then(Value::as_str)
-        .or_else(|| error.get("code").and_then(Value::as_str))
-        .unwrap_or_else(|| status.unwrap_or("error"));
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| error.as_str())
-        .filter(|message| !message.trim().is_empty())
-        .unwrap_or(match status {
-            Some("cancelled") => "response generation was cancelled",
-            _ => "response generation failed",
-        });
-    Some(format!("{error_type}: {message}"))
+    let fallback_message = match status {
+        Some("cancelled") => "response generation was cancelled",
+        _ => "response generation failed",
+    };
+    Some(ProxyError::upstream_failure(
+        error,
+        status,
+        fallback_message,
+        headers,
+    ))
 }
 
 /// Prompt caching is part of the Codex→Anthropic protocol bridge rather than an
@@ -2798,10 +2822,10 @@ fn inspect_responses_json_document(buffer: &str) -> Option<Result<(), ProxyError
         return None;
     }
     let _: Value = serde_json::from_str(trimmed).ok()?;
-    if let Some(message) = responses_error_envelope_message(trimmed.as_bytes()) {
-        return Some(Err(ProxyError::TransformError(format!(
-            "Responses upstream returned a 2xx failure: {message}"
-        ))));
+    if let Some(error) =
+        responses_error_envelope_failure(trimmed.as_bytes(), UpstreamHeaders::default())
+    {
+        return Some(Err(error));
     }
     Some(Ok(()))
 }
@@ -2839,38 +2863,23 @@ fn inspect_responses_start_event(block: &str) -> Option<Result<(), ProxyError>> 
     ) || response.get("error").is_some_and(|error| !error.is_null())
     {
         let error = response.get("error").unwrap_or(response);
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| error.as_str())
-            .unwrap_or("Responses upstream failed before output");
-        let error_type = error
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| error.get("code").and_then(Value::as_str))
-            .or_else(|| response.get("status").and_then(Value::as_str))
-            .unwrap_or("upstream_error");
-        return Some(Err(ProxyError::TransformError(format!(
-            "Responses upstream {error_type}: {message}"
-        ))));
+        return Some(Err(ProxyError::upstream_failure(
+            error,
+            response.get("status").and_then(Value::as_str),
+            "Responses upstream failed before output",
+            UpstreamHeaders::default(),
+        )));
     }
 
     match event {
         "response.failed" | "error" => {
             let error = response.get("error").unwrap_or(response);
-            let message = error
-                .get("message")
-                .and_then(Value::as_str)
-                .or_else(|| error.as_str())
-                .unwrap_or("Responses upstream emitted an error before output");
-            let error_type = error
-                .get("type")
-                .and_then(Value::as_str)
-                .or_else(|| error.get("code").and_then(Value::as_str))
-                .unwrap_or("upstream_error");
-            Some(Err(ProxyError::TransformError(format!(
-                "Responses upstream {error_type}: {message}"
-            ))))
+            Some(Err(ProxyError::upstream_failure(
+                error,
+                None,
+                "Responses upstream emitted an error before output",
+                UpstreamHeaders::default(),
+            )))
         }
         "response.created" | "response.in_progress" | "response.queued" => None,
         "" => None,
@@ -3441,6 +3450,136 @@ mod tests {
         provider
     }
 
+    /// 对每个连接返回固定 JSON 响应的 mock 上游，并统计命中次数
+    async fn spawn_json_upstream(
+        status_line: &'static str,
+        body: &'static str,
+    ) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    // 读完请求头与 content-length 指定的请求体
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf).to_string();
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let len = text[..end]
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())?
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let response = format!(
+                        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\nx-request-id: req_sem\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (addr, hits)
+    }
+
+    async fn forward_claude_to_responses_failure(
+        failure_body: &'static str,
+    ) -> (ForwardError, usize, usize) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (first_addr, first_hits) = spawn_json_upstream("200 OK", failure_body).await;
+        let (second_addr, second_hits) = spawn_json_upstream("200 OK", failure_body).await;
+
+        let mut providers = Vec::new();
+        for (id, addr) in [("first", first_addr), ("second", second_addr)] {
+            let mut provider = claude_provider_with_base_url(id, &format!("http://{addr}"));
+            provider.meta = Some(crate::provider::ProviderMeta {
+                api_format: Some("openai_responses".to_string()),
+                ..Default::default()
+            });
+            providers.push(provider);
+        }
+
+        let mut forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(30));
+        forwarder.max_attempts = 2;
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                json!({
+                    "model": "claude-test",
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hi"}]
+                }),
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        let Err(error) = result else {
+            panic!("semantic failure must not be reported as success");
+        };
+        (
+            error,
+            first_hits.load(std::sync::atomic::Ordering::SeqCst),
+            second_hits.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    #[tokio::test]
+    async fn responses_2xx_rate_limit_fails_over_then_returns_429() {
+        let (error, first, second) = forward_claude_to_responses_failure(
+            r#"{"id":"resp_1","object":"response","status":"failed","error":{"code":"rate_limit_exceeded","message":"Rate limit reached"},"output":[]}"#,
+        )
+        .await;
+        assert_eq!(
+            (first, second),
+            (1, 1),
+            "rate limits fail over to the next provider"
+        );
+        let response = axum::response::IntoResponse::into_response(error.error);
+        assert_eq!(response.status(), 429);
+        assert_eq!(response.headers().get("x-request-id").unwrap(), "req_sem");
+    }
+
+    #[tokio::test]
+    async fn responses_2xx_invalid_request_is_not_retried_and_returns_400() {
+        let (error, first, second) = forward_claude_to_responses_failure(
+            r#"{"id":"resp_1","object":"response","status":"failed","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too long"},"output":[]}"#,
+        )
+        .await;
+        assert_eq!(
+            (first, second),
+            (1, 0),
+            "invalid requests must not try another provider"
+        );
+        assert_eq!(
+            axum::response::IntoResponse::into_response(error.error).status(),
+            400
+        );
+    }
+
     /// 请求在等待上游响应时被取消（客户端断连）后，HalfOpen 探测名额必须被归还，
     /// 否则该 Provider 会永久卡在 HalfOpen 并被静默跳过。
     #[tokio::test]
@@ -3548,6 +3687,7 @@ mod tests {
     fn single_provider_retryable_log_uses_single_provider_code() {
         let error = ProxyError::UpstreamError {
             status: 429,
+            headers: Default::default(),
             body: Some(r#"{"error":{"message":"rate limit exceeded"}}"#.to_string()),
         };
 
@@ -4183,39 +4323,114 @@ mod tests {
         }
     }
 
+    fn failure_parts(
+        error: Option<ProxyError>,
+    ) -> Option<(UpstreamFailureKind, Option<String>, String)> {
+        match error? {
+            ProxyError::UpstreamFailure {
+                kind,
+                code,
+                message,
+                ..
+            } => Some((kind, code, message)),
+            other => panic!("expected UpstreamFailure, got {other:?}"),
+        }
+    }
+
     #[test]
     fn codex_anthropic_2xx_error_envelope_is_detected_for_failover() {
         let body = br#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#;
         assert_eq!(
-            codex_anthropic_error_envelope_message(body).as_deref(),
-            Some("overloaded_error: busy")
+            failure_parts(codex_anthropic_error_envelope_failure(
+                body,
+                &HeaderMap::new()
+            )),
+            Some((
+                UpstreamFailureKind::Overloaded,
+                Some("overloaded_error".to_string()),
+                "busy".to_string()
+            ))
         );
-        assert!(
-            codex_anthropic_error_envelope_message(br#"{"type":"message","content":[]}"#).is_none()
-        );
+        assert!(codex_anthropic_error_envelope_failure(
+            br#"{"type":"message","content":[]}"#,
+            &HeaderMap::new()
+        )
+        .is_none());
     }
 
     #[test]
     fn responses_2xx_failure_is_detected_for_failover() {
         assert_eq!(
-            responses_error_envelope_message(
-                br#"{"status":"failed","error":{"type":"server_error","message":"busy"},"output":[]}"#
-            )
-            .as_deref(),
-            Some("server_error: busy")
+            failure_parts(responses_error_envelope_failure(
+                br#"{"status":"failed","error":{"type":"server_error","message":"busy"},"output":[]}"#,
+                UpstreamHeaders::default()
+            )),
+            Some((
+                UpstreamFailureKind::ServerError,
+                Some("server_error".to_string()),
+                "busy".to_string()
+            ))
         );
         assert_eq!(
-            responses_error_envelope_message(br#"{"status":"cancelled","output":[]}"#).as_deref(),
-            Some("cancelled: response generation was cancelled")
+            failure_parts(responses_error_envelope_failure(
+                br#"{"status":"cancelled","output":[]}"#,
+                UpstreamHeaders::default()
+            )),
+            Some((
+                UpstreamFailureKind::Unknown,
+                Some("cancelled".to_string()),
+                "response generation was cancelled".to_string()
+            ))
         );
-        assert!(responses_error_envelope_message(
-            br#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}"#
+        assert!(responses_error_envelope_failure(
+            br#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}"#,
+            UpstreamHeaders::default()
         )
         .is_none());
-        assert!(responses_error_envelope_message(
-            br#"{"status":"completed","error":null,"output":[]}"#
+        assert!(responses_error_envelope_failure(
+            br#"{"status":"completed","error":null,"output":[]}"#,
+            UpstreamHeaders::default()
         )
         .is_none());
+    }
+
+    #[test]
+    fn responses_2xx_failure_maps_kind_to_status_and_retryability() {
+        let forwarder = test_forwarder(Duration::from_secs(1), Duration::from_secs(1));
+        let provider = test_provider_with_type(None);
+
+        let rate_limited = responses_error_envelope_failure(
+            br#"{"status":"failed","error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
+            UpstreamHeaders::default(),
+        )
+        .unwrap();
+        assert_eq!(map_status(&rate_limited), 429);
+        assert_eq!(
+            forwarder.categorize_proxy_error(&rate_limited, &provider),
+            ErrorCategory::Retryable
+        );
+
+        let invalid = responses_error_envelope_failure(
+            br#"{"status":"failed","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too long"}}"#,
+            UpstreamHeaders::default(),
+        )
+        .unwrap();
+        assert_eq!(map_status(&invalid), 400);
+        assert_eq!(
+            forwarder.categorize_proxy_error(&invalid, &provider),
+            ErrorCategory::NonRetryable
+        );
+
+        let overloaded = codex_anthropic_error_envelope_failure(
+            br#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
+            &HeaderMap::new(),
+        )
+        .unwrap();
+        assert_eq!(map_status(&overloaded), 529);
+    }
+
+    fn map_status(error: &ProxyError) -> u16 {
+        crate::proxy::error_mapper::map_proxy_error_to_status(error)
     }
 
     #[test]
@@ -4232,7 +4447,7 @@ mod tests {
         );
         assert!(matches!(
             inspect_responses_start_event(failed),
-            Some(Err(ProxyError::TransformError(message))) if message.contains("boom")
+            Some(Err(ProxyError::UpstreamFailure { kind: UpstreamFailureKind::ServerError, message, .. })) if message.contains("boom")
         ));
 
         let delta = concat!(
@@ -4260,7 +4475,7 @@ mod tests {
             r#"{"status":"failed","error":{"message":"backend unavailable"}}"#,
         );
         assert!(
-            matches!(failed, Some(Err(ProxyError::TransformError(message))) if message.contains("backend unavailable"))
+            matches!(failed, Some(Err(ProxyError::UpstreamFailure { message, .. })) if message.contains("backend unavailable"))
         );
     }
 
@@ -4303,10 +4518,12 @@ mod tests {
             ProxyError::UpstreamError {
                 status: 401,
                 body: None,
+                headers: Default::default(),
             },
             ProxyError::UpstreamError {
                 status: 403,
                 body: None,
+                headers: Default::default(),
             },
         ] {
             assert_eq!(
@@ -4655,6 +4872,7 @@ mod tests {
     fn image_unsupported_error() -> ProxyError {
         ProxyError::UpstreamError {
             status: 400,
+            headers: Default::default(),
             body: Some(
                 r#"{"error":{"message":"This model does not support image input"}}"#.to_string(),
             ),
@@ -4745,6 +4963,7 @@ mod tests {
         let body = body_with_codex_input_image("deepseek-v4-flash");
         let error = ProxyError::UpstreamError {
             status: 400,
+            headers: Default::default(),
             body: Some(
                 r#"{"error":{"message":"Failed to deserialize the JSON body into the target type: messages[11]: unknown variant image_url, expected text"}}"#
                     .to_string(),

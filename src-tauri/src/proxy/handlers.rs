@@ -169,10 +169,10 @@ async fn handle_messages_for_app(
     let body_bytes = body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to read request body: {e}")))?
         .to_bytes();
     let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -701,11 +701,11 @@ pub async fn handle_chat_completions(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to read request body: {e}")))?
         .to_bytes();
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, AppType::Codex, "Codex", "codex").await?;
@@ -791,11 +791,11 @@ async fn handle_responses_for_app(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to read request body: {e}")))?
         .to_bytes();
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -906,11 +906,11 @@ async fn handle_responses_compact_for_app(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to read request body: {e}")))?
         .to_bytes();
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -993,13 +993,6 @@ async fn handle_codex_chat_to_responses_transform(
     tool_context: transform_codex_chat::CodexToolContext,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-
-    if !status.is_success() {
-        // 上游 Chat 错误体形状与 Responses 不一致（如 MiniMax 的 base_resp、自定义 detail 字段）；
-        // 直接透传会让 Codex 客户端无法识别错误码。这里统一转换为 Responses 风格
-        // `{"error": {message, type, code, param}}`，保留原始 HTTP 状态码。
-        return handle_codex_chat_error_response(response, ctx, status).await;
-    }
 
     if is_stream || response.is_sse() {
         let stream = response.bytes_stream();
@@ -1213,9 +1206,9 @@ async fn handle_codex_chat_to_responses_transform(
 ///
 /// Parallel to `handle_codex_chat_to_responses_transform`: the upstream speaks
 /// Anthropic Messages, and this converts the response back into the Responses form
-/// Codex expects (both streaming and non-streaming). Error bodies reuse
-/// `handle_codex_chat_error_response` (whose extraction logic also works for
-/// Anthropic's `{"error":{type,message}}`). It does not involve codex_chat_history
+/// Codex expects (both streaming and non-streaming). Non-2xx upstream responses never
+/// reach this function: the forwarder turns them into `UpstreamError`, which
+/// `build_codex_proxy_error_response` renders. It does not involve codex_chat_history
 /// (tool ids round-trip natively through Anthropic).
 async fn handle_codex_anthropic_to_responses_transform(
     response: super::hyper_client::ProxyResponse,
@@ -1226,10 +1219,6 @@ async fn handle_codex_anthropic_to_responses_transform(
     codex_tool_context: transform_codex_chat::CodexToolContext,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-
-    if !status.is_success() {
-        return handle_codex_chat_error_response(response, ctx, status).await;
-    }
 
     // Preserve live streaming when the gateway marks SSE correctly or omits an
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
@@ -1458,79 +1447,11 @@ fn build_codex_anthropic_sse_response(
     Ok((headers, body).into_response())
 }
 
-/// 把上游 Chat Completions 的错误响应转换为 Responses API 错误形状。
-///
-/// 与正常响应分支配套：正常响应已经被改写成 Responses 形式，错误响应若仍保留
-/// Chat 错误体（如 MiniMax 的 `{"base_resp": {"status_code": 2013}}`），Codex
-/// 客户端的错误处理就无法对齐字段。这里读取上游 body、规整成
-/// `{"error": {message, type, code, param}}` 并保留原始 HTTP 状态码。
-async fn handle_codex_chat_error_response(
-    response: super::hyper_client::ProxyResponse,
-    ctx: &RequestContext,
-    status: axum::http::StatusCode,
-) -> Result<axum::response::Response, ProxyError> {
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
-    let (mut response_headers, _status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
-
-    // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
-    // 客户端就看不到原始诊断信息；包成 Value::String 走转换函数的字符串分支。
-    let parsed_value: Value = match serde_json::from_slice::<Value>(&body_bytes) {
-        Ok(value) => value,
-        Err(_) => {
-            const MAX_RAW_ERROR_BYTES: usize = 1024;
-            let lossy = String::from_utf8_lossy(&body_bytes);
-            let truncated = if lossy.len() > MAX_RAW_ERROR_BYTES {
-                let mut end = MAX_RAW_ERROR_BYTES;
-                while end > 0 && !lossy.is_char_boundary(end) {
-                    end -= 1;
-                }
-                format!("{}…(truncated)", &lossy[..end])
-            } else {
-                lossy.into_owned()
-            };
-            log::warn!("[Codex] Chat 错误响应不是合法 JSON，按文本透传: {truncated}");
-            Value::String(truncated)
-        }
-    };
-
-    let responses_error = transform_codex_chat::chat_error_to_response_error(Some(&parsed_value));
-
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let body = serde_json::to_vec(&responses_error).map_err(|e| {
-        log::error!("[Codex] 序列化 Responses 错误体失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses error: {e}"))
-    })?;
-
-    builder.body(axum::body::Body::from(body)).map_err(|e| {
-        log::error!("[Codex] 构建 Responses 错误响应失败: {e}");
-        ProxyError::Internal(format!("Failed to build response: {e}"))
-    })
-}
-
 /// 把转发层（非上游响应）的失败构造成富化的 Codex 错误响应。
 ///
-/// 与 `handle_codex_chat_error_response`（处理上游真实错误响应、复制上游头）不同，
-/// 这里没有上游响应可参照，只产出一个 `application/json` 错误体。状态码走
-/// `map_proxy_error_to_status`，该函数已与 `ProxyError::into_response` 对齐。
+/// 上游非 2xx 响应由转发层转换为 `UpstreamError`（携带白名单上游头），这里产出
+/// `application/json` 错误体并透传这些头。状态码走 `map_proxy_error_to_status`，
+/// 该函数已与 `ProxyError::into_response` 对齐。
 ///
 /// 注意：`endpoint` 经 `endpoint_with_query` 可能携带 query（如 `?beta=true`）并被
 /// 原样写入错误体。当前 Codex 端点不在 query 里放凭证，故安全；若将来复用到
@@ -1548,7 +1469,7 @@ fn build_codex_proxy_error_response(
         ProxyError::Internal(format!("Failed to serialize proxy error: {e}"))
     })?;
 
-    axum::response::Response::builder()
+    let mut response = axum::response::Response::builder()
         .status(status)
         .header(
             axum::http::header::CONTENT_TYPE,
@@ -1558,7 +1479,12 @@ fn build_codex_proxy_error_response(
         .map_err(|e| {
             log::error!("[Codex] 构建代理错误响应失败: {e}");
             ProxyError::Internal(format!("Failed to build proxy error response: {e}"))
-        })
+        })?;
+    // 透传上游的退避与排障头（retry-after、request-id、ratelimit 等）
+    if let Some(headers) = error.upstream_headers() {
+        headers.apply_to(response.headers_mut());
+    }
+    Ok(response)
 }
 
 fn codex_proxy_error_json(
@@ -1568,7 +1494,7 @@ fn codex_proxy_error_json(
     error: &ProxyError,
 ) -> Value {
     let (mut body, upstream_status) = match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             let parsed_body = body
                 .as_deref()
                 .map(|body| serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!(body)));
@@ -1577,6 +1503,22 @@ fn codex_proxy_error_json(
                 Some(*status),
             )
         }
+        ProxyError::UpstreamFailure {
+            kind,
+            code,
+            message,
+            ..
+        } => (
+            json!({
+                "error": {
+                    "message": message,
+                    "type": kind.error_type(),
+                    "code": code,
+                    "param": Value::Null,
+                }
+            }),
+            Some(kind.http_status()),
+        ),
         _ => (
             json!({
                 "error": {
@@ -1690,6 +1632,7 @@ fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
         ProxyError::InvalidRequest(_) => "cc_switch_invalid_request",
         ProxyError::AuthError(_) => "cc_switch_auth_error",
         ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
+        ProxyError::UpstreamFailure { .. } => "cc_switch_upstream_failure",
         ProxyError::DatabaseError(_) => "cc_switch_database_error",
         ProxyError::Internal(_) => "cc_switch_internal_error",
         ProxyError::AlreadyRunning
@@ -1732,7 +1675,7 @@ pub async fn handle_gemini(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to read request body: {e}")))?
         .to_bytes();
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
@@ -1740,7 +1683,7 @@ pub async fn handle_gemini(
         Value::Null
     } else {
         serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+            .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?
     };
 
     // Gemini 的模型名称在 URI 中
@@ -1866,11 +1809,14 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                 completed_response = Some(data.get("response").cloned().unwrap_or(data));
             }
             "response.failed" => {
-                let message = data
-                    .pointer("/response/error/message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("response.failed event received");
-                return Err(ProxyError::TransformError(message.to_string()));
+                let response = data.get("response").unwrap_or(&data);
+                let error = response.get("error").unwrap_or(&Value::Null);
+                return Err(ProxyError::upstream_failure(
+                    error,
+                    None,
+                    "response.failed event received",
+                    Default::default(),
+                ));
             }
             _ => {}
         }
@@ -2071,17 +2017,29 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                     .and_then(error_event_message)
                     .or_else(|| error_event_message(&chunk))
                     .unwrap_or_else(|| "upstream error event in SSE stream".to_string());
-                return Err(ProxyError::TransformError(message));
+                let error = chunk
+                    .get("error")
+                    .filter(|error| error.is_object())
+                    .unwrap_or(&chunk);
+                return Err(ProxyError::upstream_failure(
+                    error,
+                    None,
+                    &message,
+                    Default::default(),
+                ));
             }
             // 网关把错误作为普通 data chunk 下发（{"error":{...}}）：仅在 error 含
             // 可报告消息时判失败。空对象 / 空消息 / null / false 等占位形状（部分
             // OpenAI 兼容网关每 chunk 都带）不能据此误杀成功流（C12）。
-            if let Some(message) = chunk
-                .get("error")
-                .filter(|e| !e.is_null())
-                .and_then(error_event_message)
-            {
-                return Err(ProxyError::TransformError(message));
+            if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
+                if let Some(message) = error_event_message(error) {
+                    return Err(ProxyError::upstream_failure(
+                        error,
+                        None,
+                        &message,
+                        Default::default(),
+                    ));
+                }
             }
 
             // 首个"有意义"的值锁定 envelope。Azure 的 content-filter 前置块带
@@ -2733,8 +2691,11 @@ data: [DONE]\r\n\
 
         let err = chat_sse_to_response_value(sse).unwrap_err();
         match err {
-            ProxyError::TransformError(msg) => assert!(msg.contains("rate limited by gateway")),
-            other => panic!("expected TransformError, got {other:?}"),
+            ProxyError::UpstreamFailure { kind, message, .. } => {
+                assert_eq!(kind, crate::proxy::error::UpstreamFailureKind::RateLimit);
+                assert!(message.contains("rate limited by gateway"));
+            }
+            other => panic!("expected UpstreamFailure, got {other:?}"),
         }
     }
 
@@ -2878,10 +2839,11 @@ data: {\"message\":\"insufficient_user_quota\",\"code\":429}\n\n";
 
         let err = chat_sse_to_response_value(sse).unwrap_err();
         match err {
-            ProxyError::TransformError(msg) => {
-                assert!(msg.contains("insufficient_user_quota"), "{msg}")
+            ProxyError::UpstreamFailure { kind, message, .. } => {
+                assert_eq!(kind, crate::proxy::error::UpstreamFailureKind::RateLimit);
+                assert!(message.contains("insufficient_user_quota"), "{message}")
             }
-            other => panic!("expected TransformError, got {other:?}"),
+            other => panic!("expected UpstreamFailure, got {other:?}"),
         }
     }
 
@@ -3038,8 +3000,10 @@ data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"upstr
 
         let err = responses_sse_to_response_value(sse).unwrap_err();
         match err {
-            ProxyError::TransformError(msg) => assert!(msg.contains("upstream blew up")),
-            other => panic!("expected TransformError, got {other:?}"),
+            ProxyError::UpstreamFailure { message, .. } => {
+                assert!(message.contains("upstream blew up"))
+            }
+            other => panic!("expected UpstreamFailure, got {other:?}"),
         }
     }
 
@@ -3071,6 +3035,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
     fn codex_proxy_upstream_error_normalizes_nonstandard_body() {
         let error = ProxyError::UpstreamError {
             status: 502,
+            headers: Default::default(),
             body: Some(
                 r#"{"base_resp":{"status_code":2013,"status_msg":"upstream gateway failed"}}"#
                     .to_string(),
@@ -3097,6 +3062,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
                  <hr><center>nginx/1.29.6</center>\r\n</body>\r\n</html>"
                     .to_string(),
             ),
+            headers: Default::default(),
         };
         let body = codex_proxy_error_json("HCAI", "gpt-5.5", "/responses", &error);
 
@@ -3115,5 +3081,227 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert_eq!(body["error"]["provider"], "HCAI");
         assert_eq!(body["error"]["model"], "gpt-5.5");
         assert_eq!(body["error"]["endpoint"], "/responses");
+    }
+}
+
+#[cfg(test)]
+mod route_error_tests {
+    use super::{handle_messages, handle_responses};
+    use crate::database::Database;
+    use crate::provider::Provider;
+    use crate::proxy::{
+        failover_switch::FailoverSwitchManager,
+        providers::{codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore},
+        server::ProxyState,
+        types::{ProxyConfig, ProxyStatus},
+        ProviderRouter,
+    };
+    use axum::{extract::State, response::IntoResponse};
+    use http_body_util::BodyExt;
+    use serde_json::{json, Value};
+    use serial_test::serial;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::RwLock;
+
+    struct TempHome {
+        _dir: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<String>)>,
+    }
+
+    impl TempHome {
+        fn new() -> Self {
+            let dir = tempfile::TempDir::new().expect("temp home");
+            let keys = ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"];
+            let saved = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+            for key in keys {
+                std::env::set_var(key, dir.path());
+            }
+            crate::settings::reload_settings().expect("reload settings");
+            Self { _dir: dir, saved }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            for (key, value) in &self.saved {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    /// 返回固定 HTTP 响应的 mock 上游
+    async fn spawn_canned_upstream(raw_response: String) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let raw_response = raw_response.clone();
+                tokio::spawn(async move {
+                    read_http_request(&mut socket).await;
+                    let _ = socket.write_all(raw_response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        addr
+    }
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let Ok(n) = socket.read(&mut chunk).await else {
+                return;
+            };
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf);
+            if let Some(header_end) = text.find("\r\n\r\n") {
+                let content_length = text[..header_end]
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= header_end + 4 + content_length {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn rate_limited_response() -> String {
+        let body = r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#;
+        format!(
+            "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 7\r\nrequest-id: req_123\r\nx-internal-debug: secret\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    async fn build_state(app_type: &str, provider: Provider) -> ProxyState {
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider(app_type, &provider).unwrap();
+        db.set_current_provider(app_type, &provider.id).unwrap();
+        ProxyState {
+            db: db.clone(),
+            config: Arc::new(RwLock::new(ProxyConfig::default())),
+            status: Arc::new(RwLock::new(ProxyStatus::default())),
+            start_time: Arc::new(RwLock::new(None)),
+            current_providers: Arc::new(RwLock::new(HashMap::new())),
+            provider_router: Arc::new(ProviderRouter::new(db.clone())),
+            gemini_shadow: Arc::new(GeminiShadowStore::default()),
+            codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
+            app_handle: None,
+            failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+        }
+    }
+
+    fn json_request(path: &str, body: impl Into<axum::body::Body>) -> axum::extract::Request {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(body.into())
+            .unwrap()
+    }
+
+    async fn into_parts(
+        result: Result<axum::response::Response, crate::proxy::ProxyError>,
+    ) -> (axum::http::StatusCode, axum::http::HeaderMap, Value) {
+        let response = match result {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        };
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (parts.status, parts.headers, value)
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_route_relays_upstream_429_retry_headers() {
+        let _home = TempHome::new();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let addr = spawn_canned_upstream(rate_limited_response()).await;
+        let provider = Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            json!({"env": {"ANTHROPIC_BASE_URL": format!("http://{addr}"), "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
+            None,
+        );
+        let state = build_state("claude", provider).await;
+
+        let body = json!({"model": "claude-test", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]});
+        let result =
+            handle_messages(State(state), json_request("/v1/messages", body.to_string())).await;
+        let (status, headers, _) = into_parts(result).await;
+
+        assert_eq!(status, 429);
+        assert_eq!(headers.get("retry-after").unwrap(), "7");
+        assert_eq!(headers.get("request-id").unwrap(), "req_123");
+        assert!(headers.get("x-internal-debug").is_none());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn codex_route_relays_upstream_429_retry_headers() {
+        let _home = TempHome::new();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let addr = spawn_canned_upstream(rate_limited_response()).await;
+        let provider = Provider::with_id(
+            "c1".to_string(),
+            "C1".to_string(),
+            json!({"base_url": format!("http://{addr}/v1"), "apiKey": "sk-test"}),
+            None,
+        );
+        let state = build_state("codex", provider).await;
+
+        let body = json!({"model": "gpt-test", "input": "hi"});
+        let result = handle_responses(
+            State(state),
+            json_request("/v1/responses", body.to_string()),
+        )
+        .await;
+        let (status, headers, body) = into_parts(result).await;
+
+        assert_eq!(status, 429);
+        assert_eq!(headers.get("retry-after").unwrap(), "7");
+        assert_eq!(headers.get("request-id").unwrap(), "req_123");
+        assert_eq!(body["error"]["upstream_status"], 429);
+    }
+
+    #[tokio::test]
+    async fn claude_route_rejects_non_json_body_with_400() {
+        let db = Arc::new(Database::memory().unwrap());
+        let state = ProxyState {
+            db: db.clone(),
+            config: Arc::new(RwLock::new(ProxyConfig::default())),
+            status: Arc::new(RwLock::new(ProxyStatus::default())),
+            start_time: Arc::new(RwLock::new(None)),
+            current_providers: Arc::new(RwLock::new(HashMap::new())),
+            provider_router: Arc::new(ProviderRouter::new(db.clone())),
+            gemini_shadow: Arc::new(GeminiShadowStore::default()),
+            codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
+            app_handle: None,
+            failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+        };
+
+        let result = handle_messages(State(state), json_request("/v1/messages", "not json")).await;
+        let (status, _, body) = into_parts(result).await;
+
+        assert_eq!(status, 400);
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "invalid_request_error");
     }
 }

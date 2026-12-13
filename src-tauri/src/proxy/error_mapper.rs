@@ -25,6 +25,9 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 上游错误：使用实际状态码
         ProxyError::UpstreamError { status, .. } => *status,
 
+        // 上游 2xx 语义失败：按失败类型映射（429/529/502/400/401/403）
+        ProxyError::UpstreamFailure { kind, .. } => kind.http_status(),
+
         // 超时错误：504 Gateway Timeout
         ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => 504,
 
@@ -66,7 +69,7 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
 /// 将 ProxyError 转换为用户友好的错误消息
 pub fn get_error_message(error: &ProxyError) -> String {
     match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             if let Some(body) = body {
                 format!("上游错误 ({status}): {body}")
             } else {
@@ -95,6 +98,7 @@ mod tests {
         let error = ProxyError::UpstreamError {
             status: 401,
             body: Some("Unauthorized".to_string()),
+            headers: Default::default(),
         };
         assert_eq!(map_proxy_error_to_status(&error), 401);
     }
@@ -146,6 +150,7 @@ mod tests {
         let error = ProxyError::UpstreamError {
             status: 500,
             body: Some("Internal Server Error".to_string()),
+            headers: Default::default(),
         };
         let msg = get_error_message(&error);
         assert!(msg.contains("上游错误"));
