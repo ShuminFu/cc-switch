@@ -641,7 +641,7 @@ impl Database {
     }
 
     /// 只读打开备份文件，复制到临时数据库，并在其上执行完整性检查、版本检查、
-    /// 建表/迁移与基础校验。返回临时文件（需保持存活）与其连接。
+    /// 建表/迁移。返回临时文件（需保持存活）与其连接。
     fn stage_backup_for_restore(
         backup_path: &Path,
     ) -> Result<(NamedTempFile, Connection), AppError> {
@@ -685,9 +685,9 @@ impl Database {
         }
         drop(source_conn);
 
+        // 不做“至少一个供应商或 MCP”的校验：空库或仅含提示词的备份（例如全新安装时
+        // 生成的安全备份）同样是合法的恢复目标。
         Self::create_tables_and_migrate_on_conn(&staged_conn)?;
-        Self::validate_basic_state(&staged_conn)
-            .map_err(|_| invalid("backup contains no providers or MCP servers".to_string()))?;
 
         Ok((staged_file, staged_conn))
     }
@@ -733,6 +733,14 @@ impl Database {
         }
 
         let new_filename = format!("{name_part}.db");
+
+        // 自动备份命名格式的文件会参与轮转；重命名为该格式会让“固定”的备份被自动删除
+        if Self::is_auto_generated_backup_name(&new_filename) {
+            return Err(AppError::InvalidInput(
+                "New name must not match the automatic backup pattern (db_backup_YYYYMMDD_HHMMSS)"
+                    .to_string(),
+            ));
+        }
 
         let backup_dir = get_app_config_dir().join("backups");
         let old_path = backup_dir.join(old_filename);
@@ -1154,6 +1162,70 @@ mod tests {
             .count();
         assert_eq!(auto_count, 2, "auto backups rotate to retain: {files:?}");
         update_settings(AppSettings::default()).expect("reset settings");
+    }
+
+    #[test]
+    #[serial]
+    fn restore_accepts_empty_and_prompt_only_backups() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+
+        // 全新安装：没有任何供应商/MCP 时生成的安全备份
+        let empty_backup = make_backups(&db, 1).remove(0);
+
+        // 仅包含提示词的备份
+        let prompt = crate::prompt::Prompt {
+            id: "p1".to_string(),
+            name: "Prompt".to_string(),
+            content: "hello".to_string(),
+            description: None,
+            enabled: false,
+            created_at: None,
+            updated_at: None,
+        };
+        db.save_prompt("claude", &prompt).expect("save prompt");
+        let prompt_backup = make_backups(&db, 1).remove(0);
+
+        save_provider(&db, "later");
+
+        let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().to_string();
+        db.restore_from_backup(&name(&prompt_backup))
+            .expect("prompt-only backup must restore");
+        assert!(provider_ids(&db).is_empty());
+        assert!(db.get_prompts("claude").unwrap().contains_key("p1"));
+
+        db.restore_from_backup(&name(&empty_backup))
+            .expect("empty backup must restore");
+        assert!(provider_ids(&db).is_empty());
+        assert!(db.get_prompts("claude").unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial]
+    fn rename_backup_refuses_auto_generated_names() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        let backup = make_backups(&db, 1).remove(0);
+        let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+
+        for bad in [
+            "db_backup_20240101_000000",
+            "db_backup_20240101_000000.db",
+            " db_backup_20240101_000000_2 ",
+        ] {
+            let err = Database::rename_backup(&filename, bad)
+                .expect_err("auto-generated pattern must be refused");
+            assert!(matches!(err, AppError::InvalidInput(_)), "{bad}: {err:?}");
+        }
+        assert!(
+            backup.exists(),
+            "refused rename must leave the source alone"
+        );
+
+        let renamed = Database::rename_backup(&filename, "db_backup_mine").expect("rename");
+        assert_eq!(renamed, "db_backup_mine.db");
     }
 
     #[test]
