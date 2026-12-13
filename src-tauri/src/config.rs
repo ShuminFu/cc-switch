@@ -306,62 +306,168 @@ pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     atomic_write(path, data.as_bytes())
 }
 
-/// 原子写入：写入临时文件后 rename 替换，避免半写状态
+/// 原子写入：写入同目录临时文件、fsync 后 rename 替换，避免半写状态
+///
+/// - 临时文件以 `create_new` 创建，任何失败路径都会删除临时文件；
+/// - rename 前对临时文件调用 `sync_all`，Unix 上 rename 后尽力 fsync 父目录；
+/// - 所有平台都直接 rename 覆盖目标（`std::fs::rename` 在 Windows 上同样会替换已存在的文件），
+///   绝不预先删除目标；Windows 上遇到共享冲突/拒绝访问等瞬时错误会短暂重试；
+/// - 若目标是符号链接（dotfile 管理器常见用法），则替换其指向的文件，保留链接本身。
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
+    atomic_write_with_rename(path, data, &mut |from, to| fs::rename(from, to))
+}
 
-    let parent = path
+/// `atomic_write` 的可注入 rename 版本（便于测试失败路径）
+fn atomic_write_with_rename(
+    path: &Path,
+    data: &[u8],
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), AppError> {
+    let target = resolve_write_target(path);
+    let parent = target
         .parent()
-        .ok_or_else(|| AppError::Config("无效的路径".to_string()))?;
-    let mut tmp = parent.to_path_buf();
-    let file_name = path
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    fs::create_dir_all(&parent).map_err(|e| AppError::io(&parent, e))?;
+
+    let file_name = target
         .file_name()
         .ok_or_else(|| AppError::Config("无效的文件名".to_string()))?
         .to_string_lossy()
         .to_string();
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    tmp.push(format!("{file_name}.tmp.{ts}"));
+    let tmp = parent.join(format!("{file_name}.tmp.{}", uuid::Uuid::new_v4().simple()));
 
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| AppError::io(&tmp, e))?;
+    let mut guard = TempFileGuard::new(tmp.clone());
     {
-        let mut f = fs::File::create(&tmp).map_err(|e| AppError::io(&tmp, e))?;
         f.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
-        f.flush().map_err(|e| AppError::io(&tmp, e))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&target) {
+                let perm = meta.permissions().mode();
+                let _ = f.set_permissions(fs::Permissions::from_mode(perm));
+            }
+        }
+
+        f.sync_all().map_err(|e| AppError::io(&tmp, e))?;
+        drop(f);
     }
+
+    rename_with_retry(&tmp, &target, rename, is_transient_rename_error, |d| {
+        std::thread::sleep(d)
+    })
+    .map_err(|e| AppError::IoContext {
+        context: format!("原子替换失败: {} -> {}", tmp.display(), target.display()),
+        source: e,
+    })?;
+    guard.disarm();
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let perm = meta.permissions().mode();
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(perm));
+        // 尽力持久化 rename 本身
+        if let Ok(dir) = fs::File::open(&parent) {
+            let _ = dir.sync_all();
         }
     }
 
+    Ok(())
+}
+
+/// 若 `path` 是符号链接，返回其最终指向的路径（悬空链接按 read_link 逐级解析），否则原样返回。
+fn resolve_write_target(path: &Path) -> PathBuf {
+    let is_symlink = fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_symlink {
+        return path.to_path_buf();
+    }
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    // 悬空链接：手动跟随（限制层数防止循环）
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::read_link(&current) {
+            Ok(link) => {
+                current = if link.is_absolute() {
+                    link
+                } else {
+                    current.parent().map(|p| p.join(&link)).unwrap_or(link)
+                };
+            }
+            Err(_) => return current,
+        }
+    }
+    path.to_path_buf()
+}
+
+/// 判断 rename 失败是否为可重试的瞬时错误（仅 Windows：拒绝访问 / 共享冲突 / 锁冲突）
+fn is_transient_rename_error(err: &std::io::Error) -> bool {
     #[cfg(windows)]
     {
-        // Windows 上 rename 目标存在会失败，先移除再重命名（尽量接近原子性）
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
+        // ERROR_ACCESS_DENIED = 5, ERROR_SHARING_VIOLATION = 32, ERROR_LOCK_VIOLATION = 33
+        matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33))
     }
-
     #[cfg(not(windows))]
     {
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
+        let _ = err;
+        false
     }
-    Ok(())
+}
+
+const RENAME_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
+
+/// 执行 rename，遇到瞬时错误时按退避重试；最终失败返回最后一次的错误（目标文件保持不变）。
+fn rename_with_retry(
+    from: &Path,
+    to: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    is_transient: impl Fn(&std::io::Error) -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < RENAME_RETRY_DELAYS_MS.len() && is_transient(&e) => {
+                sleep(std::time::Duration::from_millis(
+                    RENAME_RETRY_DELAYS_MS[attempt],
+                ));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// 失败路径上自动删除临时文件
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// 复制文件
@@ -549,6 +655,171 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&sorted_a).unwrap(),
             serde_json::to_string(&sorted_b).unwrap(),
+        );
+    }
+
+    fn tmp_leftovers(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp."))
+            .collect()
+    }
+
+    #[test]
+    fn atomic_write_creates_new_file_and_parent_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("settings.json");
+        atomic_write(&path, b"hello").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"hello");
+        assert!(tmp_leftovers(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn atomic_write_overwrites_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "old contents that are longer").unwrap();
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(tmp_leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn atomic_write_failed_rename_removes_temp_and_keeps_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        fs::write(&path, "original").unwrap();
+
+        let mut calls = 0;
+        let err = atomic_write_with_rename(&path, b"replacement", &mut |_, _| {
+            calls += 1;
+            Err(std::io::Error::other("rename failed"))
+        })
+        .unwrap_err();
+        assert!(matches!(err, AppError::IoContext { .. }));
+        // 非瞬时错误不重试
+        assert_eq!(calls, 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert!(tmp_leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn atomic_write_fails_cleanly_when_target_is_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("occupied");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), "x").unwrap();
+        assert!(atomic_write(&path, b"data").is_err());
+        assert!(path.join("keep").exists());
+        assert!(tmp_leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn rename_with_retry_retries_transient_errors_then_succeeds() {
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        rename_with_retry(
+            Path::new("a"),
+            Path::new("b"),
+            &mut |_, _| {
+                calls += 1;
+                if calls < 3 {
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                } else {
+                    Ok(())
+                }
+            },
+            |e| e.kind() == std::io::ErrorKind::PermissionDenied,
+            |d| sleeps.push(d),
+        )
+        .unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(sleeps.len(), 2);
+    }
+
+    #[test]
+    fn rename_with_retry_gives_up_after_bounded_attempts() {
+        let mut calls = 0;
+        let err = rename_with_retry(
+            Path::new("a"),
+            Path::new("b"),
+            &mut |_, _| {
+                calls += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            },
+            |_| true,
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(calls, RENAME_RETRY_DELAYS_MS.len() + 1);
+    }
+
+    #[test]
+    fn transient_rename_errors_are_windows_only() {
+        let err = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        #[cfg(not(windows))]
+        assert!(!is_transient_rename_error(&err));
+        #[cfg(windows)]
+        assert!(is_transient_rename_error(
+            &std::io::Error::from_raw_os_error(32)
+        ));
+        let _ = err;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_symlink_and_updates_pointee() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("dotfiles");
+        fs::create_dir(&real_dir).unwrap();
+        let real = real_dir.join("settings.json");
+        fs::write(&real, "old").unwrap();
+        let link = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        assert!(tmp_leftovers(dir.path()).is_empty());
+        assert!(tmp_leftovers(&real_dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_follows_dangling_relative_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join(".env");
+        std::os::unix::fs::symlink("real.env", &link).unwrap();
+        atomic_write(&link, b"K=v").unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("real.env")).unwrap(),
+            "K=v"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_existing_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script.sh");
+        fs::write(&path, "a").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+        atomic_write(&path, b"b").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o750
         );
     }
 }
