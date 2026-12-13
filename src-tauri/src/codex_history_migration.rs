@@ -1282,32 +1282,9 @@ mod tests {
     use super::*;
     use crate::codex_state_db::CODEX_STATE_DB_FILENAME;
     use crate::provider::Provider;
+    use crate::test_support::EnvVarGuard;
     use serial_test::serial;
-    use std::ffi::OsString;
     use tempfile::tempdir;
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: &Path) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            if let Some(previous) = &self.previous {
-                std::env::set_var(self.key, previous);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
 
     fn source_ids(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -2116,7 +2093,8 @@ base_url = "https://proxy.example/v1"
         let dir = tempdir().expect("tempdir");
         let codex_dir = dir.path().join(".codex");
         let sqlite_home = dir.path().join("sqlite-home");
-        let _guard = EnvVarGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
+        let mut _guard = EnvVarGuard::new();
+        _guard.set("CODEX_SQLITE_HOME", &sqlite_home);
 
         let paths = codex_state_db_paths(&codex_dir, "");
 
@@ -2136,7 +2114,8 @@ base_url = "https://proxy.example/v1"
         let codex_dir = dir.path().join(".codex");
         let env_sqlite_home = dir.path().join("env-sqlite-home");
         let config_sqlite_home = dir.path().join("config-sqlite-home");
-        let _guard = EnvVarGuard::set("CODEX_SQLITE_HOME", &env_sqlite_home);
+        let mut _guard = EnvVarGuard::new();
+        _guard.set("CODEX_SQLITE_HOME", &env_sqlite_home);
         // TOML 字面量字符串(单引号)：Windows 路径含反斜杠，basic string 会解析失败。
         let config_text = format!("sqlite_home = '{}'\n", config_sqlite_home.display());
 

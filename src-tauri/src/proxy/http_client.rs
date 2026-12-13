@@ -427,24 +427,22 @@ mod tests {
             "all_proxy",
         ];
 
+        // Drop 时恢复原值（含 CI/开发机上真实存在的代理变量）
+        let mut env = crate::test_support::EnvVarGuard::new();
         for key in &keys {
-            std::env::remove_var(key);
+            env.remove(key);
         }
 
         // 指向 CC Switch 端口的代理应该被跳过
-        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:15721");
+        env.set("HTTP_PROXY", "http://127.0.0.1:15721");
         assert!(system_proxy_points_to_loopback());
 
         // 指向其他端口的本地代理不应该被跳过
-        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:7890");
+        env.set("HTTP_PROXY", "http://127.0.0.1:7890");
         assert!(!system_proxy_points_to_loopback());
 
         // 非 loopback 地址不应该被跳过
-        std::env::set_var("HTTP_PROXY", "http://10.0.0.2:7890");
+        env.set("HTTP_PROXY", "http://10.0.0.2:7890");
         assert!(!system_proxy_points_to_loopback());
-
-        for key in &keys {
-            std::env::remove_var(key);
-        }
     }
 }

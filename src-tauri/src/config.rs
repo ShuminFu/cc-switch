@@ -27,10 +27,23 @@ pub fn get_home_dir() -> PathBuf {
         }
     }
 
-    dirs::home_dir().unwrap_or_else(|| {
+    #[allow(clippy::disallowed_methods)] // 唯一允许直接调用 dirs::home_dir 的位置
+    let home = dirs::home_dir();
+    home.unwrap_or_else(|| {
         log::warn!("无法获取用户主目录，回退到当前目录");
         PathBuf::from(".")
     })
+}
+
+/// 解析以 `~` 开头的路径（`~`、`~/x`、`~\\x`），主目录统一走 [`get_home_dir`]。
+pub fn resolve_home_relative_path(raw: &str) -> PathBuf {
+    if raw == "~" {
+        return get_home_dir();
+    }
+    if let Some(stripped) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return get_home_dir().join(stripped);
+    }
+    PathBuf::from(raw)
 }
 
 /// 获取 Claude Code 配置目录路径

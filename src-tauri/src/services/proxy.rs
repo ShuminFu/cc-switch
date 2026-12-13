@@ -3182,56 +3182,8 @@ impl ProxyService {
 mod tests {
     use super::*;
     use crate::provider::ProviderMeta;
+    use crate::test_support::TestHome;
     use serial_test::serial;
-    use std::env;
-    use tempfile::TempDir;
-
-    struct TempHome {
-        #[allow(dead_code)]
-        dir: TempDir,
-        original_home: Option<String>,
-        original_userprofile: Option<String>,
-        original_test_home: Option<String>,
-    }
-
-    impl TempHome {
-        fn new() -> Self {
-            let dir = TempDir::new().expect("failed to create temp home");
-            let original_home = env::var("HOME").ok();
-            let original_userprofile = env::var("USERPROFILE").ok();
-            let original_test_home = env::var("CC_SWITCH_TEST_HOME").ok();
-
-            env::set_var("HOME", dir.path());
-            env::set_var("USERPROFILE", dir.path());
-            env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-
-            Self {
-                dir,
-                original_home,
-                original_userprofile,
-                original_test_home,
-            }
-        }
-    }
-
-    impl Drop for TempHome {
-        fn drop(&mut self) {
-            match &self.original_home {
-                Some(value) => env::set_var("HOME", value),
-                None => env::remove_var("HOME"),
-            }
-
-            match &self.original_userprofile {
-                Some(value) => env::set_var("USERPROFILE", value),
-                None => env::remove_var("USERPROFILE"),
-            }
-
-            match &self.original_test_home {
-                Some(value) => env::set_var("CC_SWITCH_TEST_HOME", value),
-                None => env::remove_var("CC_SWITCH_TEST_HOME"),
-            }
-        }
-    }
 
     fn assert_env_str(env: &Map<String, Value>, key: &str, expected: Option<&str>) {
         assert_eq!(env.get(key).and_then(|value| value.as_str()), expected);
@@ -3668,7 +3620,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn start_with_takeover_ephemeral_port_writes_actual_live_url() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -3734,7 +3686,7 @@ mod tests {
     #[test]
     #[serial]
     fn codex_custom_provider_live_write_preserves_oauth_auth_json() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: true,
@@ -3824,7 +3776,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_takeover_preserves_oauth_auth_json_when_preserve_enabled() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: true,
@@ -3910,7 +3862,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_takeover_preserves_oauth_auth_json_even_when_provider_category_is_official() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: true,
@@ -3992,7 +3944,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_takeover_hot_switches_between_builtin_official_and_third_party() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         // Exercise the default setting: takeover itself must now preserve native
         // auth regardless of the legacy compatibility toggle.
@@ -4119,7 +4071,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_backup_rebuild_uses_live_auth_when_backup_is_missing() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         let db = Arc::new(Database::memory().expect("init db"));
         let service = ProxyService::new(db.clone());
@@ -4152,7 +4104,7 @@ wire_api = "responses"
     #[test]
     #[serial]
     fn codex_empty_restore_snapshot_does_not_delete_existing_auth_json() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         let db = Arc::new(Database::memory().expect("init db"));
         let service = ProxyService::new(db);
@@ -4176,7 +4128,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_sync_live_does_not_store_credentials_in_builtin_official_row() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         let db = Arc::new(Database::memory().expect("init db"));
         let service = ProxyService::new(db.clone());
@@ -4216,7 +4168,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_set_takeover_for_app_preserves_oauth_auth_json_when_preserve_enabled() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: true,
@@ -4296,7 +4248,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_sync_current_to_live_during_takeover_preserves_oauth_auth_json() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: true,
@@ -4409,7 +4361,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_sync_current_to_live_during_takeover_activation_keeps_proxy_live_config() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: true,
@@ -4517,7 +4469,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_set_takeover_rebuilds_stale_enabled_state_without_overwriting_backup() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: true,
@@ -4664,7 +4616,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn codex_takeover_preserves_native_auth_even_when_legacy_toggle_is_disabled() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: false,
@@ -4745,7 +4697,7 @@ wire_api = "responses"
     #[test]
     #[serial]
     fn codex_takeover_cleanup_removes_config_placeholder_without_touching_oauth_auth() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -4805,7 +4757,7 @@ experimental_bearer_token = "PROXY_MANAGED"
     #[test]
     #[serial]
     fn codex_custom_provider_live_write_can_overwrite_auth_when_preserve_disabled() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: false,
@@ -5171,7 +5123,7 @@ model = "gpt-5.1-codex"
     #[tokio::test]
     #[serial]
     async fn sync_claude_token_does_not_add_anthropic_api_key() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5227,7 +5179,7 @@ model = "gpt-5.1-codex"
     #[tokio::test]
     #[serial]
     async fn sync_claude_token_respects_existing_api_key_field() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5283,7 +5235,7 @@ model = "gpt-5.1-codex"
     #[tokio::test]
     #[serial]
     async fn switch_proxy_target_updates_live_backup_when_taken_over() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5345,7 +5297,7 @@ model = "gpt-5.1-codex"
     #[tokio::test]
     #[serial]
     async fn hot_switch_provider_updates_claude_live_while_preserving_takeover_fields() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5510,7 +5462,7 @@ model = "gpt-5.1-codex"
     async fn hot_switch_provider_serializes_same_app_switches() {
         use tokio::time::{sleep, Duration};
 
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5603,7 +5555,7 @@ model = "gpt-5.1-codex"
     async fn restore_waits_for_hot_switch_and_restores_latest_backup() {
         use tokio::time::{sleep, Duration};
 
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5687,7 +5639,7 @@ model = "gpt-5.1-codex"
     #[tokio::test]
     #[serial]
     async fn update_live_backup_from_provider_applies_claude_common_config() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5743,7 +5695,7 @@ model = "gpt-5.1-codex"
     #[tokio::test]
     #[serial]
     async fn update_live_backup_from_provider_applies_codex_common_config() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5802,7 +5754,7 @@ base_url = "https://codex.example/v1"
     #[tokio::test]
     #[serial]
     async fn update_live_backup_from_provider_preserves_codex_mcp_servers() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -5877,7 +5829,7 @@ base_url = "https://new.example/v1"
     #[tokio::test]
     #[serial]
     async fn hot_switch_codex_provider_preserves_provider_model_provider_in_backup_and_restore() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6048,7 +6000,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn hot_switch_codex_chat_provider_updates_live_provider_display() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6175,7 +6127,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn update_live_backup_from_provider_keeps_new_codex_mcp_entries_on_conflict() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6266,7 +6218,7 @@ command = "latest-command"
     #[tokio::test]
     #[serial]
     async fn provider_switch_with_restored_codex_backup_refreshes_catalog_and_common_config() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         seed_codex_model_template();
 
@@ -6417,7 +6369,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn provider_switch_with_restored_codex_backup_propagates_catalog_write_errors() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         seed_codex_model_template();
 
@@ -6524,7 +6476,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn codex_direct_live_write_rolls_back_when_provider_commit_fails() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6631,7 +6583,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn codex_restore_from_backup_preserves_model_catalog_pointer() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6695,7 +6647,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn codex_restore_from_backup_projects_inline_model_catalog() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6768,7 +6720,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn codex_restore_empty_auth_backup_still_projects_inline_catalog() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6825,7 +6777,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6924,7 +6876,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn backup_skips_when_live_is_already_proxy_placeholder() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -6977,7 +6929,7 @@ requires_openai_auth = true
     #[tokio::test]
     #[serial]
     async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -7080,7 +7032,7 @@ experimental_bearer_token = "PROXY_MANAGED"
     #[tokio::test]
     #[serial]
     async fn hot_switch_grokbuild_updates_backup_and_current_provider() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
@@ -7147,7 +7099,7 @@ experimental_bearer_token = "PROXY_MANAGED"
     #[tokio::test]
     #[serial]
     async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));

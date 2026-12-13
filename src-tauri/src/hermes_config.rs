@@ -1140,46 +1140,17 @@ pub fn read_memory_limits() -> Result<HermesMemoryLimits, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{EnvVarGuard, TestHome};
     use serial_test::serial;
-    use std::sync::{Mutex, OnceLock};
 
-    fn test_guard() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-    }
-
-    /// Run a test with an isolated temp home directory.
-    ///
-    /// Saves and restores `CC_SWITCH_TEST_HOME` to avoid interfering with
-    /// parallel tests in other modules.
+    /// Run a test with an isolated temp home directory (restored on drop, even on panic).
     fn with_test_home<T>(test_fn: impl FnOnce() -> T) -> T {
-        let _guard = test_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        let old_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
-        std::env::set_var("CC_SWITCH_TEST_HOME", tmp.path());
+        let mut home = TestHome::new();
         // Neutralize the env vars get_hermes_dir() consults, so an ambient
         // HERMES_HOME / LOCALAPPDATA (e.g. set by a Hermes install) can't make
-        // tests escape the temp home. Restored below.
-        let old_hermes_home = std::env::var_os("HERMES_HOME");
-        let old_local_appdata = std::env::var_os("LOCALAPPDATA");
-        std::env::remove_var("HERMES_HOME");
-        std::env::remove_var("LOCALAPPDATA");
-        let result = test_fn();
-        match old_local_appdata {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
-        match old_hermes_home {
-            Some(value) => std::env::set_var("HERMES_HOME", value),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match old_test_home {
-            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
-            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
-        }
-        result
+        // tests escape the temp home.
+        home.env().remove("HERMES_HOME").remove("LOCALAPPDATA");
+        test_fn()
     }
 
     // ---- sanitize_hermes_provider_keys tests ----
@@ -2259,16 +2230,13 @@ user_profile_enabled: false
             s.hermes_config_dir = None;
             crate::settings::update_settings(s).unwrap();
 
-            let old = std::env::var_os("HERMES_HOME");
             let custom = std::env::temp_dir().join("ccs-hermes-home-precedence");
-            std::env::set_var("HERMES_HOME", &custom);
+            let mut env = EnvVarGuard::new();
+            env.set("HERMES_HOME", &custom);
 
             let dir = get_hermes_dir();
 
-            match old {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
+            drop(env);
 
             assert_eq!(
                 dir, custom,
@@ -2288,15 +2256,12 @@ user_profile_enabled: false
             s.hermes_config_dir = Some(custom_path.to_string_lossy().to_string());
             crate::settings::update_settings(s).unwrap();
 
-            let old = std::env::var_os("HERMES_HOME");
-            std::env::set_var("HERMES_HOME", "/tmp/should-be-ignored");
+            let mut env = EnvVarGuard::new();
+            env.set("HERMES_HOME", "/tmp/should-be-ignored");
 
             let dir = get_hermes_dir();
 
-            match old {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
+            drop(env);
             let mut s = crate::settings::get_settings();
             s.hermes_config_dir = None;
             crate::settings::update_settings(s).unwrap();
@@ -2316,15 +2281,12 @@ user_profile_enabled: false
             s.hermes_config_dir = None;
             crate::settings::update_settings(s).unwrap();
 
-            let old = std::env::var_os("HERMES_HOME");
-            std::env::set_var("HERMES_HOME", "   ");
+            let mut env = EnvVarGuard::new();
+            env.set("HERMES_HOME", "   ");
 
             let dir = get_hermes_dir();
 
-            match old {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
+            drop(env);
 
             // Blank HERMES_HOME is ignored (matches Hermes' `.strip()` non-empty check),
             // so resolution must reach the platform default, never the literal blank path.
@@ -2341,14 +2303,11 @@ user_profile_enabled: false
             s.hermes_config_dir = None;
             crate::settings::update_settings(s).unwrap();
 
-            let old = std::env::var_os("HERMES_HOME");
-            std::env::remove_var("HERMES_HOME");
+            let mut env = EnvVarGuard::new();
+            env.remove("HERMES_HOME");
 
             let dir = get_hermes_dir();
-
-            if let Some(v) = old {
-                std::env::set_var("HERMES_HOME", v);
-            }
+            drop(env);
 
             #[cfg(target_os = "windows")]
             assert!(
@@ -2411,10 +2370,10 @@ user_profile_enabled: false
         // An ambient HERMES_HOME / LOCALAPPDATA (e.g. set by a Hermes install)
         // must not leak into the test home — otherwise other tests in this
         // module would read/write a real Hermes config via get_hermes_config_path().
-        let saved_hh = std::env::var_os("HERMES_HOME");
-        let saved_la = std::env::var_os("LOCALAPPDATA");
-        std::env::set_var("HERMES_HOME", "/ambient/hermes-home");
-        std::env::set_var("LOCALAPPDATA", "/ambient/local-appdata");
+        let mut ambient = EnvVarGuard::new();
+        ambient
+            .set("HERMES_HOME", "/ambient/hermes-home")
+            .set("LOCALAPPDATA", "/ambient/local-appdata");
 
         let inside = with_test_home(|| {
             (
@@ -2423,14 +2382,7 @@ user_profile_enabled: false
             )
         });
 
-        match saved_hh {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match saved_la {
-            Some(v) => std::env::set_var("LOCALAPPDATA", v),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
+        drop(ambient);
 
         assert_eq!(
             inside.0, None,

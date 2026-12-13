@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "dirs::home_dir", reason = "use crate::config::get_home_dir (honours CC_SWITCH_TEST_HOME for test isolation)" },
+]

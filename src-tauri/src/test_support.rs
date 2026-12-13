@@ -1,0 +1,160 @@
+//! 单元测试共享的环境隔离工具（仅 `cfg(test)`）。
+//!
+//! - [`EnvVarGuard`]：记录被修改环境变量的原值，并在 Drop 时恢复（即使测试 panic）。
+//! - [`TestHome`]：持有进程级环境锁，创建独立临时目录并把 `CC_SWITCH_TEST_HOME`、
+//!   `HOME`、`USERPROFILE` 指向它；Drop 时依次恢复环境变量、删除目录、释放锁。
+//!
+//! 所有会修改环境变量的测试都应使用这两个类型，而不是手写 set_var/remove_var 恢复逻辑。
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use tempfile::TempDir;
+
+/// 记录并在 Drop 时恢复环境变量。
+#[derive(Default)]
+pub(crate) struct EnvVarGuard {
+    saved: Vec<(String, Option<OsString>)>,
+}
+
+impl EnvVarGuard {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn remember(&mut self, key: &str) {
+        if !self.saved.iter().any(|(saved, _)| saved == key) {
+            self.saved.push((key.to_string(), std::env::var_os(key)));
+        }
+    }
+
+    pub(crate) fn set(&mut self, key: &str, value: impl AsRef<OsStr>) -> &mut Self {
+        self.remember(key);
+        std::env::set_var(key, value);
+        self
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) -> &mut Self {
+        self.remember(key);
+        std::env::remove_var(key);
+        self
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..).rev() {
+            match value {
+                Some(value) => std::env::set_var(&key, value),
+                None => std::env::remove_var(&key),
+            }
+        }
+    }
+}
+
+/// 进程级环境锁；panic 导致的 poison 会被忽略，避免一个失败的测试连带其余测试失败。
+fn env_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+/// 隔离的测试 HOME。字段顺序即 Drop 顺序：先恢复环境变量，再删目录，最后释放锁。
+pub(crate) struct TestHome {
+    env: EnvVarGuard,
+    dir: TempDir,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl TestHome {
+    pub(crate) fn new() -> Self {
+        let lock = env_lock();
+        let dir = TempDir::new().expect("create isolated test home");
+        let mut env = EnvVarGuard::new();
+        env.set("CC_SWITCH_TEST_HOME", dir.path())
+            .set("HOME", dir.path())
+            .set("USERPROFILE", dir.path());
+        #[cfg(windows)]
+        env.set("LOCALAPPDATA", dir.path().join("AppData").join("Local"));
+        Self {
+            env,
+            dir,
+            _lock: lock,
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn path_buf(&self) -> PathBuf {
+        self.dir.path().to_path_buf()
+    }
+
+    /// 在本 guard 生命周期内额外设置/清除的环境变量，同样在 Drop 时恢复。
+    pub(crate) fn env(&mut self) -> &mut EnvVarGuard {
+        &mut self.env
+    }
+}
+
+mod tests {
+    use super::*;
+
+    // 注：其他测试可能在锁外并发读取环境，因此这里只断言“不再指向已释放的 home”，
+    // 而不是与锁外读到的旧值比较。
+    #[test]
+    fn test_home_restores_env_and_removes_dir_on_drop() {
+        let path = {
+            let mut home = TestHome::new();
+            home.env().set("CC_SWITCH_TEST_SUPPORT_EXTRA", "1");
+            assert_eq!(
+                std::env::var_os("CC_SWITCH_TEST_HOME").as_deref(),
+                Some(home.path().as_os_str())
+            );
+            assert_eq!(crate::config::get_home_dir(), home.path());
+            home.path_buf()
+        };
+        assert!(!path.exists(), "temp home should be removed");
+        assert_ne!(
+            std::env::var_os("CC_SWITCH_TEST_HOME").as_deref(),
+            Some(path.as_os_str())
+        );
+        assert!(std::env::var_os("CC_SWITCH_TEST_SUPPORT_EXTRA").is_none());
+    }
+
+    #[test]
+    fn test_home_restores_env_after_panic() {
+        let leaked = std::sync::Mutex::new(None);
+        let result = std::panic::catch_unwind(|| {
+            let home = TestHome::new();
+            *leaked.lock().unwrap() = Some(home.path_buf());
+            panic!("boom");
+        });
+        assert!(result.is_err());
+        let path = leaked.into_inner().unwrap().expect("home path recorded");
+        assert!(!path.exists(), "temp home removed during unwind");
+        assert_ne!(
+            std::env::var_os("CC_SWITCH_TEST_HOME").as_deref(),
+            Some(path.as_os_str())
+        );
+        // 锁在 panic 后仍可再次获取
+        drop(TestHome::new());
+    }
+
+    #[test]
+    fn resolve_home_relative_path_uses_test_home() {
+        let home = TestHome::new();
+        assert_eq!(crate::config::resolve_home_relative_path("~"), home.path());
+        assert_eq!(
+            crate::config::resolve_home_relative_path("~/a/b"),
+            home.path().join("a/b")
+        );
+        assert_eq!(
+            crate::config::resolve_home_relative_path("/abs"),
+            PathBuf::from("/abs")
+        );
+    }
+}

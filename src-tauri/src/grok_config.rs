@@ -361,7 +361,6 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use serial_test::serial;
-    use tempfile::TempDir;
 
     fn valid_config() -> &'static str {
         r#"[models]
@@ -449,17 +448,13 @@ context_window = 500000
     #[test]
     #[serial]
     fn resolves_api_key_from_configured_environment_variable() {
-        let original = std::env::var_os("GROK_TEST_API_KEY");
-        std::env::set_var("GROK_TEST_API_KEY", "env-secret");
+        let mut env = crate::test_support::EnvVarGuard::new();
+        env.set("GROK_TEST_API_KEY", "env-secret");
 
         let credentials = extract_credentials(valid_env_key_config()).expect("credentials");
 
         assert_eq!(credentials.0, "https://example.com/v1");
         assert_eq!(credentials.1, "env-secret");
-        match original {
-            Some(value) => std::env::set_var("GROK_TEST_API_KEY", value),
-            None => std::env::remove_var("GROK_TEST_API_KEY"),
-        }
     }
 
     #[test]
@@ -482,9 +477,7 @@ context_window = 500000
     #[test]
     #[serial]
     fn writes_and_reads_live_config() {
-        let temp = TempDir::new().expect("temp dir");
-        let original_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
-        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+        let temp = crate::test_support::TestHome::new();
 
         let provider = Provider::with_id(
             "grok".to_string(),
@@ -507,10 +500,5 @@ context_window = 500000
                 .and_then(Value::as_str),
             Some(valid_config())
         );
-
-        match original_test_home {
-            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
-            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
-        }
     }
 }
