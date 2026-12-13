@@ -19,15 +19,90 @@ use super::{
 };
 use crate::database::Database;
 use axum::{
-    extract::DefaultBodyLimit,
     routing::{any, get, post},
     Router,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{oneshot, RwLock};
 use tokio::task::JoinHandle;
+
+/// How long a client may take to send the full request head before the
+/// connection is closed (slowloris protection).
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Serve one accepted TCP connection with the proxy router.
+///
+/// Request bodies are bounded by the handlers (`request_body::read_body_limited`);
+/// the request head is bounded by `header_read_timeout`.
+async fn serve_proxy_connection(
+    stream: tokio::net::TcpStream,
+    app: Router,
+    header_read_timeout: Duration,
+) {
+    // Peek raw TCP bytes to capture original header casing
+    // before hyper parses (and lowercases) the header names.
+    let original_cases = {
+        let mut peek_buf = vec![0u8; 8192];
+        // `peek` waits for the first bytes; bound it too, otherwise a client that
+        // connects and never sends anything would hold the connection forever.
+        let peeked =
+            match tokio::time::timeout(header_read_timeout, stream.peek(&mut peek_buf)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    log::debug!("[ProxyServer] closing idle connection: no request head received");
+                    return;
+                }
+            };
+        match peeked {
+            Ok(n) => {
+                let cases =
+                    super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
+                log::debug!(
+                    "[ProxyServer] Peeked {} bytes, captured {} header casings",
+                    n,
+                    cases.cases.len()
+                );
+                cases
+            }
+            Err(e) => {
+                log::debug!("[ProxyServer] peek failed (non-fatal): {e}");
+                super::hyper_client::OriginalHeaderCases::default()
+            }
+        }
+    };
+
+    // service_fn 将 axum Router（tower::Service）桥接到 hyper
+    let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+        let mut router = app.clone();
+        let cases = original_cases.clone();
+        async move {
+            // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
+            let (mut parts, body) = req.into_parts();
+
+            // Insert our own header case map alongside hyper's internal one
+            parts.extensions.insert(cases);
+
+            let body = axum::body::Body::new(body);
+            let axum_req = http::Request::from_parts(parts, body);
+            <Router as tower::Service<http::Request<axum::body::Body>>>::call(&mut router, axum_req)
+                .await
+        }
+    });
+
+    if let Err(e) = hyper::server::conn::http1::Builder::new()
+        .preserve_header_case(true)
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_read_timeout)
+        .serve_connection(TokioIo::new(stream), service)
+        .await
+    {
+        // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
+        log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
+    }
+}
 
 /// 代理服务器状态（共享）
 #[derive(Clone)]
@@ -153,53 +228,7 @@ impl ProxyServer {
                         };
 
                         let app = app.clone();
-                        tokio::spawn(async move {
-                            // Peek raw TCP bytes to capture original header casing
-                            // before hyper parses (and lowercases) the header names.
-                            let original_cases = {
-                                let mut peek_buf = vec![0u8; 8192];
-                                match stream.peek(&mut peek_buf).await {
-                                    Ok(n) => {
-                                        let cases = super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
-                                        log::debug!(
-                                            "[ProxyServer] Peeked {} bytes, captured {} header casings",
-                                            n, cases.cases.len()
-                                        );
-                                        cases
-                                    }
-                                    Err(e) => {
-                                        log::debug!("[ProxyServer] peek failed (non-fatal): {e}");
-                                        super::hyper_client::OriginalHeaderCases::default()
-                                    }
-                                }
-                            };
-
-                            // service_fn 将 axum Router（tower::Service）桥接到 hyper
-                            let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                                let mut router = app.clone();
-                                let cases = original_cases.clone();
-                                async move {
-                                    // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
-                                    let (mut parts, body) = req.into_parts();
-
-                                    // Insert our own header case map alongside hyper's internal one
-                                    parts.extensions.insert(cases);
-
-                                    let body = axum::body::Body::new(body);
-                                    let axum_req = http::Request::from_parts(parts, body);
-                                    <Router as tower::Service<http::Request<axum::body::Body>>>::call(&mut router, axum_req).await
-                                }
-                            });
-
-                            if let Err(e) = hyper::server::conn::http1::Builder::new()
-                                .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service)
-                                .await
-                            {
-                                // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
-                                log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
-                            }
-                        });
+                        tokio::spawn(serve_proxy_connection(stream, app, HEADER_READ_TIMEOUT));
                     }
                     _ = &mut shutdown_rx => {
                         break;
@@ -364,8 +393,6 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
-            // 提高默认请求体大小限制（避免 413 Payload Too Large）
-            .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
             .with_state(self.state.clone())
     }
 
@@ -401,5 +428,111 @@ impl ProxyServer {
             .provider_router
             .reset_provider_breaker(provider_id, app_type)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    fn test_router() -> Router {
+        let db = Arc::new(Database::memory().expect("memory db"));
+        ProxyServer::new(ProxyConfig::default(), db, None).build_router()
+    }
+
+    /// Accept connections on an ephemeral port and serve them like the real accept loop.
+    async fn spawn_test_server(header_read_timeout: Duration) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = test_router();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve_proxy_connection(
+                    stream,
+                    app.clone(),
+                    header_read_timeout,
+                ));
+            }
+        });
+        addr
+    }
+
+    async fn read_until_close(stream: &mut TcpStream, within: Duration) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        tokio::time::timeout(within, async {
+            loop {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => out.extend_from_slice(&buf[..n]),
+                }
+            }
+        })
+        .await
+        .ok()
+        .map(|_| out)
+    }
+
+    #[tokio::test]
+    async fn oversized_body_gets_413_without_reading_it() {
+        let addr = spawn_test_server(Duration::from_secs(5)).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let declared = crate::proxy::request_body::MAX_PROXY_BODY_BYTES + 1;
+        let head = format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(b"{\"model\":").await.unwrap();
+
+        let mut buf = vec![0u8; 1024];
+        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+            .await
+            .expect("server should answer before the body is sent")
+            .unwrap();
+        let response = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            response.starts_with("HTTP/1.1 413"),
+            "unexpected response: {response}"
+        );
+    }
+
+    #[tokio::test]
+    async fn partial_headers_connection_is_closed_after_header_timeout() {
+        let addr = spawn_test_server(Duration::from_millis(300)).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        // Request line and one header, but never the terminating blank line.
+        stream
+            .write_all(b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .await
+            .unwrap();
+        let closed = read_until_close(&mut stream, Duration::from_secs(5)).await;
+        assert!(
+            closed.is_some(),
+            "connection with partial headers must be closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_connection_is_closed_after_header_timeout() {
+        let addr = spawn_test_server(Duration::from_millis(300)).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let closed = read_until_close(&mut stream, Duration::from_secs(5)).await;
+        assert!(closed.is_some(), "idle connection must be closed");
+    }
+
+    #[tokio::test]
+    async fn health_still_served() {
+        let addr = spawn_test_server(Duration::from_secs(5)).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let response = read_until_close(&mut stream, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
     }
 }

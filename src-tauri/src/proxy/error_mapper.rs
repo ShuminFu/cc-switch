@@ -55,6 +55,9 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 认证错误：401 Unauthorized
         ProxyError::AuthError(_) => 401,
 
+        // 请求体超限：413 Payload Too Large
+        ProxyError::PayloadTooLarge(_) => 413,
+
         // 数据库错误：500 Internal Server Error
         ProxyError::DatabaseError(_) => 500,
 
