@@ -16,7 +16,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(text || `Invoke failed for ${command}`);
+      // Production Tauri commands reject with the serialized error string
+      // (src-tauri/src/error.rs), not an Error instance.
+      throw text || `Invoke failed for ${command}`;
     }
 
     const text = await response.text();

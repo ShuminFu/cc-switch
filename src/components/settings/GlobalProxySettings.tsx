@@ -105,15 +105,20 @@ export function GlobalProxySettings() {
     setDirty(false);
   };
 
+  // Failures are reported by the mutations' onError toasts; catching here
+  // keeps them from surfacing as unhandled promise rejections.
   const handleTest = async () => {
     if (fullUrl) {
-      await testMutation.mutateAsync(fullUrl);
+      await testMutation.mutateAsync(fullUrl).catch(() => undefined);
     }
   };
 
   const handleScan = async () => {
-    const result = await scanMutation.mutateAsync();
-    setDetected(result);
+    try {
+      setDetected(await scanMutation.mutateAsync());
+    } catch {
+      // Reported by useScanProxies' onError toast.
+    }
   };
 
   const handleSelect = (proxyUrl: string) => {
