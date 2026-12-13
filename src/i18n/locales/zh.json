@@ -479,6 +479,14 @@
       "deleteConfirmTitle": "确认删除备份",
       "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。"
     },
+    "syncConflict": {
+      "title": "远端已被其他设备修改",
+      "description": "为避免覆盖远端较新的数据，自动上传已暂停。可下载远端数据以获取这些更改，或用本设备的数据覆盖远端。",
+      "download": "下载远端数据",
+      "overwrite": "覆盖远端",
+      "toast": "自动同步已暂停：远端已被其他设备修改。请到设置中选择下载或覆盖。",
+      "unreadableRemote": "远端 manifest 无法解析。上传将用本设备的数据替换它。"
+    },
     "webdavSync": {
       "title": "WebDAV 云同步",
       "description": "通过 WebDAV 在多设备间同步数据库和技能配置。",

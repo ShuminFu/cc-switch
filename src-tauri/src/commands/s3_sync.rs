@@ -140,12 +140,16 @@ pub async fn s3_sync_save_settings(
     let mut sync_settings =
         resolve_secret_for_request(settings, existing.clone(), !password_touched);
 
-    // Preserve server-owned fields that the frontend does not manage
-    if let Some(existing_settings) = existing {
-        sync_settings.status = existing_settings.status;
-    }
-
     sync_settings.normalize();
+    // Preserve server-owned fields that the frontend does not manage
+    if let Some(mut existing_settings) = existing {
+        existing_settings.normalize();
+        sync_settings.status = existing_settings.status.clone();
+        // A different remote target means the stored hashes describe another snapshot.
+        if !sync_settings.same_remote_target(&existing_settings) {
+            sync_settings.status.clear_remote_tracking();
+        }
+    }
     sync_settings.validate().map_err(|e| e.to_string())?;
     settings::set_s3_sync_settings(Some(sync_settings)).map_err(|e| e.to_string())?;
     Ok(json!({ "success": true }))
@@ -339,5 +343,85 @@ mod tests {
         let settings = require_enabled_s3_settings().expect("enabled settings should be accepted");
         assert!(settings.enabled);
         assert_eq!(settings.region, "us-east-1");
+    }
+
+    fn seeded_settings() -> S3SyncSettings {
+        S3SyncSettings {
+            enabled: true,
+            auto_sync: true,
+            region: "us-east-1".to_string(),
+            bucket: "my-bucket".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            endpoint: String::new(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            status: crate::settings::WebDavSyncStatus {
+                last_remote_etag: Some("etag".to_string()),
+                last_local_manifest_hash: Some("local".to_string()),
+                last_remote_manifest_hash: Some("remote".to_string()),
+                remote_conflict: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn save_settings_clears_remote_hashes_only_when_target_changes() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(AppSettings::default()).expect("reset settings");
+
+        let same = S3SyncSettings {
+            auto_sync: false,
+            ..seeded_settings()
+        };
+        crate::settings::set_s3_sync_settings(Some(seeded_settings())).expect("seed");
+        super::s3_sync_save_settings(same, Some(false))
+            .await
+            .expect("save");
+        let status = crate::settings::get_s3_sync_settings().expect("s3").status;
+        assert_eq!(status.last_remote_manifest_hash.as_deref(), Some("remote"));
+
+        for (field, change) in [
+            (
+                "bucket",
+                S3SyncSettings {
+                    bucket: "other".to_string(),
+                    ..seeded_settings()
+                },
+            ),
+            (
+                "endpoint",
+                S3SyncSettings {
+                    endpoint: "https://minio.local".to_string(),
+                    ..seeded_settings()
+                },
+            ),
+            (
+                "remote_root",
+                S3SyncSettings {
+                    remote_root: "root2".to_string(),
+                    ..seeded_settings()
+                },
+            ),
+            (
+                "profile",
+                S3SyncSettings {
+                    profile: "work".to_string(),
+                    ..seeded_settings()
+                },
+            ),
+        ] {
+            crate::settings::set_s3_sync_settings(Some(seeded_settings())).expect("seed");
+            super::s3_sync_save_settings(change, Some(false))
+                .await
+                .expect("save");
+            let status = crate::settings::get_s3_sync_settings().expect("s3").status;
+            assert!(status.last_remote_manifest_hash.is_none(), "{field}");
+            assert!(status.last_local_manifest_hash.is_none(), "{field}");
+            assert!(status.last_remote_etag.is_none(), "{field}");
+            assert!(!status.remote_conflict, "{field}");
+        }
     }
 }

@@ -19,10 +19,10 @@ use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncS
 
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    persist_sync_success_best_effort, sha256_hex, upload_unless_remote_diverged,
+    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
+    AutoUploadOutcome, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 pub(crate) mod archive;
@@ -106,6 +106,29 @@ pub async fn upload(
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
+/// Auto-sync upload: skip (and report a conflict) when the remote manifest is not
+/// the one this device last uploaded or downloaded.
+pub async fn auto_upload(
+    db: &crate::database::Database,
+    settings: &mut WebDavSyncSettings,
+) -> Result<AutoUploadOutcome, AppError> {
+    settings.validate()?;
+    let probe = settings.clone();
+    let last_hash = settings.status.last_remote_manifest_hash.clone();
+    upload_unless_remote_diverged(
+        last_hash.as_deref(),
+        move || async move {
+            let auth = auth_for(&probe);
+            let url = remote_file_url(&probe, RemoteLayout::Current, REMOTE_MANIFEST)?;
+            Ok(get_bytes(&url, &auth, MAX_MANIFEST_BYTES)
+                .await?
+                .map(|(bytes, _)| bytes))
+        },
+        || upload(db, settings),
+    )
+    .await
+}
+
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
     db: &crate::database::Database,
@@ -164,8 +187,18 @@ pub async fn download(
 pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<Value>, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
-    let Some(snapshot) = find_remote_snapshot(settings, &auth).await? else {
-        return Ok(None);
+    let snapshot = match find_remote_snapshot(settings, &auth).await {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return Ok(None),
+        // A broken manifest must not block a manual upload that would repair it.
+        Err(err @ AppError::Json { .. }) => {
+            return Ok(Some(serde_json::json!({
+                "unreadable": true,
+                "error": err.to_string(),
+                "remotePath": remote_dir_display(settings, RemoteLayout::Current),
+            })))
+        }
+        Err(err) => return Err(err),
     };
     let compatible = validate_manifest_compat(&snapshot.manifest, snapshot.layout).is_ok();
     let db_compat_version = effective_db_compat_version(&snapshot.manifest, snapshot.layout);
@@ -200,6 +233,7 @@ fn persist_sync_success(
         last_local_manifest_hash: Some(manifest_hash.clone()),
         last_remote_manifest_hash: Some(manifest_hash),
         last_remote_etag: etag,
+        remote_conflict: false,
     };
     settings.status = status.clone();
     update_webdav_sync_status(status)

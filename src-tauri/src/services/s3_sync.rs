@@ -16,9 +16,10 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    upload_unless_remote_diverged, validate_artifact_size_limit, validate_manifest_compat,
+    verify_artifact, ArtifactMeta, AutoUploadOutcome, RemoteLayout, SyncManifest,
+    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
+    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -89,6 +90,28 @@ pub async fn upload(
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
+/// Auto-sync upload: skip (and report a conflict) when the remote manifest is not
+/// the one this device last uploaded or downloaded.
+pub async fn auto_upload(
+    db: &crate::database::Database,
+    settings: &mut S3SyncSettings,
+) -> Result<AutoUploadOutcome, AppError> {
+    settings.validate()?;
+    let creds = creds_for(settings);
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let last_hash = settings.status.last_remote_manifest_hash.clone();
+    upload_unless_remote_diverged(
+        last_hash.as_deref(),
+        move || async move {
+            Ok(s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES)
+                .await?
+                .map(|(bytes, _)| bytes))
+        },
+        || upload(db, settings),
+    )
+    .await
+}
+
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
     db: &crate::database::Database,
@@ -140,10 +163,21 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
         return Ok(None);
     };
 
-    let manifest: SyncManifest = serde_json::from_slice(&bytes).map_err(|e| AppError::Json {
-        path: REMOTE_MANIFEST.to_string(),
-        source: e,
-    })?;
+    let manifest: SyncManifest = match serde_json::from_slice(&bytes) {
+        Ok(manifest) => manifest,
+        // A broken manifest must not block a manual upload that would repair it.
+        Err(e) => {
+            let err = AppError::Json {
+                path: REMOTE_MANIFEST.to_string(),
+                source: e,
+            };
+            return Ok(Some(serde_json::json!({
+                "unreadable": true,
+                "error": err.to_string(),
+                "remotePath": s3_dir_display(settings),
+            })));
+        }
+    };
 
     let compatible = validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok();
 
@@ -177,6 +211,7 @@ fn persist_sync_success(
         last_local_manifest_hash: Some(manifest_hash.clone()),
         last_remote_manifest_hash: Some(manifest_hash),
         last_remote_etag: etag,
+        remote_conflict: false,
     };
     settings.status = status.clone();
     update_s3_sync_status(status)

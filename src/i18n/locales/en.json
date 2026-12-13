@@ -479,6 +479,14 @@
       "deleteConfirmTitle": "Confirm Delete",
       "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone."
     },
+    "syncConflict": {
+      "title": "Remote changed on another device",
+      "description": "Auto upload was paused so this device would not overwrite newer data on the remote. Download the remote data to get those changes, or overwrite the remote with this device's data.",
+      "download": "Download remote",
+      "overwrite": "Overwrite remote",
+      "toast": "Auto sync paused: the remote was changed by another device. Open Settings to download or overwrite.",
+      "unreadableRemote": "The remote manifest is unreadable. Uploading will replace it with this device's data."
+    },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",
       "description": "Sync database and skill configurations across devices via WebDAV.",

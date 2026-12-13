@@ -9,6 +9,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::error::AppError;
+use crate::services::sync_protocol::{auto_sync_conflict_error, AutoUploadOutcome};
 use crate::services::webdav_sync as webdav_sync_service;
 use crate::settings::{self, WebDavSyncSettings};
 
@@ -86,6 +87,15 @@ fn should_run_auto_sync(settings: Option<&WebDavSyncSettings>) -> bool {
     sync.enabled && sync.auto_sync
 }
 
+fn persist_auto_sync_conflict(settings: &mut WebDavSyncSettings) -> AppError {
+    let error = auto_sync_conflict_error();
+    settings.status.last_error = Some(error.to_string());
+    settings.status.last_error_source = Some("auto".to_string());
+    settings.status.remote_conflict = true;
+    let _ = settings::update_webdav_sync_status(settings.status.clone());
+    error
+}
+
 fn persist_auto_sync_error(settings: &mut WebDavSyncSettings, error: &AppError) {
     settings.status.last_error = Some(error.to_string());
     settings.status.last_error_source = Some("auto".to_string());
@@ -124,13 +134,22 @@ async fn run_auto_sync_upload(
         None => return Ok(()),
     };
 
-    let result = webdav_sync_service::run_with_sync_lock(webdav_sync_service::upload(
-        db,
-        &mut sync_settings,
-    ))
+    let result = webdav_sync_service::run_with_sync_lock(async {
+        // Re-read inside the lock: a sync that finished while we waited updated the hashes.
+        if let Some(latest) = settings::get_webdav_sync_settings() {
+            sync_settings = latest;
+        }
+        webdav_sync_service::auto_upload(db, &mut sync_settings).await
+    })
     .await;
     match result {
-        Ok(_) => {
+        Ok(AutoUploadOutcome::Conflict) => {
+            let err = persist_auto_sync_conflict(&mut sync_settings);
+            log::warn!("[AutoSync] Remote snapshot changed on another device; upload skipped");
+            emit_auto_sync_status_updated(app, "conflict", Some(&err.to_string()));
+            Ok(())
+        }
+        Ok(AutoUploadOutcome::Uploaded) => {
             emit_auto_sync_status_updated(app, "success", None);
             Ok(())
         }

@@ -405,6 +405,13 @@ function App() {
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      if (
+        statusPayload.source === "auto" &&
+        statusPayload.status === "conflict"
+      ) {
+        toast.warning(t("settings.syncConflict.toast"), { duration: 8000 });
+        return;
+      }
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -421,6 +428,13 @@ function App() {
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      if (
+        statusPayload.source === "auto" &&
+        statusPayload.status === "conflict"
+      ) {
+        toast.warning(t("settings.syncConflict.toast"), { duration: 8000 });
+        return;
+      }
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }

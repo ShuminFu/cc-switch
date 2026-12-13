@@ -413,11 +413,187 @@ where
     }
 }
 
+// ─── Auto-upload divergence guard ────────────────────────────
+
+/// Result of an auto upload attempt guarded by [`upload_unless_remote_diverged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoUploadOutcome {
+    Uploaded,
+    /// The remote manifest changed since this device last synced; nothing was uploaded.
+    Conflict,
+}
+
+/// Whether the remote manifest (raw bytes, `None` = no remote snapshot) differs
+/// from the one this device last uploaded or downloaded.
+///
+/// A remote snapshot that exists while no hash was ever recorded counts as
+/// diverged: this device has never seen it, so overwriting it could lose data.
+pub(crate) fn remote_manifest_diverged(
+    remote_manifest: Option<&[u8]>,
+    last_remote_manifest_hash: Option<&str>,
+) -> bool {
+    match remote_manifest {
+        None => false,
+        Some(bytes) => last_remote_manifest_hash != Some(sha256_hex(bytes).as_str()),
+    }
+}
+
+/// Read the remote manifest first and only run `upload` when the remote still
+/// holds the snapshot this device last synced with.
+pub(crate) async fn upload_unless_remote_diverged<Fetch, FetchFut, Upload, UploadFut, T>(
+    last_remote_manifest_hash: Option<&str>,
+    fetch_remote_manifest: Fetch,
+    upload: Upload,
+) -> Result<AutoUploadOutcome, AppError>
+where
+    Fetch: FnOnce() -> FetchFut,
+    FetchFut: std::future::Future<Output = Result<Option<Vec<u8>>, AppError>>,
+    Upload: FnOnce() -> UploadFut,
+    UploadFut: std::future::Future<Output = Result<T, AppError>>,
+{
+    let remote = fetch_remote_manifest().await?;
+    if remote_manifest_diverged(remote.as_deref(), last_remote_manifest_hash) {
+        return Ok(AutoUploadOutcome::Conflict);
+    }
+    upload().await?;
+    Ok(AutoUploadOutcome::Uploaded)
+}
+
+/// Localized error stored in the sync status when auto upload detects a conflict.
+pub(crate) fn auto_sync_conflict_error() -> AppError {
+    localized(
+        "sync.auto.remote_conflict",
+        "远端数据已被其他设备更新，自动上传已暂停。请先下载远端数据，或手动上传以覆盖远端。",
+        "The remote data was changed by another device, so auto upload was paused. Download the remote data first, or upload manually to overwrite it.",
+    )
+}
+
 // ─── Tests ───────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In-memory stand-in for a WebDAV/S3 remote holding just the manifest.
+    struct FakeRemote {
+        manifest: std::cell::RefCell<Option<Vec<u8>>>,
+        uploads: std::cell::Cell<usize>,
+    }
+
+    impl FakeRemote {
+        fn new(manifest: Option<&[u8]>) -> Self {
+            Self {
+                manifest: std::cell::RefCell::new(manifest.map(<[u8]>::to_vec)),
+                uploads: std::cell::Cell::new(0),
+            }
+        }
+
+        /// Run a guarded auto upload of `local_manifest`; on success record the hash
+        /// the same way `persist_sync_success` does.
+        async fn auto_upload(
+            &self,
+            last_hash: &mut Option<String>,
+            local_manifest: &[u8],
+        ) -> AutoUploadOutcome {
+            let outcome = upload_unless_remote_diverged(
+                last_hash.as_deref(),
+                || async { Ok(self.manifest.borrow().clone()) },
+                || async {
+                    *self.manifest.borrow_mut() = Some(local_manifest.to_vec());
+                    self.uploads.set(self.uploads.get() + 1);
+                    Ok::<_, AppError>(())
+                },
+            )
+            .await
+            .expect("fake transport never fails");
+            if outcome == AutoUploadOutcome::Uploaded {
+                *last_hash = Some(sha256_hex(local_manifest));
+            }
+            outcome
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_upload_skips_when_remote_manifest_changed() {
+        let remote = FakeRemote::new(Some(b"{\"snapshotId\":\"from-device-a\"}"));
+        let mut last_hash = Some(sha256_hex(b"{\"snapshotId\":\"seen-earlier\"}"));
+
+        let outcome = remote.auto_upload(&mut last_hash, b"local").await;
+
+        assert_eq!(outcome, AutoUploadOutcome::Conflict);
+        assert_eq!(remote.uploads.get(), 0, "remote must not be overwritten");
+        assert_eq!(
+            remote.manifest.borrow().as_deref(),
+            Some(&b"{\"snapshotId\":\"from-device-a\"}"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_upload_skips_when_remote_exists_but_was_never_synced() {
+        let remote = FakeRemote::new(Some(b"remote"));
+        let mut last_hash = None;
+        assert_eq!(
+            remote.auto_upload(&mut last_hash, b"local").await,
+            AutoUploadOutcome::Conflict
+        );
+        assert_eq!(remote.uploads.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn auto_upload_proceeds_for_empty_remote_and_after_each_sync() {
+        let remote = FakeRemote::new(None);
+        let mut last_hash = None;
+
+        assert_eq!(
+            remote.auto_upload(&mut last_hash, b"v1").await,
+            AutoUploadOutcome::Uploaded
+        );
+        // The next auto upload after our own upload proceeds.
+        assert_eq!(
+            remote.auto_upload(&mut last_hash, b"v2").await,
+            AutoUploadOutcome::Uploaded
+        );
+
+        // Another device uploads; after a download records its hash we may upload again.
+        *remote.manifest.borrow_mut() = Some(b"other-device".to_vec());
+        assert_eq!(
+            remote.auto_upload(&mut last_hash, b"v3").await,
+            AutoUploadOutcome::Conflict
+        );
+        last_hash = Some(sha256_hex(b"other-device")); // what download persists
+        assert_eq!(
+            remote.auto_upload(&mut last_hash, b"v3").await,
+            AutoUploadOutcome::Uploaded
+        );
+        assert_eq!(remote.uploads.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn auto_upload_propagates_fetch_errors_without_uploading() {
+        let uploaded = std::cell::Cell::new(false);
+        let result = upload_unless_remote_diverged(
+            None,
+            || async { Err(AppError::Config("offline".to_string())) },
+            || async {
+                uploaded.set(true);
+                Ok::<_, AppError>(())
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(!uploaded.get());
+    }
+
+    #[test]
+    fn missing_remote_manifest_is_not_a_divergence() {
+        assert!(!remote_manifest_diverged(None, None));
+        assert!(!remote_manifest_diverged(None, Some("abc")));
+        assert!(remote_manifest_diverged(Some(b"x"), Some("abc")));
+        assert!(!remote_manifest_diverged(
+            Some(b"x"),
+            Some(&sha256_hex(b"x"))
+        ));
+    }
 
     fn artifact(sha256: &str, size: u64) -> ArtifactMeta {
         ArtifactMeta {

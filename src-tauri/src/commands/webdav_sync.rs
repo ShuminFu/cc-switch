@@ -148,12 +148,16 @@ pub async fn webdav_sync_save_settings(
     let mut sync_settings =
         resolve_password_for_request(settings, existing.clone(), !password_touched);
 
-    // Preserve server-owned fields that the frontend does not manage
-    if let Some(existing_settings) = existing {
-        sync_settings.status = existing_settings.status;
-    }
-
     sync_settings.normalize();
+    // Preserve server-owned fields that the frontend does not manage
+    if let Some(mut existing_settings) = existing {
+        existing_settings.normalize();
+        sync_settings.status = existing_settings.status.clone();
+        // A different remote target means the stored hashes describe another snapshot.
+        if !sync_settings.same_remote_target(&existing_settings) {
+            sync_settings.status.clear_remote_tracking();
+        }
+    }
     sync_settings.validate().map_err(|e| e.to_string())?;
     settings::set_webdav_sync_settings(Some(sync_settings)).map_err(|e| e.to_string())?;
     Ok(json!({ "success": true }))
@@ -344,5 +348,137 @@ mod tests {
             require_enabled_webdav_settings().expect("enabled settings should be accepted");
         assert!(settings.enabled);
         assert_eq!(settings.base_url, "https://dav.example.com/dav/");
+    }
+
+    fn tracked_status() -> crate::settings::WebDavSyncStatus {
+        crate::settings::WebDavSyncStatus {
+            last_sync_at: Some(1),
+            last_remote_etag: Some("\"etag\"".to_string()),
+            last_local_manifest_hash: Some("local".to_string()),
+            last_remote_manifest_hash: Some("remote".to_string()),
+            remote_conflict: true,
+            ..Default::default()
+        }
+    }
+
+    fn seeded_settings() -> WebDavSyncSettings {
+        WebDavSyncSettings {
+            enabled: true,
+            auto_sync: true,
+            base_url: "https://dav.example.com/dav/".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            status: tracked_status(),
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn save_settings_clears_remote_hashes_when_target_changes() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(AppSettings::default()).expect("reset settings");
+
+        for (field, change) in [
+            (
+                "profile",
+                WebDavSyncSettings {
+                    profile: "work".to_string(),
+                    ..seeded_settings()
+                },
+            ),
+            (
+                "remote_root",
+                WebDavSyncSettings {
+                    remote_root: "other-root".to_string(),
+                    ..seeded_settings()
+                },
+            ),
+            (
+                "base_url",
+                WebDavSyncSettings {
+                    base_url: "https://other.example.com/dav/".to_string(),
+                    ..seeded_settings()
+                },
+            ),
+        ] {
+            crate::settings::set_webdav_sync_settings(Some(seeded_settings())).expect("seed");
+            super::webdav_sync_save_settings(change, Some(false))
+                .await
+                .expect("save settings");
+            let status = crate::settings::get_webdav_sync_settings()
+                .expect("settings")
+                .status;
+            assert!(status.last_remote_manifest_hash.is_none(), "{field}");
+            assert!(status.last_local_manifest_hash.is_none(), "{field}");
+            assert!(status.last_remote_etag.is_none(), "{field}");
+            assert!(!status.remote_conflict, "{field}");
+            assert_eq!(status.last_sync_at, Some(1), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn save_settings_keeps_remote_hashes_for_same_target() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(AppSettings::default()).expect("reset settings");
+        crate::settings::set_webdav_sync_settings(Some(seeded_settings())).expect("seed");
+
+        let incoming = WebDavSyncSettings {
+            auto_sync: false,
+            profile: " default ".to_string(),
+            status: Default::default(),
+            ..seeded_settings()
+        };
+        super::webdav_sync_save_settings(incoming, Some(false))
+            .await
+            .expect("save settings");
+        let status = crate::settings::get_webdav_sync_settings()
+            .expect("settings")
+            .status;
+        assert_eq!(status.last_remote_manifest_hash.as_deref(), Some("remote"));
+        assert_eq!(status.last_remote_etag.as_deref(), Some("\"etag\""));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn fetch_remote_info_reports_unreadable_manifest_instead_of_failing() {
+        use std::io::{Read, Write};
+
+        let mut home = crate::test_support::TestHome::new();
+        home.env()
+            .set("NO_PROXY", "127.0.0.1,localhost")
+            .set("no_proxy", "127.0.0.1,localhost");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = "this is { not json";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let settings = WebDavSyncSettings {
+            enabled: true,
+            base_url: format!("http://127.0.0.1:{port}/dav"),
+            username: "alice".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        let info = crate::services::webdav_sync::fetch_remote_info(&settings)
+            .await
+            .expect("unreadable manifest must not be an error")
+            .expect("remote exists");
+        server.join().expect("server thread");
+
+        assert_eq!(info["unreadable"], serde_json::json!(true));
+        assert!(info["error"].as_str().is_some_and(|e| !e.is_empty()));
     }
 }

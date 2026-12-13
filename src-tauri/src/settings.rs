@@ -95,6 +95,19 @@ pub struct WebDavSyncStatus {
     pub last_local_manifest_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_remote_manifest_hash: Option<String>,
+    /// Auto upload found a remote snapshot this device has not seen and was skipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_conflict: bool,
+}
+
+impl WebDavSyncStatus {
+    /// Forget everything known about the remote snapshot (used when the remote target changes).
+    pub fn clear_remote_tracking(&mut self) {
+        self.last_remote_etag = None;
+        self.last_local_manifest_hash = None;
+        self.last_remote_manifest_hash = None;
+        self.remote_conflict = false;
+    }
 }
 
 fn default_remote_root() -> String {
@@ -176,6 +189,13 @@ impl WebDavSyncSettings {
     /// Returns true if all credential fields are blank (no config to persist).
     fn is_empty(&self) -> bool {
         self.base_url.is_empty() && self.username.is_empty() && self.password.is_empty()
+    }
+
+    /// Whether both settings point at the same remote snapshot location.
+    pub fn same_remote_target(&self, other: &Self) -> bool {
+        self.base_url == other.base_url
+            && self.remote_root == other.remote_root
+            && self.profile == other.profile
     }
 }
 
@@ -268,6 +288,15 @@ impl S3SyncSettings {
         if self.profile.is_empty() {
             self.profile = default_profile();
         }
+    }
+
+    /// Whether both settings point at the same remote snapshot location.
+    pub fn same_remote_target(&self, other: &Self) -> bool {
+        self.bucket == other.bucket
+            && self.region == other.region
+            && self.endpoint == other.endpoint
+            && self.remote_root == other.remote_root
+            && self.profile == other.profile
     }
 
     /// Returns true if all credential fields are blank (no config to persist).

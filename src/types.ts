@@ -294,6 +294,8 @@ export interface WebDavSyncStatus {
   lastRemoteEtag?: string | null;
   lastLocalManifestHash?: string | null;
   lastRemoteManifestHash?: string | null;
+  /** Auto upload was skipped because another device changed the remote snapshot. */
+  remoteConflict?: boolean;
 }
 
 // WebDAV 同步配置
@@ -323,6 +325,13 @@ export interface S3SyncSettings {
 }
 
 export type RemoteSnapshotLayout = "current" | "legacy";
+
+// 远端 manifest 存在但无法解析（仍允许手动上传覆盖修复）
+export interface RemoteSnapshotUnreadable {
+  unreadable: true;
+  error?: string;
+  remotePath?: string;
+}
 
 // 远端快照信息（下载前预览）
 export interface RemoteSnapshotInfo {

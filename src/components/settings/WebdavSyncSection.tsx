@@ -229,6 +229,52 @@ function ActionButton({
   );
 }
 
+// ─── SyncConflictBanner ─────────────────────────────────────
+
+/** Shown when auto upload was skipped because another device changed the remote. */
+function SyncConflictBanner({
+  disabled,
+  onDownload,
+  onOverwrite,
+}: {
+  disabled: boolean;
+  onDownload: () => void;
+  onOverwrite: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="alert"
+      className="rounded-lg border border-amber-300/70 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/50 dark:bg-amber-950/30 dark:text-amber-200"
+    >
+      <p className="font-medium">{t("settings.syncConflict.title")}</p>
+      <p className="mt-1">{t("settings.syncConflict.description")}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={disabled}
+          onClick={onDownload}
+        >
+          <DownloadCloud className="mr-1.5 h-3.5 w-3.5" />
+          {t("settings.syncConflict.download")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={onOverwrite}
+        >
+          <UploadCloud className="mr-1.5 h-3.5 w-3.5" />
+          {t("settings.syncConflict.overwrite")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 // ─── Main component ─────────────────────────────────────────
 
 export function WebdavSyncSection({
@@ -313,6 +359,8 @@ export function WebdavSyncSection({
   // Confirmation dialog state
   const [dialogType, setDialogType] = useState<DialogType>(null);
   const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
+  const [remoteUnreadable, setRemoteUnreadable] = useState(false);
+  const [s3RemoteUnreadable, setS3RemoteUnreadable] = useState(false);
   const [showAutoSyncConfirm, setShowAutoSyncConfirm] = useState(false);
 
   const closeDialog = useCallback(() => {
@@ -551,7 +599,8 @@ export function WebdavSyncSection({
     setActionState("fetching_remote");
     try {
       const info = await settingsApi.webdavSyncFetchRemoteInfo();
-      if ("empty" in info) {
+      setRemoteUnreadable("unreadable" in info);
+      if ("empty" in info || "unreadable" in info) {
         setRemoteInfo(null);
       } else {
         setRemoteInfo(info);
@@ -600,6 +649,14 @@ export function WebdavSyncSection({
       const info = await settingsApi.webdavSyncFetchRemoteInfo();
       if ("empty" in info) {
         toast.info(t("settings.webdavSync.noRemoteData"));
+        return;
+      }
+      if ("unreadable" in info) {
+        toast.error(
+          t("settings.webdavSync.downloadFailed", {
+            error: info.error ?? t("common.unknown"),
+          }),
+        );
         return;
       }
       if (!info.compatible) {
@@ -768,7 +825,8 @@ export function WebdavSyncSection({
     setS3ActionState("fetching_remote");
     try {
       const info = await settingsApi.s3SyncFetchRemoteInfo();
-      if ("empty" in info) {
+      setS3RemoteUnreadable("unreadable" in info);
+      if ("empty" in info || "unreadable" in info) {
         setS3RemoteInfo(null);
       } else {
         setS3RemoteInfo(info);
@@ -815,6 +873,14 @@ export function WebdavSyncSection({
       const info = await settingsApi.s3SyncFetchRemoteInfo();
       if ("empty" in info) {
         toast.info(t("settings.s3Sync.noRemoteData"));
+        return;
+      }
+      if ("unreadable" in info) {
+        toast.error(
+          t("settings.s3Sync.downloadFailed", {
+            error: info.error ?? t("common.unknown"),
+          }),
+        );
         return;
       }
       if (!info.compatible) {
@@ -939,8 +1005,11 @@ export function WebdavSyncSection({
     ? new Date(lastSyncAt * 1000).toLocaleString()
     : null;
   const lastError = config?.status?.lastError?.trim();
+  const remoteConflict = !!config?.status?.remoteConflict;
   const showAutoSyncError =
-    !!lastError && config?.status?.lastErrorSource === "auto";
+    !remoteConflict &&
+    !!lastError &&
+    config?.status?.lastErrorSource === "auto";
   const currentRemotePath = `/${form.remoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${form.profile.trim() || "default"}`;
   const currentS3RemotePath = `${s3Bucket.trim() || "bucket"}/${s3RemoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${s3Profile.trim() || "default"}`;
   const remoteDbCompatDisplay = formatDbCompatVersion(
@@ -953,8 +1022,11 @@ export function WebdavSyncSection({
     ? new Date(s3LastSyncAt * 1000).toLocaleString()
     : null;
   const s3LastError = s3Config?.status?.lastError?.trim();
+  const s3RemoteConflict = !!s3Config?.status?.remoteConflict;
   const s3ShowAutoSyncError =
-    !!s3LastError && s3Config?.status?.lastErrorSource === "auto";
+    !s3RemoteConflict &&
+    !!s3LastError &&
+    s3Config?.status?.lastErrorSource === "auto";
 
   // ─── Render ─────────────────────────────────────────────
 
@@ -1129,6 +1201,13 @@ export function WebdavSyncSection({
             <p className="text-xs text-muted-foreground">
               {t("settings.webdavSync.lastSync", { time: lastSyncDisplay })}
             </p>
+          )}
+          {remoteConflict && (
+            <SyncConflictBanner
+              disabled={actionState !== "idle" || !hasSavedConfig}
+              onDownload={handleDownloadClick}
+              onOverwrite={handleUploadClick}
+            />
           )}
           {showAutoSyncError && (
             <div className="rounded-lg border border-red-300/70 bg-red-50/80 px-3 py-2 text-xs text-red-900 dark:border-red-500/50 dark:bg-red-950/30 dark:text-red-200">
@@ -1441,6 +1520,13 @@ export function WebdavSyncSection({
               {t("settings.s3Sync.lastSync", { time: s3LastSyncDisplay })}
             </p>
           )}
+          {s3RemoteConflict && (
+            <SyncConflictBanner
+              disabled={s3ActionState !== "idle" || !hasS3SavedConfig}
+              onDownload={handleS3DownloadClick}
+              onOverwrite={handleS3UploadClick}
+            />
+          )}
           {s3ShowAutoSyncError && (
             <div className="rounded-lg border border-red-300/70 bg-red-50/80 px-3 py-2 text-xs text-red-900 dark:border-red-500/50 dark:bg-red-950/30 dark:text-red-200">
               <p className="font-medium">
@@ -1613,6 +1699,11 @@ export function WebdavSyncSection({
                     {t("settings.webdavSync.confirmUpload.legacyNotice")}
                   </p>
                 )}
+                {!remoteInfo && remoteUnreadable && (
+                  <p className="text-destructive font-medium">
+                    {t("settings.syncConflict.unreadableRemote")}
+                  </p>
+                )}
               </div>
             </DialogDescription>
           </DialogHeader>
@@ -1751,6 +1842,11 @@ export function WebdavSyncSection({
                 {s3RemoteInfo && (
                   <p className="text-destructive font-medium">
                     {t("settings.s3Sync.confirmUpload.warning")}
+                  </p>
+                )}
+                {!s3RemoteInfo && s3RemoteUnreadable && (
+                  <p className="text-destructive font-medium">
+                    {t("settings.syncConflict.unreadableRemote")}
                   </p>
                 )}
               </div>

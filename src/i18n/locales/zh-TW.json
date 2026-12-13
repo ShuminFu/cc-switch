@@ -479,6 +479,14 @@
       "deleteConfirmTitle": "確認刪除備份",
       "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。"
     },
+    "syncConflict": {
+      "title": "遠端已被其他裝置修改",
+      "description": "為避免覆蓋遠端較新的資料，自動上傳已暫停。可下載遠端資料以取得這些變更，或以本裝置的資料覆蓋遠端。",
+      "download": "下載遠端資料",
+      "overwrite": "覆蓋遠端",
+      "toast": "自動同步已暫停：遠端已被其他裝置修改。請到設定中選擇下載或覆蓋。",
+      "unreadableRemote": "遠端 manifest 無法解析。上傳將以本裝置的資料取代它。"
+    },
     "webdavSync": {
       "title": "WebDAV 雲端同步",
       "description": "透過 WebDAV 在多裝置間同步資料庫和技能設定。",

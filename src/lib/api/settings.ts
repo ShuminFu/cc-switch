@@ -4,6 +4,7 @@ import type {
   WebDavSyncSettings,
   S3SyncSettings,
   RemoteSnapshotInfo,
+  RemoteSnapshotUnreadable,
 } from "@/types";
 import type { AppId } from "./types";
 
@@ -163,7 +164,7 @@ export const settingsApi = {
   },
 
   async webdavSyncFetchRemoteInfo(): Promise<
-    RemoteSnapshotInfo | { empty: true }
+    RemoteSnapshotInfo | RemoteSnapshotUnreadable | { empty: true }
   > {
     return await invoke("webdav_sync_fetch_remote_info");
   },
@@ -198,7 +199,9 @@ export const settingsApi = {
     });
   },
 
-  async s3SyncFetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }> {
+  async s3SyncFetchRemoteInfo(): Promise<
+    RemoteSnapshotInfo | RemoteSnapshotUnreadable | { empty: true }
+  > {
     return await invoke("s3_sync_fetch_remote_info");
   },
 
