@@ -2537,7 +2537,10 @@
     "settingsLoadFailedNoBackup": "CC Switch 正在使用默认设置运行，在你确认重置前不会保存任何更改。原文件保持不变：{{path}}",
     "settingsLoadFailedReset": "重置设置",
     "settingsResetSuccess": "设置已重置为默认值",
-    "settingsResetFailed": "重置设置失败"
+    "settingsResetFailed": "重置设置失败",
+    "configDirMissingTitle": "未找到数据目录",
+    "configDirMissingDescription": "配置的数据目录 {{configured}} 当前不可用（可能尚未挂载）。本次会话将使用默认目录 {{effective}}，你的设置未被修改。",
+    "configDirMissingRetry": "重启以重试"
   },
   "agents": {
     "title": "智能体"

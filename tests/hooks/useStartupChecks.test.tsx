@@ -6,12 +6,14 @@ import { useStartupChecks } from "@/hooks/useStartupChecks";
 
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
+const toastWarningMock = vi.fn();
 const invokeMock = vi.fn();
 
 vi.mock("sonner", () => ({
   toast: {
     success: (...args: unknown[]) => toastSuccessMock(...args),
     error: (...args: unknown[]) => toastErrorMock(...args),
+    warning: (...args: unknown[]) => toastWarningMock(...args),
   },
 }));
 
@@ -37,6 +39,7 @@ describe("useStartupChecks settings load failure", () => {
   beforeEach(() => {
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
+    toastWarningMock.mockReset();
     invokeMock.mockReset();
   });
 
@@ -88,5 +91,38 @@ describe("useStartupChecks settings load failure", () => {
       expect(invokeMock).toHaveBeenCalledWith("get_settings_load_failure"),
     );
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("useStartupChecks app config dir fallback", () => {
+  beforeEach(() => {
+    toastWarningMock.mockReset();
+    invokeMock.mockReset();
+  });
+
+  it("warns when the configured data folder was missing at startup", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_app_config_dir_fallback") {
+        return {
+          configured: "/Volumes/ext/cc",
+          effective: "/home/u/.cc-switch",
+        };
+      }
+      return null;
+    });
+
+    renderHook(() => useStartupChecks("claude"), { wrapper });
+
+    await waitFor(() =>
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        "migration.configDirMissingTitle",
+        expect.objectContaining({ duration: Infinity }),
+      ),
+    );
+    const options = toastWarningMock.mock.calls[0][1] as {
+      action: { onClick: () => void };
+    };
+    options.action.onClick();
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("restart_app"));
   });
 });

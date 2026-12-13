@@ -96,6 +96,13 @@ pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPaylo
     Ok(crate::init_status::take_skills_migration_result())
 }
 
+/// 获取配置目录回退信息（若有）：配置的数据目录在启动时不存在，本次会话使用默认目录。
+#[tauri::command]
+pub async fn get_app_config_dir_fallback(
+) -> Result<Option<crate::init_status::AppConfigDirFallbackPayload>, String> {
+    Ok(crate::init_status::get_app_config_dir_fallback())
+}
+
 /// 获取 settings.json 加载失败信息（若有）。存在时设置写入被暂停，直到用户确认重置。
 #[tauri::command]
 pub async fn get_settings_load_failure(

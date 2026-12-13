@@ -91,6 +91,38 @@ export function useStartupChecks(activeApp: AppId) {
   }, [t, queryClient]);
 
   useEffect(() => {
+    const checkAppConfigDirFallback = async () => {
+      try {
+        const fallback = await invoke<{
+          configured: string;
+          effective: string;
+        } | null>("get_app_config_dir_fallback");
+        if (!fallback) return;
+        toast.warning(t("migration.configDirMissingTitle"), {
+          description: t("migration.configDirMissingDescription", {
+            configured: fallback.configured,
+            effective: fallback.effective,
+          }),
+          duration: Infinity,
+          closeButton: true,
+          action: {
+            label: t("migration.configDirMissingRetry"),
+            onClick: () => {
+              invoke("restart_app").catch((error: unknown) => {
+                console.error("[App] Failed to restart app:", error);
+              });
+            },
+          },
+        });
+      } catch (error) {
+        console.error("[App] Failed to check app config dir status:", error);
+      }
+    };
+
+    void checkAppConfigDirFallback();
+  }, [t]);
+
+  useEffect(() => {
     const checkSettingsLoadFailure = async () => {
       try {
         const failure = await invoke<{

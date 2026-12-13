@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
+use std::sync::OnceLock;
 use tauri_plugin_store::StoreExt;
 
 use crate::error::AppError;
@@ -8,69 +8,99 @@ use crate::error::AppError;
 /// Store 中的键名
 const STORE_KEY_APP_CONFIG_DIR: &str = "app_config_dir_override";
 
-/// 缓存当前的 app_config_dir 覆盖路径，避免存储 AppHandle
-static APP_CONFIG_DIR_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+/// 启动时解析一次的 app_config_dir 覆盖路径。
+///
+/// 只在 bootstrap 阶段写入一次（[`init_app_config_dir_override`]），之后整个会话保持不变：
+/// 数据库、备份、Skills 等目录因此始终位于同一个根目录下。修改覆盖配置只写入 Store，
+/// 需重启后生效。
+static APP_CONFIG_DIR_OVERRIDE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-fn override_cache() -> &'static RwLock<Option<PathBuf>> {
-    APP_CONFIG_DIR_OVERRIDE.get_or_init(|| RwLock::new(None))
+/// 获取本次会话生效的 app_config_dir 覆盖路径（bootstrap 之前为 None）
+pub fn get_app_config_dir_override() -> Option<PathBuf> {
+    APP_CONFIG_DIR_OVERRIDE.get().cloned().flatten()
 }
 
-fn update_cached_override(value: Option<PathBuf>) {
-    if let Ok(mut guard) = override_cache().write() {
-        *guard = value;
+/// Store 中配置的覆盖目录
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfiguredOverride {
+    /// 未配置
+    None,
+    /// 已配置，且目录存在
+    Present(PathBuf),
+    /// 已配置，但目录当前不存在（未挂载的外部/网络盘等）
+    Missing(PathBuf),
+}
+
+impl ConfiguredOverride {
+    /// 配置的路径（无论是否存在）
+    pub fn configured_path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::None => None,
+            Self::Present(path) | Self::Missing(path) => Some(path),
+        }
+    }
+
+    /// 启动时据此生效的覆盖目录：仅当目录存在时生效
+    fn effective(&self) -> Option<PathBuf> {
+        match self {
+            Self::Present(path) => Some(path.clone()),
+            Self::None | Self::Missing(_) => None,
+        }
     }
 }
 
-/// 获取缓存中的 app_config_dir 覆盖路径
-pub fn get_app_config_dir_override() -> Option<PathBuf> {
-    override_cache().read().ok()?.clone()
+/// 解析 Store 中的原始值（不触碰任何缓存）
+fn parse_configured_override(value: Option<Value>) -> ConfiguredOverride {
+    match value {
+        Some(Value::String(path_str)) => {
+            let path_str = path_str.trim();
+            if path_str.is_empty() {
+                return ConfiguredOverride::None;
+            }
+            let path = resolve_path(path_str);
+            if path.exists() {
+                ConfiguredOverride::Present(path)
+            } else {
+                ConfiguredOverride::Missing(path)
+            }
+        }
+        Some(_) => {
+            log::warn!("Store 中的 {STORE_KEY_APP_CONFIG_DIR} 类型不正确，应为字符串");
+            ConfiguredOverride::None
+        }
+        None => ConfiguredOverride::None,
+    }
 }
 
-fn read_override_from_store(app: &tauri::AppHandle) -> Option<PathBuf> {
+/// 从 Store 读取配置的覆盖目录。只读：不改变本次会话生效的目录。
+pub fn read_configured_override(app: &tauri::AppHandle) -> ConfiguredOverride {
     let store = match app.store_builder("app_paths.json").build() {
         Ok(store) => store,
         Err(e) => {
             log::warn!("无法创建 Store: {e}");
-            return None;
+            return ConfiguredOverride::None;
         }
     };
-
-    match store.get(STORE_KEY_APP_CONFIG_DIR) {
-        Some(Value::String(path_str)) => {
-            let path_str = path_str.trim();
-            if path_str.is_empty() {
-                return None;
-            }
-
-            let path = resolve_path(path_str);
-
-            if !path.exists() {
-                log::warn!(
-                    "Store 中配置的 app_config_dir 不存在: {path:?}\n\
-                     将使用默认路径。"
-                );
-                return None;
-            }
-
-            log::info!("使用 Store 中的 app_config_dir: {path:?}");
-            Some(path)
-        }
-        Some(_) => {
-            log::warn!("Store 中的 {STORE_KEY_APP_CONFIG_DIR} 类型不正确，应为字符串");
-            None
-        }
-        None => None,
-    }
+    parse_configured_override(store.get(STORE_KEY_APP_CONFIG_DIR))
 }
 
-/// 从 Store 刷新 app_config_dir 覆盖值并更新缓存
-pub fn refresh_app_config_dir_override(app: &tauri::AppHandle) -> Option<PathBuf> {
-    let value = read_override_from_store(app);
-    update_cached_override(value.clone());
-    value
+/// bootstrap 专用：从 Store 解析覆盖目录并冻结为本次会话的生效值。
+///
+/// 返回解析结果，供调用方在日志系统就绪后记录，并在目录缺失时通过 init status 告知前端。
+/// 重复调用不会改变已冻结的值。
+pub(crate) fn init_app_config_dir_override(app: &tauri::AppHandle) -> ConfiguredOverride {
+    let configured = read_configured_override(app);
+    freeze_override_in(&APP_CONFIG_DIR_OVERRIDE, &configured);
+    configured
 }
 
-/// 写入 app_config_dir 到 Tauri Store
+fn freeze_override_in(cell: &OnceLock<Option<PathBuf>>, configured: &ConfiguredOverride) {
+    let _ = cell.set(configured.effective());
+}
+
+/// 写入 app_config_dir 到 Tauri Store。
+///
+/// 只持久化配置，不改变本次会话生效的目录（需重启后生效）。
 pub fn set_app_config_dir_to_store(
     app: &tauri::AppHandle,
     path: Option<&str>,
@@ -80,28 +110,20 @@ pub fn set_app_config_dir_to_store(
         .build()
         .map_err(|e| AppError::Message(format!("创建 Store 失败: {e}")))?;
 
-    match path {
-        Some(p) => {
-            let trimmed = p.trim();
-            if !trimmed.is_empty() {
-                store.set(STORE_KEY_APP_CONFIG_DIR, Value::String(trimmed.to_string()));
-                log::info!("已将 app_config_dir 写入 Store: {trimmed}");
-            } else {
-                store.delete(STORE_KEY_APP_CONFIG_DIR);
-                log::info!("已从 Store 中删除 app_config_dir 配置");
-            }
+    match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(trimmed) => {
+            store.set(STORE_KEY_APP_CONFIG_DIR, Value::String(trimmed.to_string()));
+            log::info!("已将 app_config_dir 写入 Store（重启后生效）: {trimmed}");
         }
         None => {
             store.delete(STORE_KEY_APP_CONFIG_DIR);
-            log::info!("已从 Store 中删除 app_config_dir 配置");
+            log::info!("已从 Store 中删除 app_config_dir 配置（重启后生效）");
         }
     }
 
     store
         .save()
         .map_err(|e| AppError::Message(format!("保存 Store 失败: {e}")))?;
-
-    refresh_app_config_dir_override(app);
     Ok(())
 }
 
@@ -111,11 +133,57 @@ fn resolve_path(raw: &str) -> PathBuf {
 }
 
 /// 从旧的 settings.json 迁移 app_config_dir 到 Store
-pub fn migrate_app_config_dir_from_settings(app: &tauri::AppHandle) -> Result<(), AppError> {
+pub fn migrate_app_config_dir_from_settings(_app: &tauri::AppHandle) -> Result<(), AppError> {
     // app_config_dir 已从 settings.json 移除，此函数保留但不再执行迁移
     // 如果用户在旧版本设置过 app_config_dir，需要在 Store 中手动配置
     log::info!("app_config_dir 迁移功能已移除，请在设置中重新配置");
-
-    let _ = refresh_app_config_dir_override(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_configured_override_reports_missing_dir_instead_of_dropping_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("not-mounted");
+
+        assert_eq!(
+            parse_configured_override(Some(Value::String(
+                dir.path().to_string_lossy().to_string()
+            ))),
+            ConfiguredOverride::Present(dir.path().to_path_buf())
+        );
+        let parsed =
+            parse_configured_override(Some(Value::String(missing.to_string_lossy().to_string())));
+        assert_eq!(parsed, ConfiguredOverride::Missing(missing.clone()));
+        // 缺失的目录仍被报告为“已配置”，前端保存时不会把它当成未配置而删除
+        assert_eq!(parsed.configured_path(), Some(&missing));
+        assert_eq!(parsed.effective(), None);
+        assert_eq!(
+            parse_configured_override(Some(Value::String("  ".into()))),
+            ConfiguredOverride::None
+        );
+        assert_eq!(
+            parse_configured_override(Some(Value::Bool(true))),
+            ConfiguredOverride::None
+        );
+        assert_eq!(parse_configured_override(None), ConfiguredOverride::None);
+    }
+
+    #[test]
+    fn effective_override_is_frozen_after_bootstrap() {
+        let cell: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let first = tempfile::tempdir().expect("tempdir");
+        let second = tempfile::tempdir().expect("tempdir");
+
+        freeze_override_in(&cell, &ConfiguredOverride::Present(first.path().into()));
+        // 之后的 Store 变化（setter 写入新目录 / 清空 / 目录缺失）都不会改变生效值
+        freeze_override_in(&cell, &ConfiguredOverride::Present(second.path().into()));
+        freeze_override_in(&cell, &ConfiguredOverride::None);
+        freeze_override_in(&cell, &ConfiguredOverride::Missing(second.path().into()));
+
+        assert_eq!(cell.get().cloned().flatten(), Some(first.path().into()));
+    }
 }

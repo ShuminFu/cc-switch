@@ -2537,7 +2537,10 @@
     "settingsLoadFailedNoBackup": "CC Switch 正在使用預設設定執行，在你確認重設前不會儲存任何變更。原始檔案保持不變：{{path}}",
     "settingsLoadFailedReset": "重設設定",
     "settingsResetSuccess": "設定已重設為預設值",
-    "settingsResetFailed": "重設設定失敗"
+    "settingsResetFailed": "重設設定失敗",
+    "configDirMissingTitle": "找不到資料目錄",
+    "configDirMissingDescription": "設定的資料目錄 {{configured}} 目前無法使用（可能尚未掛載）。本次工作階段將使用預設目錄 {{effective}}，你的設定未被修改。",
+    "configDirMissingRetry": "重新啟動以重試"
   },
   "agents": {
     "title": "Agent"

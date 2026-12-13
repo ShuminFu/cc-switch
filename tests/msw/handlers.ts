@@ -46,6 +46,9 @@ export const handlers = [
     success(null),
   ),
   http.post(`${TAURI_ENDPOINT}/get_settings_load_failure`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_app_config_dir_fallback`, () =>
+    success(null),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_providers`, async ({ request }) => {
     const { app } = await withJson<{ app: AppId }>(request);
     return success(getProviders(app));

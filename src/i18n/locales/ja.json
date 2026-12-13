@@ -2537,7 +2537,10 @@
     "settingsLoadFailedNoBackup": "CC Switch はデフォルト設定で動作中です。リセットするまで変更は保存されません。元のファイルはそのまま残しています：{{path}}",
     "settingsLoadFailedReset": "設定をリセット",
     "settingsResetSuccess": "設定をデフォルトにリセットしました",
-    "settingsResetFailed": "設定のリセットに失敗しました"
+    "settingsResetFailed": "設定のリセットに失敗しました",
+    "configDirMissingTitle": "データフォルダが見つかりません",
+    "configDirMissingDescription": "設定されたデータフォルダ {{configured}} を利用できません（まだマウントされていない可能性があります）。このセッションではデフォルトのフォルダ {{effective}} を使用します。設定は変更されていません。",
+    "configDirMissingRetry": "再起動して再試行"
   },
   "agents": {
     "title": "エージェント"

@@ -2537,7 +2537,10 @@
     "settingsLoadFailedNoBackup": "CC Switch is running with default settings and will not save changes until you reset. The original file was left untouched: {{path}}",
     "settingsLoadFailedReset": "Reset settings",
     "settingsResetSuccess": "Settings were reset to defaults",
-    "settingsResetFailed": "Failed to reset settings"
+    "settingsResetFailed": "Failed to reset settings",
+    "configDirMissingTitle": "Data folder not found",
+    "configDirMissingDescription": "The configured data folder {{configured}} is not available (it may not be mounted yet). CC Switch is using the default folder {{effective}} for this session; nothing was changed in your settings.",
+    "configDirMissingRetry": "Restart to retry"
   },
   "agents": {
     "title": "Agents"

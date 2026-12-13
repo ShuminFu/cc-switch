@@ -277,9 +277,11 @@ pub fn run() {
         .setup(|app| {
             let _ = rustls::crypto::ring::default_provider().install_default();
 
-            // 预先刷新 Store 覆盖配置，确保后续路径读取正确（日志/数据库等）
-            app_store::refresh_app_config_dir_override(app.handle());
-            panic_hook::init_app_config_dir(crate::config::get_app_config_dir());
+            // 启动时解析一次 Store 覆盖配置并冻结本次会话的配置目录（日志/数据库/备份/Skills 共用）。
+            // 解析结果在日志系统就绪后再记录。
+            let configured_app_dir = app_store::init_app_config_dir_override(app.handle());
+            let effective_app_dir = crate::config::freeze_app_config_dir();
+            panic_hook::init_app_config_dir(effective_app_dir.clone());
             #[cfg(target_os = "windows")]
             set_windows_app_user_model_id(app.handle());
 
@@ -335,6 +337,28 @@ pub fn run() {
             // 也能向前端推送 `usage-log-recorded`。
             // 放在日志系统初始化之后，确保 init 的日志能正常输出。
             usage_events::init(app.handle().clone());
+
+            match &configured_app_dir {
+                app_store::ConfiguredOverride::Missing(configured) => {
+                    log::warn!(
+                        "配置的数据目录不存在（可能尚未挂载）: {}，本次会话改用默认目录: {}",
+                        configured.display(),
+                        effective_app_dir.display()
+                    );
+                    crate::init_status::set_app_config_dir_fallback(
+                        crate::init_status::AppConfigDirFallbackPayload {
+                            configured: configured.display().to_string(),
+                            effective: effective_app_dir.display().to_string(),
+                        },
+                    );
+                }
+                app_store::ConfiguredOverride::Present(_) => {
+                    log::info!("使用配置的数据目录: {}", effective_app_dir.display());
+                }
+                app_store::ConfiguredOverride::None => {
+                    log::info!("使用默认数据目录: {}", effective_app_dir.display());
+                }
+            }
 
             // 清理超过 24 小时的残留 provider 终端启动文件（含 API 密钥）
             std::thread::spawn(crate::commands::cleanup_stale_provider_launch_files);
@@ -1199,6 +1223,7 @@ pub fn run() {
             commands::get_migration_result,
             commands::get_skills_migration_result,
             commands::get_settings_load_failure,
+            commands::get_app_config_dir_fallback,
             commands::reset_settings_after_load_failure,
             commands::get_app_config_path,
             commands::open_app_config_folder,

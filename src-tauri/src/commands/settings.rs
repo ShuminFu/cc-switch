@@ -375,13 +375,17 @@ pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>
 }
 
 /// 获取 app_config_dir 覆盖配置 (从 Store)
+///
+/// 返回 Store 中配置的目录（即使当前不存在），只读，不改变本次会话生效的目录。
+/// 目录缺失时仍返回配置值，避免前端保存时把它当作“未配置”而删除。
 #[tauri::command]
 pub async fn get_app_config_dir_override(app: AppHandle) -> Result<Option<String>, String> {
-    Ok(crate::app_store::refresh_app_config_dir_override(&app)
+    Ok(crate::app_store::read_configured_override(&app)
+        .configured_path()
         .map(|p| p.to_string_lossy().to_string()))
 }
 
-/// 设置 app_config_dir 覆盖配置 (到 Store)
+/// 设置 app_config_dir 覆盖配置 (到 Store)，重启后生效
 #[tauri::command]
 pub async fn set_app_config_dir_override(
     app: AppHandle,

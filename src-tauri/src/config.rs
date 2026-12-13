@@ -192,8 +192,28 @@ pub fn get_claude_settings_path() -> PathBuf {
     settings
 }
 
+/// 启动时冻结的应用配置目录（见 [`freeze_app_config_dir`]）
+static FROZEN_APP_CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// bootstrap 专用：在解析完覆盖目录后调用一次，把本次会话的应用配置目录固定下来。
+///
+/// 之后 [`get_app_config_dir`] 始终返回该值，数据库、备份、Skills SSOT 等目录因此
+/// 在整个会话中共用同一个根目录（运行期修改覆盖配置需重启生效）。
+pub(crate) fn freeze_app_config_dir() -> PathBuf {
+    FROZEN_APP_CONFIG_DIR
+        .get_or_init(resolve_app_config_dir)
+        .clone()
+}
+
 /// 获取应用配置目录路径 (~/.cc-switch)
 pub fn get_app_config_dir() -> PathBuf {
+    if let Some(frozen) = FROZEN_APP_CONFIG_DIR.get() {
+        return frozen.clone();
+    }
+    resolve_app_config_dir()
+}
+
+fn resolve_app_config_dir() -> PathBuf {
     if let Some(custom) = crate::app_store::get_app_config_dir_override() {
         return custom;
     }

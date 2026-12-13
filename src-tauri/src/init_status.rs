@@ -36,6 +36,37 @@ pub fn get_init_error() -> Option<InitErrorPayload> {
 }
 
 // ============================================================
+// 配置目录回退状态
+// ============================================================
+
+/// 配置的数据目录在启动时不存在，本次会话改用默认目录
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfigDirFallbackPayload {
+    /// 配置（但缺失）的目录
+    pub configured: String,
+    /// 本次会话实际使用的目录
+    pub effective: String,
+}
+
+static APP_CONFIG_DIR_FALLBACK: OnceLock<RwLock<Option<AppConfigDirFallbackPayload>>> =
+    OnceLock::new();
+
+fn app_config_dir_fallback_cell() -> &'static RwLock<Option<AppConfigDirFallbackPayload>> {
+    APP_CONFIG_DIR_FALLBACK.get_or_init(|| RwLock::new(None))
+}
+
+pub fn set_app_config_dir_fallback(payload: AppConfigDirFallbackPayload) {
+    if let Ok(mut guard) = app_config_dir_fallback_cell().write() {
+        *guard = Some(payload);
+    }
+}
+
+pub fn get_app_config_dir_fallback() -> Option<AppConfigDirFallbackPayload> {
+    app_config_dir_fallback_cell().read().ok()?.clone()
+}
+
+// ============================================================
 // 迁移结果状态
 // ============================================================
 
