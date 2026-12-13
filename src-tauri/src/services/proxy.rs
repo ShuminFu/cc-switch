@@ -171,10 +171,13 @@ impl ProxyService {
 
     #[cfg(test)]
     fn apply_claude_takeover_fields(config: &mut Value, proxy_url: &str) {
-        Self::apply_claude_takeover_fields_with_policy(
+        // 必须在 remove/insert 前 snapshot：避免读到自己刚写入的接管别名。
+        let takeover_model_fields = Self::build_claude_takeover_model_fields(config);
+        Self::apply_claude_takeover_fields_with_policy_and_models(
             config,
             proxy_url,
             ClaudeTakeoverAuthPolicy::PreserveExistingOrAuthToken,
+            takeover_model_fields,
         );
     }
 
@@ -199,22 +202,6 @@ impl ProxyService {
         } else {
             Self::build_claude_takeover_model_fields(config)
         };
-
-        Self::apply_claude_takeover_fields_with_policy_and_models(
-            config,
-            proxy_url,
-            auth_policy,
-            takeover_model_fields,
-        );
-    }
-
-    fn apply_claude_takeover_fields_with_policy(
-        config: &mut Value,
-        proxy_url: &str,
-        auth_policy: ClaudeTakeoverAuthPolicy,
-    ) {
-        // 必须在 remove/insert 前 snapshot：避免读到自己刚写入的接管别名。
-        let takeover_model_fields = Self::build_claude_takeover_model_fields(config);
 
         Self::apply_claude_takeover_fields_with_policy_and_models(
             config,
@@ -677,100 +664,6 @@ impl ProxyService {
             .map_err(|e| format!("保存动态代理端口失败: {e}"))
     }
 
-    async fn start_before_takeover_if_ephemeral_port(&self) -> Result<bool, String> {
-        let config = self
-            .db
-            .get_proxy_config()
-            .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
-        if config.listen_port != 0 || self.is_running().await {
-            return Ok(false);
-        }
-
-        self.start().await?;
-        Ok(true)
-    }
-
-    /// 启动代理服务器（带 Live 配置接管）
-    pub async fn start_with_takeover(&self) -> Result<ProxyServerInfo, String> {
-        // 1. 备份各应用的 Live 配置
-        self.backup_live_configs().await?;
-
-        // 2. 同步 Live 配置中的 Token 到数据库（确保代理能读到最新的 Token）
-        if let Err(e) = self.sync_live_to_providers().await {
-            // 同步失败时尚未写入接管配置，但备份可能包含敏感信息，尽量清理
-            if let Err(clean_err) = self.db.delete_all_live_backups().await {
-                log::warn!("清理 Live 备份失败: {clean_err}");
-            }
-            return Err(e);
-        }
-
-        // 端口 0 需要先启动代理拿到 OS 分配的真实端口，否则接管 Live 配置会写出 :0。
-        let started_proxy_before_takeover =
-            match self.start_before_takeover_if_ephemeral_port().await {
-                Ok(started) => started,
-                Err(e) => {
-                    if let Err(clean_err) = self.db.delete_all_live_backups().await {
-                        log::warn!("清理 Live 备份失败: {clean_err}");
-                    }
-                    return Err(e);
-                }
-            };
-
-        // 3. 在写入接管配置之前先落盘接管标志：
-        //    这样即使在接管过程中断电/kill，下次启动也能检测到并自动恢复。
-        if let Err(e) = self.db.set_live_takeover_active(true).await {
-            if let Err(clean_err) = self.db.delete_all_live_backups().await {
-                log::warn!("清理 Live 备份失败: {clean_err}");
-            }
-            if started_proxy_before_takeover {
-                let _ = self.stop().await;
-            }
-            return Err(format!("设置接管状态失败: {e}"));
-        }
-
-        // 4. 接管各应用的 Live 配置（写入代理地址，清空 Token）
-        if let Err(e) = self.takeover_live_configs().await {
-            // 接管失败（可能是部分写入），尝试恢复原始配置；若恢复失败则保留标志与备份，等待下次启动自动恢复。
-            log::error!("接管 Live 配置失败，尝试恢复原始配置: {e}");
-            match self.restore_live_configs().await {
-                Ok(()) => {
-                    let _ = self.db.set_live_takeover_active(false).await;
-                    let _ = self.db.delete_all_live_backups().await;
-                }
-                Err(restore_err) => {
-                    log::error!("恢复原始配置失败，将保留备份以便下次启动恢复: {restore_err}");
-                }
-            }
-            if started_proxy_before_takeover {
-                let _ = self.stop().await;
-            }
-            return Err(e);
-        }
-
-        // 5. 启动代理服务器
-        match self.start().await {
-            Ok(info) => Ok(info),
-            Err(e) => {
-                // 启动失败，恢复原始配置
-                log::error!("代理启动失败，尝试恢复原始配置: {e}");
-                match self.restore_live_configs().await {
-                    Ok(()) => {
-                        let _ = self.db.set_live_takeover_active(false).await;
-                        let _ = self.db.delete_all_live_backups().await;
-                    }
-                    Err(restore_err) => {
-                        log::error!("恢复原始配置失败，将保留备份以便下次启动恢复: {restore_err}");
-                    }
-                }
-                if started_proxy_before_takeover {
-                    let _ = self.stop().await;
-                }
-                Err(e)
-            }
-        }
-    }
-
     /// 获取各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
     pub async fn get_takeover_status(&self) -> Result<ProxyTakeoverStatus, String> {
         // 从 proxy_config.enabled 读取（优先），兼容旧的 live_backup 备份检测
@@ -901,12 +794,9 @@ impl ProxyService {
                 .set_takeover_enabled(app_type_str, true)
                 .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"))?;
 
-            // 7) 兼容旧逻辑：写入 any-of 标志（失败不影响功能）
-            let _ = self.db.set_live_takeover_active(true).await;
-
             self.refresh_active_target_from_current_provider(&app).await;
 
-            // 8) Warn if the current provider is official (risk of account ban via proxy)
+            // 7) Warn if the current provider is official (risk of account ban via proxy)
             if let Ok(Some(current_id)) =
                 crate::settings::get_effective_current_provider(&self.db, &app)
             {
@@ -968,21 +858,16 @@ impl ProxyService {
             .await
             .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
 
-        // 5) 若无其它接管，更新旧标志，并停止代理服务
-        // 检查是否还有其它 app 的 enabled = true
+        // 5) 若无其它 app 的 enabled = true，停止代理服务
         let any_enabled = self
             .db
             .is_live_takeover_active()
             .await
             .map_err(|e| format!("检查接管状态失败: {e}"))?;
 
-        if !any_enabled {
-            let _ = self.db.set_live_takeover_active(false).await;
-
-            if self.is_running().await {
-                // 此时没有任何 app 处于接管状态，停止服务即可
-                let _ = self.stop().await;
-            }
+        if !any_enabled && self.is_running().await {
+            // 此时没有任何 app 处于接管状态，停止服务即可
+            let _ = self.stop().await;
         }
 
         Ok(())
@@ -1016,9 +901,6 @@ impl ProxyService {
         // 4) 清除该应用的健康状态
         futures::executor::block_on(self.db.clear_provider_health_for_app(app_type_str))
             .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
-
-        // 5) 清旧标志
-        let _ = futures::executor::block_on(self.db.set_live_takeover_active(false));
 
         Ok(())
     }
@@ -1300,31 +1182,6 @@ impl ProxyService {
         Ok(())
     }
 
-    async fn sync_live_to_providers(&self) -> Result<(), String> {
-        if let Ok(live_config) = self.read_claude_live() {
-            self.sync_live_config_to_provider(&AppType::Claude, &live_config)
-                .await?;
-        }
-
-        if let Ok(live_config) = self.read_codex_live() {
-            self.sync_live_config_to_provider(&AppType::Codex, &live_config)
-                .await?;
-        }
-
-        if let Ok(live_config) = self.read_gemini_live() {
-            self.sync_live_config_to_provider(&AppType::Gemini, &live_config)
-                .await?;
-        }
-
-        if let Ok(live_config) = self.read_grok_live() {
-            self.sync_live_config_to_provider(&AppType::GrokBuild, &live_config)
-                .await?;
-        }
-
-        log::info!("Live 配置 Token 同步完成");
-        Ok(())
-    }
-
     /// 停止代理服务器
     pub async fn stop(&self) -> Result<(), String> {
         if let Some(server) = self.server.write().await.take() {
@@ -1366,13 +1223,7 @@ impl ProxyService {
         // 2. 恢复原始 Live 配置
         self.restore_live_configs().await?;
 
-        // 3. 清除 proxy_config 表中的接管状态（兼容旧版）
-        self.db
-            .set_live_takeover_active(false)
-            .await
-            .map_err(|e| format!("清除接管状态失败: {e}"))?;
-
-        // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
+        // 3. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
         for app_type in ["claude", "codex", "gemini", "grokbuild"] {
             if let Ok(config) = self.db.get_proxy_config_for_app(app_type).await {
                 if config.enabled {
@@ -1383,13 +1234,13 @@ impl ProxyService {
             }
         }
 
-        // 5. 删除备份
+        // 4. 删除备份
         self.db
             .delete_all_live_backups()
             .await
             .map_err(|e| format!("删除备份失败: {e}"))?;
 
-        // 6. 重置健康状态（让健康徽章恢复为正常）
+        // 5. 重置健康状态（让健康徽章恢复为正常）
         self.db
             .clear_all_provider_health()
             .await
@@ -1432,72 +1283,6 @@ impl ProxyService {
         Ok(())
     }
 
-    /// 备份各应用的 Live 配置
-    async fn backup_live_configs(&self) -> Result<(), String> {
-        // Claude
-        if let Ok(config) = self.read_claude_live() {
-            // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽。
-            // 否则下次 start_with_takeover 在异常历史状态下（Live 已是占位符）再次
-            // 调用本函数，会用代理配置覆盖一个原本正常的备份；之后 stop 恢复时
-            // 即便走到备份路径也会把代理占位符再写回 Live，永久卡在 127.0.0.1:15721。
-            if Self::live_has_proxy_placeholder_for_app(&AppType::Claude, &config) {
-                log::warn!("claude Live 已被代理接管，不备份（避免把代理配置固化进备份槽）；下次 stop 会从 SSOT 重建 Live");
-            } else {
-                let json_str = serde_json::to_string(&config)
-                    .map_err(|e| format!("序列化 Claude 配置失败: {e}"))?;
-                self.db
-                    .save_live_backup("claude", &json_str)
-                    .await
-                    .map_err(|e| format!("备份 Claude 配置失败: {e}"))?;
-            }
-        }
-
-        // Codex
-        if let Ok(config) = self.read_codex_live() {
-            if Self::live_has_proxy_placeholder_for_app(&AppType::Codex, &config) {
-                log::warn!("codex Live 已被代理接管，不备份（避免把代理配置固化进备份槽）；下次 stop 会从 SSOT 重建 Live");
-            } else {
-                let json_str = serde_json::to_string(&config)
-                    .map_err(|e| format!("序列化 Codex 配置失败: {e}"))?;
-                self.db
-                    .save_live_backup("codex", &json_str)
-                    .await
-                    .map_err(|e| format!("备份 Codex 配置失败: {e}"))?;
-            }
-        }
-
-        // Gemini
-        if let Ok(config) = self.read_gemini_live() {
-            if Self::live_has_proxy_placeholder_for_app(&AppType::Gemini, &config) {
-                log::warn!("gemini Live 已被代理接管，不备份（避免把代理配置固化进备份槽）；下次 stop 会从 SSOT 重建 Live");
-            } else {
-                let json_str = serde_json::to_string(&config)
-                    .map_err(|e| format!("序列化 Gemini 配置失败: {e}"))?;
-                self.db
-                    .save_live_backup("gemini", &json_str)
-                    .await
-                    .map_err(|e| format!("备份 Gemini 配置失败: {e}"))?;
-            }
-        }
-
-        // Grok Build
-        if let Ok(config) = self.read_grok_live() {
-            if Self::live_has_proxy_placeholder_for_app(&AppType::GrokBuild, &config) {
-                log::warn!("grokbuild Live 已被代理接管，不备份；下次 stop 会从 SSOT 重建 Live");
-            } else {
-                let json_str = serde_json::to_string(&config)
-                    .map_err(|e| format!("序列化 Grok Build 配置失败: {e}"))?;
-                self.db
-                    .save_live_backup("grokbuild", &json_str)
-                    .await
-                    .map_err(|e| format!("备份 Grok Build 配置失败: {e}"))?;
-            }
-        }
-
-        log::info!("已备份所有应用的 Live 配置");
-        Ok(())
-    }
-
     /// 备份指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
     async fn backup_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
         let (app_type_str, config) = match app_type {
@@ -1508,8 +1293,9 @@ impl ProxyService {
             _ => return Err("该应用不支持代理功能".to_string()),
         };
 
-        // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽
-        // （见 backup_live_configs 中的注释）。
+        // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽。
+        // 否则在异常历史状态下（Live 已是占位符）再次备份，会用代理配置覆盖一个原本
+        // 正常的备份；之后 stop 恢复时会把代理占位符写回 Live，永久卡在代理地址上。
         if Self::live_has_proxy_placeholder_for_app(app_type, &config) {
             log::warn!(
                 "{app_type_str} Live 已被代理接管，不备份（避免把代理配置固化进备份槽）；下次 stop 会从 SSOT 重建 Live"
@@ -1581,71 +1367,11 @@ impl ProxyService {
         Ok(())
     }
 
-    /// 接管各应用的 Live 配置（写入代理地址）
-    ///
-    /// 代理服务器的路由已经根据 API 端点自动区分应用类型：
-    /// - `/v1/messages` → Claude
-    /// - `/v1/chat/completions`, `/v1/responses` → Codex
-    /// - `/v1beta/*` → Gemini
-    ///
-    /// 因此不需要在 URL 中添加应用前缀。
-    async fn takeover_live_configs(&self) -> Result<(), String> {
-        let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
-        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-
-        // Claude: 修改 ANTHROPIC_BASE_URL，使用占位符替代真实 Token（代理会注入真实 Token）
-        if let Ok(mut live_config) = self.read_claude_live() {
-            let claude_provider = self.require_current_provider_for_app(&AppType::Claude)?;
-            let claude_provider = self.claude_provider_with_effective_settings(&claude_provider)?;
-            Self::apply_claude_takeover_fields_for_provider(
-                &mut live_config,
-                &proxy_url,
-                &claude_provider,
-            );
-            self.write_claude_live(&live_config)?;
-            log::info!("Claude Live 配置已接管，代理地址: {proxy_url}");
-        }
-
-        // Codex: project the selected provider through the local Responses endpoint.
-        if let Ok(mut live_config) = self.read_codex_live() {
-            let codex_provider = self.require_current_provider_for_app(&AppType::Codex)?;
-            Self::apply_codex_takeover_fields_for_provider(
-                &mut live_config,
-                &proxy_codex_base_url,
-                &codex_provider,
-            )?;
-
-            self.write_codex_takeover_live_for_provider(&live_config, Some(&codex_provider))?;
-            log::info!("Codex Live 配置已接管，代理地址: {proxy_codex_base_url}");
-        }
-
-        // Gemini: 修改 GOOGLE_GEMINI_BASE_URL，使用占位符替代真实 Token（代理会注入真实 Token）
-        if let Ok(mut live_config) = self.read_gemini_live() {
-            if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                // 使用占位符，避免显示缺少 key 的警告
-                env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
-            } else {
-                live_config["env"] = json!({
-                    "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                    "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
-                });
-            }
-            self.write_gemini_live(&live_config)?;
-            log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
-        }
-
-        // Grok Build: keep its own provider namespace while reusing Responses forwarding.
-        if let Ok(mut live_config) = self.read_grok_live() {
-            Self::apply_grok_takeover_fields(&mut live_config, &proxy_grok_base_url)?;
-            self.write_grok_live(&live_config)?;
-            log::info!("Grok Build Live 配置已接管，代理地址: {proxy_grok_base_url}");
-        }
-
-        Ok(())
-    }
-
     /// 接管指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
+    ///
+    /// 代理服务器的路由已经根据 API 端点自动区分应用类型（`/v1/messages` → Claude，
+    /// `/v1/responses` 等 → Codex，`/v1beta/*` → Gemini），Grok Build 使用独立的
+    /// `/grokbuild/v1` 前缀。
     async fn takeover_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
         let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
@@ -1699,77 +1425,6 @@ impl ProxyService {
                 log::info!("Grok Build Live 配置已接管，代理地址: {proxy_grok_base_url}");
             }
             _ => return Err("该应用不支持代理功能".to_string()),
-        }
-
-        Ok(())
-    }
-
-    /// 接管指定应用的 Live 配置（尽力而为：配置不存在/读取失败则跳过）
-    async fn takeover_live_config_best_effort(&self, app_type: &AppType) -> Result<(), String> {
-        let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
-        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-
-        match app_type {
-            AppType::Claude => {
-                if let Ok(mut live_config) = self.read_claude_live() {
-                    let claude_provider = self
-                        .get_current_provider_for_app(&AppType::Claude)
-                        .ok()
-                        .flatten();
-                    if let Some(provider) = claude_provider.as_ref() {
-                        let provider = self.claude_provider_with_effective_settings(provider)?;
-                        Self::apply_claude_takeover_fields_for_provider(
-                            &mut live_config,
-                            &proxy_url,
-                            &provider,
-                        );
-                    } else {
-                        Self::apply_claude_takeover_fields_with_policy(
-                            &mut live_config,
-                            &proxy_url,
-                            ClaudeTakeoverAuthPolicy::PreserveExistingOrAuthToken,
-                        );
-                    }
-                    let _ = self.write_claude_live(&live_config);
-                }
-            }
-            AppType::Codex => {
-                if let Ok(mut live_config) = self.read_codex_live() {
-                    let codex_provider = self.require_current_provider_for_app(&AppType::Codex)?;
-                    Self::apply_codex_takeover_fields_for_provider(
-                        &mut live_config,
-                        &proxy_codex_base_url,
-                        &codex_provider,
-                    )?;
-
-                    self.write_codex_takeover_live_for_provider(
-                        &live_config,
-                        Some(&codex_provider),
-                    )?;
-                }
-            }
-            AppType::Gemini => {
-                if let Ok(mut live_config) = self.read_gemini_live() {
-                    if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                        env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                        env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
-                    } else {
-                        live_config["env"] = json!({
-                            "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                            "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
-                        });
-                    }
-
-                    let _ = self.write_gemini_live(&live_config);
-                }
-            }
-            AppType::GrokBuild => {
-                if let Ok(mut live_config) = self.read_grok_live() {
-                    Self::apply_grok_takeover_fields(&mut live_config, &proxy_grok_base_url)?;
-                    let _ = self.write_grok_live(&live_config);
-                }
-            }
-            _ => {}
         }
 
         Ok(())
@@ -2341,27 +1996,15 @@ impl ProxyService {
             .map_err(|e| format!("写入 Grok Build 配置失败: {e}"))
     }
 
-    /// 检查是否处于 Live 接管模式
-    pub async fn is_takeover_active(&self) -> Result<bool, String> {
-        let status = self.get_takeover_status().await?;
-        Ok(status.claude || status.codex || status.gemini || status.grokbuild)
-    }
-
     /// 从异常退出中恢复（启动时调用）
     ///
     /// 检测到 Live 备份残留时调用此方法。
-    /// 会恢复 Live 配置、清除接管标志、删除备份。
+    /// 会恢复 Live 配置并删除备份。
     pub async fn recover_from_crash(&self) -> Result<(), String> {
         // 1. 恢复 Live 配置
         self.restore_live_configs().await?;
 
-        // 2. 清除接管标志
-        self.db
-            .set_live_takeover_active(false)
-            .await
-            .map_err(|e| format!("清除接管状态失败: {e}"))?;
-
-        // 3. 删除备份
+        // 2. 删除备份
         self.db
             .delete_all_live_backups()
             .await
@@ -2491,7 +2134,7 @@ impl ProxyService {
 
     /// 从供应商配置更新 Live 备份（用于代理模式下的热切换）
     ///
-    /// 与 backup_live_configs() 不同，此方法从供应商的 settings_config 生成备份，
+    /// 与 backup_live_config_strict() 不同，此方法从供应商的 settings_config 生成备份，
     /// 而不是从 Live 文件读取（因为 Live 文件已被代理接管）。
     pub async fn update_live_backup_from_provider(
         &self,
@@ -3282,107 +2925,6 @@ impl ProxyService {
         }
     }
 
-    /// 获取代理配置
-    pub async fn get_config(&self) -> Result<ProxyConfig, String> {
-        self.db
-            .get_proxy_config()
-            .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))
-    }
-
-    /// 更新代理配置
-    pub async fn update_config(&self, config: &ProxyConfig) -> Result<(), String> {
-        // 记录旧配置用于判定是否需要重启
-        let previous = self
-            .db
-            .get_proxy_config()
-            .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
-
-        // 保存到数据库（保持 live_takeover_active 状态不变）
-        let mut new_config = config.clone();
-        new_config.live_takeover_active = previous.live_takeover_active;
-
-        self.db
-            .update_proxy_config(new_config.clone())
-            .await
-            .map_err(|e| format!("保存代理配置失败: {e}"))?;
-
-        // 检查服务器当前状态
-        let mut server_guard = self.server.write().await;
-        if server_guard.is_none() {
-            return Ok(());
-        }
-
-        // 判断是否需要重启（地址或端口变更）
-        let require_restart = new_config.listen_address != previous.listen_address
-            || new_config.listen_port != previous.listen_port;
-
-        if require_restart {
-            if let Some(server) = server_guard.take() {
-                server
-                    .stop()
-                    .await
-                    .map_err(|e| format!("重启前停止代理服务器失败: {e}"))?;
-            }
-
-            let app_handle = self.app_handle.read().await.clone();
-            let new_server = ProxyServer::new(new_config.clone(), self.db.clone(), app_handle);
-            let info = new_server
-                .start()
-                .await
-                .map_err(|e| format!("重启代理服务器失败: {e}"))?;
-            if let Err(e) = self
-                .persist_ephemeral_listen_port_if_needed(&new_config, info.port)
-                .await
-            {
-                let _ = new_server.stop().await;
-                return Err(e);
-            }
-
-            *server_guard = Some(new_server);
-            log::info!("代理配置已更新，服务器已自动重启应用最新配置");
-
-            // 如果当前存在任意 app 的 Live 接管，需要同步更新 Live 中的代理地址（否则客户端仍指向旧端口）
-            drop(server_guard);
-            if let Ok(takeover) = self.get_takeover_status().await {
-                let mut updated_any = false;
-
-                if takeover.claude {
-                    self.takeover_live_config_best_effort(&AppType::Claude)
-                        .await?;
-                    updated_any = true;
-                }
-                if takeover.codex {
-                    self.takeover_live_config_best_effort(&AppType::Codex)
-                        .await?;
-                    updated_any = true;
-                }
-                if takeover.gemini {
-                    self.takeover_live_config_best_effort(&AppType::Gemini)
-                        .await?;
-                    updated_any = true;
-                }
-                if takeover.grokbuild {
-                    self.takeover_live_config_best_effort(&AppType::GrokBuild)
-                        .await?;
-                    updated_any = true;
-                }
-
-                if updated_any {
-                    log::info!("已同步更新 Live 配置中的代理地址");
-                }
-            }
-
-            return Ok(());
-        } else if let Some(server) = server_guard.as_ref() {
-            server.apply_runtime_config(&new_config).await;
-            log::info!("代理配置已实时应用，无需重启代理服务器");
-        }
-
-        Ok(())
-    }
-
     /// 检查服务器是否正在运行
     pub async fn is_running(&self) -> bool {
         self.server.read().await.is_some()
@@ -3880,7 +3422,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn start_with_takeover_ephemeral_port_writes_actual_live_url() {
+    async fn takeover_with_ephemeral_port_writes_actual_live_url() {
         let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
@@ -3914,15 +3456,16 @@ mod tests {
             }))
             .expect("seed claude live config");
 
-        let info = service
-            .start_with_takeover()
+        service
+            .set_takeover_for_app("claude", true)
             .await
-            .expect("start proxy with takeover");
-        assert_ne!(info.port, 0, "OS should assign a concrete port");
+            .expect("enable claude takeover");
+        let port = service.get_status().await.expect("proxy status").port;
+        assert_ne!(port, 0, "OS should assign a concrete port");
 
         let stored_config = db.get_proxy_config().await.expect("read proxy config");
         assert_eq!(
-            stored_config.listen_port, info.port,
+            stored_config.listen_port, port,
             "resolved dynamic port should be persisted for DB-only proxy URL paths"
         );
 
@@ -3932,7 +3475,7 @@ mod tests {
             .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
             .and_then(|value| value.as_str())
             .expect("taken-over base url");
-        assert_eq!(base_url, format!("http://127.0.0.1:{}", info.port));
+        assert_eq!(base_url, format!("http://127.0.0.1:{port}"));
         assert!(
             !base_url.contains(":0"),
             "takeover must never write an unresolved :0 port"
@@ -7287,105 +6830,6 @@ requires_openai_auth = true
             backup_after.original_config, good_backup,
             "must not overwrite a good backup with a proxy placeholder"
         );
-    }
-
-    /// Regression: when ALL apps have Live=proxy-placeholder (worst-case
-    /// corrupted state), the bulk `backup_live_configs` path used by
-    /// `start_with_takeover` must skip every save — instead of overwriting
-    /// good backups with the proxy config.
-    #[tokio::test]
-    #[serial]
-    async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
-        let _home = TestHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-
-        let db = Arc::new(Database::memory().expect("init db"));
-        let service = ProxyService::new(db.clone());
-
-        // Seed good backups for all three apps
-        let good_backup = serde_json::to_string(&json!({
-            "env": {
-                "ANTHROPIC_AUTH_TOKEN": "real-token"
-            }
-        }))
-        .expect("serialize good backup");
-        db.save_live_backup("claude", &good_backup)
-            .await
-            .expect("seed claude backup");
-
-        let codex_good_backup = serde_json::to_string(&json!({
-            "auth": { "OPENAI_API_KEY": "real-codex-token" }
-        }))
-        .expect("serialize codex good backup");
-        db.save_live_backup("codex", &codex_good_backup)
-            .await
-            .expect("seed codex backup");
-
-        let gemini_good_backup = serde_json::to_string(&json!({
-            "env": { "GEMINI_API_KEY": "real-gemini-key" }
-        }))
-        .expect("serialize gemini good backup");
-        db.save_live_backup("gemini", &gemini_good_backup)
-            .await
-            .expect("seed gemini backup");
-
-        // Seed all three Live files with proxy placeholders
-        service
-            .write_claude_live(&json!({
-                "env": {
-                    "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
-                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
-                }
-            }))
-            .expect("seed claude live");
-        let codex_dir = crate::codex_config::get_codex_config_dir();
-        std::fs::create_dir_all(&codex_dir).expect("create codex dir");
-        std::fs::write(
-            crate::codex_config::get_codex_config_path(),
-            r#"model_provider = "custom"
-
-[model_providers.custom]
-name = "Custom"
-base_url = "http://127.0.0.1:15721/v1"
-wire_api = "chat"
-experimental_bearer_token = "PROXY_MANAGED"
-"#,
-        )
-        .expect("seed codex config.toml");
-        std::fs::write(
-            crate::codex_config::get_codex_auth_path(),
-            r#"{"OPENAI_API_KEY":"PROXY_MANAGED"}"#,
-        )
-        .expect("seed codex auth.json");
-        let gemini_env_path = crate::gemini_config::get_gemini_env_path();
-        if let Some(parent) = gemini_env_path.parent() {
-            std::fs::create_dir_all(parent).expect("create gemini dir");
-        }
-        std::fs::write(&gemini_env_path, "GEMINI_API_KEY=PROXY_MANAGED\n")
-            .expect("seed gemini env");
-
-        // Call bulk backup: must skip all three apps
-        service
-            .backup_live_configs()
-            .await
-            .expect("bulk backup should succeed (no-op when all live are placeholders)");
-
-        // All three good backups must still be intact
-        for (app_type, original) in [
-            ("claude", good_backup.as_str()),
-            ("codex", codex_good_backup.as_str()),
-            ("gemini", gemini_good_backup.as_str()),
-        ] {
-            let backup_after = db
-                .get_live_backup(app_type)
-                .await
-                .expect("get backup")
-                .expect("backup still exists");
-            assert_eq!(
-                backup_after.original_config, original,
-                "must not overwrite good backup for {app_type} with proxy placeholder"
-            );
-        }
     }
 
     fn grok_provider_config(base_url: &str, api_key: &str) -> Value {

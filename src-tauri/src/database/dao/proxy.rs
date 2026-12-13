@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use crate::error::AppError;
 use crate::proxy::types::*;
+use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 
 use super::super::{lock_conn, Database};
@@ -222,63 +223,69 @@ impl Database {
     }
 
     /// 获取应用级代理配置
+    ///
+    /// 行缺失时先按 schema seed 的 per-app 默认值补齐，再重新读取，
+    /// 保证返回的是该应用自己的默认值（如 Claude 的 max_retries = 6）。
     pub async fn get_proxy_config_for_app(
         &self,
         app_type: &str,
     ) -> Result<AppProxyConfig, AppError> {
-        // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
-        let app_type_owned = app_type.to_string();
-        let result = {
-            let conn = lock_conn!(self.conn);
-            conn.query_row(
-                "SELECT app_type, enabled, auto_failover_enabled,
-                        max_retries, streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                        circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                        circuit_error_rate_threshold, circuit_min_requests
-                 FROM proxy_config WHERE app_type = ?1",
-                [app_type],
-                |row| {
-                    Ok(AppProxyConfig {
-                        app_type: row.get(0)?,
-                        enabled: row.get::<_, i32>(1)? != 0,
-                        auto_failover_enabled: row.get::<_, i32>(2)? != 0,
-                        max_retries: row.get::<_, i32>(3)? as u32,
-                        streaming_first_byte_timeout: row.get::<_, i32>(4)? as u32,
-                        streaming_idle_timeout: row.get::<_, i32>(5)? as u32,
-                        non_streaming_timeout: row.get::<_, i32>(6)? as u32,
-                        circuit_failure_threshold: row.get::<_, i32>(7)? as u32,
-                        circuit_success_threshold: row.get::<_, i32>(8)? as u32,
-                        circuit_timeout_seconds: row.get::<_, i32>(9)? as u32,
-                        circuit_error_rate_threshold: row.get(10)?,
-                        circuit_min_requests: row.get::<_, i32>(11)? as u32,
-                    })
-                },
-            )
-        };
-        // conn 已在 block 结束时释放
-
-        match result {
-            Ok(config) => Ok(config),
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                // 如果不存在，创建默认配置
-                self.init_proxy_config_rows().await?;
-                Ok(AppProxyConfig {
-                    app_type: app_type_owned,
-                    enabled: false,
-                    auto_failover_enabled: false,
-                    max_retries: 3,
-                    streaming_first_byte_timeout: 60,
-                    streaming_idle_timeout: 120,
-                    non_streaming_timeout: 600,
-                    circuit_failure_threshold: 4,
-                    circuit_success_threshold: 2,
-                    circuit_timeout_seconds: 60,
-                    circuit_error_rate_threshold: 0.6,
-                    circuit_min_requests: 10,
-                })
-            }
-            Err(e) => Err(AppError::Database(e.to_string())),
+        if let Some(config) = self.query_proxy_config_for_app(app_type)? {
+            return Ok(config);
         }
+        self.init_proxy_config_rows().await?;
+        if let Some(config) = self.query_proxy_config_for_app(app_type)? {
+            return Ok(config);
+        }
+        // 不在 seed 列表中的 app_type：返回通用默认值
+        Ok(AppProxyConfig {
+            app_type: app_type.to_string(),
+            enabled: false,
+            auto_failover_enabled: false,
+            max_retries: 3,
+            streaming_first_byte_timeout: 60,
+            streaming_idle_timeout: 120,
+            non_streaming_timeout: 600,
+            circuit_failure_threshold: 4,
+            circuit_success_threshold: 2,
+            circuit_timeout_seconds: 60,
+            circuit_error_rate_threshold: 0.6,
+            circuit_min_requests: 10,
+        })
+    }
+
+    fn query_proxy_config_for_app(
+        &self,
+        app_type: &str,
+    ) -> Result<Option<AppProxyConfig>, AppError> {
+        // 连接锁只在本同步函数内持有，不跨 await
+        let conn = lock_conn!(self.conn);
+        conn.query_row(
+            "SELECT app_type, enabled, auto_failover_enabled,
+                    max_retries, streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                    circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                    circuit_error_rate_threshold, circuit_min_requests
+             FROM proxy_config WHERE app_type = ?1",
+            [app_type],
+            |row| {
+                Ok(AppProxyConfig {
+                    app_type: row.get(0)?,
+                    enabled: row.get::<_, i32>(1)? != 0,
+                    auto_failover_enabled: row.get::<_, i32>(2)? != 0,
+                    max_retries: row.get::<_, i32>(3)? as u32,
+                    streaming_first_byte_timeout: row.get::<_, i32>(4)? as u32,
+                    streaming_idle_timeout: row.get::<_, i32>(5)? as u32,
+                    non_streaming_timeout: row.get::<_, i32>(6)? as u32,
+                    circuit_failure_threshold: row.get::<_, i32>(7)? as u32,
+                    circuit_success_threshold: row.get::<_, i32>(8)? as u32,
+                    circuit_timeout_seconds: row.get::<_, i32>(9)? as u32,
+                    circuit_error_rate_threshold: row.get(10)?,
+                    circuit_min_requests: row.get::<_, i32>(11)? as u32,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| AppError::Database(e.to_string()))
     }
 
     /// 更新应用级调优项（重试、超时、熔断）。
@@ -523,13 +530,6 @@ impl Database {
             rusqlite::params![port as i32],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    /// 设置 Live 接管状态（兼容旧版本，更新 enabled 字段）
-    pub async fn set_live_takeover_active(&self, _active: bool) -> Result<(), AppError> {
-        // 不再使用此字段，由 enabled 字段替代
-        // 保留空实现以兼容旧代码
         Ok(())
     }
 
@@ -933,6 +933,27 @@ impl Database {
 mod tests {
     use crate::database::Database;
     use crate::error::AppError;
+
+    #[tokio::test]
+    async fn missing_app_row_falls_back_to_that_apps_seed_defaults() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM proxy_config WHERE app_type = 'claude'", [])
+            .unwrap();
+
+        let claude = db.get_proxy_config_for_app("claude").await?;
+        assert_eq!(claude.app_type, "claude");
+        assert_eq!(claude.max_retries, 6);
+        assert_eq!(claude.streaming_first_byte_timeout, 90);
+        assert_eq!(claude.circuit_failure_threshold, 8);
+
+        // the row is re-seeded, so a second read sees the same values
+        let again = db.get_proxy_config_for_app("claude").await?;
+        assert_eq!(again.max_retries, 6);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn saving_tuning_never_touches_takeover_or_failover_flags() -> Result<(), AppError> {

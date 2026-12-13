@@ -121,25 +121,6 @@ fn to_gemini_entry(id: &str, spec: &Value) -> Result<Value, AppError> {
     Ok(Value::Object(obj))
 }
 
-/// 将给定的启用 MCP 服务器映射写入到 Gemini settings.json 的 mcpServers 字段
-/// 仅覆盖 mcpServers，其他字段保持不变
-pub fn set_mcp_servers_map(
-    servers: &std::collections::HashMap<String, Value>,
-) -> Result<(), AppError> {
-    // JSONC-aware: comments and unrelated keys in settings.json survive the sync,
-    // and an unparsable file is reported instead of being overwritten.
-    let mut doc = JsoncDocument::load(&user_config_path())?;
-
-    let mut out: Map<String, Value> = Map::new();
-    for (id, spec) in servers.iter() {
-        out.insert(id.clone(), to_gemini_entry(id, spec)?);
-    }
-
-    doc.set_root_entry("mcpServers", &Value::Object(out))?;
-    doc.save()?;
-    Ok(())
-}
-
 /// 在 settings.json 的 mcpServers 中逐条编辑，其余条目原样保留（不做任何格式转换）。
 fn edit_mcp_servers(edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), AppError> {
     let mut doc = JsoncDocument::load(&user_config_path())?;
@@ -185,7 +166,6 @@ pub fn remove_mcp_server(id: &str) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     #[serial_test::serial]
@@ -202,12 +182,12 @@ mod tests {
         let existing = read_mcp_servers_map().expect("JSONC settings are readable");
         assert_eq!(existing["old"]["type"], "stdio");
 
-        let mut servers = HashMap::new();
-        servers.insert(
-            "fetch".to_string(),
-            serde_json::json!({ "type": "stdio", "command": "uvx", "args": ["mcp-server-fetch"] }),
-        );
-        set_mcp_servers_map(&servers).expect("sync into JSONC settings");
+        upsert_mcp_server(
+            "fetch",
+            &serde_json::json!({ "type": "stdio", "command": "uvx", "args": ["mcp-server-fetch"] }),
+        )
+        .expect("sync into JSONC settings");
+        remove_mcp_server("old").expect("remove from JSONC settings");
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("// my theme"), "{text}");
@@ -225,7 +205,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ broken").unwrap();
 
-        assert!(set_mcp_servers_map(&HashMap::new()).is_err());
+        assert!(upsert_mcp_server("x", &serde_json::json!({ "command": "x" })).is_err());
         assert!(read_mcp_servers_map().is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
     }
@@ -281,12 +261,11 @@ mod tests {
             &serde_json::json!({ "type": "stdio", "command": "uvx" }),
         )
         .unwrap();
-        let mut map = HashMap::new();
-        map.insert(
-            "other".to_string(),
-            serde_json::json!({ "type": "stdio", "command": "node" }),
-        );
-        set_mcp_servers_map(&map).unwrap();
+        upsert_mcp_server(
+            "other",
+            &serde_json::json!({ "type": "stdio", "command": "node" }),
+        )
+        .unwrap();
         upsert_mcp_server(
             "fetch",
             &serde_json::json!({ "type": "stdio", "command": "uvx" }),

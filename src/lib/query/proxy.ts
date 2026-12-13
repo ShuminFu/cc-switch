@@ -6,7 +6,6 @@ import type { GlobalProxyConfig, FailoverTuning } from "@/types/proxy";
 import {
   failoverKeys,
   invalidateProxyState,
-  providerKeys,
   proxyKeys,
 } from "@/lib/query/keys";
 
@@ -20,28 +19,6 @@ export function useProxyStatus() {
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
     refetchInterval: 5000, // 每 5 秒刷新一次
-  });
-}
-
-/**
- * 检查代理服务器是否运行
- */
-export function useIsProxyRunning() {
-  return useQuery({
-    queryKey: proxyKeys.running,
-    queryFn: () => proxyApi.isProxyRunning(),
-    refetchInterval: 2000,
-  });
-}
-
-/**
- * 检查是否处于接管模式
- */
-export function useIsLiveTakeoverActive() {
-  return useQuery({
-    queryKey: proxyKeys.liveTakeoverActive,
-    queryFn: () => proxyApi.isLiveTakeoverActive(),
-    refetchInterval: 2000,
   });
 }
 
@@ -103,69 +80,6 @@ export function useSetProxyTakeoverForApp() {
       });
     },
   });
-}
-
-/**
- * 代理模式下切换供应商
- */
-export function useSwitchProxyProvider() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  return useMutation({
-    mutationFn: ({
-      appType,
-      providerId,
-    }: {
-      appType: string;
-      providerId: string;
-    }) => proxyApi.switchProxyProvider(appType, providerId),
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: proxyKeys.status });
-      queryClient.invalidateQueries({
-        queryKey: providerKeys.list(variables.appType),
-      });
-    },
-    onError: (error: Error) => {
-      toast.error(t("proxy.switchFailed", { error: error.message }));
-    },
-  });
-}
-
-// ========== Legacy 代理配置 Hooks (兼容) ==========
-
-/**
- * 获取代理配置（旧版）
- */
-export function useProxyConfig() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  const { data: config, isLoading } = useQuery({
-    queryKey: proxyKeys.config,
-    queryFn: () => proxyApi.getProxyConfig(),
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: proxyApi.updateProxyConfig,
-    onSuccess: () => {
-      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      queryClient.invalidateQueries({ queryKey: proxyKeys.config });
-      queryClient.invalidateQueries({ queryKey: proxyKeys.status });
-    },
-    onError: (error: Error) => {
-      toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
-      );
-    },
-  });
-
-  return {
-    config,
-    isLoading,
-    updateConfig: updateMutation.mutateAsync,
-    isUpdating: updateMutation.isPending,
-  };
 }
 
 // ========== v3+ 全局/应用级配置 Hooks ==========

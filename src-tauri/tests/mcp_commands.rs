@@ -4,9 +4,9 @@ use std::fs;
 use serde_json::json;
 
 use cc_switch_lib::{
-    get_claude_mcp_path, get_claude_mcp_status, get_claude_settings_path,
-    import_default_config_test_hook, read_claude_mcp_config, update_settings, AppError,
-    AppSettings, AppType, McpApps, McpServer, McpService, MultiAppConfig,
+    get_claude_mcp_path, get_claude_settings_path, import_default_config_test_hook,
+    update_settings, AppError, AppSettings, AppType, McpApps, McpServer, McpService,
+    MultiAppConfig,
 };
 
 #[path = "support.rs"]
@@ -983,20 +983,9 @@ fn custom_claude_dir_read_only_mcp_queries_do_not_create_profile() {
         "custom profile should start without a live MCP file"
     );
 
-    let status =
-        futures::executor::block_on(get_claude_mcp_status()).expect("get Claude MCP status");
-    assert_eq!(
-        status.user_config_path,
-        expected_mcp_path.to_string_lossy(),
-        "status should report the custom profile MCP path"
-    );
-    assert!(
-        !status.user_config_exists,
-        "status should report missing custom profile MCP file"
-    );
-    let text =
-        futures::executor::block_on(read_claude_mcp_config()).expect("read Claude MCP config");
-    assert_eq!(text, None, "missing custom profile should read as None");
+    let state = create_test_state().expect("create test state");
+    let imported = McpService::import_from_claude(&state).expect("import from Claude");
+    assert_eq!(imported, 0, "missing custom profile should import nothing");
     assert!(
         !expected_mcp_path.exists(),
         "read-only MCP queries should not copy or create the custom profile"
@@ -1491,4 +1480,103 @@ fn import_conflict_keeps_gemini_entry_and_is_reported() {
         gemini["mcpServers"]["filesystem"],
         json!({ "command": "npx", "args": ["fs", "/work/b"], "timeout": 300000 })
     );
+}
+
+fn codex_server(id: &str, command: &str) -> McpServer {
+    McpServer {
+        id: id.into(),
+        name: id.into(),
+        server: json!({ "type": "stdio", "command": command }),
+        apps: McpApps {
+            codex: true,
+            ..Default::default()
+        },
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    }
+}
+
+fn seed_codex_config(home: &std::path::Path, text: &str) -> std::path::PathBuf {
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir).expect("create codex dir");
+    let path = codex_dir.join("config.toml");
+    fs::write(&path, text).expect("seed config.toml");
+    path
+}
+
+/// Formerly covered through the removed legacy `sync_enabled_to_codex`: writing an MCP
+/// server through McpService must keep comments, top-level keys and unrelated tables.
+#[test]
+fn codex_mcp_upsert_preserves_comments_and_non_mcp_content() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let path = seed_codex_config(
+        home,
+        r#"# top-comment
+title = "keep-me"
+
+[profile]
+# profile-comment
+mode = "dev"
+"#,
+    );
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(&state, codex_server("echo", "echo")).expect("upsert server");
+
+    let text = fs::read_to_string(&path).expect("read config.toml");
+    assert!(text.contains("# top-comment"), "{text}");
+    assert!(text.contains("# profile-comment"), "{text}");
+    assert!(text.contains("title = \"keep-me\""), "{text}");
+    assert!(text.contains("[profile]"), "{text}");
+    assert!(text.contains("[mcp_servers.echo]"), "{text}");
+    assert!(text.contains("command = \"echo\""), "{text}");
+    assert!(!text.contains("[mcp.servers]"), "{text}");
+
+    McpService::toggle_app(&state, "echo", AppType::Codex, false).expect("disable codex");
+    let text = fs::read_to_string(&path).expect("reread config.toml");
+    assert!(!text.contains("mcp_servers.echo"), "{text}");
+    assert!(text.contains("# top-comment"), "{text}");
+    assert!(text.contains("title = \"keep-me\""), "{text}");
+}
+
+#[test]
+fn codex_mcp_upsert_migrates_erroneous_mcp_dot_servers_table() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let path = seed_codex_config(
+        home,
+        r#"[mcp]
+other = "keep"
+
+[mcp.servers.stale]
+command = "old"
+"#,
+    );
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(&state, codex_server("echo", "echo")).expect("upsert server");
+
+    let text = fs::read_to_string(&path).expect("read config.toml");
+    assert!(text.contains("[mcp_servers.echo]"), "{text}");
+    assert!(!text.contains("[mcp.servers"), "{text}");
+    assert!(text.contains("other = \"keep\""), "{text}");
+}
+
+#[test]
+fn codex_mcp_upsert_leaves_invalid_toml_untouched_and_reports_codex() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let path = seed_codex_config(home, "invalid = [");
+
+    let state = create_test_state().expect("create test state");
+    let err = McpService::upsert_server(&state, codex_server("broken", "echo"))
+        .expect_err("invalid TOML must surface");
+    assert!(err.to_string().contains("codex"), "{err}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid = [");
 }

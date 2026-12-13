@@ -405,11 +405,6 @@ impl ProxyServer {
             .with_state(self.state.clone())
     }
 
-    /// 在不重启服务的情况下更新运行时配置
-    pub async fn apply_runtime_config(&self, config: &ProxyConfig) {
-        *self.state.config.write().await = config.clone();
-    }
-
     /// 热更新熔断器配置
     ///
     /// 将新配置应用到所有已创建的熔断器实例
