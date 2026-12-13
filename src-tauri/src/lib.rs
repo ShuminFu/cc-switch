@@ -599,7 +599,13 @@ pub fn run() {
                         &db_for_codex_history_migration,
                     ) {
                         Ok(outcome) => {
-                            if outcome.deferred_jsonl_files > 0 {
+                            if outcome.failed_items > 0 {
+                                log::warn!(
+                                    "✗ Codex history provider bucket migration skipped {} failing item(s) (will retry on next startup): {:?}",
+                                    outcome.failed_items,
+                                    outcome.failures
+                                );
+                            } else if outcome.deferred_jsonl_files > 0 {
                                 log::info!(
                                     "○ Codex history provider bucket migration deferred {} active rollout file(s); will retry on next startup",
                                     outcome.deferred_jsonl_files
@@ -624,7 +630,13 @@ pub fn run() {
                         &db_for_codex_history_migration,
                     ) {
                         Ok(outcome) => {
-                            if let Some(reason) = outcome.skipped_reason {
+                            if !outcome.failed_provider_ids.is_empty() {
+                                log::warn!(
+                                    "✗ Codex provider template bucket migration skipped provider(s) {:?}: {:?}",
+                                    outcome.failed_provider_ids,
+                                    outcome.failures
+                                );
+                            } else if let Some(reason) = outcome.skipped_reason {
                                 log::debug!("○ Codex provider template bucket migration skipped: {reason}");
                             } else if !outcome.migrated_provider_ids.is_empty() {
                                 log::info!(
@@ -642,7 +654,13 @@ pub fn run() {
                     // 中途失败）时在启动期重试；函数内部自门控，开关关闭时直接跳过。
                     match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket() {
                         Ok(outcome) => {
-                            if let Some(reason) = outcome.skipped_reason {
+                            if outcome.failed_items > 0 {
+                                log::warn!(
+                                    "✗ Codex official history unify migration skipped {} failing item(s) (will retry on next startup): {:?}",
+                                    outcome.failed_items,
+                                    outcome.failures
+                                );
+                            } else if let Some(reason) = outcome.skipped_reason {
                                 log::debug!("○ Codex official history unify migration skipped: {reason}");
                             } else {
                                 log::info!(
@@ -1237,6 +1255,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::has_codex_unify_history_backup,
+            commands::get_codex_history_migration_status,
             commands::restore_codex_unified_history,
             commands::get_rectifier_config,
             commands::set_rectifier_config,

@@ -30,6 +30,16 @@ export interface CodexUnifyHistoryRestoreResult {
   skippedReason?: string;
 }
 
+/** Pending / failed items from the latest Codex history migrations. */
+export interface CodexHistoryMigrationStatus {
+  /** Rollouts deferred because Codex may still be writing them */
+  pendingItems: number;
+  /** Rollouts, state DBs or stored providers that failed to migrate */
+  failedItems: number;
+  /** The first few failure messages */
+  failures: string[];
+}
+
 export interface WebDavSyncResult {
   status: string;
 }
@@ -64,6 +74,11 @@ export const settingsApi = {
   /** 按迁移备份账本把当时迁入共享桶的官方会话还原回 openai 桶（幂等） */
   async restoreCodexUnifiedHistory(): Promise<CodexUnifyHistoryRestoreResult> {
     return await invoke("restore_codex_unified_history");
+  },
+
+  /** Pending / failed counts from the latest Codex history migrations (retried on next startup) */
+  async getCodexHistoryMigrationStatus(): Promise<CodexHistoryMigrationStatus> {
+    return await invoke("get_codex_history_migration_status");
   },
 
   async restart(): Promise<boolean> {

@@ -140,6 +140,9 @@ vi.mock("@/hooks/useImportExport", () => ({
 vi.mock("@/lib/api", () => ({
   settingsApi: {
     restart: vi.fn().mockResolvedValue(true),
+    getCodexHistoryMigrationStatus: vi
+      .fn()
+      .mockResolvedValue({ pendingItems: 0, failedItems: 0, failures: [] }),
   },
 }));
 

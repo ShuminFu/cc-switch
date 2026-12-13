@@ -33,6 +33,10 @@ const OFFICIAL_UNIFY_RESTORE_BACKUP_NAME: &str = "codex-official-history-unify-r
 const STATE_DB_ID_CHUNK: usize = 500;
 /// `skipped_reason` when some rollouts were deferred and no completion marker was written.
 const DEFERRED_ACTIVE_SESSIONS: &str = "deferred_active_sessions";
+/// `skipped_reason` when some items failed and no completion marker was written.
+const PARTIAL_FAILURE: &str = "partial_failure";
+/// How many failure messages an outcome keeps (the count covers all of them).
+const MAX_REPORTED_FAILURES: usize = 5;
 
 /// 串行化官方历史的迁移与还原：开启迁移（启动重试 + 设置保存后台任务）和
 /// 关闭还原可能在毫秒级先后被触发，对同一批 jsonl / state DB 双向改写。
@@ -107,13 +111,119 @@ pub struct CodexHistoryProviderBucketMigrationOutcome {
     pub migrated_state_rows: usize,
     /// Rollouts left for a later run because Codex may still be writing them.
     pub deferred_jsonl_files: usize,
+    /// Rollouts / state DBs that could not be migrated this run (all of them counted).
+    pub failed_items: usize,
+    /// The first [`MAX_REPORTED_FAILURES`] failure messages.
+    pub failures: Vec<String>,
     pub skipped_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct CodexProviderTemplateBucketMigrationOutcome {
     pub migrated_provider_ids: Vec<String>,
+    /// Stored providers whose template could not be migrated (e.g. invalid TOML).
+    pub failed_provider_ids: Vec<String>,
+    /// The first [`MAX_REPORTED_FAILURES`] failure messages.
+    pub failures: Vec<String>,
     pub skipped_reason: Option<String>,
+}
+
+/// Failure tally shared by the per-item migration loops: counts every failure
+/// but keeps only the first few messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct MigrationFailures {
+    count: usize,
+    messages: Vec<String>,
+}
+
+impl MigrationFailures {
+    fn record(&mut self, item: &str, err: &AppError) {
+        log::warn!("Codex history migration skipped {item}: {err}");
+        self.count += 1;
+        if self.messages.len() < MAX_REPORTED_FAILURES {
+            self.messages.push(format!("{item}: {err}"));
+        }
+    }
+
+    fn merge(&mut self, other: MigrationFailures) {
+        self.count += other.count;
+        for message in other.messages {
+            if self.messages.len() < MAX_REPORTED_FAILURES {
+                self.messages.push(message);
+            }
+        }
+    }
+}
+
+/// Result of the most recent run of each Codex history migration in this
+/// process, so the settings UI can show pending / failed items instead of
+/// leaving them only in the log.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexHistoryMigrationStatus {
+    /// Rollouts deferred because Codex may still be writing them.
+    pub pending_items: usize,
+    /// Rollouts, state DBs or stored providers that failed to migrate.
+    pub failed_items: usize,
+    /// The first few failure messages across all migrations.
+    pub failures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MigrationKind {
+    ThirdPartyBucket,
+    ProviderTemplate,
+    OfficialUnify,
+}
+
+static LAST_MIGRATION_STATUS: std::sync::Mutex<[(usize, MigrationFailures); 3]> =
+    std::sync::Mutex::new([
+        (
+            0,
+            MigrationFailures {
+                count: 0,
+                messages: Vec::new(),
+            },
+        ),
+        (
+            0,
+            MigrationFailures {
+                count: 0,
+                messages: Vec::new(),
+            },
+        ),
+        (
+            0,
+            MigrationFailures {
+                count: 0,
+                messages: Vec::new(),
+            },
+        ),
+    ]);
+
+fn record_migration_status(kind: MigrationKind, pending: usize, failures: &MigrationFailures) {
+    let mut status = LAST_MIGRATION_STATUS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    status[kind as usize] = (pending, failures.clone());
+}
+
+/// Pending / failed counts from the latest run of each Codex history migration.
+pub fn codex_history_migration_status() -> CodexHistoryMigrationStatus {
+    let status = LAST_MIGRATION_STATUS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut result = CodexHistoryMigrationStatus::default();
+    for (pending, failures) in status.iter() {
+        result.pending_items += pending;
+        result.failed_items += failures.count;
+        for message in &failures.messages {
+            if result.failures.len() < MAX_REPORTED_FAILURES {
+                result.failures.push(message.clone());
+            }
+        }
+    }
+    result
 }
 
 pub fn maybe_migrate_codex_third_party_history_provider_bucket(
@@ -146,20 +256,34 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
 
     let backup_root = migration_backup_root(MIGRATION_NAME);
     let codex_dir = get_codex_config_dir();
-    let jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let mut jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
     let migrated_jsonl_files = jsonl.migrated;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
+    let (migrated_state_rows, state_failures) =
+        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root);
+    jsonl.failures.merge(state_failures);
+    record_migration_status(
+        MigrationKind::ThirdPartyBucket,
+        jsonl.deferred,
+        &jsonl.failures,
+    );
 
     let source_provider_ids_vec: Vec<String> = source_provider_ids.iter().cloned().collect();
-    if jsonl.deferred > 0 {
-        // No completion marker: the next startup retries the deferred rollouts.
+    if jsonl.deferred > 0 || jsonl.failures.count > 0 {
+        // No completion marker: the next startup retries the deferred / failed
+        // items (already migrated ones are left unchanged by the rerun).
+        let reason = if jsonl.failures.count > 0 {
+            PARTIAL_FAILURE
+        } else {
+            DEFERRED_ACTIVE_SESSIONS
+        };
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             source_provider_ids: source_provider_ids_vec,
             migrated_jsonl_files,
             migrated_state_rows,
             deferred_jsonl_files: jsonl.deferred,
-            skipped_reason: Some(DEFERRED_ACTIVE_SESSIONS.to_string()),
+            failed_items: jsonl.failures.count,
+            failures: jsonl.failures.messages,
+            skipped_reason: Some(reason.to_string()),
         });
     }
     crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
@@ -178,6 +302,8 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
         migrated_jsonl_files,
         migrated_state_rows,
         deferred_jsonl_files: 0,
+        failed_items: 0,
+        failures: Vec::new(),
         skipped_reason: None,
     })
 }
@@ -194,6 +320,22 @@ pub fn maybe_migrate_codex_provider_template_bucket(
 
     let backup_root = migration_backup_root(MIGRATION_NAME);
     let outcome = migrate_codex_provider_templates_to_custom(db, &backup_root)?;
+    record_migration_status(
+        MigrationKind::ProviderTemplate,
+        0,
+        &MigrationFailures {
+            count: outcome.failed_provider_ids.len(),
+            messages: outcome.failures.clone(),
+        },
+    );
+    if !outcome.failed_provider_ids.is_empty() {
+        // No completion marker: once the user fixes the provider, a later run
+        // migrates it (already migrated templates are left unchanged).
+        return Ok(CodexProviderTemplateBucketMigrationOutcome {
+            skipped_reason: Some(PARTIAL_FAILURE.to_string()),
+            ..outcome
+        });
+    }
     crate::settings::mark_codex_provider_template_migrated(CodexProviderTemplateMigration {
         completed_at: Utc::now().to_rfc3339(),
         migrated_provider_ids: outcome.migrated_provider_ids.clone(),
@@ -251,10 +393,16 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     let source_provider_ids: BTreeSet<String> =
         std::iter::once(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()).collect();
     let backup_root = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
-    let jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let mut jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
     let migrated_jsonl_files = jsonl.migrated;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
+    let (migrated_state_rows, state_failures) =
+        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root);
+    jsonl.failures.merge(state_failures);
+    record_migration_status(
+        MigrationKind::OfficialUnify,
+        jsonl.deferred,
+        &jsonl.failures,
+    );
     // 备份代际记录来源目录，restore 据此只取当前目录的账本。
     write_backup_generation_meta(&backup_root, &codex_dir_key)?;
 
@@ -263,9 +411,18 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
         migrated_jsonl_files,
         migrated_state_rows,
         deferred_jsonl_files: jsonl.deferred,
+        failed_items: jsonl.failures.count,
+        failures: jsonl.failures.messages,
         skipped_reason: None,
     };
-    if jsonl.deferred > 0 {
+    if outcome.failed_items > 0 {
+        // No completion marker: the next startup retries the failed items.
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some(PARTIAL_FAILURE.to_string()),
+            ..outcome
+        });
+    }
+    if outcome.deferred_jsonl_files > 0 {
         // No completion marker: the next startup retries the deferred rollouts.
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some(DEFERRED_ACTIVE_SESSIONS.to_string()),
@@ -420,7 +577,14 @@ fn restore_codex_official_history_inner(
             rewrite_codex_session_file_lines(&file_path, codex_dir, restore_backup_root, |line| {
                 session_meta_restore_target(line, &official_session_ids)
             })?;
-        // "custom" -> "openai" has the same length, so restore always patches in place.
+        // "custom" -> "openai" has the same length, so restore always patches in
+        // place; Deferred here only means the file changed while it was read.
+        if rewrite == SessionFileRewrite::Deferred {
+            return Err(AppError::Message(format!(
+                "Codex session file changed during restore: {}",
+                file_path.display()
+            )));
+        }
         if matches!(
             rewrite,
             SessionFileRewrite::PatchedInPlace | SessionFileRewrite::Replaced
@@ -687,6 +851,8 @@ fn migrate_codex_provider_templates_to_custom(
 ) -> Result<CodexProviderTemplateBucketMigrationOutcome, AppError> {
     let providers = db.get_all_providers("codex")?;
     let mut migrated_provider_ids = Vec::new();
+    let mut failures = MigrationFailures::default();
+    let mut failed_provider_ids = Vec::new();
 
     for (_, provider) in providers {
         if provider.category.as_deref() == Some("official")
@@ -704,9 +870,14 @@ fn migrate_codex_provider_templates_to_custom(
             continue;
         };
 
-        let Some(migrated_config_text) = migrate_provider_config_template_to_custom(config_text)?
-        else {
-            continue;
+        let migrated_config_text = match migrate_provider_config_template_to_custom(config_text) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(err) => {
+                failures.record(&format!("provider {}", provider.id), &err);
+                failed_provider_ids.push(provider.id);
+                continue;
+            }
         };
 
         let mut settings = provider.settings_config.clone();
@@ -717,14 +888,25 @@ fn migrate_codex_provider_templates_to_custom(
             );
             continue;
         };
-        backup_provider_settings_config(&provider.id, &provider.settings_config, backup_root)?;
         obj.insert("config".to_string(), Value::String(migrated_config_text));
-        db.update_provider_settings_config("codex", &provider.id, &settings)?;
-        migrated_provider_ids.push(provider.id);
+        let migrated =
+            backup_provider_settings_config(&provider.id, &provider.settings_config, backup_root)
+                .and_then(|()| {
+                    db.update_provider_settings_config("codex", &provider.id, &settings)
+                });
+        match migrated {
+            Ok(()) => migrated_provider_ids.push(provider.id),
+            Err(err) => {
+                failures.record(&format!("provider {}", provider.id), &err);
+                failed_provider_ids.push(provider.id);
+            }
+        }
     }
 
     Ok(CodexProviderTemplateBucketMigrationOutcome {
         migrated_provider_ids,
+        failed_provider_ids,
+        failures: failures.messages,
         skipped_reason: None,
     })
 }
@@ -984,19 +1166,22 @@ fn rewrite_legacy_provider_profile_refs(doc: &mut DocumentMut, source_provider_i
 }
 
 /// Per-run tally of rollout files touched by a jsonl migration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct JsonlMigrationCounts {
     migrated: usize,
-    /// Files that need a longer provider id but were written to recently (Codex
-    /// may still be appending); left untouched so a later run can retry them.
+    /// Files that need a longer provider id but were written to recently, or
+    /// that changed while being read (Codex may still be appending); left
+    /// untouched so a later run can retry them.
     deferred: usize,
+    /// Files that could not be read or written; the run continues past them.
+    failures: MigrationFailures,
 }
 
 fn migrate_codex_jsonl_files(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
-) -> Result<JsonlMigrationCounts, AppError> {
+) -> JsonlMigrationCounts {
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
@@ -1009,15 +1194,18 @@ fn migrate_codex_jsonl_files(
             codex_dir,
             &source_provider_ids,
             backup_root,
-        )? {
-            SessionFileRewrite::Unchanged => {}
-            SessionFileRewrite::PatchedInPlace | SessionFileRewrite::Replaced => {
+        ) {
+            Ok(SessionFileRewrite::Unchanged) => {}
+            Ok(SessionFileRewrite::PatchedInPlace | SessionFileRewrite::Replaced) => {
                 counts.migrated += 1
             }
-            SessionFileRewrite::Deferred => counts.deferred += 1,
+            Ok(SessionFileRewrite::Deferred) => counts.deferred += 1,
+            Err(err) => counts
+                .failures
+                .record(&file_path.display().to_string(), &err),
         }
     }
-    Ok(counts)
+    counts
 }
 
 fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>, depth: u8, max_depth: u8) {
@@ -1110,7 +1298,14 @@ fn rewrite_codex_session_file_lines(
 ) -> Result<SessionFileRewrite, AppError> {
     use std::io::{BufRead, BufReader};
 
-    let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
+    let metadata_before = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        // Deleted after the directory scan: nothing left to migrate.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SessionFileRewrite::Unchanged)
+        }
+        Err(e) => return Err(AppError::io(path, e)),
+    };
     let modified_before = metadata_before.modified().ok();
     let len_before = metadata_before.len();
 
@@ -1164,9 +1359,14 @@ fn rewrite_codex_session_file_lines(
         }
     }
 
-    ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
+    // A file written to since it was read is busy: leave it for a later run.
+    if !codex_session_file_unchanged(path, modified_before, len_before)? {
+        return Ok(SessionFileRewrite::Deferred);
+    }
     backup_codex_jsonl_file(path, codex_dir, backup_root)?;
-    ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
+    if !codex_session_file_unchanged(path, modified_before, len_before)? {
+        return Ok(SessionFileRewrite::Deferred);
+    }
 
     match in_place {
         Some(writes) => {
@@ -1256,19 +1456,14 @@ fn find_model_provider_literal(line: &str, new_id: &str) -> Option<(usize, usize
     None
 }
 
-fn ensure_codex_session_file_unchanged(
+/// Whether the file still has the mtime and length seen before it was read.
+fn codex_session_file_unchanged(
     path: &Path,
     modified_before: Option<SystemTime>,
     len_before: u64,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let metadata_after = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
-    if metadata_after.modified().ok() != modified_before || metadata_after.len() != len_before {
-        return Err(AppError::Message(format!(
-            "Codex session file changed during migration: {}",
-            path.display()
-        )));
-    }
-    Ok(())
+    Ok(metadata_after.modified().ok() == modified_before && metadata_after.len() == len_before)
 }
 
 /// New `model_provider` for a `session_meta` line whose provider is one of
@@ -1298,18 +1493,22 @@ fn migrate_codex_state_dbs(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
-) -> Result<usize, AppError> {
+) -> (usize, MigrationFailures) {
     let config_text = read_codex_config_text().unwrap_or_default();
     let mut migrated = 0;
+    let mut failures = MigrationFailures::default();
     for db_path in codex_state_db_paths(codex_dir, &config_text) {
-        migrated += migrate_codex_state_db_provider_bucket(
+        match migrate_codex_state_db_provider_bucket(
             &db_path,
             codex_dir,
             source_provider_ids,
             backup_root,
-        )?;
+        ) {
+            Ok(changed) => migrated += changed,
+            Err(err) => failures.record(&db_path.display().to_string(), &err),
+        }
     }
-    Ok(migrated)
+    (migrated, failures)
 }
 
 fn migrate_codex_state_db_provider_bucket(
@@ -1679,8 +1878,7 @@ base_url = "https://proxy.example/v1"
         .expect("write session");
 
         let migrated_jsonl =
-            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
-                .expect("migrate jsonl");
+            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
         assert_eq!(migrated_jsonl.migrated, 1);
         let session_text = fs::read_to_string(&session_path).expect("read session");
         assert_eq!(
@@ -1847,8 +2045,7 @@ base_url = "https://proxy.example/v1"
         .expect("write session");
 
         let migrated_jsonl =
-            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
-                .expect("migrate jsonl");
+            migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
         assert_eq!(migrated_jsonl.migrated, 1);
         let session_text = fs::read_to_string(&session_path).expect("read session");
         assert_eq!(
@@ -1867,8 +2064,7 @@ base_url = "https://proxy.example/v1"
             .exists());
 
         // 第二次执行应当无事可做（幂等）
-        let rerun = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
-            .expect("rerun migrate jsonl");
+        let rerun = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
         assert_eq!(rerun, JsonlMigrationCounts::default());
 
         let state_db_path = codex_dir.join(CODEX_STATE_DB_FILENAME);
@@ -2270,13 +2466,13 @@ base_url = "https://proxy.example/v1"
             "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"aws\"}}\n";
         let (codex_dir, path, backup_root) = write_rollout(dir.path(), "rollout.jsonl", original);
 
-        let counts = migrate_codex_jsonl_files(&codex_dir, &source_ids(&["aws"]), &backup_root)
-            .expect("migrate");
+        let counts = migrate_codex_jsonl_files(&codex_dir, &source_ids(&["aws"]), &backup_root);
         assert_eq!(
             counts,
             JsonlMigrationCounts {
                 migrated: 0,
-                deferred: 1
+                deferred: 1,
+                failures: MigrationFailures::default(),
             }
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
@@ -2290,8 +2486,7 @@ base_url = "https://proxy.example/v1"
             .unwrap()
             .set_modified(old)
             .unwrap();
-        let counts = migrate_codex_jsonl_files(&codex_dir, &source_ids(&["aws"]), &backup_root)
-            .expect("migrate idle");
+        let counts = migrate_codex_jsonl_files(&codex_dir, &source_ids(&["aws"]), &backup_root);
         assert_eq!(counts.migrated, 1);
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -2353,8 +2548,7 @@ base_url = "https://proxy.example/v1"
             &codex_dir,
             &source_ids(&[OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID]),
             &backup_root,
-        )
-        .expect("migrate");
+        );
         assert_eq!(counts.migrated, 1);
 
         let appended = "{\"type\":\"response_item\",\"payload\":{\"text\":\"after\"}}\n";
@@ -2389,8 +2583,7 @@ base_url = "https://proxy.example/v1"
             &codex_dir,
             &source_ids(&["some-trusted-provider"]),
             &backup_root,
-        )
-        .expect("migrate jsonl");
+        );
 
         assert_eq!(changed, JsonlMigrationCounts::default());
         let next = fs::read_to_string(&path).expect("read session");
@@ -3018,5 +3211,161 @@ model_provider = "aihubmix"
 
         let ids = collect_source_model_provider_ids(&db).expect("collect ids");
         assert!(!ids.contains("my-local-relay"));
+    }
+
+    fn legacy_rollout(id: &str) -> String {
+        format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"model_provider\":\"rightcode\"}}}}\n"
+        )
+    }
+
+    #[test]
+    fn invalid_utf8_in_a_later_line_does_not_stop_the_run() {
+        let dir = tempdir().expect("tempdir");
+        let (codex_dir, first, backup_root) =
+            write_rollout(dir.path(), "a-rollout.jsonl", &legacy_rollout("s1"));
+        let (_, middle, _) = write_rollout(dir.path(), "b-rollout.jsonl", "");
+        let mut middle_bytes = legacy_rollout("s2").into_bytes();
+        // A rollout cut off mid-character by a crash.
+        middle_bytes
+            .extend_from_slice(b"{\"type\":\"response_item\",\"payload\":{\"text\":\"caf\xc3");
+        fs::write(&middle, &middle_bytes).unwrap();
+        let (_, last, _) = write_rollout(dir.path(), "c-rollout.jsonl", &legacy_rollout("s3"));
+
+        let counts =
+            migrate_codex_jsonl_files(&codex_dir, &source_ids(&["rightcode"]), &backup_root);
+        assert!(counts.failures.count <= 1, "{counts:?}");
+        assert_eq!(counts.migrated, 3, "{counts:?}");
+        for path in [&first, &last] {
+            assert!(fs::read_to_string(path)
+                .unwrap()
+                .contains("\"model_provider\":\"custom\""));
+        }
+        let middle_after = fs::read(&middle).unwrap();
+        assert_eq!(middle_after.len(), middle_bytes.len());
+        assert!(middle_after.ends_with(b"caf\xc3"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn failing_rollout_is_reported_and_others_still_migrate() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        let db = Database::memory().expect("memory db");
+        db.save_provider(
+            "codex",
+            &crate::provider::Provider::with_id(
+                "rightcode".to_string(),
+                "RightCode".to_string(),
+                serde_json::json!({ "auth": {}, "config": "" }),
+                None,
+            ),
+        )
+        .unwrap();
+        let session_dir = home.path().join(".codex/sessions/2026/07/01");
+        fs::create_dir_all(&session_dir).unwrap();
+        let first = session_dir.join("a-rollout.jsonl");
+        let last = session_dir.join("c-rollout.jsonl");
+        fs::write(&first, legacy_rollout("s1")).unwrap();
+        fs::write(&last, legacy_rollout("s3")).unwrap();
+        // A symlink loop: metadata fails with an error other than NotFound.
+        let broken = session_dir.join("b-rollout.jsonl");
+        std::os::unix::fs::symlink(&broken, &broken).unwrap();
+
+        let outcome = maybe_migrate_codex_third_party_history_provider_bucket(&db).unwrap();
+        assert_eq!(outcome.migrated_jsonl_files, 2);
+        assert_eq!(outcome.failed_items, 1);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(outcome.failures[0].contains("b-rollout.jsonl"));
+        assert_eq!(outcome.skipped_reason.as_deref(), Some(PARTIAL_FAILURE));
+        assert!(!crate::settings::is_codex_third_party_history_provider_bucket_migrated());
+        let status = codex_history_migration_status();
+        assert!(status.failed_items >= 1);
+
+        // Rerun after fixing the broken file: only it is left to migrate.
+        fs::remove_file(&broken).unwrap();
+        fs::write(&broken, legacy_rollout("s2")).unwrap();
+        let first_before = fs::read(&first).unwrap();
+        let outcome = maybe_migrate_codex_third_party_history_provider_bucket(&db).unwrap();
+        assert_eq!(outcome.migrated_jsonl_files, 1);
+        assert_eq!(outcome.failed_items, 0);
+        assert_eq!(outcome.skipped_reason, None);
+        assert_eq!(fs::read(&first).unwrap(), first_before);
+        assert!(crate::settings::is_codex_third_party_history_provider_bucket_migrated());
+        assert_eq!(codex_history_migration_status().failed_items, 0);
+    }
+
+    #[test]
+    fn rollout_changed_while_being_read_is_deferred_not_failed() {
+        let dir = tempdir().expect("tempdir");
+        let original = legacy_rollout("s1");
+        let (codex_dir, path, backup_root) = write_rollout(dir.path(), "rollout.jsonl", &original);
+        let appended = "{\"type\":\"response_item\",\"payload\":{}}\n";
+        let outcome = rewrite_codex_session_file_lines(&path, &codex_dir, &backup_root, |line| {
+            // Simulate Codex appending between the read and the write.
+            if line.contains("session_meta") {
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+                file.write_all(appended.as_bytes()).unwrap();
+            }
+            session_meta_provider_target(line, &HashSet::from(["rightcode".to_string()]))
+        })
+        .expect("busy file is not an error");
+        assert_eq!(outcome, SessionFileRewrite::Deferred);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{original}{appended}")
+        );
+    }
+
+    #[test]
+    fn invalid_toml_provider_template_is_skipped_and_reported() {
+        let db = Database::memory().expect("memory db");
+        db.save_provider(
+            "codex",
+            &Provider::with_id(
+                "broken".to_string(),
+                "Broken".to_string(),
+                serde_json::json!({ "auth": {}, "config": "model_provider = \"aihubmix\"\n[oops" }),
+                None,
+            ),
+        )
+        .expect("save broken");
+        db.save_provider(
+            "codex",
+            &Provider::with_id(
+                "legacy".to_string(),
+                "Legacy".to_string(),
+                serde_json::json!({
+                    "auth": {},
+                    "config": "model_provider = \"aihubmix\"\n\n[model_providers.aihubmix]\nname = \"AIHubMix\"\nbase_url = \"https://aihubmix.example/v1\"\n"
+                }),
+                None,
+            ),
+        )
+        .expect("save legacy");
+
+        let (outcome, _backup_dir) = migrate_provider_templates_for_test(&db);
+        assert_eq!(outcome.migrated_provider_ids, vec!["legacy".to_string()]);
+        assert_eq!(outcome.failed_provider_ids, vec!["broken".to_string()]);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(outcome.failures[0].contains("broken"));
+        let saved = db.get_provider_by_id("legacy", "codex").unwrap().unwrap();
+        assert!(saved.settings_config["config"]
+            .as_str()
+            .unwrap()
+            .contains("model_provider = \"custom\""));
+    }
+
+    #[test]
+    fn failure_tally_counts_all_but_keeps_first_messages() {
+        let mut failures = MigrationFailures::default();
+        for i in 0..(MAX_REPORTED_FAILURES + 3) {
+            failures.record(&format!("item{i}"), &AppError::Message("boom".into()));
+        }
+        assert_eq!(failures.count, MAX_REPORTED_FAILURES + 3);
+        assert_eq!(failures.messages.len(), MAX_REPORTED_FAILURES);
+        assert_eq!(failures.messages[0], "item0: boom");
     }
 }

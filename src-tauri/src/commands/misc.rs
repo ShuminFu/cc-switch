@@ -5726,3 +5726,11 @@ mod tests {
         );
     }
 }
+
+/// Pending / failed item counts from the latest Codex history migrations, so the
+/// settings UI can show them instead of leaving them only in the log.
+#[tauri::command]
+pub fn get_codex_history_migration_status(
+) -> crate::codex_history_migration::CodexHistoryMigrationStatus {
+    crate::codex_history_migration::codex_history_migration_status()
+}

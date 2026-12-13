@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { History, KeyRound } from "lucide-react";
 import { toast } from "sonner";
@@ -6,6 +6,7 @@ import type { SettingsFormState } from "@/hooks/useSettings";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { settingsApi } from "@/lib/api";
+import type { CodexHistoryMigrationStatus } from "@/lib/api/settings";
 
 interface CodexAuthSettingsProps {
   settings: SettingsFormState;
@@ -23,6 +24,21 @@ export function CodexAuthSettings({
   const [showEnableConfirm, setShowEnableConfirm] = useState(false);
   const [showDisableConfirm, setShowDisableConfirm] = useState(false);
   const [hasUnifyBackup, setHasUnifyBackup] = useState(false);
+  const [migrationStatus, setMigrationStatus] =
+    useState<CodexHistoryMigrationStatus | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    settingsApi
+      .getCodexHistoryMigrationStatus()
+      .then((status) => {
+        if (!cancelled) setMigrationStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleUnifyHistoryChange = (checked: boolean) => {
     if (checked) {
@@ -112,6 +128,20 @@ export function CodexAuthSettings({
         checked={settings.unifyCodexSessionHistory ?? false}
         onCheckedChange={handleUnifyHistoryChange}
       />
+
+      {migrationStatus &&
+        (migrationStatus.pendingItems > 0 ||
+          migrationStatus.failedItems > 0) && (
+          <p
+            className="text-xs text-amber-600 dark:text-amber-400"
+            title={migrationStatus.failures.join("\n") || undefined}
+          >
+            {t("settings.codexHistoryMigrationIncomplete", {
+              pending: migrationStatus.pendingItems,
+              failed: migrationStatus.failedItems,
+            })}
+          </p>
+        )}
 
       <ConfirmDialog
         isOpen={showEnableConfirm}
