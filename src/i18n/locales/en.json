@@ -1176,7 +1176,25 @@
       "notObject": "Must be a JSON object",
       "invalidToml": "Invalid TOML"
     },
-    "templateConfigInvalidJson": "The config JSON is invalid. Fix it before editing parameters."
+    "templateConfigInvalidJson": "The config JSON is invalid. Fix it before editing parameters.",
+    "validation": {
+      "invalidUrl": "Please enter a valid URL",
+      "jsonInvalid": "Config JSON format error",
+      "jsonErrorAtPosition": "JSON format error: {{detail}} (position {{position}})",
+      "jsonErrorAtLineColumn": "JSON format error: line {{line}}, column {{column}}",
+      "jsonErrorDetail": "JSON format error: {{detail}}",
+      "mustBeObject": "{{field}} must be a JSON object",
+      "invalidJsonField": "{{field}} has a JSON format error, please check the syntax",
+      "configParseFailed": "Config JSON could not be parsed, so the common config cannot be applied",
+      "fieldCommonSnippet": "Common config snippet",
+      "fieldExtractedConfig": "Extracted config",
+      "authJsonNotObject": "auth.json must be a JSON object",
+      "invalidJsonFormat": "Invalid JSON format",
+      "configNotObject": "Config must be a JSON object",
+      "tomlInvalid": "TOML format error",
+      "jsonErrorDetailAtLineColumn": "JSON format error: {{detail}} (line {{line}}, column {{column}})"
+    },
+    "deviceCodeExpired": "Device code expired. Please try again."
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",

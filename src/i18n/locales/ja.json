@@ -1176,7 +1176,25 @@
       "notObject": "JSON オブジェクトである必要があります",
       "invalidToml": "TOML の形式が正しくありません"
     },
-    "templateConfigInvalidJson": "設定 JSON が無効です。パラメーターを編集する前に修正してください。"
+    "templateConfigInvalidJson": "設定 JSON が無効です。パラメーターを編集する前に修正してください。",
+    "validation": {
+      "invalidUrl": "有効な URL を入力してください",
+      "jsonInvalid": "設定 JSON の形式が正しくありません",
+      "jsonErrorAtPosition": "JSON の形式エラー：{{detail}}（位置：{{position}}）",
+      "jsonErrorAtLineColumn": "JSON の形式エラー：{{line}} 行目、{{column}} 列目",
+      "jsonErrorDetail": "JSON の形式エラー：{{detail}}",
+      "mustBeObject": "{{field}}は JSON オブジェクトである必要があります",
+      "invalidJsonField": "{{field}}の JSON 形式が正しくありません。構文を確認してください",
+      "configParseFailed": "設定 JSON を解析できないため、共通設定を適用できません",
+      "fieldCommonSnippet": "共通設定スニペット",
+      "fieldExtractedConfig": "抽出された設定",
+      "authJsonNotObject": "auth.json は JSON オブジェクトである必要があります",
+      "invalidJsonFormat": "JSON の形式が正しくありません",
+      "configNotObject": "設定は JSON オブジェクトである必要があります",
+      "tomlInvalid": "TOML の形式が正しくありません",
+      "jsonErrorDetailAtLineColumn": "JSON の形式エラー：{{detail}}（{{line}} 行目、{{column}} 列目）"
+    },
+    "deviceCodeExpired": "デバイスコードの有効期限が切れました。もう一度お試しください。"
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",

@@ -1176,7 +1176,25 @@
       "notObject": "必须是 JSON 对象",
       "invalidToml": "TOML 格式错误"
     },
-    "templateConfigInvalidJson": "配置 JSON 格式错误，请先修正后再修改参数。"
+    "templateConfigInvalidJson": "配置 JSON 格式错误，请先修正后再修改参数。",
+    "validation": {
+      "invalidUrl": "请输入有效的网址",
+      "jsonInvalid": "配置 JSON 格式错误",
+      "jsonErrorAtPosition": "JSON 格式错误：{{detail}}（位置：{{position}}）",
+      "jsonErrorAtLineColumn": "JSON 格式错误：第 {{line}} 行，第 {{column}} 列",
+      "jsonErrorDetail": "JSON 格式错误：{{detail}}",
+      "mustBeObject": "{{field}}必须是 JSON 对象",
+      "invalidJsonField": "{{field}} JSON 格式错误，请检查语法",
+      "configParseFailed": "配置 JSON 解析失败，无法应用通用配置",
+      "fieldCommonSnippet": "通用配置片段",
+      "fieldExtractedConfig": "提取的配置",
+      "authJsonNotObject": "auth.json 必须是 JSON 对象",
+      "invalidJsonFormat": "JSON 格式错误",
+      "configNotObject": "配置必须是 JSON 对象",
+      "tomlInvalid": "TOML 格式错误",
+      "jsonErrorDetailAtLineColumn": "JSON 格式错误：{{detail}}（第 {{line}} 行，第 {{column}} 列）"
+    },
+    "deviceCodeExpired": "设备码已过期，请重试。"
   },
   "copilot": {
     "authSection": "GitHub Copilot 认证",

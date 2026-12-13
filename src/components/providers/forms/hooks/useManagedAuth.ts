@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { authApi, settingsApi } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import type {
@@ -14,6 +15,7 @@ export function useManagedAuth(
   authProvider: ManagedAuthProvider,
   githubDomain?: string,
 ) {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const queryKey = ["managed-auth-status", authProvider];
 
@@ -82,7 +84,11 @@ export function useManagedAuth(
         if (Date.now() > expiresAt) {
           stopPolling();
           setPollingState("error");
-          setError("Device code expired. Please try again.");
+          setError(
+            t("providerForm.deviceCodeExpired", {
+              defaultValue: "Device code expired. Please try again.",
+            }),
+          );
           return;
         }
 
@@ -118,7 +124,11 @@ export function useManagedAuth(
       pollingTimeoutRef.current = setTimeout(() => {
         stopPolling();
         setPollingState("error");
-        setError("Device code expired. Please try again.");
+        setError(
+          t("providerForm.deviceCodeExpired", {
+            defaultValue: "Device code expired. Please try again.",
+          }),
+        );
       }, response.expires_in * 1000);
     },
     onError: (e) => {

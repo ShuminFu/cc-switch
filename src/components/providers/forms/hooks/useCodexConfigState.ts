@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
 import {
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
@@ -35,6 +36,7 @@ function pickCodexApiKey(
  * Codex 配置包含两部分：auth.json (JSON) 和 config.toml (TOML 字符串)
  */
 export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
+  const { t } = useTranslation();
   const [codexAuth, setCodexAuthState] = useState("");
   const [codexConfig, setCodexConfigState] = useState("");
   const [codexApiKey, setCodexApiKey] = useState("");
@@ -170,13 +172,20 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
   }, [codexAuth, codexConfig]);
 
   // 验证 Codex Auth JSON（与提交时的 buildCodexSettings 共用解析规则：空内容视为 {}）
-  const validateCodexAuth = useCallback((value: string): string => {
-    const result = parseJsonObjectEditor(value);
-    if (result.ok) return "";
-    return result.error.code === "notObject"
-      ? "Auth JSON must be an object"
-      : "Invalid JSON format";
-  }, []);
+  const validateCodexAuth = useCallback(
+    (value: string): string => {
+      const result = parseJsonObjectEditor(value);
+      if (result.ok) return "";
+      return result.error.code === "notObject"
+        ? t("providerForm.validation.authJsonNotObject", {
+            defaultValue: "auth.json must be a JSON object",
+          })
+        : t("providerForm.validation.invalidJsonFormat", {
+            defaultValue: "Invalid JSON format",
+          });
+    },
+    [t],
+  );
 
   // 设置 auth 并验证
   const setCodexAuth = useCallback(

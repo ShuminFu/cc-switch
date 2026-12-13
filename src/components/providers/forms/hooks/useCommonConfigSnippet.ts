@@ -4,6 +4,7 @@ import {
   updateCommonConfigSnippet,
   hasCommonConfigSnippet,
   validateJsonConfig,
+  type CommonConfigErrorCode,
 } from "@/utils/providerConfigUtils";
 import { configApi } from "@/lib/api";
 
@@ -40,6 +41,39 @@ export function useCommonConfigSnippet({
   getSettingsConfig,
 }: UseCommonConfigSnippetProps) {
   const { t } = useTranslation();
+  // Translate a JSON/common-config error code; `field` names what was checked.
+  const describeError = useCallback(
+    (
+      code: CommonConfigErrorCode,
+      field: "snippet" | "extracted" = "snippet",
+    ) => {
+      if (code === "configParseFailed") {
+        return t("providerForm.validation.configParseFailed", {
+          defaultValue:
+            "Config JSON could not be parsed, so the common config cannot be applied",
+        });
+      }
+      const fieldName =
+        field === "extracted"
+          ? t("providerForm.validation.fieldExtractedConfig", {
+              defaultValue: "Extracted config",
+            })
+          : t("providerForm.validation.fieldCommonSnippet", {
+              defaultValue: "Common config snippet",
+            });
+      return code === "notObject"
+        ? t("providerForm.validation.mustBeObject", {
+            field: fieldName,
+            defaultValue: "{{field}} must be a JSON object",
+          })
+        : t("providerForm.validation.invalidJsonField", {
+            field: fieldName,
+            defaultValue:
+              "{{field}} has a JSON format error, please check the syntax",
+          });
+    },
+    [t],
+  );
   // Handlers read the editor text at call time so raw JSON edits made since
   // the last render are never overwritten by a stale snapshot.
   const settingsConfigRef = useRef(settingsConfig);
@@ -222,7 +256,7 @@ export function useCommonConfigSnippet({
       );
 
       if (snippetError) {
-        setCommonConfigError(snippetError);
+        setCommonConfigError(describeError(snippetError));
         setUseCommonConfig(false);
         return;
       }
@@ -237,7 +271,7 @@ export function useCommonConfigSnippet({
         isUpdatingFromCommonConfig.current = false;
       }, 0);
     },
-    [readSettingsConfig, commonConfigSnippet, onConfigChange],
+    [readSettingsConfig, commonConfigSnippet, onConfigChange, describeError],
   );
 
   // 处理通用配置片段变化
@@ -271,9 +305,9 @@ export function useCommonConfigSnippet({
       }
 
       // 验证JSON格式
-      const validationError = validateJsonConfig(value, "通用配置片段");
+      const validationError = validateJsonConfig(value);
       if (validationError) {
-        setCommonConfigError(validationError);
+        setCommonConfigError(describeError(validationError));
       } else {
         setCommonConfigError("");
         // 保存到 config.json
@@ -295,7 +329,7 @@ export function useCommonConfigSnippet({
           false,
         );
         if (removeResult.error) {
-          setCommonConfigError(removeResult.error);
+          setCommonConfigError(describeError(removeResult.error));
           return;
         }
         const addResult = updateCommonConfigSnippet(
@@ -305,7 +339,7 @@ export function useCommonConfigSnippet({
         );
 
         if (addResult.error) {
-          setCommonConfigError(addResult.error);
+          setCommonConfigError(describeError(addResult.error));
           return;
         }
 
@@ -318,7 +352,14 @@ export function useCommonConfigSnippet({
         }, 0);
       }
     },
-    [commonConfigSnippet, readSettingsConfig, useCommonConfig, onConfigChange],
+    [
+      commonConfigSnippet,
+      readSettingsConfig,
+      useCommonConfig,
+      onConfigChange,
+      describeError,
+      t,
+    ],
   );
 
   // 当配置变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）
@@ -350,9 +391,9 @@ export function useCommonConfigSnippet({
       }
 
       // 验证 JSON 格式
-      const validationError = validateJsonConfig(extracted, "提取的配置");
+      const validationError = validateJsonConfig(extracted);
       if (validationError) {
-        setCommonConfigError(validationError);
+        setCommonConfigError(describeError(validationError, "extracted"));
         return;
       }
 
@@ -369,7 +410,7 @@ export function useCommonConfigSnippet({
     } finally {
       setIsExtracting(false);
     }
-  }, [readSettingsConfig, t]);
+  }, [readSettingsConfig, describeError, t]);
 
   return {
     useCommonConfig,

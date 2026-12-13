@@ -172,6 +172,19 @@ describe("i18n locale integrity", () => {
     expect(missing).toEqual([]);
   });
 
+  it("every literal t() key under providers/forms exists in all four locales", () => {
+    const formUsages = usages.filter((u) =>
+      u.location.startsWith("src/components/providers/forms/"),
+    );
+    expect(formUsages.length).toBeGreaterThan(100);
+    const missing = LOCALES.flatMap((locale) =>
+      unknownKeys(locales[locale], formUsages).map(
+        (u) => `${locale}: ${u.key} (${u.location})`,
+      ),
+    );
+    expect(missing).toEqual([]);
+  });
+
   it("no Chinese defaultValue is used for a key missing from en.json", () => {
     const bad = unknownKeys(en, usages)
       .filter((u) => u.defaultValue && CJK_RE.test(u.defaultValue))

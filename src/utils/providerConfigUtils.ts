@@ -64,27 +64,32 @@ const isSubset = (target: any, source: any): boolean => {
   return target === source;
 };
 
+/**
+ * Error codes (translated by the caller):
+ * - configParseFailed: the settings config itself is not valid JSON
+ * - notObject / invalidJson: the snippet is not a JSON object / not JSON
+ */
+export type JsonConfigErrorCode = "notObject" | "invalidJson";
+export type CommonConfigErrorCode = JsonConfigErrorCode | "configParseFailed";
+
 export interface UpdateCommonConfigResult {
   updatedConfig: string;
-  error?: string;
+  error?: CommonConfigErrorCode;
 }
 
-// 验证JSON配置格式
-export const validateJsonConfig = (
-  value: string,
-  fieldName: string = "配置",
-): string => {
+// 验证JSON配置格式（返回错误码，空字符串表示通过）
+export const validateJsonConfig = (value: string): JsonConfigErrorCode | "" => {
   if (!value.trim()) {
     return "";
   }
   try {
     const parsed = JSON.parse(value);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return `${fieldName}必须是 JSON 对象`;
+      return "notObject";
     }
     return "";
   } catch {
-    return `${fieldName}JSON格式错误，请检查语法`;
+    return "invalidJson";
   }
 };
 
@@ -100,7 +105,7 @@ export const updateCommonConfigSnippet = (
   } catch (err) {
     return {
       updatedConfig: jsonString,
-      error: "配置 JSON 解析失败，无法应用通用配置",
+      error: "configParseFailed",
     };
   }
 
@@ -111,7 +116,7 @@ export const updateCommonConfigSnippet = (
   }
 
   // 使用统一的验证函数
-  const snippetError = validateJsonConfig(snippetString, "通用配置片段");
+  const snippetError = validateJsonConfig(snippetString);
   if (snippetError) {
     return {
       updatedConfig: JSON.stringify(config, null, 2),
