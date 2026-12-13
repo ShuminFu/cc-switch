@@ -37,9 +37,20 @@ impl JsoncDocument {
         } else {
             None
         };
+        Self::from_source(path, original_source, "{}")
+    }
+
+    /// Build a document for `path` from text the caller already read
+    /// (`None` when the file does not exist). A missing or blank file starts
+    /// from `default_source`, which must be a JSON/JSONC/JSON5 object.
+    pub(crate) fn from_source(
+        path: &Path,
+        original_source: Option<String>,
+        default_source: &str,
+    ) -> Result<Self, AppError> {
         let source = match original_source.as_deref() {
             Some(text) if !text.trim().is_empty() => text.to_string(),
-            _ => "{}".to_string(),
+            _ => default_source.to_string(),
         };
 
         let cst = parse_cst(path, &source)?;
@@ -58,6 +69,18 @@ impl JsoncDocument {
     /// The parsed top-level object.
     pub(crate) fn root(&self) -> &Map<String, Value> {
         &self.root
+    }
+
+    /// The document text including all edits so far.
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Set a single top-level entry, leaving every other entry's text untouched.
+    pub(crate) fn set_root_entry(&mut self, key: &str, value: &Value) -> Result<(), AppError> {
+        let mut root = self.root.clone();
+        root.insert(key.to_string(), value.clone());
+        self.replace_root(&root)
     }
 
     /// Make the document's top-level object equal to `new_root`.

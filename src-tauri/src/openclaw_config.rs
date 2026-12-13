@@ -5,14 +5,10 @@
 
 use crate::config::{atomic_write, get_app_config_dir};
 use crate::error::AppError;
+use crate::jsonc_document::JsoncDocument;
 use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
 use chrono::Local;
 use indexmap::IndexMap;
-use json_five::rt::parser::{
-    from_str as rt_from_str, JSONKeyValuePair as RtJSONKeyValuePair,
-    JSONObjectContext as RtJSONObjectContext, JSONText as RtJSONText, JSONValue as RtJSONValue,
-    KeyValuePairContext as RtKeyValuePairContext,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -227,10 +223,14 @@ pub fn scan_openclaw_config_health() -> Result<Vec<OpenClawHealthWarning>, AppEr
     }
 }
 
+/// openclaw.json 的编辑文档。
+///
+/// 通过 [`JsoncDocument`]（CST）编辑：只重写变更的顶层节点，其余节点连同
+/// `//` 与 `/* */` 注释、键顺序与格式原样保留（JSON5 语法同样支持）。
 struct OpenClawConfigDocument {
     path: PathBuf,
     original_source: Option<String>,
-    text: RtJSONText,
+    document: JsoncDocument,
 }
 
 impl OpenClawConfigDocument {
@@ -242,83 +242,18 @@ impl OpenClawConfigDocument {
             None
         };
 
-        let source = original_source
-            .clone()
-            .unwrap_or_else(|| OPENCLAW_DEFAULT_SOURCE.to_string());
-        let text = rt_from_str(&source).map_err(|e| {
-            AppError::Config(format!(
-                "Failed to parse OpenClaw config as round-trip JSON5 document: {}",
-                e.message
-            ))
-        })?;
+        let document =
+            JsoncDocument::from_source(&path, original_source.clone(), OPENCLAW_DEFAULT_SOURCE)?;
 
         Ok(Self {
             path,
             original_source,
-            text,
+            document,
         })
     }
 
     fn set_root_section(&mut self, key: &str, value: &Value) -> Result<(), AppError> {
-        let RtJSONValue::JSONObject {
-            key_value_pairs,
-            context,
-        } = &mut self.text.value
-        else {
-            return Err(AppError::Config(
-                "OpenClaw config root must be a JSON5 object".to_string(),
-            ));
-        };
-
-        if key_value_pairs.is_empty()
-            && context
-                .as_ref()
-                .map(|ctx| ctx.wsc.0.is_empty())
-                .unwrap_or(true)
-        {
-            *context = Some(RtJSONObjectContext {
-                wsc: ("\n  ".to_string(),),
-            });
-        }
-
-        let leading_ws = context
-            .as_ref()
-            .map(|ctx| ctx.wsc.0.clone())
-            .unwrap_or_default();
-        let entry_separator_ws = derive_entry_separator(&leading_ws);
-        let child_indent = extract_trailing_indent(&leading_ws);
-        let new_value = value_to_rt_value(value, &child_indent)?;
-
-        if let Some(existing) = key_value_pairs
-            .iter_mut()
-            .find(|pair| json5_key_name(&pair.key) == Some(key))
-        {
-            existing.value = new_value;
-            return Ok(());
-        }
-
-        let new_pair = if let Some(last_pair) = key_value_pairs.last_mut() {
-            let last_ctx = ensure_kvp_context(last_pair);
-            let closing_ws = if let Some(after_comma) = last_ctx.wsc.3.clone() {
-                last_ctx.wsc.3 = Some(entry_separator_ws.clone());
-                after_comma
-            } else {
-                let closing_ws = std::mem::take(&mut last_ctx.wsc.2);
-                last_ctx.wsc.3 = Some(entry_separator_ws.clone());
-                closing_ws
-            };
-
-            make_root_pair(key, new_value, closing_ws)
-        } else {
-            make_root_pair(
-                key,
-                new_value,
-                derive_closing_ws_from_separator(&leading_ws),
-            )
-        };
-
-        key_value_pairs.push(new_pair);
-        Ok(())
+        self.document.set_root_entry(key, value)
     }
 
     fn save(self) -> Result<OpenClawWriteOutcome, AppError> {
@@ -336,7 +271,7 @@ impl OpenClawConfigDocument {
             ));
         }
 
-        let next_source = self.text.to_string();
+        let next_source = self.document.source().to_string();
         if current_source.as_deref() == Some(next_source.as_str()) {
             let warnings = scan_openclaw_health_from_value(
                 &json5::from_str::<Value>(&next_source).map_err(|e| {
@@ -441,127 +376,6 @@ fn ensure_object(value: &mut Value) -> &mut Map<String, Value> {
     value
         .as_object_mut()
         .expect("value should be object after normalization")
-}
-
-fn ensure_kvp_context(pair: &mut RtJSONKeyValuePair) -> &mut RtKeyValuePairContext {
-    pair.context.get_or_insert_with(|| RtKeyValuePairContext {
-        wsc: (String::new(), " ".to_string(), String::new(), None),
-    })
-}
-
-fn extract_trailing_indent(separator_ws: &str) -> String {
-    separator_ws
-        .rsplit_once('\n')
-        .map(|(_, tail)| tail.to_string())
-        .unwrap_or_default()
-}
-
-fn derive_closing_ws_from_separator(separator_ws: &str) -> String {
-    let Some((prefix, indent)) = separator_ws.rsplit_once('\n') else {
-        return String::new();
-    };
-
-    let reduced_indent = if indent.ends_with('\t') {
-        &indent[..indent.len().saturating_sub(1)]
-    } else if indent.ends_with("  ") {
-        &indent[..indent.len().saturating_sub(2)]
-    } else if indent.ends_with(' ') {
-        &indent[..indent.len().saturating_sub(1)]
-    } else {
-        indent
-    };
-
-    format!("{prefix}\n{reduced_indent}")
-}
-
-fn derive_entry_separator(leading_ws: &str) -> String {
-    if leading_ws.is_empty() {
-        return String::new();
-    }
-
-    if leading_ws.contains('\n') {
-        return format!("\n{}", extract_trailing_indent(leading_ws));
-    }
-
-    String::new()
-}
-
-fn value_to_rt_value(value: &Value, parent_indent: &str) -> Result<RtJSONValue, AppError> {
-    // `json-five` 0.3.1 can panic when pretty-printing nested empty maps/arrays.
-    // Serialize with `serde_json` instead; the resulting JSON is valid JSON5 and
-    // can still be parsed back into the round-trip AST we use for insertion.
-    let source = serde_json::to_string_pretty(value)
-        .map_err(|e| AppError::Config(format!("Failed to serialize JSON section: {e}")))?;
-
-    let adjusted = reindent_json5_block(&source, parent_indent);
-    let text = rt_from_str(&adjusted).map_err(|e| {
-        AppError::Config(format!(
-            "Failed to parse generated JSON5 section: {}",
-            e.message
-        ))
-    })?;
-    Ok(text.value)
-}
-
-fn reindent_json5_block(source: &str, parent_indent: &str) -> String {
-    let normalized = normalize_json_five_output(source);
-    if parent_indent.is_empty() || !normalized.contains('\n') {
-        return normalized;
-    }
-
-    let mut lines = normalized.lines();
-    let Some(first_line) = lines.next() else {
-        return String::new();
-    };
-
-    let mut result = String::from(first_line);
-    for line in lines {
-        result.push('\n');
-        result.push_str(parent_indent);
-        result.push_str(line);
-    }
-    result
-}
-
-fn normalize_json_five_output(source: &str) -> String {
-    source.replace("\\/", "/")
-}
-
-fn make_root_pair(key: &str, value: RtJSONValue, closing_ws: String) -> RtJSONKeyValuePair {
-    RtJSONKeyValuePair {
-        key: make_json5_key(key),
-        value,
-        context: Some(RtKeyValuePairContext {
-            wsc: (String::new(), " ".to_string(), closing_ws, None),
-        }),
-    }
-}
-
-fn make_json5_key(key: &str) -> RtJSONValue {
-    if is_identifier_key(key) {
-        RtJSONValue::Identifier(key.to_string())
-    } else {
-        RtJSONValue::DoubleQuotedString(key.to_string())
-    }
-}
-
-fn is_identifier_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-
-    matches!(first, 'a'..='z' | 'A'..='Z' | '_' | '$')
-        && chars.all(|ch| matches!(ch, 'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '$'))
-}
-
-fn json5_key_name(key: &RtJSONValue) -> Option<&str> {
-    match key {
-        RtJSONValue::Identifier(name)
-        | RtJSONValue::DoubleQuotedString(name)
-        | RtJSONValue::SingleQuotedString(name) => Some(name),
-        _ => None,
-    }
 }
 
 fn warning(code: &str, message: impl Into<String>, path: Option<&str>) -> OpenClawHealthWarning {
@@ -968,8 +782,82 @@ mod tests {
 
             let written = fs::read_to_string(get_openclaw_config_path()).unwrap();
             assert!(written.contains("// top-level comment"));
-            assert!(written.contains("agents: {"));
+            assert!(written.contains("\"agents\": {"), "{written}");
             assert!(written.contains("provider/model"));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn writes_round_trip_block_and_line_comments() {
+        let source = r#"{
+  /* Managed by hand.
+     Do not reorder. */
+  gateway: { port: 18789 }, // trailing line comment
+  // provider list
+  models: {
+    mode: 'merge', /* inline block */
+    providers: {
+      keep: { api: 'openai-completions', baseUrl: "https://a.example/v1" },
+    },
+  },
+  /* env block */ env: { FOO: 'bar' },
+}
+"#;
+
+        with_test_paths(source, |config_path| {
+            set_default_model(&OpenClawDefaultModel {
+                primary: "keep/model".to_string(),
+                fallbacks: Vec::new(),
+                extra: HashMap::new(),
+            })
+            .unwrap();
+            set_tools_config(&OpenClawToolsConfig {
+                profile: Some("coding".to_string()),
+                allow: Vec::new(),
+                deny: Vec::new(),
+                extra: HashMap::new(),
+            })
+            .unwrap();
+            set_provider(
+                "added",
+                json!({ "api": "anthropic-messages", "baseUrl": "https://b.example" }),
+            )
+            .unwrap();
+
+            let written = fs::read_to_string(config_path).unwrap();
+            for comment in [
+                "/* Managed by hand.\n     Do not reorder. */",
+                "// trailing line comment",
+                "// provider list",
+                "/* env block */ env: { FOO: 'bar' },",
+                "gateway: { port: 18789 },",
+            ] {
+                assert!(written.contains(comment), "lost {comment:?}:\n{written}");
+            }
+
+            let config = read_openclaw_config().unwrap();
+            assert_eq!(config["gateway"]["port"], 18789);
+            assert_eq!(config["env"]["FOO"], "bar");
+            assert_eq!(config["tools"]["profile"], "coding");
+            assert_eq!(
+                config["agents"]["defaults"]["model"]["primary"],
+                "keep/model"
+            );
+            let providers = config["models"]["providers"].as_object().unwrap();
+            assert!(providers.contains_key("keep") && providers.contains_key("added"));
+            assert_eq!(config["models"]["mode"], "merge");
+
+            // A further write must keep the file parseable and the comments intact.
+            remove_provider("added").unwrap();
+            let rewritten = fs::read_to_string(config_path).unwrap();
+            assert!(rewritten.contains("/* Managed by hand."), "{rewritten}");
+            assert!(
+                rewritten.contains("// trailing line comment"),
+                "{rewritten}"
+            );
+            let config = read_openclaw_config().unwrap();
+            assert!(config["models"]["providers"].get("added").is_none());
         });
     }
 

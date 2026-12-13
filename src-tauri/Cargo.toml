@@ -80,7 +80,6 @@ uuid = { version = "1.11", features = ["v4"] }
 sha2 = "0.10"
 hmac = "0.12"
 json5 = "0.4"
-json-five = "0.3.1"
 jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 sys-locale = "0.3"
 
