@@ -1075,3 +1075,134 @@ fn sql_export_from_v3_8_schema_still_imports_under_the_restricted_authorizer(
     assert_eq!(count, 1);
     Ok(())
 }
+
+// ===== Fresh-database stamping and schema equivalence (CCS-090) =====
+
+/// Normalized schema: per table, its columns (name/type/notnull/default/pk) and
+/// indexes (name, uniqueness, columns), order-insensitive.
+fn schema_fingerprint(conn: &Connection) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    for table in tables {
+        let mut entries: Vec<String> = conn
+            .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+            .unwrap()
+            .query_map([], |r| {
+                Ok(format!(
+                    "column {} {} notnull={} default={:?} pk={}",
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?.to_uppercase(),
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let indexes: Vec<(String, i64, String)> = conn
+            .prepare(&format!("PRAGMA index_list(\"{table}\")"))
+            .unwrap()
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for (name, unique, origin) in indexes {
+            let columns: Vec<String> = conn
+                .prepare(&format!("PRAGMA index_info(\"{name}\")"))
+                .unwrap()
+                .query_map([], |r| {
+                    Ok(r.get::<_, Option<String>>(2)?
+                        .unwrap_or_else(|| "<expr>".to_string()))
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            // Auto-created indexes are named after their position; compare by origin.
+            let label = if origin == "c" {
+                name
+            } else {
+                format!("<auto {origin}>")
+            };
+            entries.push(format!(
+                "index {label} unique={unique} ({})",
+                columns.join(",")
+            ));
+        }
+        entries.sort();
+        out.insert(table, entries);
+    }
+    out
+}
+
+fn migrated_v3_8_fixture() -> Connection {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(V3_8_SCHEMA_V1_SQL)
+        .expect("seed v3.8 schema");
+    Database::set_user_version(&conn, 1).expect("set user_version=1");
+    Database::create_tables_and_migrate_on_conn(&conn).expect("migrate v3.8 fixture");
+    assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+    conn
+}
+
+#[test]
+fn fresh_schema_matches_migrated_v3_8_schema() {
+    let fresh = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_and_migrate_on_conn(&fresh).expect("bootstrap fresh db");
+    assert_eq!(Database::get_user_version(&fresh).unwrap(), SCHEMA_VERSION);
+
+    let upgraded = migrated_v3_8_fixture();
+    assert_eq!(schema_fingerprint(&fresh), schema_fingerprint(&upgraded));
+
+    // The DDL alone must also equal the result of the full migration chain
+    // replayed over it (what fresh databases did before they were stamped).
+    let replayed = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&replayed).expect("create tables");
+    Database::apply_schema_migrations_on_conn(&replayed).expect("replay migrations");
+    assert_eq!(schema_fingerprint(&fresh), schema_fingerprint(&replayed));
+}
+
+#[test]
+fn memory_database_is_stamped_at_schema_version() {
+    let db = Database::memory().expect("memory db");
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+    assert_eq!(
+        schema_fingerprint(&conn),
+        schema_fingerprint(&migrated_v3_8_fixture())
+    );
+    let pricing_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM model_pricing", [], |r| r.get(0))
+        .unwrap();
+    assert!(pricing_rows > 0, "model_pricing seeded");
+}
+
+#[test]
+#[serial_test::serial]
+fn init_on_new_path_is_stamped_without_running_migrations() {
+    let _home = crate::test_support::TestHome::new();
+    let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+    assert!(!db_path.exists());
+
+    // Any migration step would fail; a fresh database must not run one.
+    crate::database::schema::FAIL_MIGRATION_FROM_VERSION.with(|v| v.set(Some(0)));
+    let result = Database::init();
+    crate::database::schema::FAIL_MIGRATION_FROM_VERSION.with(|v| v.set(None));
+    let db = result.expect("fresh init runs no migration");
+    drop(db);
+
+    let conn = Connection::open(&db_path).expect("open db");
+    assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+    let proxy_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM proxy_config", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(proxy_rows, 4, "proxy_config seeded by create_tables");
+}

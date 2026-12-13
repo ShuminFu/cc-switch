@@ -27,12 +27,6 @@ struct LegacySkillMigrationRow {
 }
 
 impl Database {
-    /// 创建所有数据库表
-    pub(crate) fn create_tables(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::create_tables_on_conn(&conn)
-    }
-
     /// 在指定连接上创建表（供迁移和测试使用）
     pub(crate) fn create_tables_on_conn(conn: &Connection) -> Result<(), AppError> {
         // 1. Providers 表
@@ -52,6 +46,10 @@ impl Database {
                 meta TEXT NOT NULL DEFAULT '{}',
                 is_current BOOLEAN NOT NULL DEFAULT 0,
                 in_failover_queue BOOLEAN NOT NULL DEFAULT 0,
+                cost_multiplier TEXT NOT NULL DEFAULT '1.0',
+                limit_daily_usd TEXT,
+                limit_monthly_usd TEXT,
+                provider_type TEXT,
                 PRIMARY KEY (id, app_type)
             )",
             [],

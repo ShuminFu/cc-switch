@@ -174,11 +174,20 @@ impl Database {
     }
 
     /// 在单个 savepoint 中执行 create_tables 与 schema 迁移，失败时整体回滚。
+    ///
+    /// 全新（无任何用户表、user_version=0）的数据库由当前 DDL 直接建成
+    /// SCHEMA_VERSION 的结构，直接标记为 SCHEMA_VERSION，不再走历史迁移链；
+    /// `fresh_schema_matches_migrated_v3_8_schema` 测试保证两条路径的 schema 一致。
     pub(crate) fn create_tables_and_migrate_on_conn(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch("SAVEPOINT db_init_schema;")
             .map_err(|e| AppError::Database(format!("开启初始化 savepoint 失败: {e}")))?;
-        let result = Self::create_tables_on_conn(conn)
-            .and_then(|_| Self::apply_schema_migrations_on_conn(conn));
+        let result = Self::is_empty_database(conn).and_then(|fresh| {
+            Self::create_tables_on_conn(conn)?;
+            if fresh {
+                Self::set_user_version(conn, SCHEMA_VERSION)?;
+            }
+            Self::apply_schema_migrations_on_conn(conn)
+        });
         match result {
             Ok(()) => conn
                 .execute_batch("RELEASE db_init_schema;")
@@ -224,10 +233,12 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         register_db_change_hook(&conn);
 
+        // Same bootstrap as `init` (stamped at SCHEMA_VERSION), so tests run on
+        // the schema users get.
+        Self::create_tables_and_migrate_on_conn(&conn)?;
         let db = Self {
             conn: Mutex::new(conn),
         };
-        db.create_tables()?;
         db.ensure_model_pricing_seeded()?;
 
         Ok(db)
@@ -236,6 +247,11 @@ impl Database {
     pub(crate) fn get_auto_vacuum_mode(conn: &Connection) -> Result<i32, AppError> {
         conn.query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
             .map_err(|e| AppError::Database(format!("读取 auto_vacuum 失败: {e}")))
+    }
+
+    /// No user tables and `user_version` 0: a brand-new database.
+    fn is_empty_database(conn: &Connection) -> Result<bool, AppError> {
+        Ok(Self::get_user_version(conn)? == 0 && !Self::has_user_tables(conn)?)
     }
 
     fn has_user_tables(conn: &Connection) -> Result<bool, AppError> {
