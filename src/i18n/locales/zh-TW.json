@@ -2531,7 +2531,13 @@
     "success": "設定遷移成功",
     "skillsSuccess": "已自動匯入 {{count}} 個技能至統一管理",
     "skillsFailed": "自動匯入技能失敗",
-    "skillsFailedDescription": "請開啟 Skills 頁面點擊「匯入現有」手動匯入（或重新啟動後再試）。"
+    "skillsFailedDescription": "請開啟 Skills 頁面點擊「匯入現有」手動匯入（或重新啟動後再試）。",
+    "settingsLoadFailedTitle": "無法讀取設定檔",
+    "settingsLoadFailedDescription": "CC Switch 正在使用預設設定執行，在你確認重設前不會儲存任何變更。原始檔案副本已儲存至：{{backup}}",
+    "settingsLoadFailedNoBackup": "CC Switch 正在使用預設設定執行，在你確認重設前不會儲存任何變更。原始檔案保持不變：{{path}}",
+    "settingsLoadFailedReset": "重設設定",
+    "settingsResetSuccess": "設定已重設為預設值",
+    "settingsResetFailed": "重設設定失敗"
   },
   "agents": {
     "title": "Agent"

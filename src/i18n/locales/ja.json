@@ -2531,7 +2531,13 @@
     "success": "設定の移行が完了しました",
     "skillsSuccess": "スキルを {{count}} 件、自動的に統合管理へインポートしました",
     "skillsFailed": "スキルの自動インポートに失敗しました",
-    "skillsFailedDescription": "Skills 画面で「既存をインポート」をクリックして手動でインポートしてください（または再起動して再試行）。"
+    "skillsFailedDescription": "Skills 画面で「既存をインポート」をクリックして手動でインポートしてください（または再起動して再試行）。",
+    "settingsLoadFailedTitle": "設定ファイルを読み込めませんでした",
+    "settingsLoadFailedDescription": "CC Switch はデフォルト設定で動作中です。リセットするまで変更は保存されません。元のファイルのコピーを保存しました：{{backup}}",
+    "settingsLoadFailedNoBackup": "CC Switch はデフォルト設定で動作中です。リセットするまで変更は保存されません。元のファイルはそのまま残しています：{{path}}",
+    "settingsLoadFailedReset": "設定をリセット",
+    "settingsResetSuccess": "設定をデフォルトにリセットしました",
+    "settingsResetFailed": "設定のリセットに失敗しました"
   },
   "agents": {
     "title": "エージェント"

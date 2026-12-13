@@ -96,6 +96,19 @@ pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPaylo
     Ok(crate::init_status::take_skills_migration_result())
 }
 
+/// 获取 settings.json 加载失败信息（若有）。存在时设置写入被暂停，直到用户确认重置。
+#[tauri::command]
+pub async fn get_settings_load_failure(
+) -> Result<Option<crate::settings::SettingsLoadFailure>, String> {
+    Ok(crate::settings::get_settings_load_failure())
+}
+
+/// 用户确认后重置 settings.json 为默认设置（损坏文件的副本保留为 settings.json.corrupt-*）。
+#[tauri::command]
+pub async fn reset_settings_after_load_failure() -> Result<(), String> {
+    crate::settings::reset_settings_after_load_failure().map_err(|e| e.to_string())
+}
+
 #[derive(serde::Serialize)]
 pub struct ToolVersion {
     name: String,

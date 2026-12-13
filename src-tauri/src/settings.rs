@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use crate::app_config::AppType;
@@ -480,10 +480,11 @@ pub struct AppSettings {
 
     // ===== Skill 同步设置 =====
     /// Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
-    #[serde(default)]
+    /// 未知值（例如新版本写入的取值）回退为默认值，而不是让整个文件解析失败。
+    #[serde(default, deserialize_with = "deserialize_lenient_or_default")]
     pub skill_sync_method: SyncMethod,
     /// Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_or_default")]
     pub skill_storage_location: SkillStorageLocation,
 
     // ===== WebDAV 同步设置 =====
@@ -517,6 +518,23 @@ pub struct AppSettings {
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_migrations: Option<LocalMigrations>,
+}
+
+/// 宽松反序列化：值无法识别时（如降级后遇到新版本写入的枚举值）记录警告并使用默认值，
+/// 避免单个字段导致整个 settings.json 被判定为损坏。
+fn deserialize_lenient_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match serde_json::from_value::<T>(value.clone()) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) => {
+            log::warn!("设置字段取值无法识别，使用默认值: {value} ({err})");
+            Ok(T::default())
+        }
+    }
 }
 
 fn default_show_in_tray() -> bool {
@@ -665,73 +683,179 @@ impl AppSettings {
         }
     }
 
-    fn load_from_file() -> Self {
+    fn load_from_file() -> (Self, Option<SettingsLoadFailure>) {
         let Some(path) = Self::settings_path() else {
-            return Self::default();
+            return (Self::default(), None);
         };
-        if let Ok(content) = fs::read_to_string(&path) {
-            match serde_json::from_str::<AppSettings>(&content) {
-                Ok(mut settings) => {
-                    settings.normalize_paths();
-                    settings
-                }
-                Err(err) => {
-                    log::warn!(
-                        "解析设置文件失败，将使用默认设置。路径: {}, 错误: {}",
-                        path.display(),
-                        err
-                    );
-                    Self::default()
-                }
-            }
-        } else {
-            Self::default()
+        load_settings_from_path(&path)
+    }
+}
+
+/// settings.json 加载失败的信息（通过 init status 报告给前端）。
+///
+/// 存在该状态时，所有写入 settings.json 的操作都会被拒绝，直到用户确认重置，
+/// 以免用默认值覆盖仍可手动恢复的原文件。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsLoadFailure {
+    /// settings.json 路径
+    pub path: String,
+    /// 损坏文件的副本路径（settings.json.corrupt-<ts>）；复制失败或文件不可读时为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<String>,
+    /// 解析/读取错误
+    pub error: String,
+}
+
+/// 从指定路径加载设置。文件不存在时返回默认值；无法读取或解析时返回默认值以及失败信息，
+/// 并（在可读时）将原文件复制为 `settings.json.corrupt-<ts>`。
+fn load_settings_from_path(path: &Path) -> (AppSettings, Option<SettingsLoadFailure>) {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (AppSettings::default(), None);
+        }
+        Err(err) => {
+            log::error!(
+                "读取设置文件失败，将在本次会话中使用默认设置且不写回。路径: {}, 错误: {}",
+                path.display(),
+                err
+            );
+            return (
+                AppSettings::default(),
+                Some(SettingsLoadFailure {
+                    path: path.display().to_string(),
+                    backup_path: None,
+                    error: err.to_string(),
+                }),
+            );
+        }
+    };
+
+    match serde_json::from_slice::<AppSettings>(&bytes) {
+        Ok(mut settings) => {
+            settings.normalize_paths();
+            (settings, None)
+        }
+        Err(err) => {
+            let backup = backup_corrupt_settings(path);
+            log::error!(
+                "解析设置文件失败，将在本次会话中使用默认设置且不写回。路径: {}, 备份: {}, 错误: {}",
+                path.display(),
+                backup
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "<none>".to_string()),
+                err
+            );
+            (
+                AppSettings::default(),
+                Some(SettingsLoadFailure {
+                    path: path.display().to_string(),
+                    backup_path: backup.map(|p| p.display().to_string()),
+                    error: err.to_string(),
+                }),
+            )
         }
     }
 }
 
+/// 将损坏的设置文件复制为 `<name>.corrupt-<ts>`（0600，可能包含同步凭据）
+fn backup_corrupt_settings(path: &Path) -> Option<PathBuf> {
+    let file_name = path.file_name()?.to_string_lossy().to_string();
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let backup = path.with_file_name(format!("{file_name}.corrupt-{ts}"));
+    match crate::config::copy_file_private(path, &backup) {
+        Ok(()) => Some(backup),
+        Err(err) => {
+            log::error!("备份损坏的设置文件失败: {err}");
+            None
+        }
+    }
+}
+
+static SETTINGS_LOAD_FAILURE: RwLock<Option<SettingsLoadFailure>> = RwLock::new(None);
+
+fn set_settings_load_failure(failure: Option<SettingsLoadFailure>) {
+    let mut guard = SETTINGS_LOAD_FAILURE
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = failure;
+}
+
+/// 获取 settings.json 的加载失败信息（若有）。
+pub fn get_settings_load_failure() -> Option<SettingsLoadFailure> {
+    // 确保设置已加载（失败状态在首次加载时确定）
+    let _ = settings_store();
+    SETTINGS_LOAD_FAILURE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 用户确认后重置设置：解除写保护，并把当前（默认）设置写回 settings.json。
+/// 损坏文件的副本保留在 `settings.json.corrupt-*`。
+pub fn reset_settings_after_load_failure() -> Result<(), AppError> {
+    let guard = settings_store().write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    });
+    set_settings_load_failure(None);
+    save_settings_file(&guard)?;
+    log::info!("用户已确认重置设置，settings.json 已写入默认设置");
+    Ok(())
+}
+
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
-    let mut normalized = settings.clone();
-    normalized.normalize_paths();
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));
     };
+    let failure = SETTINGS_LOAD_FAILURE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    write_settings_to_path(&path, settings, failure.as_ref(), &mut |from, to| {
+        fs::rename(from, to)
+    })
+}
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+/// 原子写入设置文件（临时文件 0600 + fsync + rename）。
+/// 若加载阶段失败且用户尚未确认重置，则拒绝写入，保留原文件。
+fn write_settings_to_path(
+    path: &Path,
+    settings: &AppSettings,
+    load_failure: Option<&SettingsLoadFailure>,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), AppError> {
+    if let Some(failure) = load_failure {
+        return Err(AppError::localized(
+            "settings.load_failed_write_blocked",
+            format!(
+                "设置文件加载失败，已暂停写入以保护原文件（{}）。请在提示中确认重置设置后再试。",
+                failure.path
+            ),
+            format!(
+                "settings.json failed to load, so writes are paused to protect the original file ({}). Reset the settings from the notice and try again.",
+                failure.path
+            ),
+        ));
     }
 
+    let mut normalized = settings.clone();
+    normalized.normalize_paths();
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
-    #[cfg(unix)]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| AppError::io(&path, e))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| AppError::io(&path, e))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(&path, json).map_err(|e| AppError::io(&path, e))?;
-    }
-
-    Ok(())
+    crate::config::atomic_write_private_with_rename(path, json.as_bytes(), rename)
 }
 
 static SETTINGS_STORE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
 
 fn settings_store() -> &'static RwLock<AppSettings> {
-    SETTINGS_STORE.get_or_init(|| RwLock::new(AppSettings::load_from_file()))
+    SETTINGS_STORE.get_or_init(|| {
+        let (settings, failure) = AppSettings::load_from_file();
+        set_settings_load_failure(failure);
+        RwLock::new(settings)
+    })
 }
 
 fn resolve_override_path(raw: &str) -> PathBuf {
@@ -903,11 +1027,12 @@ pub fn clear_codex_unify_migrate_existing() -> Result<(), AppError> {
 /// 从文件重新加载设置到内存缓存
 /// 用于导入配置等场景，确保内存缓存与文件同步
 pub fn reload_settings() -> Result<(), AppError> {
-    let fresh_settings = AppSettings::load_from_file();
     let mut guard = settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    let (fresh_settings, failure) = AppSettings::load_from_file();
+    set_settings_load_failure(failure);
     *guard = fresh_settings;
     Ok(())
 }
@@ -1212,5 +1337,129 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    #[test]
+    fn unknown_skill_enum_values_fall_back_without_losing_other_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{
+                "showInTray": false,
+                "language": "ja",
+                "skillSyncMethod": "hardlink-from-the-future",
+                "skillStorageLocation": 42,
+                "currentProviderClaude": "p1",
+                "webdavSync": {"baseUrl": "https://dav.example.com", "username": "u", "password": "secret"}
+            }"#,
+        )
+        .expect("write");
+
+        let (settings, failure) = load_settings_from_path(&path);
+        assert!(failure.is_none());
+        assert_eq!(settings.skill_sync_method, SyncMethod::Auto);
+        assert_eq!(
+            settings.skill_storage_location,
+            SkillStorageLocation::CcSwitch
+        );
+        assert!(!settings.show_in_tray);
+        assert_eq!(settings.language.as_deref(), Some("ja"));
+        assert_eq!(settings.current_provider_claude.as_deref(), Some("p1"));
+        assert_eq!(
+            settings.webdav_sync.as_ref().map(|s| s.password.as_str()),
+            Some("secret")
+        );
+    }
+
+    #[test]
+    fn invalid_json_is_backed_up_and_blocks_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let original = r#"{"showInTray": false, "language": "#;
+        fs::write(&path, original).expect("write");
+
+        let (settings, failure) = load_settings_from_path(&path);
+        let failure = failure.expect("load failure reported");
+        assert!(settings.show_in_tray, "falls back to defaults in memory");
+
+        let backup = PathBuf::from(failure.backup_path.clone().expect("backup path"));
+        assert!(backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("settings.json.corrupt-"));
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+
+        write_settings_to_path(&path, &settings, Some(&failure), &mut |from, to| {
+            fs::rename(from, to)
+        })
+        .expect_err("writes must be blocked until reset");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            original,
+            "original file must not be overwritten"
+        );
+
+        // After the user resets, writes go through again.
+        write_settings_to_path(&path, &settings, None, &mut |from, to| fs::rename(from, to))
+            .expect("write after reset");
+        let (reloaded, failure) = load_settings_from_path(&path);
+        assert!(failure.is_none());
+        assert!(reloaded.show_in_tray);
+    }
+
+    #[test]
+    fn missing_settings_file_is_not_a_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_, failure) = load_settings_from_path(&dir.path().join("settings.json"));
+        assert!(failure.is_none());
+    }
+
+    #[test]
+    fn failed_write_keeps_previous_settings_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let previous = AppSettings {
+            language: Some("zh".to_string()),
+            ..AppSettings::default()
+        };
+        write_settings_to_path(&path, &previous, None, &mut |from, to| fs::rename(from, to))
+            .expect("initial write");
+        let before = fs::read_to_string(&path).unwrap();
+
+        let next = AppSettings {
+            language: Some("en".to_string()),
+            ..AppSettings::default()
+        };
+        let result = write_settings_to_path(&path, &next, None, &mut |_, _| {
+            Err(std::io::Error::other("injected failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n != "settings.json")
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_world_readable_settings_file_is_tightened_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "{}").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        write_settings_to_path(&path, &AppSettings::default(), None, &mut |from, to| {
+            fs::rename(from, to)
+        })
+        .expect("write");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

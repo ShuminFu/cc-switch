@@ -2531,7 +2531,13 @@
     "success": "Configuration migrated successfully",
     "skillsSuccess": "Automatically imported {{count}} skill(s) into unified management",
     "skillsFailed": "Failed to auto import skills",
-    "skillsFailedDescription": "Open the Skills page and click \"Import Existing\" to import manually (or restart and try again)."
+    "skillsFailedDescription": "Open the Skills page and click \"Import Existing\" to import manually (or restart and try again).",
+    "settingsLoadFailedTitle": "Settings file could not be read",
+    "settingsLoadFailedDescription": "CC Switch is running with default settings and will not save changes until you reset. A copy of the original file was kept at: {{backup}}",
+    "settingsLoadFailedNoBackup": "CC Switch is running with default settings and will not save changes until you reset. The original file was left untouched: {{path}}",
+    "settingsLoadFailedReset": "Reset settings",
+    "settingsResetSuccess": "Settings were reset to defaults",
+    "settingsResetFailed": "Failed to reset settings"
   },
   "agents": {
     "title": "Agents"

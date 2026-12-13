@@ -6,7 +6,7 @@ import { invoke } from "@/lib/api/invoke";
 import type { AppId } from "@/lib/api";
 import type { EnvConflict } from "@/types/env";
 import { checkAllEnvConflicts, checkEnvConflicts } from "@/lib/api/env";
-import { skillKeys } from "@/lib/query/keys";
+import { settingsKeys, skillKeys } from "@/lib/query/keys";
 
 const ENV_BANNER_DISMISSED_KEY = "env_banner_dismissed";
 
@@ -88,6 +88,53 @@ export function useStartupChecks(activeApp: AppId) {
     };
 
     void checkSkillsMigration();
+  }, [t, queryClient]);
+
+  useEffect(() => {
+    const checkSettingsLoadFailure = async () => {
+      try {
+        const failure = await invoke<{
+          path: string;
+          backupPath?: string;
+          error: string;
+        } | null>("get_settings_load_failure");
+        if (!failure) return;
+        console.error("[App] settings.json failed to load:", failure.error);
+        toast.error(t("migration.settingsLoadFailedTitle"), {
+          description: failure.backupPath
+            ? t("migration.settingsLoadFailedDescription", {
+                backup: failure.backupPath,
+              })
+            : t("migration.settingsLoadFailedNoBackup", {
+                path: failure.path,
+              }),
+          duration: Infinity,
+          closeButton: true,
+          action: {
+            label: t("migration.settingsLoadFailedReset"),
+            onClick: () => {
+              invoke("reset_settings_after_load_failure")
+                .then(async () => {
+                  toast.success(t("migration.settingsResetSuccess"));
+                  await queryClient.invalidateQueries({
+                    queryKey: settingsKeys.all,
+                  });
+                })
+                .catch((error: unknown) => {
+                  console.error("[App] Failed to reset settings:", error);
+                  toast.error(t("migration.settingsResetFailed"), {
+                    description: String(error),
+                  });
+                });
+            },
+          },
+        });
+      } catch (error) {
+        console.error("[App] Failed to check settings load status:", error);
+      }
+    };
+
+    void checkSettingsLoadFailure();
   }, [t, queryClient]);
 
   useEffect(() => {
