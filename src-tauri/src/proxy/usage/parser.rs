@@ -48,10 +48,14 @@ pub struct TokenUsage {
 
 impl TokenUsage {
     /// 生成与 session 日志共享的 request_id，用于跨源去重。
-    /// 有 message_id 时返回 `session:{id}`，否则回退到随机 UUID。
+    /// 有非空 message_id 时返回 `session:{id}`，否则回退到随机 UUID。
     pub fn dedup_request_id(&self) -> String {
+        // 空串 / 纯空白 id 视为缺失：否则 key 退化为常量 "session:"，
+        // INSERT OR REPLACE 会让每条新记录覆盖上一条
         self.message_id
-            .as_ref()
+            .as_deref()
+            .map(str::trim)
+            .filter(|mid| !mid.is_empty())
             .map(|mid| format!("{SESSION_REQUEST_ID_PREFIX}{mid}"))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
     }
@@ -67,6 +71,14 @@ impl TokenUsage {
             || self.cache_read_tokens > 0
             || self.cache_creation_tokens > 0
     }
+}
+
+/// 规整上游消息 id：空串 / 纯空白视为缺失
+fn normalized_message_id(id: Option<&Value>) -> Option<String> {
+    id.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 /// API 类型
@@ -88,10 +100,7 @@ impl TokenUsage {
             .get("model")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        let message_id = body
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+        let message_id = normalized_message_id(body.get("id"));
 
         Some(Self {
             input_tokens: usage.get("input_tokens")?.as_u64()? as u32,
@@ -128,9 +137,7 @@ impl TokenUsage {
                                 }
                             }
                             if message_id.is_none() {
-                                if let Some(id) = message.get("id").and_then(|v| v.as_str()) {
-                                    message_id = Some(id.to_string());
-                                }
+                                message_id = normalized_message_id(message.get("id"));
                             }
                         }
                         if let Some(msg_usage) = event.get("message").and_then(|m| m.get("usage")) {
@@ -1162,5 +1169,52 @@ mod tests {
         assert_eq!(usage.input_tokens, 100);
         assert_eq!(usage.output_tokens, 50);
         assert_eq!(usage.model, Some("gpt-4o".to_string()));
+    }
+
+    #[test]
+    fn empty_message_id_is_treated_as_missing() {
+        let usage = TokenUsage::from_claude_response(&json!({
+            "id": "",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        }))
+        .unwrap();
+        assert_eq!(usage.message_id, None);
+        let first = usage.dedup_request_id();
+        let second = usage.dedup_request_id();
+        assert!(!first.starts_with(SESSION_REQUEST_ID_PREFIX));
+        assert_ne!(first, second);
+
+        let blank = TokenUsage::from_claude_response(&json!({
+            "id": "   ",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        }))
+        .unwrap();
+        assert_eq!(blank.message_id, None);
+
+        // 即便调用方直接塞入空白 id，也不能产生常量 "session:"
+        let manual = TokenUsage {
+            message_id: Some(" ".to_string()),
+            ..Default::default()
+        };
+        assert_ne!(manual.dedup_request_id(), SESSION_REQUEST_ID_PREFIX);
+        assert!(!manual
+            .dedup_request_id()
+            .starts_with(SESSION_REQUEST_ID_PREFIX));
+    }
+
+    #[test]
+    fn empty_stream_message_id_is_treated_as_missing() {
+        let events = vec![
+            json!({
+                "type": "message_start",
+                "message": {"id": "", "model": "m", "usage": {"input_tokens": 3}}
+            }),
+            json!({"type": "message_delta", "usage": {"output_tokens": 2}}),
+        ];
+        let usage = TokenUsage::from_claude_stream_events(&events).unwrap();
+        assert_eq!(usage.message_id, None);
+        assert!(!usage
+            .dedup_request_id()
+            .starts_with(SESSION_REQUEST_ID_PREFIX));
     }
 }

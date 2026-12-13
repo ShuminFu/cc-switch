@@ -253,7 +253,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                             let event = json!({
                                                 "type": "message_start",
                                                 "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
+                                                    "id": super::ensure_message_id(&mut message_id),
                                                     "type": "message",
                                                     "role": "assistant",
                                                     "model": current_model.clone().unwrap_or_default(),
@@ -1244,5 +1244,38 @@ mod tests {
         assert!(!events
             .iter()
             .any(|e| e.get("type").and_then(|v| v.as_str()) == Some("message_stop")));
+    }
+
+    #[tokio::test]
+    async fn test_missing_upstream_id_synthesizes_stable_message_id() {
+        let input = concat!(
+            "data: {\"id\":\"\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+            "data: {\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let events = collect_anthropic_events(input).await;
+        let starts: Vec<&Value> = events
+            .iter()
+            .filter(|event| event_type(event) == Some("message_start"))
+            .collect();
+        assert_eq!(starts.len(), 1);
+        let id = starts[0]["message"]["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("msg_"), "{id}");
+
+        let usage = crate::proxy::usage::parser::TokenUsage::from_claude_stream_events(&events)
+            .expect("usage");
+        assert_eq!(usage.message_id.as_deref(), Some(id.as_str()));
+
+        // 下一次响应得到不同 id，usage 行不会互相覆盖
+        let again = collect_anthropic_events(input).await;
+        let other = again
+            .iter()
+            .find(|event| event_type(event) == Some("message_start"))
+            .unwrap()["message"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(id, other);
     }
 }

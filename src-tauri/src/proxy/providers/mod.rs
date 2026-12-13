@@ -239,6 +239,33 @@ impl std::str::FromStr for ProviderType {
 }
 
 /// 根据 AppType 获取对应的适配器
+/// 合成 Anthropic 风格的消息 id（`msg_<uuid>`）。
+///
+/// 上游（OpenAI 兼容 / Responses / Gemini）未回传有效 id 时使用：留空会让
+/// `TokenUsage::dedup_request_id` 退化为常量 `session:`，`INSERT OR REPLACE`
+/// 随即静默覆盖前序 usage 行、少计成本。Claude Code 会在 session JSONL 中记录同一 id，
+/// 跨源去重仍然有效。
+pub(crate) fn synthesize_message_id() -> String {
+    format!("msg_{}", uuid::Uuid::new_v4().simple())
+}
+
+/// 上游 id 有效（非空白）时原样返回，否则合成一个新 id
+pub(crate) fn message_id_or_synthesized(id: Option<&str>) -> String {
+    id.map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(synthesize_message_id)
+}
+
+/// 流式转换器使用：确保槽位持有有效 id（空白视为缺失并合成），并返回该 id。
+/// 合成后写回槽位，保证同一响应内 id 稳定。
+pub(crate) fn ensure_message_id(slot: &mut Option<String>) -> String {
+    if slot.as_deref().is_none_or(|id| id.trim().is_empty()) {
+        *slot = Some(synthesize_message_id());
+    }
+    slot.clone().unwrap_or_default()
+}
+
 pub fn get_adapter(app_type: &AppType) -> Box<dyn ProviderAdapter> {
     match app_type {
         AppType::Claude | AppType::ClaudeDesktop => Box::new(ClaudeAdapter::new()),

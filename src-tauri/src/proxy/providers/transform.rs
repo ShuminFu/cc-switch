@@ -709,7 +709,7 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     }
 
     let result = json!({
-        "id": body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
+        "id": super::message_id_or_synthesized(body.get("id").and_then(|i| i.as_str())),
         "type": "message",
         "role": "assistant",
         "content": content,
@@ -1812,5 +1812,27 @@ mod tests {
             run_tool_choice(json!({"type": "tool", "name": "search"})),
             json!({"type": "function", "function": {"name": "search"}}),
         );
+    }
+
+    #[test]
+    fn test_openai_to_anthropic_synthesizes_missing_or_blank_id() {
+        for id in [None, Some(""), Some("  ")] {
+            let mut input = json!({
+                "object": "chat.completion",
+                "model": "m",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Hello!"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            });
+            if let Some(id) = id {
+                input["id"] = json!(id);
+            }
+            let result = openai_to_anthropic(input).unwrap();
+            let message_id = result["id"].as_str().unwrap();
+            assert!(message_id.starts_with("msg_"), "{message_id}");
+        }
     }
 }

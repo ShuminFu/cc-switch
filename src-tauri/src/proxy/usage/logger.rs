@@ -495,4 +495,60 @@ mod tests {
         assert_eq!(semantics, INPUT_TOKEN_SEMANTICS_TOTAL);
         Ok(())
     }
+
+    #[test]
+    fn two_idless_responses_create_two_log_rows() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let logger = UsageLogger::new(&db);
+
+        for _ in 0..2 {
+            // 上游未回传 id 的转换后响应：转换器合成 id，usage 解析出不同的 message_id
+            let converted =
+                crate::proxy::providers::transform::openai_to_anthropic(serde_json::json!({
+                    "object": "chat.completion",
+                    "model": "m",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1}
+                }))
+                .unwrap();
+            let usage = TokenUsage::from_claude_response(&converted).unwrap();
+            logger.log_with_calculation(
+                usage.dedup_request_id(),
+                "provider-1".to_string(),
+                "claude".to_string(),
+                "m".to_string(),
+                "m".to_string(),
+                "m".to_string(),
+                usage,
+                Decimal::from(1),
+                10,
+                None,
+                200,
+                None,
+                Some("claude".to_string()),
+                false,
+            )?;
+        }
+
+        let conn = crate::database::lock_conn!(db.conn);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+        let constant_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = 'session:'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(constant_rows, 0);
+        Ok(())
+    }
 }

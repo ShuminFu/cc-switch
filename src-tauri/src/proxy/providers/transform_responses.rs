@@ -843,7 +843,7 @@ pub fn responses_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let usage_json = build_anthropic_usage_from_responses(body.get("usage"));
 
     let result = json!({
-        "id": body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
+        "id": super::message_id_or_synthesized(body.get("id").and_then(|i| i.as_str())),
         "type": "message",
         "role": "assistant",
         "content": content,
@@ -2213,5 +2213,21 @@ mod tests {
         assert_eq!(result["output_tokens"], json!(0));
         assert_eq!(result["cache_read_input_tokens"], json!(60));
         assert_eq!(result["cache_creation_input_tokens"], json!(20));
+    }
+
+    #[test]
+    fn test_responses_to_anthropic_synthesizes_missing_id() {
+        let result = responses_to_anthropic(json!({
+            "status": "completed",
+            "model": "gpt-4o",
+            "output": [{
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "hi"}]
+            }],
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        }))
+        .unwrap();
+        assert!(result["id"].as_str().unwrap().starts_with("msg_"));
     }
 }

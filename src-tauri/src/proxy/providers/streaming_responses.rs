@@ -435,7 +435,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                 &json!({
                                     "type":"message_start",
                                     "message":{
-                                        "id":message_id.clone().unwrap_or_default(),
+                                        "id":super::ensure_message_id(&mut message_id),
                                         "type":"message",
                                         "role":"assistant",
                                         "model":current_model.clone().unwrap_or_default(),
@@ -473,7 +473,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                 let event = json!({
                                     "type": "message_start",
                                     "message": {
-                                        "id": message_id.clone().unwrap_or_default(),
+                                        "id": super::ensure_message_id(&mut message_id),
                                         "type": "message",
                                         "role": "assistant",
                                         "model": current_model.clone().unwrap_or_default(),
@@ -495,7 +495,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     let start_event = json!({
                                         "type": "message_start",
                                         "message": {
-                                            "id": message_id.clone().unwrap_or_default(),
+                                            "id": super::ensure_message_id(&mut message_id),
                                             "type": "message",
                                             "role": "assistant",
                                             "model": current_model.clone().unwrap_or_default(),
@@ -670,7 +670,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                             let start_event = json!({
                                                 "type": "message_start",
                                                 "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
+                                                    "id": super::ensure_message_id(&mut message_id),
                                                     "type": "message",
                                                     "role": "assistant",
                                                     "model": current_model.clone().unwrap_or_default(),
@@ -733,7 +733,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                             let start_event = json!({
                                                 "type": "message_start",
                                                 "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
+                                                    "id": super::ensure_message_id(&mut message_id),
                                                     "type": "message",
                                                     "role": "assistant",
                                                     "model": current_model.clone().unwrap_or_default(),
@@ -1180,7 +1180,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         &json!({
                                             "type":"message_start",
                                             "message":{
-                                                "id":message_id.clone().unwrap_or_default(),
+                                                "id":super::ensure_message_id(&mut message_id),
                                                 "type":"message",
                                                 "role":"assistant",
                                                 "model":current_model.clone().unwrap_or_default(),
@@ -1505,7 +1505,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                         &json!({
                             "type":"message_start",
                             "message":{
-                                "id":message_id.clone().unwrap_or_default(),
+                                "id":super::ensure_message_id(&mut message_id),
                                 "type":"message",
                                 "role":"assistant",
                                 "model":current_model.clone().unwrap_or_default(),
@@ -2193,5 +2193,30 @@ mod tests {
             !merged.contains('\u{FFFD}'),
             "output must not contain U+FFFD replacement characters"
         );
+    }
+
+    #[tokio::test]
+    async fn test_missing_response_id_synthesizes_message_id() {
+        let input = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"model\":\"gpt-4o\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+        );
+        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
+            input.as_bytes().to_vec(),
+        ))]);
+        let merged = create_anthropic_sse_stream_from_responses(upstream)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|c| String::from_utf8_lossy(c.unwrap().as_ref()).to_string())
+            .collect::<String>();
+
+        assert!(merged.contains("\"type\":\"message_start\""));
+        assert!(merged.contains("\"id\":\"msg_"), "{merged}");
+        assert!(!merged.contains("\"id\":\"\""), "{merged}");
     }
 }

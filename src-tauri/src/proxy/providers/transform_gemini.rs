@@ -145,7 +145,9 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
     {
         let text = format!("Request blocked by Gemini safety filters: {block_reason}");
         return Ok(json!({
-            "id": body.get("responseId").and_then(|value| value.as_str()).unwrap_or(""),
+            "id": super::message_id_or_synthesized(
+                body.get("responseId").and_then(|value| value.as_str()),
+            ),
             "type": "message",
             "role": "assistant",
             "content": [{ "type": "text", "text": text }],
@@ -245,7 +247,9 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
     );
 
     let anthropic_response = json!({
-        "id": body.get("responseId").and_then(|value| value.as_str()).unwrap_or(""),
+        "id": super::message_id_or_synthesized(
+                body.get("responseId").and_then(|value| value.as_str()),
+            ),
         "type": "message",
         "role": "assistant",
         "content": content,
@@ -2306,5 +2310,30 @@ mod tests {
                 .is_none(),
             "functionResponse.id must also be omitted for synthesized ids"
         );
+    }
+
+    #[test]
+    fn gemini_to_anthropic_synthesizes_missing_response_id() {
+        for response_id in [None, Some("")] {
+            let mut body = json!({
+                "modelVersion": "gemini-2.5-pro",
+                "candidates": [{
+                    "finishReason": "STOP",
+                    "content": {"parts": [{"text": "hi"}]}
+                }],
+                "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1}
+            });
+            if let Some(id) = response_id {
+                body["responseId"] = json!(id);
+            }
+            let result = gemini_to_anthropic(body).unwrap();
+            assert!(result["id"].as_str().unwrap().starts_with("msg_"));
+        }
+
+        let blocked = gemini_to_anthropic(json!({
+            "promptFeedback": {"blockReason": "SAFETY"}
+        }))
+        .unwrap();
+        assert!(blocked["id"].as_str().unwrap().starts_with("msg_"));
     }
 }

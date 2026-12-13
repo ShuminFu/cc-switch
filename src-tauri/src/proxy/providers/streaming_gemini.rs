@@ -309,7 +309,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                             let event = json!({
                                 "type": "message_start",
                                 "message": {
-                                    "id": message_id.clone().unwrap_or_default(),
+                                    "id": super::ensure_message_id(&mut message_id),
                                     "type": "message",
                                     "role": "assistant",
                                     "model": current_model.clone().unwrap_or_default(),
@@ -413,7 +413,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             let event = json!({
                 "type": "message_start",
                 "message": {
-                    "id": message_id.clone().unwrap_or_default(),
+                    "id": super::ensure_message_id(&mut message_id),
                     "type": "message",
                     "role": "assistant",
                     "model": current_model.clone().unwrap_or_default(),
@@ -1050,5 +1050,16 @@ mod tests {
             shadow["parts"][0]["thoughtSignature"], "sig-keep",
             "prior thoughtSignature must survive a later chunk that omits it: {shadow}"
         );
+    }
+
+    #[test]
+    fn missing_response_id_synthesizes_message_id() {
+        let output = collect_stream_output(vec![
+            "data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}\n\n",
+            "data: {\"responseId\":\"\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Hi there\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":9}}\n\n",
+        ]);
+
+        assert!(output.contains("\"id\":\"msg_"), "{output}");
+        assert!(!output.contains("\"id\":\"\""), "{output}");
     }
 }
