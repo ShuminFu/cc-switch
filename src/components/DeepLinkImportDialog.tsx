@@ -44,6 +44,7 @@ export function DeepLinkImportDialog() {
     importedCount: number;
     importedIds: string[];
     failed: Array<{ id: string; error: string }>;
+    conflicts?: Array<{ id: string; error: string }>;
     type?: "mcp";
   } => {
     if (!value || typeof value !== "object") return false;
@@ -109,6 +110,7 @@ export function DeepLinkImportDialog() {
         importedCount: number;
         importedIds: string[];
         failed: Array<{ id: string; error: string }>;
+        conflicts?: Array<{ id: string; error: string }>;
       }) => {
         // 强制刷新 MCP 相关缓存，确保管理页重新从数据库加载
         await queryClient.invalidateQueries({
@@ -120,6 +122,19 @@ export function DeepLinkImportDialog() {
           type: "all",
         });
 
+        const conflicts = summary.conflicts ?? [];
+        if (conflicts.length > 0) {
+          toast.warning(
+            t("deeplink.mcpConflicts", { count: conflicts.length }),
+            {
+              description: t("deeplink.mcpConflictsDescription", {
+                ids: conflicts.map((c) => c.id).join(", "),
+              }),
+              closeButton: true,
+            },
+          );
+        }
+
         if (summary.failed.length > 0) {
           toast.warning(t("deeplink.mcpPartialSuccess"), {
             description: t("deeplink.mcpPartialSuccessDescription", {
@@ -127,7 +142,7 @@ export function DeepLinkImportDialog() {
               failed: summary.failed.length,
             }),
           });
-        } else {
+        } else if (summary.importedCount > 0 || conflicts.length === 0) {
           toast.success(t("deeplink.mcpImportSuccess"), {
             description: t("deeplink.mcpImportSuccessDescription", {
               count: summary.importedCount,

@@ -18,6 +18,8 @@ export interface McpImportIssue {
 export interface McpImportReport {
   imported: number;
   skipped: McpImportIssue[];
+  /** Same id already exists with a different definition: the app was not enabled */
+  conflicts: McpImportIssue[];
   failedApps: McpImportIssue[];
 }
 

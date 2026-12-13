@@ -89,7 +89,14 @@ function ServerSpecBlock({ entry }: { entry: McpDeeplinkPreviewServer }) {
         )}
       </div>
 
-      {entry.existing ? (
+      {entry.conflict ? (
+        <div
+          className="text-xs text-amber-600 dark:text-amber-400"
+          data-testid={`mcp-conflict-${entry.id}`}
+        >
+          {t("deeplink.mcp.conflictServer")}
+        </div>
+      ) : entry.existing ? (
         <div className="text-xs text-muted-foreground">
           {t("deeplink.mcp.existingServer")}
         </div>

@@ -21,6 +21,10 @@ pub struct McpImportResult {
     pub imported_ids: Vec<String>,
     /// Failed imports with error messages
     pub failed: Vec<McpImportError>,
+    /// Servers not imported because an existing server with the same ID has a
+    /// different configuration (the existing one is left untouched)
+    #[serde(default)]
+    pub conflicts: Vec<McpImportError>,
 }
 
 /// MCP import error
@@ -42,6 +46,10 @@ pub struct McpDeeplinkPreviewServer {
     pub server: Value,
     /// A server with this id is already installed: only app flags change.
     pub existing: bool,
+    /// The installed server with this id has a different config: the link's
+    /// server will not be imported and the installed one is left untouched.
+    #[serde(default)]
+    pub conflict: bool,
 }
 
 /// Backend-parsed preview of an MCP deep link. Uses the same decoder as the
@@ -125,10 +133,15 @@ pub fn preview_mcp_deeplink(
     Ok(McpDeeplinkPreview {
         servers: mcp_servers
             .into_iter()
-            .map(|(id, server)| McpDeeplinkPreviewServer {
-                existing: existing_servers.contains_key(&id),
-                id,
-                server,
+            .map(|(id, server)| {
+                let installed = existing_servers.get(&id);
+                McpDeeplinkPreviewServer {
+                    existing: installed.is_some(),
+                    conflict: installed
+                        .is_some_and(|e| !crate::mcp::specs_equivalent(&e.server, &server)),
+                    id,
+                    server,
+                }
             })
             .collect(),
         target_apps: target_apps
@@ -143,7 +156,9 @@ pub fn preview_mcp_deeplink(
 /// Import MCP servers from deep link request
 ///
 /// This function handles batch import of MCP servers from standard MCP JSON format.
-/// If a server already exists, only the apps flags are merged (existing config preserved).
+/// If a server already exists with an equivalent config, only the apps flags are
+/// merged. If its config differs, nothing is changed and the server is reported
+/// in `conflicts` instead of `imported_ids`.
 ///
 /// Live CLI configs are only written when the link says `enabled=true`. Otherwise
 /// new servers are saved with every app disabled and existing servers are left
@@ -161,8 +176,22 @@ pub fn import_mcp_from_deeplink(
     // Import each MCP server
     let mut imported_ids = Vec::new();
     let mut failed = Vec::new();
+    let mut conflicts = Vec::new();
 
     for (id, server_spec) in mcp_servers.iter() {
+        if let Some(existing) = existing_servers.get(id) {
+            if !crate::mcp::specs_equivalent(&existing.server, server_spec) {
+                // Different config under the same id: keeping the old spec and
+                // reporting success would be a lie, overwriting silently is worse.
+                log::warn!("MCP server '{id}' already exists with a different config");
+                conflicts.push(McpImportError {
+                    id: id.clone(),
+                    error: "a different MCP server with this ID already exists".into(),
+                });
+                continue;
+            }
+        }
+
         if !write_live {
             if existing_servers.contains_key(id) {
                 // Enabling apps would sync live configs; leave the server as is.
@@ -242,6 +271,7 @@ pub fn import_mcp_from_deeplink(
         imported_count: imported_ids.len(),
         imported_ids,
         failed,
+        conflicts,
     })
 }
 

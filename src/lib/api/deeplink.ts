@@ -57,6 +57,11 @@ export interface McpImportResult {
     id: string;
     error: string;
   }>;
+  /** Existing ids whose config differs: not imported, existing server untouched */
+  conflicts?: Array<{
+    id: string;
+    error: string;
+  }>;
 }
 
 /** One server from an MCP deep link, as parsed by the backend. */
@@ -66,6 +71,8 @@ export interface McpDeeplinkPreviewServer {
   server: McpServerSpec;
   /** A server with this id is already installed; only app enablement changes. */
   existing: boolean;
+  /** The installed server has a different config: this one will not be imported. */
+  conflict?: boolean;
 }
 
 /** Backend-parsed preview of an MCP deep link (same decoder as the import). */
@@ -84,6 +91,7 @@ export type ImportResult =
       importedCount: number;
       importedIds: string[];
       failed: Array<{ id: string; error: string }>;
+      conflicts?: Array<{ id: string; error: string }>;
     }
   | { type: "skill"; key: string };
 

@@ -24,6 +24,8 @@ pub struct McpImportReport {
     pub imported: usize,
     /// 被跳过的 live 条目（无效/未知类型等）
     pub skipped: Vec<McpImportIssue>,
+    /// 与数据库中同 id 服务器定义不同、因而未为该应用启用的条目
+    pub conflicts: Vec<McpImportIssue>,
     /// 整个配置文件无法读取的应用
     pub failed_apps: Vec<McpImportIssue>,
 }
@@ -219,8 +221,14 @@ impl McpService {
                 failures.push((app, err));
             }
         }
+        let mut single = IndexMap::new();
+        single.insert(id.to_string(), server.clone());
         for app in [AppType::OpenCode, AppType::Hermes] {
             if server.apps.is_enabled_for(&app) {
+                continue;
+            }
+            // 用户自己的同 id 定义（导入冲突）不是 CC Switch 的，不删
+            if Self::foreign_live_entries(&app, &single).contains(id) {
                 continue;
             }
             if let Err(err) = Self::remove_server_from_app(state, id, &app) {
@@ -315,6 +323,28 @@ impl McpService {
         Self::project_servers_to_app(state, &servers, app)
     }
 
+    /// 数据库中未为 `app` 启用、但该应用 live 里存在同 id 且定义不同的条目
+    /// （用户自己的定义，见导入冲突）。读取失败时返回空集，沿用原行为。
+    fn foreign_live_entries(
+        app: &AppType,
+        servers: &IndexMap<String, McpServer>,
+    ) -> std::collections::HashSet<String> {
+        if !servers.values().any(|s| !s.apps.is_enabled_for(app)) {
+            return Default::default();
+        }
+        let Ok(live) = Self::read_live_servers(app, &mut Vec::new()) else {
+            return Default::default();
+        };
+        live.into_iter()
+            .filter(|l| {
+                servers.get(&l.id).is_some_and(|s| {
+                    !s.apps.is_enabled_for(app) && !mcp::specs_equivalent(&s.server, &l.server)
+                })
+            })
+            .map(|l| l.id)
+            .collect()
+    }
+
     fn project_servers_to_app(
         state: &AppState,
         servers: &IndexMap<String, McpServer>,
@@ -324,9 +354,18 @@ impl McpService {
             return Ok(());
         }
 
+        let foreign = Self::foreign_live_entries(app, servers);
         for server in servers.values() {
             if server.apps.is_enabled_for(app) {
                 Self::sync_server_to_app(state, server, app)?;
+            } else if foreign.contains(&server.id) {
+                // 该应用里同 id 的条目是用户自己的另一份定义（导入冲突），
+                // 不是 CC Switch 写的：不删除、不停用。
+                log::debug!(
+                    "跳过 {} 中与数据库定义不同的 MCP 条目 '{}'",
+                    app.as_str(),
+                    server.id
+                );
             } else {
                 Self::disable_server_in_app(state, &server.id, app)?;
             }
@@ -468,6 +507,23 @@ impl McpService {
         let mut existing = state.db.get_all_mcp_servers()?;
         for server in live_servers {
             let to_save = if let Some(existing_server) = existing.get(&server.id) {
+                if !existing_server.apps.is_enabled_for(app)
+                    && !mcp::specs_equivalent(&existing_server.server, &server.server)
+                {
+                    // 同 id 但定义不同（路径、令牌、传输方式…）：合并会让下一次
+                    // 投影用已有定义覆盖该应用自己的条目。不启用，记为冲突。
+                    log::warn!(
+                        "MCP 服务器 '{}' 在 {} 中的定义与已有定义不同，未启用",
+                        server.id,
+                        app.as_str()
+                    );
+                    report.conflicts.push(McpImportIssue {
+                        app: app.as_str().to_string(),
+                        id: server.id.clone(),
+                        reason: "a different server with the same id already exists".into(),
+                    });
+                    continue;
+                }
                 let mut merged = existing_server.clone();
                 // live 里被用户关掉（OpenCode/Hermes 的 enabled: false）时不启用
                 if server.apps.is_enabled_for(app) {

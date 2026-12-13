@@ -160,6 +160,25 @@ describe("McpConfirmation (CCS-026)", () => {
     expect(block).not.toHaveTextContent("deeplink.mcp.command");
   });
 
+  it("warns when an existing id has a different config (CCS-072 conflict)", async () => {
+    mockPreview(
+      preview({
+        servers: [
+          {
+            id: "gh",
+            existing: true,
+            conflict: true,
+            server: { type: "http", url: "https://gh/mcp" },
+          },
+        ],
+      }),
+    );
+    renderConfirmation(request());
+    const block = await screen.findByTestId("mcp-server-gh");
+    expect(block).toHaveTextContent("deeplink.mcp.conflictServer");
+    expect(block).not.toHaveTextContent("deeplink.mcp.existingServer");
+  });
+
   it("reports invalid when the backend cannot parse the config", async () => {
     mockPreview({ error: "Invalid JSON in MCP config" });
     const onValidity = renderConfirmation(request());

@@ -121,6 +121,19 @@ const UnifiedMcpPanel = React.forwardRef<
           },
         );
       }
+      if (report.conflicts.length > 0) {
+        toast.warning(
+          t("mcp.unifiedPanel.importConflicts", {
+            count: report.conflicts.length,
+          }),
+          {
+            description: report.conflicts
+              .map((c) => `${c.app}/${c.id}`)
+              .join("\n"),
+            closeButton: true,
+          },
+        );
+      }
       if (count === 0) {
         toast.success(t("mcp.unifiedPanel.noImportFound"), {
           closeButton: true,

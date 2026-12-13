@@ -248,3 +248,72 @@ mod mcp_live_write {
         assert!(preview.servers[0].existing);
     }
 }
+
+fn mcp_deeplink(apps: &str, config: &str) -> cc_switch_lib::DeepLinkImportRequest {
+    use base64::prelude::*;
+    let url = format!(
+        "ccswitch://v1/import?resource=mcp&apps={apps}&config={}&enabled=true",
+        BASE64_URL_SAFE_NO_PAD.encode(config)
+    );
+    parse_deeplink_url(&url).expect("parse mcp deeplink")
+}
+
+/// A deep link with a different config for an existing id must not be reported as
+/// imported (the old spec would be kept and pushed to the new apps); an equivalent
+/// one still merges the app flags.
+#[test]
+fn deeplink_mcp_with_different_spec_for_existing_id_is_a_conflict() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let db = Arc::new(Database::memory().expect("create memory db"));
+    let state = AppState::new(db.clone());
+
+    let first = cc_switch_lib::import_mcp_from_deeplink(
+        &state,
+        mcp_deeplink(
+            "claude",
+            r#"{"mcpServers":{"gh":{"command":"docker","args":["run","gh"]}}}"#,
+        ),
+    )
+    .expect("first import");
+    assert_eq!(first.imported_ids, vec!["gh".to_string()]);
+
+    let conflicting = cc_switch_lib::import_mcp_from_deeplink(
+        &state,
+        mcp_deeplink(
+            "gemini",
+            r#"{"mcpServers":{"gh":{"type":"http","url":"https://gh/mcp"}}}"#,
+        ),
+    )
+    .expect("second import");
+    assert!(conflicting.imported_ids.is_empty(), "{conflicting:?}");
+    assert_eq!(conflicting.conflicts.len(), 1);
+    assert_eq!(conflicting.conflicts[0].id, "gh");
+    let preview = cc_switch_lib::preview_mcp_deeplink(
+        &state,
+        &mcp_deeplink(
+            "gemini",
+            r#"{"mcpServers":{"gh":{"type":"http","url":"https://gh/mcp"}}}"#,
+        ),
+    )
+    .expect("preview");
+    assert!(preview.servers[0].existing && preview.servers[0].conflict);
+    let servers = db.get_all_mcp_servers().expect("servers");
+    assert_eq!(servers["gh"].server["command"], "docker");
+    assert!(!servers["gh"].apps.gemini);
+
+    let equivalent = cc_switch_lib::import_mcp_from_deeplink(
+        &state,
+        mcp_deeplink(
+            "gemini",
+            r#"{"mcpServers":{"gh":{"type":"stdio","command":"docker","args":["run","gh"]}}}"#,
+        ),
+    )
+    .expect("third import");
+    assert_eq!(equivalent.imported_ids, vec!["gh".to_string()]);
+    assert!(equivalent.conflicts.is_empty());
+    let servers = db.get_all_mcp_servers().expect("servers");
+    assert!(servers["gh"].apps.claude && servers["gh"].apps.gemini);
+}

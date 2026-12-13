@@ -1451,3 +1451,44 @@ fn hermes_toggle_off_and_on_keeps_extra_fields() {
 
     let _ = fs::remove_dir_all(home.join(".hermes"));
 }
+
+/// Same id, different definitions in Claude and Gemini: the Gemini entry must not
+/// be replaced by Claude's definition on the next projection, and the conflict is
+/// reported.
+#[test]
+fn import_conflict_keeps_gemini_entry_and_is_reported() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    fs::write(
+        get_claude_mcp_path(),
+        r#"{ "mcpServers": { "filesystem": { "type": "stdio", "command": "npx", "args": ["fs", "/work/a"] } } }"#,
+    )
+    .expect("seed claude");
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).expect("create gemini dir");
+    let gemini_path = gemini_dir.join("settings.json");
+    fs::write(
+        &gemini_path,
+        r#"{ "mcpServers": { "filesystem": { "command": "npx", "args": ["fs", "/work/b"], "timeout": 300000 } } }"#,
+    )
+    .expect("seed gemini");
+
+    let state = create_test_state().expect("create test state");
+    let report = McpService::import_from_all_apps_with_report(&state);
+    assert_eq!(report.conflicts.len(), 1, "{report:?}");
+    assert_eq!(report.conflicts[0].app, "gemini");
+    assert_eq!(report.conflicts[0].id, "filesystem");
+
+    let server = state.db.get_all_mcp_servers().expect("servers")["filesystem"].clone();
+    assert!(server.apps.claude);
+    assert!(!server.apps.gemini);
+
+    McpService::sync_all_enabled(&state).expect("sync all");
+    let gemini = read_json(&gemini_path);
+    assert_eq!(
+        gemini["mcpServers"]["filesystem"],
+        json!({ "command": "npx", "args": ["fs", "/work/b"], "timeout": 300000 })
+    );
+}

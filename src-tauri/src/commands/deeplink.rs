@@ -65,7 +65,8 @@ pub async fn import_from_deeplink_unified(
                 "type": "mcp",
                 "importedCount": result.imported_count,
                 "importedIds": result.imported_ids,
-                "failed": result.failed
+                "failed": result.failed,
+                "conflicts": result.conflicts
             }))
         }
         "skill" => {

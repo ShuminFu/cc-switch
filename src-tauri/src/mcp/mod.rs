@@ -19,6 +19,8 @@ mod hermes;
 mod opencode;
 mod validation;
 
+pub use validation::specs_equivalent;
+
 /// Live entries an importer could not import, as `(id, reason)` pairs.
 pub type ImportSkips = Vec<(String, String)>;
 
