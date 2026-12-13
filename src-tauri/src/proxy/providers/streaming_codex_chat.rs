@@ -80,6 +80,10 @@ struct ChatToResponsesState {
     output_items: Vec<(u32, Value)>,
     latest_usage: Option<Value>,
     finish_reason: Option<String>,
+    /// 是否收到过任何 choice（仅 metadata/usage + [DONE] 的流不算有响应）
+    saw_choice: bool,
+    /// 流在 finish_reason 之前被截断：未完成的工具调用标记为 incomplete
+    stream_truncated: bool,
     tool_context: CodexToolContext,
     /// 首个无法解析为 JSON 的 data 负载/裸文本，流无输出结束时作失败消息
     non_json_data: Option<String>,
@@ -102,6 +106,8 @@ impl Default for ChatToResponsesState {
             output_items: Vec::new(),
             latest_usage: None,
             finish_reason: None,
+            saw_choice: false,
+            stream_truncated: false,
             tool_context: CodexToolContext::default(),
             non_json_data: None,
         }
@@ -156,6 +162,7 @@ impl ChatToResponsesState {
         else {
             return events;
         };
+        self.saw_choice = true;
 
         // payload 选择（与 handlers::chat_sse_to_response_value 一致，C3）：非空 delta
         // 优先；假流式中转把完整 chat.completion 包成单帧时只有 message 快照（可能附带
@@ -225,8 +232,12 @@ impl ChatToResponsesState {
             }
         }
 
-        if let Some(finish_reason) = choice.get("finish_reason").and_then(|v| v.as_str()) {
-            self.finish_reason = Some(finish_reason.to_string());
+        // finish_reason 首个非 null 即锁定（与聚合器、streaming.rs 一致）：尾块的
+        // "stop" 不能覆盖先到的 "length" / "tool_calls"
+        if self.finish_reason.is_none() {
+            if let Some(finish_reason) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+                self.finish_reason = Some(finish_reason.to_string());
+            }
         }
 
         events
@@ -566,10 +577,11 @@ impl ChatToResponsesState {
         events.extend(self.finalize_text());
         events.extend(self.finalize_tools());
 
-        let status = response_status_from_finish_reason(self.finish_reason.as_deref());
+        let (status, incomplete_reason) =
+            response_status_from_finish_reason(self.finish_reason.as_deref());
         let mut response = self.base_response(status, self.completed_output_items());
-        if status == "incomplete" {
-            response["incomplete_details"] = json!({ "reason": "max_output_tokens" });
+        if let Some(reason) = incomplete_reason {
+            response["incomplete_details"] = json!({ "reason": reason });
         }
 
         events.push(sse::response_completed(&response));
@@ -672,9 +684,10 @@ impl ChatToResponsesState {
             let output_index = state.output_index.unwrap_or(0);
             let arguments = canonicalize_tool_arguments_str(&state.arguments);
             let is_custom_tool = self.tool_context.is_custom_tool_chat_name(&state.name);
+            let truncated = self.stream_truncated;
             let item = response_tool_call_item_from_chat_name(
                 &state.item_id,
-                "completed",
+                if truncated { "incomplete" } else { "completed" },
                 &state.call_id,
                 &state.name,
                 &arguments,
@@ -684,7 +697,9 @@ impl ChatToResponsesState {
             state.done = true;
             self.output_items.push((output_index, item.clone()));
 
-            if is_custom_tool {
+            if truncated {
+                // 参数可能被截断成非法 JSON：不发 arguments.done，避免 Codex 当作完整调用派发
+            } else if is_custom_tool {
                 let input = custom_tool_input_from_chat_arguments(&arguments);
                 if !input.is_empty() {
                     events.push(sse::custom_tool_call_input_delta(
@@ -900,9 +915,15 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                 }
             } else if state.has_substantive_output() {
                 state.finish_reason = Some("length".to_string());
+                state.stream_truncated = true;
                 for event in state.finalize() {
                     yield Ok(event);
                 }
+            } else if !state.saw_choice && state.non_json_data.is_none() {
+                yield Ok(state.failed_event(
+                    NO_CHOICES_MESSAGE.to_string(),
+                    Some("upstream_error".to_string()),
+                ));
             } else if let Some(text) = state.non_json_data.take() {
                 // 上游只回了非 JSON 内容（纯文本/HTML 错误页等）：原文就是最好的诊断
                 yield Ok(state.failed_event(text, Some("upstream_error".to_string())));
@@ -915,6 +936,8 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
         }
     }
 }
+
+const NO_CHOICES_MESSAGE: &str = "No chat completion choices in upstream SSE";
 
 /// 处理一个 SSE 块，返回要下发的事件及是否已以失败结束。
 fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec<Bytes>, bool) {
@@ -949,6 +972,18 @@ fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec
 
     let data = data_parts.join("\n");
     if data.trim() == "[DONE]" {
+        // 全程没有 choice 也没有输出的 [DONE]（中转吞掉上游错误后常见）不能包装成
+        // 空的成功回合：Codex 会静默结束且无从重试
+        if !state.saw_choice && !state.has_substantive_output() {
+            let message = state
+                .non_json_data
+                .take()
+                .unwrap_or_else(|| NO_CHOICES_MESSAGE.to_string());
+            return (
+                vec![state.failed_event(message, Some("upstream_error".to_string()))],
+                true,
+            );
+        }
         return (state.finalize(), false);
     }
 
@@ -1699,5 +1734,75 @@ mod tests {
             "Service temporarily unavailable"
         );
         assert!(!output.contains("stream_truncated"));
+    }
+
+    #[tokio::test]
+    async fn done_without_any_choice_emits_failed() {
+        for chunks in [
+            vec!["data: [DONE]\n\n"],
+            vec![
+                "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":0,\"total_tokens\":3}}\n\n",
+                "data: [DONE]\n\n",
+            ],
+        ] {
+            let output = collect(chunks).await;
+
+            assert!(!output.contains("event: response.completed"), "{output}");
+            let response = terminal_response(&output);
+            assert_eq!(response["status"], "failed");
+            assert_eq!(
+                response["error"]["message"],
+                "No chat completion choices in upstream SSE"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_cut_inside_tool_arguments_marks_tool_incomplete() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"exec_command\",\"arguments\":\"{\\\"cmd\\\":\\\"rm -\"}}]}}]}\n\n",
+        ])
+        .await;
+
+        assert!(!output.contains("event: response.function_call_arguments.done"));
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "incomplete");
+        let calls = function_call_items(&response);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["status"], "incomplete");
+    }
+
+    #[tokio::test]
+    async fn content_filter_finish_reason_is_incomplete() {
+        for reason in ["content_filter", "sensitive"] {
+            let chunk = format!(
+                "data: {{\"id\":\"c\",\"model\":\"m\",\"choices\":[{{\"delta\":{{\"content\":\"partial\"}},\"finish_reason\":\"{reason}\"}}]}}\n\n"
+            );
+            let output = collect(vec![&chunk, "data: [DONE]\n\n"]).await;
+
+            let response = terminal_response(&output);
+            assert_eq!(response["status"], "incomplete", "{reason}");
+            assert_eq!(
+                response["incomplete_details"]["reason"], "content_filter",
+                "{reason}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn trailing_stop_does_not_override_earlier_length() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"cut\"},\"finish_reason\":\"length\"}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "incomplete");
+        assert_eq!(
+            response["incomplete_details"]["reason"],
+            "max_output_tokens"
+        );
     }
 }

@@ -1445,18 +1445,19 @@ pub(crate) fn chat_completion_to_response_with_context(
         tool_context,
     ));
 
+    let (status, incomplete_reason) = response_status_from_finish_reason(finish_reason);
     let mut response = json!({
         "id": response_id,
         "object": "response",
         "created_at": created_at,
-        "status": response_status_from_finish_reason(finish_reason),
+        "status": status,
         "model": model,
         "output": output,
         "usage": chat_usage_to_responses_usage(body.get("usage"))
     });
 
-    if finish_reason == Some("length") {
-        response["incomplete_details"] = json!({ "reason": "max_output_tokens" });
+    if let Some(reason) = incomplete_reason {
+        response["incomplete_details"] = json!({ "reason": reason });
     }
 
     Ok(response)
@@ -1853,10 +1854,17 @@ pub(crate) fn response_id_from_chat_id(id: Option<&str>) -> String {
     }
 }
 
-pub(crate) fn response_status_from_finish_reason(finish_reason: Option<&str>) -> &'static str {
+/// Chat finish_reason → Responses 的 (status, incomplete_details.reason)
+///
+/// content_filter（及智谱等的 `sensitive` 变体）按 incomplete 上报：当作正常完成会
+/// 掩盖输出被截停的原因（对齐 Anthropic 桥对 refusal 的处理）。
+pub(crate) fn response_status_from_finish_reason(
+    finish_reason: Option<&str>,
+) -> (&'static str, Option<&'static str>) {
     match finish_reason {
-        Some("length") => "incomplete",
-        _ => "completed",
+        Some("length" | "max_tokens") => ("incomplete", Some("max_output_tokens")),
+        Some("content_filter" | "sensitive") => ("incomplete", Some("content_filter")),
+        _ => ("completed", None),
     }
 }
 
@@ -3133,6 +3141,25 @@ mod tests {
             "not json"
         );
         assert_eq!(messages[1]["content"], "plain text result");
+    }
+
+    #[test]
+    fn chat_response_to_responses_maps_content_filter_to_incomplete() {
+        let input = json!({
+            "id": "chatcmpl_cf",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gpt-5.4",
+            "choices": [{
+                "message": {"role": "assistant", "content": "partial"},
+                "finish_reason": "content_filter"
+            }]
+        });
+
+        let result = chat_completion_to_response(input).unwrap();
+
+        assert_eq!(result["status"], "incomplete");
+        assert_eq!(result["incomplete_details"]["reason"], "content_filter");
     }
 
     #[test]
