@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -83,6 +83,18 @@ export type CustomModelItem = {
   model: string;
   sourceKey?: string;
 };
+/** A custom row in local state; `id` is stable for the row's lifetime. */
+type CustomModelRow = CustomModelItem & { id: string };
+
+type OmoStore = Record<string, Record<string, unknown>>;
+// Stable default so an omitted `categories` prop does not change identity on
+// every render (which used to re-run the categories effect forever).
+const EMPTY_STORE: OmoStore = {};
+
+let customRowSeq = 0;
+const toCustomRows = (items: CustomModelItem[]): CustomModelRow[] =>
+  items.map((item) => ({ ...item, id: `omo-custom-${++customRowSeq}` }));
+
 type BuiltinModelDef = Pick<
   OmoAgentDef | OmoCategoryDef,
   "key" | "display" | "descKey" | "recommended" | "tooltipKey"
@@ -307,7 +319,7 @@ export function OmoFormFields({
   presetMetaMap: _presetMetaMap = {},
   agents,
   onAgentsChange,
-  categories = {},
+  categories = EMPTY_STORE,
   onCategoriesChange,
   otherFieldsStr,
   onOtherFieldsStrChange,
@@ -340,49 +352,77 @@ export function OmoFormFields({
     Record<string, string>
   >({});
 
-  const [customAgents, setCustomAgents] = useState<CustomModelItem[]>(() =>
-    collectCustomModels(agents, builtinAgentKeys),
+  // Local rows are the source of truth while editing: draft rows (no key yet,
+  // or a key without a model) cannot be represented in the store, so they must
+  // not be rebuilt away when our own emitted store comes back as props.
+  const [customAgents, setCustomAgents] = useState<CustomModelRow[]>(() =>
+    toCustomRows(collectCustomModels(agents, builtinAgentKeys)),
   );
 
-  const [customCategories, setCustomCategories] = useState<CustomModelItem[]>(
-    () => collectCustomModels(categories, BUILTIN_CATEGORY_KEYS),
+  const [customCategories, setCustomCategories] = useState<CustomModelRow[]>(
+    () => toCustomRows(collectCustomModels(categories, BUILTIN_CATEGORY_KEYS)),
+  );
+
+  // The last store objects this component emitted. A prop equal to one of
+  // these is our own change echoing back, not an external reset/import.
+  const lastEmittedAgentsRef = useRef<OmoStore | null>(null);
+  const lastEmittedCategoriesRef = useRef<OmoStore | null>(null);
+
+  const emitAgents = useCallback(
+    (next: OmoStore) => {
+      lastEmittedAgentsRef.current = next;
+      onAgentsChange(next);
+    },
+    [onAgentsChange],
+  );
+
+  const emitCategories = useCallback(
+    (next: OmoStore) => {
+      if (!onCategoriesChange) return;
+      lastEmittedCategoriesRef.current = next;
+      onCategoriesChange(next);
+    },
+    [onCategoriesChange],
   );
 
   useEffect(() => {
-    setCustomAgents(collectCustomModels(agents, builtinAgentKeys));
-  }, [agents]);
+    if (agents === lastEmittedAgentsRef.current) return;
+    setCustomAgents(
+      toCustomRows(collectCustomModels(agents, builtinAgentKeys)),
+    );
+  }, [agents, builtinAgentKeys]);
 
   useEffect(() => {
-    setCustomCategories(collectCustomModels(categories, BUILTIN_CATEGORY_KEYS));
+    if (categories === lastEmittedCategoriesRef.current) return;
+    setCustomCategories(
+      toCustomRows(collectCustomModels(categories, BUILTIN_CATEGORY_KEYS)),
+    );
   }, [categories]);
 
-  const syncCustomAgents = useCallback(
-    (customs: CustomModelItem[]) => {
-      onAgentsChange(
-        mergeCustomModelsIntoStore(
-          agents,
-          builtinAgentKeys,
-          customs,
-          modelVariantsMap,
-        ),
+  /**
+   * Write custom rows into the store. Rows whose key landed in the store get
+   * `sourceKey` updated so a later rename carries their advanced fields over.
+   */
+  const syncCustomRows = useCallback(
+    (
+      rows: CustomModelRow[],
+      store: OmoStore,
+      builtinKeys: Set<string>,
+      emit: (next: OmoStore) => void,
+    ): CustomModelRow[] => {
+      const merged = mergeCustomModelsIntoStore(
+        store,
+        builtinKeys,
+        rows,
+        modelVariantsMap,
       );
+      emit(merged);
+      return rows.map((row) => {
+        const key = row.key.trim();
+        return key && merged[key] ? { ...row, sourceKey: key } : row;
+      });
     },
-    [agents, onAgentsChange, modelVariantsMap, builtinAgentKeys],
-  );
-
-  const syncCustomCategories = useCallback(
-    (customs: CustomModelItem[]) => {
-      if (!onCategoriesChange) return;
-      onCategoriesChange(
-        mergeCustomModelsIntoStore(
-          categories,
-          BUILTIN_CATEGORY_KEYS,
-          customs,
-          modelVariantsMap,
-        ),
-      );
-    },
-    [categories, onCategoriesChange, modelVariantsMap],
+    [modelVariantsMap],
   );
 
   const buildEffectiveModelOptions = useCallback(
@@ -756,7 +796,7 @@ export function OmoFormFields({
         filledCount++;
       }
     }
-    onAgentsChange(updatedAgents);
+    emitAgents(updatedAgents);
 
     if (!isSlim && onCategoriesChange) {
       const updatedCategories = { ...categories };
@@ -777,7 +817,7 @@ export function OmoFormFields({
           filledCount++;
         }
       }
-      onCategoriesChange(updatedCategories);
+      emitCategories(updatedCategories);
     }
 
     const exampleNames = unmatchedExamples.slice(0, 3).join(", ");
@@ -849,19 +889,23 @@ export function OmoFormFields({
           | Record<string, Record<string, unknown>>
           | undefined) || {};
 
-      onAgentsChange(importedAgents);
+      emitAgents(importedAgents);
       if (!isSlim && onCategoriesChange) {
-        onCategoriesChange(importedCategories);
+        emitCategories(importedCategories);
       }
       onOtherFieldsStrChange(
         data.otherFields ? JSON.stringify(data.otherFields, null, 2) : "",
       );
       setAgentAdvancedDrafts({});
       setCategoryAdvancedDrafts({});
-      setCustomAgents(collectCustomModels(importedAgents, builtinAgentKeys));
+      setCustomAgents(
+        toCustomRows(collectCustomModels(importedAgents, builtinAgentKeys)),
+      );
       if (!isSlim) {
         setCustomCategories(
-          collectCustomModels(importedCategories, BUILTIN_CATEGORY_KEYS),
+          toCustomRows(
+            collectCustomModels(importedCategories, BUILTIN_CATEGORY_KEYS),
+          ),
         );
       }
       setLocalFilePath(data.filePath);
@@ -879,13 +923,7 @@ export function OmoFormFields({
         }),
       );
     }
-  }, [
-    readLocalFile,
-    onAgentsChange,
-    onCategoriesChange,
-    onOtherFieldsStrChange,
-    t,
-  ]);
+  }, [readLocalFile, emitAgents, emitCategories, onOtherFieldsStrChange, t]);
 
   const renderBuiltinModelRow = (
     scope: AdvancedScope,
@@ -893,7 +931,7 @@ export function OmoFormFields({
   ) => {
     const isAgent = scope === "agent";
     const store = isAgent ? agents : categories;
-    const setter = isAgent ? onAgentsChange : onCategoriesChange!;
+    const setter = isAgent ? emitAgents : emitCategories;
     const drafts = isAgent ? agentAdvancedDrafts : categoryAdvancedDrafts;
     const expanded = isAgent ? expandedAgents : expandedCategories;
 
@@ -960,27 +998,24 @@ export function OmoFormFields({
   const renderCategoryRow = (catDef: OmoCategoryDef) =>
     renderBuiltinModelRow("category", catDef);
 
-  const renderCustomModelRow = (
-    scope: AdvancedScope,
-    item: CustomModelItem,
-    index: number,
-  ) => {
+  const renderCustomModelRow = (scope: AdvancedScope, item: CustomModelRow) => {
     const isAgent = scope === "agent";
     const store = isAgent ? agents : categories;
-    const setter = isAgent ? onAgentsChange : onCategoriesChange!;
+    const setter = isAgent ? emitAgents : emitCategories;
     const drafts = isAgent ? agentAdvancedDrafts : categoryAdvancedDrafts;
     const expanded = isAgent ? expandedAgents : expandedCategories;
     const customs = isAgent ? customAgents : customCategories;
     const setCustoms = isAgent ? setCustomAgents : setCustomCategories;
-    const syncCustoms = isAgent ? syncCustomAgents : syncCustomCategories;
+    const builtinKeys = isAgent ? builtinAgentKeys : BUILTIN_CATEGORY_KEYS;
+    const syncCustoms = (rows: CustomModelRow[]) =>
+      setCustoms(syncCustomRows(rows, store, builtinKeys, setter));
 
-    const rowPrefix = isAgent ? "custom-agent" : "custom-cat";
     const emptyKeyPrefix = isAgent ? "__custom_agent_" : "__custom_cat_";
     const keyPlaceholder = isAgent
       ? t("omo.agentKeyPlaceholder", { defaultValue: "agent key" })
       : t("omo.categoryKeyPlaceholder", { defaultValue: "category key" });
 
-    const key = item.key || `${emptyKeyPrefix}${index}`;
+    const key = item.key || `${emptyKeyPrefix}${item.id}`;
     const currentVariant =
       item.key && typeof store[item.key]?.variant === "string"
         ? (store[item.key]?.variant as string) || ""
@@ -990,15 +1025,15 @@ export function OmoFormFields({
     const isExpanded = expanded[key] ?? false;
 
     const updateCustom = (patch: Partial<CustomModelItem>) => {
-      const next = [...customs];
-      next[index] = { ...next[index], ...patch };
-      setCustoms(next);
-      syncCustoms(next);
+      syncCustoms(
+        customs.map((row) => (row.id === item.id ? { ...row, ...patch } : row)),
+      );
     };
 
     return (
       <div
-        key={`${rowPrefix}-${index}`}
+        key={item.id}
+        data-testid={`omo-custom-row-${scope}`}
         className="border-b border-border/30 last:border-b-0"
       >
         <div className="flex items-center gap-2 py-1.5">
@@ -1031,9 +1066,7 @@ export function OmoFormFields({
             size="icon"
             className="h-7 w-7 shrink-0 text-destructive"
             onClick={() => {
-              const next = customs.filter((_, idx) => idx !== index);
-              setCustoms(next);
-              syncCustoms(next);
+              syncCustoms(customs.filter((row) => row.id !== item.id));
               removeAdvancedDraft(scope, key);
             }}
           >
@@ -1152,14 +1185,14 @@ export function OmoFormFields({
     if (scope === "agent") {
       setCustomAgents((prev) => [
         ...prev,
-        { key: "", model: "", sourceKey: "" },
+        ...toCustomRows([{ key: "", model: "", sourceKey: "" }]),
       ]);
       setSubAgentsOpen(true);
       return;
     }
     setCustomCategories((prev) => [
       ...prev,
-      { key: "", model: "", sourceKey: "" },
+      ...toCustomRows([{ key: "", model: "", sourceKey: "" }]),
     ]);
     setCategoriesOpen(true);
   };
@@ -1245,9 +1278,7 @@ export function OmoFormFields({
                 {renderCustomDivider(
                   t("omo.customAgents", { defaultValue: "Custom Agents" }),
                 )}
-                {customAgents.map((a, i) =>
-                  renderCustomModelRow("agent", a, i),
-                )}
+                {customAgents.map((a) => renderCustomModelRow("agent", a))}
               </>
             )}
           </>
@@ -1271,8 +1302,8 @@ export function OmoFormFields({
                       defaultValue: "Custom Categories",
                     }),
                   )}
-                  {customCategories.map((c, i) =>
-                    renderCustomModelRow("category", c, i),
+                  {customCategories.map((c) =>
+                    renderCustomModelRow("category", c),
                   )}
                 </>
               )}
