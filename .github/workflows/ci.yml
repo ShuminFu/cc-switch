@@ -21,12 +21,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version-file: .node-version
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 10.12.3
+          # version comes from package.json "packageManager"
           run_install: false
 
       - name: Get pnpm store directory
@@ -47,11 +47,27 @@ jobs:
       - name: TypeScript type check
         run: pnpm typecheck
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Check formatting
         run: pnpm format:check
 
       - name: Unit tests
         run: pnpm test:unit
+
+      # Report-only for now: coverage is measured and published, not gated.
+      - name: Unit test coverage
+        continue-on-error: true
+        run: pnpm test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-lcov
+          path: coverage/lcov.info
+          if-no-files-found: warn
 
   backend:
     name: Backend Checks

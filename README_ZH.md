@@ -442,9 +442,9 @@ paru -S cc-switch-bin
 
 ### 环境要求
 
-- Node.js 18+
-- pnpm 8+
-- Rust 1.85+
+- Node.js 22.12+
+- pnpm 10.12.3
+- Rust 1.95
 - Tauri CLI 2.8+
 
 ### 开发命令
@@ -517,7 +517,7 @@ pnpm test:unit
 pnpm test:unit:watch
 
 # 带覆盖率报告
-pnpm test:unit --coverage
+pnpm test:coverage
 ```
 
 ### 技术栈

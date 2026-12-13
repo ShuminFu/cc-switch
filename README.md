@@ -439,9 +439,9 @@ Download the latest Linux build from the [Releases](../../releases) page:
 
 ### Environment Requirements
 
-- Node.js 18+
-- pnpm 8+
-- Rust 1.85+
+- Node.js 22.12+
+- pnpm 10.12.3
+- Rust 1.95
 - Tauri CLI 2.8+
 
 ### Development Commands
@@ -514,7 +514,7 @@ pnpm test:unit
 pnpm test:unit:watch
 
 # With coverage report
-pnpm test:unit --coverage
+pnpm test:coverage
 ```
 
 ### Tech Stack

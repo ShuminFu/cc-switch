@@ -12,7 +12,7 @@ There are many ways to contribute:
 - **Suggest features** — Have an idea? [Submit a feature request](https://github.com/farion1231/cc-switch/issues/new?template=feature_request.yml).
 - **Improve docs** — Spot a typo or missing info? [Report a doc issue](https://github.com/farion1231/cc-switch/issues/new?template=doc_issue.yml).
 - **Contribute code** — Fix bugs or implement features via pull requests.
-- **Translate** — Help us improve translations for English, Chinese, and Japanese.
+- **Translate** — Help us improve translations for English, Simplified Chinese, Traditional Chinese, and Japanese.
 
 > **Security vulnerabilities**: Please do NOT use public issues. See our [Security Policy](./SECURITY.md) instead.
 
@@ -20,8 +20,9 @@ There are many ways to contribute:
 
 ### Prerequisites
 
-- Node.js 18+ and pnpm 8+
-- Rust 1.85+ and Cargo
+- Node.js 22.12+ (see `.node-version`)
+- pnpm 10.12.3 (pinned in `package.json` `packageManager`; run `corepack enable` to use it automatically)
+- Rust 1.95 (pinned in `rust-toolchain.toml`; rustup installs it automatically) and Cargo
 - [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ### Quick Start
@@ -42,6 +43,7 @@ pnpm dev
 | `pnpm build` | Production build |
 | `pnpm typecheck` | TypeScript type checking |
 | `pnpm test:unit` | Run unit tests |
+| `pnpm test:coverage` | Run unit tests with coverage (lcov in `coverage/`) |
 | `pnpm lint` | ESLint check |
 | `pnpm format` | Format code (Prettier) |
 | `pnpm format:check` | Check code formatting |
@@ -64,8 +66,8 @@ cargo test       # Run tests
 Run all checks before submitting:
 
 ```bash
-pnpm typecheck && pnpm format:check && pnpm test:unit
-cd src-tauri && cargo fmt --check && cargo clippy && cargo test
+pnpm typecheck && pnpm lint && pnpm format:check && pnpm test:unit
+cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
 ## Pull Request Guidelines
@@ -78,7 +80,9 @@ cd src-tauri && cargo fmt --check && cargo clippy && cargo test
 ### PR Checklist
 
 - [ ] `pnpm typecheck` passes
+- [ ] `pnpm lint` passes
 - [ ] `pnpm format:check` passes
+- [ ] `pnpm test:unit` passes
 - [ ] `cargo clippy` passes (if Rust code changed)
 - [ ] Updated i18n files if user-facing text changed
 
@@ -110,14 +114,16 @@ By submitting a PR, you agree to the following:
 
 ## Internationalization (i18n)
 
-CC Switch supports three languages. When modifying user-facing text:
+CC Switch supports four languages. When modifying user-facing text:
 
-1. Update **all three** locale files:
-   - `src/locales/en/translation.json`
-   - `src/locales/zh/translation.json`
-   - `src/locales/ja/translation.json`
+1. Update **all four** locale files:
+   - `src/i18n/locales/en.json` (English)
+   - `src/i18n/locales/zh.json` (Simplified Chinese)
+   - `src/i18n/locales/zh-TW.json` (Traditional Chinese)
+   - `src/i18n/locales/ja.json` (Japanese)
 2. Use the `t()` function from i18next for all UI text.
 3. Never hardcode user-facing strings.
+4. `pnpm test:unit` runs `tests/i18n/integrity.test.ts`, which fails if the locale files have different keys or placeholders, or if a `t("...")` key used in `src` is missing from `en.json`.
 
 ## Questions?
 
@@ -140,7 +146,7 @@ CC Switch supports three languages. When modifying user-facing text:
 - **建议功能** — 有想法？[提交功能请求](https://github.com/farion1231/cc-switch/issues/new?template=feature_request.yml)。
 - **改进文档** — 发现错误或缺失？[报告文档问题](https://github.com/farion1231/cc-switch/issues/new?template=doc_issue.yml)。
 - **贡献代码** — 通过 Pull Request 修复 Bug 或实现新功能。
-- **翻译** — 帮助改进英文、中文和日文的翻译。
+- **翻译** — 帮助改进英文、简体中文、繁体中文和日文的翻译。
 
 > **安全漏洞**：请不要使用公开 Issue 报告。请参阅我们的[安全策略](./SECURITY.md)。
 
@@ -148,8 +154,9 @@ CC Switch supports three languages. When modifying user-facing text:
 
 ### 前提条件
 
-- Node.js 18+ 和 pnpm 8+
-- Rust 1.85+ 和 Cargo
+- Node.js 22.12+（见 `.node-version`）
+- pnpm 10.12.3（由 `package.json` 的 `packageManager` 固定；执行 `corepack enable` 即可自动使用）
+- Rust 1.95（由 `rust-toolchain.toml` 固定，rustup 会自动安装）和 Cargo
 - [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)
 
 ### 快速开始
@@ -170,6 +177,7 @@ pnpm dev
 | `pnpm build` | 构建生产版本 |
 | `pnpm typecheck` | TypeScript 类型检查 |
 | `pnpm test:unit` | 运行单元测试 |
+| `pnpm test:coverage` | 运行单元测试并统计覆盖率（lcov 输出到 `coverage/`） |
 | `pnpm lint` | ESLint 检查 |
 | `pnpm format` | 格式化代码（Prettier） |
 | `pnpm format:check` | 检查代码格式 |
@@ -192,8 +200,8 @@ cargo test       # 运行测试
 提交前运行所有检查：
 
 ```bash
-pnpm typecheck && pnpm format:check && pnpm test:unit
-cd src-tauri && cargo fmt --check && cargo clippy && cargo test
+pnpm typecheck && pnpm lint && pnpm format:check && pnpm test:unit
+cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
 ## Pull Request 指南
@@ -206,7 +214,9 @@ cd src-tauri && cargo fmt --check && cargo clippy && cargo test
 ### PR 检查清单
 
 - [ ] `pnpm typecheck` 通过
+- [ ] `pnpm lint` 通过
 - [ ] `pnpm format:check` 通过
+- [ ] `pnpm test:unit` 通过
 - [ ] `cargo clippy` 通过（如修改了 Rust 代码）
 - [ ] 如修改了用户可见文本，已更新国际化文件
 
@@ -238,14 +248,16 @@ chore(deps): update dependencies
 
 ## 国际化（i18n）
 
-CC Switch 支持三种语言。修改用户可见文本时：
+CC Switch 支持四种语言。修改用户可见文本时：
 
-1. **同时更新三个**语言文件：
-   - `src/locales/en/translation.json`
-   - `src/locales/zh/translation.json`
-   - `src/locales/ja/translation.json`
+1. **同时更新四个**语言文件：
+   - `src/i18n/locales/en.json`（英文）
+   - `src/i18n/locales/zh.json`（简体中文）
+   - `src/i18n/locales/zh-TW.json`（繁体中文）
+   - `src/i18n/locales/ja.json`（日文）
 2. 所有 UI 文本使用 i18next 的 `t()` 函数。
 3. 不要硬编码用户可见的字符串。
+4. `pnpm test:unit` 会运行 `tests/i18n/integrity.test.ts`：若各语言文件的键或占位符不一致，或 `src` 中使用的 `t("...")` 键在 `en.json` 中不存在，测试会失败。
 
 ## 有疑问？
 

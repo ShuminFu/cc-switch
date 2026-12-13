@@ -218,7 +218,7 @@ describe("App integration with MSW", () => {
 
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalled();
-  });
+  }, 20_000); // full App render + several MSW round-trips; ~5s on a loaded runner
 
   it("shows toast when auto sync fails in background", async () => {
     const { default: App } = await import("@/App");
