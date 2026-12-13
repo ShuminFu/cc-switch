@@ -3164,33 +3164,11 @@ mod route_error_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::RwLock;
 
-    struct TempHome {
-        _dir: tempfile::TempDir,
-        saved: Vec<(&'static str, Option<String>)>,
-    }
-
-    impl TempHome {
-        fn new() -> Self {
-            let dir = tempfile::TempDir::new().expect("temp home");
-            let keys = ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"];
-            let saved = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
-            for key in keys {
-                std::env::set_var(key, dir.path());
-            }
-            crate::settings::reload_settings().expect("reload settings");
-            Self { _dir: dir, saved }
-        }
-    }
-
-    impl Drop for TempHome {
-        fn drop(&mut self) {
-            for (key, value) in &self.saved {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
+    /// 隔离 HOME 并按新 HOME 重新加载设置缓存。
+    fn temp_home() -> crate::test_support::TestHome {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        home
     }
 
     /// 返回固定 HTTP 响应的 mock 上游
@@ -3290,7 +3268,7 @@ mod route_error_tests {
     #[tokio::test]
     #[serial]
     async fn claude_route_relays_upstream_429_retry_headers() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let addr = spawn_canned_upstream(rate_limited_response()).await;
         let provider = Provider::with_id(
@@ -3315,7 +3293,7 @@ mod route_error_tests {
     #[tokio::test]
     #[serial]
     async fn codex_route_relays_upstream_429_retry_headers() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let addr = spawn_canned_upstream(rate_limited_response()).await;
         let provider = Provider::with_id(

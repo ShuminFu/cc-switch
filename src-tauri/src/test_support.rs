@@ -1,7 +1,7 @@
 //! 单元测试共享的环境隔离工具（仅 `cfg(test)`）。
 //!
 //! - [`EnvVarGuard`]：记录被修改环境变量的原值，并在 Drop 时恢复（即使测试 panic）。
-//! - [`TestHome`]：持有进程级环境锁，创建独立临时目录并把 `CC_SWITCH_TEST_HOME`、
+//! - [`TestHome`]：只能在 `#[serial]` 测试中使用（运行时断言），另持有进程级环境锁，创建独立临时目录并把 `CC_SWITCH_TEST_HOME`、
 //!   `HOME`、`USERPROFILE` 指向它；Drop 时依次恢复环境变量、删除目录、释放锁。
 //!
 //! 所有会修改环境变量的测试都应使用这两个类型，而不是手写 set_var/remove_var 恢复逻辑。
@@ -69,7 +69,13 @@ pub(crate) struct TestHome {
 }
 
 impl TestHome {
+    /// 调用方必须是 `#[serial]` 测试：`#[serial]` 测试之间只靠 serial_test 的锁互斥，
+    /// 不持有该锁的 TestHome 会与它们并发修改 HOME。这里在运行时强制这一点。
     pub(crate) fn new() -> Self {
+        assert!(
+            serial_test::is_locked_serially(None),
+            "TestHome::new() must be called from a #[serial] test (on the test's own thread)"
+        );
         let lock = env_lock();
         let dir = TempDir::new().expect("create isolated test home");
         let mut env = EnvVarGuard::new();
@@ -106,6 +112,7 @@ mod tests {
     // 注：其他测试可能在锁外并发读取环境，因此这里只断言“不再指向已释放的 home”，
     // 而不是与锁外读到的旧值比较。
     #[test]
+    #[serial_test::serial]
     fn test_home_restores_env_and_removes_dir_on_drop() {
         let path = {
             let mut home = TestHome::new();
@@ -126,6 +133,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_home_restores_env_after_panic() {
         let leaked = std::sync::Mutex::new(None);
         let result = std::panic::catch_unwind(|| {
@@ -145,6 +153,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn resolve_home_relative_path_uses_test_home() {
         let home = TestHome::new();
         assert_eq!(crate::config::resolve_home_relative_path("~"), home.path());

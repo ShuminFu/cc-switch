@@ -832,6 +832,7 @@ fn test_parse_skill_deeplink_rejects_unsafe_repo_and_branch() {
 }
 
 #[test]
+#[serial_test::serial]
 fn test_import_skill_deeplink_rejects_unsafe_branch() {
     let _home = crate::test_support::TestHome::new();
     let db = Arc::new(Database::memory().expect("memory db"));

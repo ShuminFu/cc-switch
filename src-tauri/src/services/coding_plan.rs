@@ -1963,12 +1963,13 @@ mod tests {
 
     /// 测试进程内可能有其他用例临时 set_var HTTP_PROXY（http_client 的
     /// loopback 检测测试），NO_PROXY 保证本地回环请求始终直连。
-    fn ensure_no_proxy_for_loopback() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-            std::env::set_var("no_proxy", "127.0.0.1,localhost");
-        });
+    /// 返回的 guard 在测试结束时恢复原值；调用方必须是 `#[serial]` 测试。
+    #[must_use]
+    fn ensure_no_proxy_for_loopback() -> crate::test_support::EnvVarGuard {
+        let mut env = crate::test_support::EnvVarGuard::new();
+        env.set("NO_PROXY", "127.0.0.1,localhost")
+            .set("no_proxy", "127.0.0.1,localhost");
+        env
     }
 
     /// 起一个只服务一次连接的本地 HTTP server。`response=None` 表示读完请求
@@ -1997,8 +1998,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn transient_connection_refused_returns_err() {
-        ensure_no_proxy_for_loopback();
+        let _no_proxy = ensure_no_proxy_for_loopback();
         // 绑定后立刻释放端口 → 连接被拒（send 失败）
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("local addr").port();
@@ -2019,8 +2021,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn transient_connection_closed_before_response_returns_err() {
-        ensure_no_proxy_for_loopback();
+        let _no_proxy = ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(None);
 
         let result = get_coding_plan_quota(&base_url, "k", None, None, None, None, None).await;
@@ -2030,8 +2033,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn transient_truncated_body_returns_err() {
-        ensure_no_proxy_for_loopback();
+        let _no_proxy = ensure_no_proxy_for_loopback();
         // 声明 content-length: 100 但只写一小段就断开 → 读体中断。
         // 锁定 bytes() 先于解析：这类失败必须走 Err（瞬时），不能因 reqwest 把
         // 读体错误包成 decode 而被误判成确定性的 "Failed to parse response"。
@@ -2047,8 +2051,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn deterministic_http_401_stays_ok_with_auth_error() {
-        ensure_no_proxy_for_loopback();
+        let _no_proxy = ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(Some(http_response("401 Unauthorized", "{}")));
 
         let quota = get_coding_plan_quota(&base_url, "k", None, None, None, None, None)
@@ -2062,8 +2067,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn deterministic_http_429_stays_ok_with_status_in_error() {
-        ensure_no_proxy_for_loopback();
+        let _no_proxy = ensure_no_proxy_for_loopback();
         let (base_url, handle) =
             spawn_once_server(Some(http_response("429 Too Many Requests", "slow down")));
 
@@ -2079,8 +2085,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn deterministic_invalid_json_body_stays_ok_with_parse_error() {
-        ensure_no_proxy_for_loopback();
+        let _no_proxy = ensure_no_proxy_for_loopback();
         // 完整读到响应体但不是 JSON → is_decode → 确定性解析失败
         let (base_url, handle) = spawn_once_server(Some(http_response("200 OK", "not-json")));
 
@@ -2135,6 +2142,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn zhipu_team_missing_creds_returns_not_found() {
         // 团队版必需 api_key + 组织 ID + 项目 ID，缺任一在触网前返回 NotFound（不联网）。
         let cases: [(&str, Option<&str>, Option<&str>); 3] = [
@@ -2182,8 +2190,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn zhipu_team_request_carries_type2_and_org_project_headers() {
-        ensure_no_proxy_for_loopback();
+        let _no_proxy = ensure_no_proxy_for_loopback();
         // 响应 shape 与个人版一致：两条 TOKENS_LIMIT（unit 3/6）→ five_hour + weekly。
         let body = serde_json::json!({
             "success": true,
