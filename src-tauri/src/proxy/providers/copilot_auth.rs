@@ -88,6 +88,11 @@ fn copilot_api_base(domain: &str) -> String {
     }
 }
 
+/// Per-request timeout for every GitHub / Copilot call made by the manager.
+/// The shared client allows 600 s (sized for streaming completions); auth and
+/// metadata calls must fail fast so they never pin refresh/endpoint mutexes.
+const COPILOT_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Token 刷新提前量（秒）
 const TOKEN_REFRESH_BUFFER_SECONDS: i64 = 60;
 
@@ -429,6 +434,9 @@ pub struct CopilotAuthManager {
     pending_migration: Arc<RwLock<Option<String>>>,
     /// 旧认证数据迁移失败时的状态消息
     migration_error: Arc<RwLock<Option<String>>>,
+    /// Serialises snapshot + write of the store file (disk I/O only), so
+    /// concurrent saves cannot persist a stale snapshot last.
+    persist_lock: Arc<Mutex<()>>,
 }
 
 impl CopilotAuthManager {
@@ -447,6 +455,7 @@ impl CopilotAuthManager {
             storage_path,
             pending_migration: Arc::new(RwLock::new(None)),
             migration_error: Arc::new(RwLock::new(None)),
+            persist_lock: Arc::new(Mutex::new(())),
         };
 
         // 尝试从磁盘加载（同步，不发起网络请求）
@@ -600,6 +609,7 @@ impl CopilotAuthManager {
 
         let response = crate::proxy::http_client::get()
             .post(github_device_code_url(&domain))
+            .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Accept", "application/json")
             .header("User-Agent", COPILOT_USER_AGENT)
             .form(&[
@@ -644,6 +654,7 @@ impl CopilotAuthManager {
 
         let response = crate::proxy::http_client::get()
             .post(github_oauth_token_url(&domain))
+            .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Accept", "application/json")
             .header("User-Agent", COPILOT_USER_AGENT)
             .form(&[
@@ -827,6 +838,7 @@ impl CopilotAuthManager {
 
         let response = crate::proxy::http_client::get()
             .get(&models_url)
+            .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Authorization", format!("Bearer {copilot_token}"))
             .header("Content-Type", "application/json")
             .header("copilot-integration-id", "vscode-chat")
@@ -914,6 +926,7 @@ impl CopilotAuthManager {
 
         let response = crate::proxy::http_client::get()
             .get(copilot_usage_url(&domain))
+            .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Authorization", format!("token {github_token}"))
             .header("Content-Type", "application/json")
             .header("editor-version", COPILOT_EDITOR_VERSION)
@@ -1028,6 +1041,7 @@ impl CopilotAuthManager {
 
         let response = crate::proxy::http_client::get()
             .get(copilot_usage_url(&domain))
+            .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Authorization", format!("token {github_token}"))
             .header("Content-Type", "application/json")
             .header("editor-version", COPILOT_EDITOR_VERSION)
@@ -1159,6 +1173,7 @@ impl CopilotAuthManager {
         }
 
         // 最后删除存储文件
+        let _persist_guard = self.persist_lock.lock().await;
         if self.storage_path.exists() {
             std::fs::remove_file(&self.storage_path)?;
         }
@@ -1305,6 +1320,7 @@ impl CopilotAuthManager {
     ) -> Result<GitHubUser, CopilotAuthError> {
         let response = crate::proxy::http_client::get()
             .get(github_user_url(domain))
+            .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Authorization", format!("token {github_token}"))
             .header("User-Agent", COPILOT_USER_AGENT)
             .header("Editor-Version", COPILOT_EDITOR_VERSION)
@@ -1337,6 +1353,7 @@ impl CopilotAuthManager {
 
         let response = crate::proxy::http_client::get()
             .get(copilot_token_url(domain))
+            .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Authorization", format!("token {github_token}"))
             .header("User-Agent", COPILOT_USER_AGENT)
             .header("Editor-Version", COPILOT_EDITOR_VERSION)
@@ -1481,6 +1498,7 @@ impl CopilotAuthManager {
 
     /// 保存到磁盘
     async fn save_to_disk(&self) -> Result<(), CopilotAuthError> {
+        let _persist_guard = self.persist_lock.lock().await;
         let accounts = self.accounts.read().await.clone();
         let default_account_id = self.resolve_default_account_id().await;
 
@@ -1810,6 +1828,109 @@ mod tests {
 
         let endpoint = manager.get_default_api_endpoint().await;
         assert_eq!(endpoint, "https://copilot-api.corp.example.com");
+    }
+
+    /// Local TCP server that accepts connections and never answers, standing
+    /// in for a stalled GitHub endpoint (the TLS handshake hangs).
+    async fn spawn_silent_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        (format!("127.0.0.1:{}", addr.port()), handle)
+    }
+
+    async fn manager_with_cached_token(dir: &std::path::Path) -> Arc<CopilotAuthManager> {
+        let manager = Arc::new(CopilotAuthManager::new(dir.to_path_buf()));
+        for (id, login) in [("12345", "alice"), ("67890", "bob")] {
+            manager.accounts.write().await.insert(
+                id.to_string(),
+                GitHubAccountData {
+                    github_token: format!("gho_{login}"),
+                    user: GitHubUser {
+                        login: login.to_string(),
+                        id: id.parse().unwrap(),
+                        avatar_url: None,
+                    },
+                    authenticated_at: 1700000000,
+                    github_domain: DEFAULT_GITHUB_DOMAIN.to_string(),
+                },
+            );
+            manager.copilot_tokens.write().await.insert(
+                id.to_string(),
+                CopilotToken {
+                    token: format!("copilot-{login}"),
+                    expires_at: chrono::Utc::now().timestamp() + 3600,
+                },
+            );
+        }
+        *manager.default_account_id.write().await = Some("12345".to_string());
+        manager
+    }
+
+    /// CCS-059: a login poll stuck on a slow token endpoint must not block
+    /// token reads or account management on the same (shared) manager.
+    #[tokio::test]
+    async fn test_slow_poll_does_not_block_token_or_account_commands() {
+        let temp_dir = tempdir().unwrap();
+        let manager = manager_with_cached_token(temp_dir.path()).await;
+        let (domain, server) = spawn_silent_server().await;
+
+        let poller = {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.poll_for_token("device-code", Some(&domain)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !poller.is_finished(),
+            "poll must still be waiting on the mock"
+        );
+
+        let quick = std::time::Duration::from_secs(2);
+        let token = tokio::time::timeout(quick, manager.get_valid_token_for_account("12345"))
+            .await
+            .expect("token read must not wait for the poll")
+            .unwrap();
+        assert_eq!(token, "copilot-alice");
+        tokio::time::timeout(quick, manager.set_default_account("67890"))
+            .await
+            .expect("set default must not wait for the poll")
+            .unwrap();
+        tokio::time::timeout(quick, manager.remove_account("12345"))
+            .await
+            .expect("remove must not wait for the poll")
+            .unwrap();
+        assert!(!poller.is_finished());
+
+        poller.abort();
+        server.abort();
+    }
+
+    /// CCS-059: manager requests carry an explicit timeout (<= 30 s), so a
+    /// stalled endpoint cannot hold a login poll for the shared client's 600 s.
+    // Paused clock: tokio auto-advances while the request waits on the
+    // silent server, so the 30 s timeout elapses instantly in real time.
+    #[tokio::test(start_paused = true)]
+    async fn test_poll_against_stalled_endpoint_times_out() {
+        assert!(COPILOT_HTTP_TIMEOUT <= std::time::Duration::from_secs(30));
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        let (domain, server) = spawn_silent_server().await;
+
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            COPILOT_HTTP_TIMEOUT + std::time::Duration::from_secs(10),
+            manager.poll_for_token("device-code", Some(&domain)),
+        )
+        .await
+        .expect("poll must give up within the request timeout");
+        assert!(result.is_err());
+        assert!(started.elapsed() >= COPILOT_HTTP_TIMEOUT - std::time::Duration::from_secs(1));
+        server.abort();
     }
 
     #[tokio::test]
