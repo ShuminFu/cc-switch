@@ -57,6 +57,12 @@ const POLLING_SAFETY_MARGIN_SECS: u64 = 3;
 /// User-Agent
 const CODEX_USER_AGENT: &str = "cc-switch-codex-oauth";
 
+/// Per-request timeout for every auth.openai.com call made by the manager.
+/// The shared client allows 600 s (sized for streaming completions); a stalled
+/// token endpoint must not pin the per-account refresh mutex that every proxied
+/// request for that account waits on.
+const CODEX_OAUTH_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Codex OAuth 错误
 #[derive(Debug, thiserror::Error)]
 pub enum CodexOAuthError {
@@ -231,6 +237,11 @@ pub struct CodexOAuthManager {
     /// 过期条目会在 start_device_flow 时被清理，防止放弃的登录流程导致无界增长
     pending_device_codes: Arc<RwLock<HashMap<String, PendingDeviceCode>>>,
     storage_path: PathBuf,
+    /// Serialises snapshot + write of the store file so concurrent saves can
+    /// never leave an older snapshot on disk (disk I/O only, never network).
+    persist_lock: Arc<Mutex<()>>,
+    /// OAuth token endpoint (overridable in tests).
+    oauth_token_url: String,
 }
 
 impl CodexOAuthManager {
@@ -244,6 +255,8 @@ impl CodexOAuthManager {
             refresh_locks: Arc::new(RwLock::new(HashMap::new())),
             pending_device_codes: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
+            persist_lock: Arc::new(Mutex::new(())),
+            oauth_token_url: OAUTH_TOKEN_URL.to_string(),
         };
 
         if let Err(e) = manager.load_from_disk_sync() {
@@ -266,6 +279,7 @@ impl CodexOAuthManager {
 
         let response = crate::proxy::http_client::get()
             .post(DEVICE_AUTH_USERCODE_URL)
+            .timeout(CODEX_OAUTH_HTTP_TIMEOUT)
             .header("Content-Type", "application/json")
             .header("User-Agent", CODEX_USER_AGENT)
             .json(&serde_json::json!({ "client_id": CODEX_CLIENT_ID }))
@@ -348,6 +362,7 @@ impl CodexOAuthManager {
 
         let poll_response = crate::proxy::http_client::get()
             .post(DEVICE_AUTH_TOKEN_URL)
+            .timeout(CODEX_OAUTH_HTTP_TIMEOUT)
             .header("Content-Type", "application/json")
             .header("User-Agent", CODEX_USER_AGENT)
             .json(&serde_json::json!({
@@ -428,7 +443,8 @@ impl CodexOAuthManager {
         code_verifier: &str,
     ) -> Result<OAuthTokenResponse, CodexOAuthError> {
         let response = crate::proxy::http_client::get()
-            .post(OAUTH_TOKEN_URL)
+            .post(&self.oauth_token_url)
+            .timeout(CODEX_OAUTH_HTTP_TIMEOUT)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .header("User-Agent", CODEX_USER_AGENT)
             .form(&[
@@ -461,7 +477,8 @@ impl CodexOAuthManager {
         refresh_token: &str,
     ) -> Result<OAuthTokenResponse, CodexOAuthError> {
         let response = crate::proxy::http_client::get()
-            .post(OAUTH_TOKEN_URL)
+            .post(&self.oauth_token_url)
+            .timeout(CODEX_OAUTH_HTTP_TIMEOUT)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .header("User-Agent", CODEX_USER_AGENT)
             .form(&[
@@ -533,18 +550,6 @@ impl CodexOAuthManager {
 
         let new_tokens = self.refresh_with_token(&refresh_token).await?;
 
-        // 如果服务端返回了新的 refresh_token，更新存储
-        if let Some(new_refresh) = new_tokens.refresh_token.clone() {
-            if new_refresh != refresh_token {
-                let mut accounts = self.accounts.write().await;
-                if let Some(account) = accounts.get_mut(account_id) {
-                    account.refresh_token = new_refresh;
-                }
-                drop(accounts);
-                self.save_to_disk().await?;
-            }
-        }
-
         let access_token = new_tokens.access_token.clone();
         let expires_at_ms = compute_expires_at_ms(new_tokens.expires_in);
 
@@ -559,6 +564,25 @@ impl CodexOAuthManager {
             );
         }
 
+        // 如果服务端返回了新的 refresh_token，更新存储。
+        // 持久化失败不影响本次请求：新 token 已在内存中生效，记录错误即可
+        // （下次保存会再次写入内存中的最新 refresh_token）。
+        if let Some(new_refresh) = new_tokens.refresh_token.clone() {
+            if new_refresh != refresh_token {
+                {
+                    let mut accounts = self.accounts.write().await;
+                    if let Some(account) = accounts.get_mut(account_id) {
+                        account.refresh_token = new_refresh;
+                    }
+                }
+                if let Err(e) = self.save_to_disk().await {
+                    log::error!(
+                        "[CodexOAuth] 刷新后保存账号 {account_id} 的 refresh_token 失败（已在内存中生效）: {e}"
+                    );
+                }
+            }
+        }
+
         Ok(access_token)
     }
 
@@ -570,6 +594,24 @@ impl CodexOAuthManager {
                 "无可用的 ChatGPT 账号".to_string(),
             )),
         }
+    }
+
+    /// Resolve the account once and return it with its valid token, so callers
+    /// that also send the account id (the `ChatGPT-Account-Id` header) can
+    /// never pair a token with a different account after a concurrent
+    /// default-account switch.
+    pub async fn get_valid_token_with_account(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<(String, String), CodexOAuthError> {
+        let account_id = match account_id {
+            Some(id) => id.to_string(),
+            None => self.resolve_default_account_id().await.ok_or_else(|| {
+                CodexOAuthError::AccountNotFound("无可用的 ChatGPT 账号".to_string())
+            })?,
+        };
+        let token = self.get_valid_token_for_account(&account_id).await?;
+        Ok((account_id, token))
     }
 
     /// 获取默认账号 ID（热路径使用，避免克隆整个账号 HashMap）
@@ -657,6 +699,7 @@ impl CodexOAuthManager {
             pending.clear();
         }
 
+        let _persist_guard = self.persist_lock.lock().await;
         if self.storage_path.exists() {
             std::fs::remove_file(&self.storage_path)?;
         }
@@ -781,58 +824,7 @@ impl CodexOAuthManager {
     }
 
     fn write_store_atomic(&self, content: &str) -> Result<(), CodexOAuthError> {
-        if let Some(parent) = self.storage_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let parent = self
-            .storage_path
-            .parent()
-            .ok_or_else(|| CodexOAuthError::IoError("无效的存储路径".to_string()))?;
-        let file_name = self
-            .storage_path
-            .file_name()
-            .ok_or_else(|| CodexOAuthError::IoError("无效的存储文件名".to_string()))?
-            .to_string_lossy()
-            .to_string();
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp_path = parent.join(format!("{file_name}.tmp.{ts}"));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            fs::rename(&tmp_path, &self.storage_path)?;
-            fs::set_permissions(&self.storage_path, fs::Permissions::from_mode(0o600))?;
-        }
-
-        #[cfg(windows)]
-        {
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            if self.storage_path.exists() {
-                let _ = fs::remove_file(&self.storage_path);
-            }
-            fs::rename(&tmp_path, &self.storage_path)?;
-        }
-
-        Ok(())
+        write_file_durably(&self.storage_path, content, |from, to| fs::rename(from, to))
     }
 
     fn load_from_disk_sync(&self) -> Result<(), CodexOAuthError> {
@@ -861,6 +853,7 @@ impl CodexOAuthManager {
     }
 
     async fn save_to_disk(&self) -> Result<(), CodexOAuthError> {
+        let _persist_guard = self.persist_lock.lock().await;
         let accounts = self.accounts.read().await.clone();
         let default = self.resolve_default_account_id().await;
 
@@ -882,6 +875,61 @@ impl CodexOAuthManager {
 
         Ok(())
     }
+}
+
+/// Durably replace `path` with `content`: write a temp file in the same
+/// directory, fsync it, then rename it over the target (and fsync the
+/// directory on Unix). If any step fails the temp file is removed and the
+/// previous file is left untouched. `std::fs::rename` replaces an existing
+/// target on both Unix and Windows, so the old file is never deleted first.
+fn write_file_durably(
+    path: &std::path::Path,
+    content: &str,
+    rename: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> Result<(), CodexOAuthError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| CodexOAuthError::IoError("无效的存储路径".to_string()))?;
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| CodexOAuthError::IoError("无效的存储文件名".to_string()))?
+        .to_string_lossy()
+        .to_string();
+    let tmp_path = parent.join(format!("{file_name}.tmp.{}", uuid::Uuid::new_v4().simple()));
+
+    let result = (|| -> std::io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+
+        rename(&tmp_path, path)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            // Best effort: persist the rename itself.
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 /// Codex OAuth 状态摘要
@@ -969,6 +1017,257 @@ fn extract_identity_from_tokens(tokens: &OAuthTokenResponse) -> (Option<String>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ==================== CCS-060: timeouts, locking, durable writes ====================
+
+    fn test_manager(dir: &std::path::Path) -> CodexOAuthManager {
+        CodexOAuthManager::new(dir.to_path_buf())
+    }
+
+    async fn insert_account(manager: &CodexOAuthManager, id: &str, cached_token: Option<&str>) {
+        manager.accounts.write().await.insert(
+            id.to_string(),
+            CodexAccountData {
+                account_id: id.to_string(),
+                email: Some(format!("{id}@example.com")),
+                refresh_token: format!("rt-{id}"),
+                authenticated_at: 1_700_000_000,
+            },
+        );
+        if let Some(token) = cached_token {
+            manager.access_tokens.write().await.insert(
+                id.to_string(),
+                CachedAccessToken {
+                    token: token.to_string(),
+                    expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                },
+            );
+        }
+    }
+
+    /// Accepts connections and never answers (a stalled token endpoint).
+    async fn spawn_silent_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        (format!("http://{addr}/oauth/token"), handle)
+    }
+
+    /// Answers every request with a 200 JSON body.
+    async fn spawn_json_server(body: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 16 * 1024];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/oauth/token"), handle)
+    }
+
+    // Paused clock: tokio auto-advances while the request waits, so the 30 s
+    // request timeout elapses instantly in real time.
+    #[tokio::test(start_paused = true)]
+    async fn refresh_against_stalled_endpoint_times_out_and_releases_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = test_manager(dir.path());
+        let (url, server) = spawn_silent_server().await;
+        manager.oauth_token_url = url;
+        insert_account(&manager, "acct-a", None).await;
+
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            CODEX_OAUTH_HTTP_TIMEOUT + std::time::Duration::from_secs(10),
+            manager.get_valid_token_for_account("acct-a"),
+        )
+        .await
+        .expect("refresh must give up within the request timeout");
+        assert!(result.is_err());
+        assert!(started.elapsed() >= CODEX_OAUTH_HTTP_TIMEOUT - std::time::Duration::from_secs(1));
+        assert!(CODEX_OAUTH_HTTP_TIMEOUT <= std::time::Duration::from_secs(30));
+
+        let lock = manager.get_refresh_lock("acct-a").await;
+        assert!(lock.try_lock().is_ok(), "refresh mutex must be released");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn account_commands_do_not_wait_for_blocked_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = test_manager(dir.path());
+        let (url, server) = spawn_silent_server().await;
+        manager.oauth_token_url = url;
+        insert_account(&manager, "acct-a", None).await;
+        insert_account(&manager, "acct-b", Some("tok-b")).await;
+        let manager = Arc::new(manager);
+
+        let refresh = {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.get_valid_token_for_account("acct-a").await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !refresh.is_finished(),
+            "refresh must be blocked on the mock"
+        );
+
+        let quick = std::time::Duration::from_secs(2);
+        tokio::time::timeout(quick, manager.set_default_account("acct-b"))
+            .await
+            .expect("set default must not wait")
+            .unwrap();
+        let poll = tokio::time::timeout(quick, manager.poll_for_token("unknown-device"))
+            .await
+            .expect("poll must not wait");
+        assert!(poll.is_err());
+        let token = tokio::time::timeout(quick, manager.get_valid_token_for_account("acct-b"))
+            .await
+            .expect("other account's token must not wait")
+            .unwrap();
+        assert_eq!(token, "tok-b");
+        tokio::time::timeout(quick, manager.remove_account("acct-b"))
+            .await
+            .expect("remove must not wait")
+            .unwrap();
+        assert!(!refresh.is_finished());
+
+        refresh.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn token_and_account_id_stay_consistent_under_default_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = test_manager(dir.path());
+        insert_account(&manager, "acct-a", Some("tok-acct-a")).await;
+        insert_account(&manager, "acct-b", Some("tok-acct-b")).await;
+        let manager = Arc::new(manager);
+
+        let mut tasks = Vec::new();
+        for i in 0..100 {
+            let manager = manager.clone();
+            tasks.push(tokio::spawn(async move {
+                if i % 2 == 0 {
+                    let id = if i % 4 == 0 { "acct-a" } else { "acct-b" };
+                    manager.set_default_account(id).await.unwrap();
+                    None
+                } else {
+                    Some(manager.get_valid_token_with_account(None).await.unwrap())
+                }
+            }));
+        }
+        for task in tasks {
+            if let Some((account_id, token)) = task.await.unwrap() {
+                assert_eq!(token, format!("tok-{account_id}"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_rename_keeps_previous_store_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = test_manager(dir.path());
+        insert_account(&manager, "acct-a", None).await;
+        manager.save_to_disk().await.unwrap();
+
+        let result = write_file_durably(&manager.storage_path, "{ not json", |_, _| {
+            Err(std::io::Error::other("rename failed"))
+        });
+        assert!(result.is_err());
+
+        let content = std::fs::read_to_string(&manager.storage_path).unwrap();
+        let store: CodexOAuthStore = serde_json::from_str(&content).unwrap();
+        assert!(store.accounts.contains_key("acct-a"));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "temp file must be cleaned up");
+    }
+
+    /// The store location is unwritable (its "directory" is a regular file,
+    /// which fails even for root, unlike a chmod'ed read-only directory): the
+    /// refreshed token is still returned and cached.
+    #[tokio::test]
+    async fn refresh_succeeds_when_store_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let not_a_dir = dir.path().join("not-a-dir");
+        std::fs::write(&not_a_dir, "file").unwrap();
+        let mut manager = test_manager(&not_a_dir);
+        let (url, server) = spawn_json_server(
+            r#"{"access_token":"new-at","refresh_token":"new-rt","expires_in":3600}"#,
+        )
+        .await;
+        manager.oauth_token_url = url;
+        insert_account(&manager, "acct-a", None).await;
+
+        let token = manager.get_valid_token_for_account("acct-a").await.unwrap();
+        assert_eq!(token, "new-at");
+        assert!(
+            manager.save_to_disk().await.is_err(),
+            "store must be unwritable"
+        );
+        server.abort();
+
+        // Cached: served without the (now stopped) token endpoint.
+        let cached = manager.get_valid_token_for_account("acct-a").await.unwrap();
+        assert_eq!(cached, "new-at");
+        assert_eq!(
+            manager.accounts.read().await["acct-a"].refresh_token,
+            "new-rt"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_saves_leave_final_in_memory_state_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(test_manager(dir.path()));
+
+        let mut tasks = Vec::new();
+        for i in 0..50 {
+            let manager = manager.clone();
+            tasks.push(tokio::spawn(async move {
+                let id = format!("acct-{i}");
+                manager
+                    .add_account_internal(id.clone(), format!("rt-{i}"), None)
+                    .await
+                    .unwrap();
+                if i % 3 == 0 {
+                    manager.set_default_account(&id).await.unwrap();
+                }
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        let content = std::fs::read_to_string(&manager.storage_path).unwrap();
+        let on_disk: CodexOAuthStore = serde_json::from_str(&content).unwrap();
+        let in_memory = manager.accounts.read().await.clone();
+        assert_eq!(on_disk.accounts.len(), 50);
+        assert_eq!(
+            serde_json::to_value(&on_disk.accounts).unwrap(),
+            serde_json::to_value(&in_memory).unwrap()
+        );
+        assert_eq!(
+            on_disk.default_account_id,
+            manager.resolve_default_account_id().await
+        );
+    }
 
     #[test]
     fn test_parse_interval_number() {

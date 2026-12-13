@@ -1544,26 +1544,23 @@ impl RequestForwarder {
                         .as_ref()
                         .and_then(|m| m.managed_account_id_for("codex_oauth"));
 
-                    let token_result = match &account_id {
-                        Some(id) => {
-                            log::debug!("[CodexOAuth] 使用指定账号 {id} 获取 token");
-                            codex_auth.get_valid_token_for_account(id).await
-                        }
-                        None => {
-                            log::debug!("[CodexOAuth] 使用默认账号获取 token");
-                            codex_auth.get_valid_token().await
-                        }
-                    };
+                    // Resolve the account once so the injected token and the
+                    // ChatGPT-Account-Id header always belong to the same account,
+                    // even if the default account is switched concurrently.
+                    log::debug!(
+                        "[CodexOAuth] 获取 token (account={})",
+                        account_id.as_deref().unwrap_or("default")
+                    );
+                    let token_result = codex_auth
+                        .get_valid_token_with_account(account_id.as_deref())
+                        .await;
 
                     match token_result {
-                        Ok(token) => {
+                        Ok((resolved_account_id, token)) => {
                             auth = AuthInfo::new(token, AuthStrategy::CodexOAuth);
                             should_send_codex_oauth_session_headers = true;
-                            // 解析使用的 account_id（用于注入 ChatGPT-Account-Id header）
-                            codex_oauth_account_id = match account_id {
-                                Some(id) => Some(id),
-                                None => codex_auth.default_account_id().await,
-                            };
+                            // 注入 ChatGPT-Account-Id header 使用与 token 相同的账号
+                            codex_oauth_account_id = Some(resolved_account_id);
                             log::debug!(
                                 "[CodexOAuth] 成功获取 access_token (account={})",
                                 codex_oauth_account_id.as_deref().unwrap_or("default")
