@@ -1041,3 +1041,37 @@ fn pre_migration_backup_keeps_legacy_singleton_proxy_config() {
         "pre-migration backup must keep the singleton proxy_config"
     );
 }
+
+#[test]
+#[serial_test::serial]
+fn sql_export_from_v3_8_schema_still_imports_under_the_restricted_authorizer(
+) -> Result<(), AppError> {
+    let _home = crate::test_support::TestHome::new();
+    let legacy = Connection::open_in_memory().expect("open memory db");
+    legacy
+        .execute_batch(V3_8_SCHEMA_V1_SQL)
+        .expect("seed v3.8 schema v1");
+    Database::set_user_version(&legacy, 1).expect("set user_version=1");
+    legacy
+        .execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, is_current)
+             VALUES ('legacy-p1', 'claude', 'Legacy', '{}', '{}', 1)",
+            [],
+        )
+        .expect("seed provider");
+    let legacy_sql = Database::dump_sql(&legacy, &[]).expect("dump legacy export");
+
+    let db = Database::memory().expect("db");
+    db.import_sql_string(&legacy_sql)
+        .expect("legacy export must import");
+    let conn = lock_conn!(db.conn);
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM providers WHERE id = 'legacy-p1'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(count, 1);
+    Ok(())
+}

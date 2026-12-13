@@ -7,6 +7,7 @@ use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use chrono::{Local, Utc};
 use rusqlite::backup::Backup;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
@@ -32,6 +33,50 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "proxy_live_backup",
     "usage_daily_rollups",
 ];
+
+/// 导入 SQL 时允许的 PRAGMA（与 dump_sql 的输出一致）
+const IMPORT_ALLOWED_PRAGMAS: &[&str] = &["foreign_keys", "user_version"];
+
+/// 导入 SQL 时禁止调用的函数
+const IMPORT_DENIED_FUNCTIONS: &[&str] = &[
+    "load_extension",
+    "fts3_tokenizer",
+    "readfile",
+    "writefile",
+    "edit",
+];
+
+/// 导入 SQL 的授权器：仅允许 CC Switch 导出文件会用到的操作，且只作用于 main 库
+fn import_authorizer(ctx: AuthContext<'_>) -> Authorization {
+    let main_db = matches!(ctx.database_name, None | Some("main"));
+    let allowed = match ctx.action {
+        AuthAction::CreateTable { .. }
+        | AuthAction::CreateIndex { .. }
+        | AuthAction::Reindex { .. }
+        | AuthAction::Insert { .. }
+        | AuthAction::Delete { .. } => main_db && ctx.accessor.is_none(),
+        AuthAction::Transaction { .. } => true,
+        AuthAction::Pragma { pragma_name, .. } => IMPORT_ALLOWED_PRAGMAS
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(pragma_name)),
+        // 表定义中的 DEFAULT/CHECK 表达式可能在 INSERT 时调用内置函数；扩展加载等危险函数除外
+        AuthAction::Function { function_name } => !IMPORT_DENIED_FUNCTIONS
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(function_name)),
+        // 读取（建索引、约束/外键检查需要）只限 main 库
+        AuthAction::Read { .. } | AuthAction::Select => main_db,
+        // CREATE TABLE/INDEX 会在内部更新 sqlite_master（由 SQLite 自身发起）
+        AuthAction::Update { table_name, .. } => {
+            main_db && table_name.eq_ignore_ascii_case("sqlite_master")
+        }
+        _ => false,
+    };
+    if allowed {
+        Authorization::Allow
+    } else {
+        Authorization::Deny
+    }
+}
 
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
@@ -117,14 +162,13 @@ impl Database {
         let temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        temp_conn
-            .execute_batch(sql_content)
-            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        Self::execute_import_sql_restricted(&temp_conn, sql_content)?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
         Self::validate_basic_state(&temp_conn)?;
+        Self::ensure_only_tables_and_indexes(&temp_conn)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
         }
@@ -161,6 +205,57 @@ impl Database {
         }
 
         Ok(snapshot)
+    }
+
+    /// 在受限的授权器下执行导入 SQL。
+    ///
+    /// CC Switch 导出文件只包含 PRAGMA foreign_keys/user_version、事务、CREATE TABLE/INDEX、
+    /// INSERT（以及兼容用的 DELETE）。其余语句——ATTACH/DETACH（含 VACUUM INTO 的内部附加）、
+    /// CREATE TRIGGER/VIEW、虚表、函数调用等——一律拒绝，避免借导入文件在磁盘上写文件，
+    /// 或把触发器/视图带进主库。
+    fn execute_import_sql_restricted(conn: &Connection, sql: &str) -> Result<(), AppError> {
+        conn.authorizer(Some(import_authorizer));
+        let result = conn.execute_batch(sql);
+        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+
+        result.map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("not authorized") || msg.contains("prohibited") {
+                AppError::localized(
+                    "backup.sql.forbidden_statement",
+                    format!("SQL 备份包含不允许的语句，已拒绝导入: {msg}"),
+                    format!("The SQL backup contains a statement that is not allowed, so it was rejected: {msg}"),
+                )
+            } else {
+                AppError::Database(format!("执行 SQL 导入失败: {msg}"))
+            }
+        })
+    }
+
+    /// 导入后的结构校验：只允许表和索引（拒绝触发器与视图）
+    fn ensure_only_tables_and_indexes(conn: &Connection) -> Result<(), AppError> {
+        let unexpected: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT type || ' ' || name FROM sqlite_master
+                     WHERE type NOT IN ('table', 'index') ORDER BY name",
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|e| AppError::Database(e.to_string()))?
+        };
+        if unexpected.is_empty() {
+            return Ok(());
+        }
+        let list = unexpected.join(", ");
+        Err(AppError::localized(
+            "backup.sql.forbidden_schema_object",
+            format!("SQL 备份包含不允许的数据库对象（{list}），已拒绝导入。"),
+            format!("The SQL backup contains database objects that are not allowed ({list}), so it was rejected."),
+        ))
     }
 
     fn validate_cc_switch_sql_export(sql: &str) -> Result<(), AppError> {
@@ -424,7 +519,7 @@ impl Database {
     }
 
     /// 导出数据库为 SQL 文本
-    fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
+    pub(super) fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
         let mut output = String::new();
         let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let user_version: i64 = conn
@@ -443,7 +538,7 @@ impl Database {
             .prepare(
                 "SELECT type, name, tbl_name, sql
                  FROM sqlite_master
-                 WHERE sql NOT NULL AND type IN ('table','index','trigger','view')
+                 WHERE sql NOT NULL AND type IN ('table','index')
                  ORDER BY type='table' DESC, name",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -1311,5 +1406,150 @@ mod tests {
         let filename = backup.file_name().unwrap().to_string_lossy().to_string();
         db.restore_from_backup(&filename).expect("restore");
         assert_eq!(read(), after_write, "restore must not signal auto-sync");
+    }
+
+    fn malicious_import(extra: &str) -> Result<String, AppError> {
+        let source = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p1', 'claude', 'P1', '{}', '{}')",
+                [],
+            )?;
+        }
+        let sql = source.export_sql_string()?;
+        let commit = sql.rfind("COMMIT;").expect("commit");
+        Ok(format!("{}{extra}\n{}", &sql[..commit], &sql[commit..]))
+    }
+
+    fn assert_rejected_and_unchanged(db: &Database, sql: &str) -> AppError {
+        let before = db.export_sql_string().expect("export before");
+        let err = db
+            .import_sql_string(sql)
+            .expect_err("malicious SQL must be rejected");
+        let after = db.export_sql_string().expect("export after");
+        // 忽略导出头中的时间戳行
+        let strip = |s: &str| {
+            s.lines()
+                .filter(|l| !l.starts_with("-- 生成时间"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(strip(&before), strip(&after), "main DB must be unchanged");
+        err
+    }
+
+    fn assert_no_triggers_or_views(db: &Database) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_attach_and_vacuum_into_without_creating_files() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::memory().expect("db");
+
+        let attach_target = dir.path().join("attached.db");
+        let sql = malicious_import(&format!(
+            "ATTACH DATABASE '{}' AS evil;\nCREATE TABLE evil.loot(x);\nINSERT INTO evil.loot VALUES ('pwned');",
+            attach_target.display()
+        ))?;
+        let err = assert_rejected_and_unchanged(&db, &sql);
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    key: "backup.sql.forbidden_statement",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(!attach_target.exists(), "ATTACH must not create a file");
+
+        let vacuum_target = dir.path().join("vacuumed.db");
+        let sql = malicious_import(&format!(
+            "COMMIT;\nVACUUM INTO '{}';\nBEGIN;",
+            vacuum_target.display()
+        ))?;
+        assert_rejected_and_unchanged(&db, &sql);
+        assert!(
+            !vacuum_target.exists(),
+            "VACUUM INTO must not create a file"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_rejects_triggers_and_views() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let db = Database::memory().expect("db");
+
+        for extra in [
+            "CREATE TRIGGER evil AFTER UPDATE ON providers BEGIN UPDATE providers SET name = 'x'; END;",
+            "CREATE TEMP TRIGGER evil AFTER INSERT ON providers BEGIN SELECT 1; END;",
+            "CREATE VIEW evil AS SELECT * FROM providers;",
+            "SELECT load_extension('/tmp/evil.so');",
+            "PRAGMA writable_schema = ON;",
+            "UPDATE providers SET name = 'x';",
+        ] {
+            let err = assert_rejected_and_unchanged(&db, &malicious_import(extra)?);
+            assert!(
+                matches!(err, AppError::Localized { key: "backup.sql.forbidden_statement", .. }),
+                "{extra}: {err}"
+            );
+            assert_no_triggers_or_views(&db)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_of_current_export_still_works_and_dump_has_no_triggers() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let source = Database::memory().expect("db");
+        {
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p1', 'claude', 'P1', '{}', '{}')",
+                [],
+            )?;
+            // 即使源库里存在触发器/视图，导出也不应包含它们
+            conn.execute_batch(
+                "CREATE TRIGGER t AFTER UPDATE ON providers BEGIN SELECT 1; END;
+                 CREATE VIEW v AS SELECT id FROM providers;",
+            )?;
+        }
+        let full = source.export_sql_string().expect("export");
+        let sync = source.export_sql_string_for_sync().expect("export sync");
+        for sql in [&full, &sync] {
+            assert!(!sql.contains("CREATE TRIGGER"));
+            assert!(!sql.contains("CREATE VIEW"));
+        }
+
+        let target = Database::memory().expect("db");
+        target.import_sql_string(&full).expect("full import");
+        target
+            .import_sql_string_for_sync(&sync)
+            .expect("sync import");
+        assert_no_triggers_or_views(&target)?;
+        let conn = crate::database::lock_conn!(target.conn);
+        let count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM providers WHERE id = 'p1'", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(count, 1);
+        Ok(())
     }
 }
