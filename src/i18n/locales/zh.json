@@ -2461,7 +2461,20 @@
       "title": "批量导入 MCP Servers",
       "targetApps": "目标应用",
       "serverCount": "MCP Servers ({{count}} 个)",
-      "enabledWarning": "导入后将立即写入所有指定应用的配置文件"
+      "showValues": "显示值",
+      "hideValues": "隐藏值",
+      "existingServer": "已安装：仅更改应用启用状态，忽略链接中的配置",
+      "transport": "传输方式",
+      "command": "命令",
+      "args": "参数",
+      "cwd": "工作目录",
+      "env": "环境变量",
+      "url": "URL",
+      "headers": "请求头",
+      "invalidConfig": "无法解析此链接中的 MCP 配置：{{error}}",
+      "noServers": "此链接不包含任何 MCP 服务器",
+      "liveWriteWarning": "导入后会立即将这些服务器写入 {{apps}} 的 MCP 配置，对应 CLI 下次启动时会运行其中的命令。请仅导入可信来源的链接。",
+      "savedDisabledWarning": "这些服务器将保存到 CC Switch，但不会启用。之后启用时会写入 CLI 配置，CLI 将运行其中的命令。请仅导入可信来源的链接。"
     },
     "prompt": {
       "title": "导入系统提示词",

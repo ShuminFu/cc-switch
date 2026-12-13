@@ -105,6 +105,9 @@ export const backupKeys = {
 export const mcpKeys = {
   all: ["mcp"] as const,
   list: ["mcp", "all"] as const,
+  /** Backend-parsed preview of an MCP deep link (keyed by the full request). */
+  deeplinkPreview: (request: unknown) =>
+    ["mcp", "deeplink-preview", request] as const,
 };
 
 export const skillKeys = {

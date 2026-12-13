@@ -33,14 +33,38 @@ pub struct McpImportError {
     pub error: String,
 }
 
-/// Import MCP servers from deep link request
-///
-/// This function handles batch import of MCP servers from standard MCP JSON format.
-/// If a server already exists, only the apps flags are merged (existing config preserved).
-pub fn import_mcp_from_deeplink(
-    state: &AppState,
-    request: DeepLinkImportRequest,
-) -> Result<McpImportResult, AppError> {
+/// One server parsed from an MCP deep link, for the confirmation dialog.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDeeplinkPreviewServer {
+    pub id: String,
+    /// The spec carried by the link (ignored on import when `existing`).
+    pub server: Value,
+    /// A server with this id is already installed: only app flags change.
+    pub existing: bool,
+}
+
+/// Backend-parsed preview of an MCP deep link. Uses the same decoder as the
+/// import so the confirmation shows exactly what would be written.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDeeplinkPreview {
+    pub servers: Vec<McpDeeplinkPreviewServer>,
+    pub target_apps: Vec<String>,
+    /// Whether the import syncs into live CLI configs (only with `enabled=true`).
+    pub writes_live_config: bool,
+}
+
+/// Whether an MCP deep-link import may write live CLI configs. Only an explicit
+/// `enabled=true` does; otherwise servers are saved disabled.
+fn writes_live_config(request: &DeepLinkImportRequest) -> bool {
+    request.enabled == Some(true)
+}
+
+/// Decode and validate an MCP deep link: target apps and the `mcpServers` map.
+fn parse_mcp_deeplink(
+    request: &DeepLinkImportRequest,
+) -> Result<(McpApps, serde_json::Map<String, Value>), AppError> {
     // Verify this is an MCP request
     if request.resource != "mcp" {
         return Err(AppError::InvalidInput(format!(
@@ -88,6 +112,49 @@ pub fn import_mcp_from_deeplink(
         ));
     }
 
+    Ok((target_apps, mcp_servers.clone()))
+}
+
+/// Parse an MCP deep link for the confirmation dialog without changing anything.
+pub fn preview_mcp_deeplink(
+    state: &AppState,
+    request: &DeepLinkImportRequest,
+) -> Result<McpDeeplinkPreview, AppError> {
+    let (target_apps, mcp_servers) = parse_mcp_deeplink(request)?;
+    let existing_servers = state.db.get_all_mcp_servers()?;
+    Ok(McpDeeplinkPreview {
+        servers: mcp_servers
+            .into_iter()
+            .map(|(id, server)| McpDeeplinkPreviewServer {
+                existing: existing_servers.contains_key(&id),
+                id,
+                server,
+            })
+            .collect(),
+        target_apps: target_apps
+            .enabled_apps()
+            .iter()
+            .map(|a| a.as_str().to_string())
+            .collect(),
+        writes_live_config: writes_live_config(request),
+    })
+}
+
+/// Import MCP servers from deep link request
+///
+/// This function handles batch import of MCP servers from standard MCP JSON format.
+/// If a server already exists, only the apps flags are merged (existing config preserved).
+///
+/// Live CLI configs are only written when the link says `enabled=true`. Otherwise
+/// new servers are saved with every app disabled and existing servers are left
+/// untouched, so nothing reaches `~/.claude.json`, Codex `config.toml`, etc.
+pub fn import_mcp_from_deeplink(
+    state: &AppState,
+    request: DeepLinkImportRequest,
+) -> Result<McpImportResult, AppError> {
+    let (target_apps, mcp_servers) = parse_mcp_deeplink(&request)?;
+    let write_live = writes_live_config(&request);
+
     // Get existing servers to check for duplicates
     let existing_servers = state.db.get_all_mcp_servers()?;
 
@@ -96,6 +163,34 @@ pub fn import_mcp_from_deeplink(
     let mut failed = Vec::new();
 
     for (id, server_spec) in mcp_servers.iter() {
+        if !write_live {
+            if existing_servers.contains_key(id) {
+                // Enabling apps would sync live configs; leave the server as is.
+                log::info!("MCP server '{id}' already exists; link not enabled, nothing to change");
+                imported_ids.push(id.clone());
+                continue;
+            }
+            // Save only to the database, disabled for every app: no live sync.
+            let server = McpServer {
+                id: id.clone(),
+                name: id.clone(),
+                server: server_spec.clone(),
+                apps: McpApps::default(),
+                description: None,
+                homepage: None,
+                docs: None,
+                tags: vec!["imported".to_string()],
+            };
+            match state.db.save_mcp_server(&server) {
+                Ok(_) => imported_ids.push(id.clone()),
+                Err(e) => failed.push(McpImportError {
+                    id: id.clone(),
+                    error: format!("{e}"),
+                }),
+            }
+            continue;
+        }
+
         // Check if server already exists
         let server = if let Some(existing) = existing_servers.get(id) {
             // Server exists - merge apps only, keep other fields unchanged

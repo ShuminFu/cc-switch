@@ -2461,7 +2461,20 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
-      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
+      "showValues": "値を表示",
+      "hideValues": "値を隠す",
+      "existingServer": "インストール済み：アプリの有効化状態のみ変更され、リンクの設定は無視されます",
+      "transport": "トランスポート",
+      "command": "コマンド",
+      "args": "引数",
+      "cwd": "作業ディレクトリ",
+      "env": "環境変数",
+      "url": "URL",
+      "headers": "ヘッダー",
+      "invalidConfig": "このリンクの MCP 設定を解析できません：{{error}}",
+      "noServers": "このリンクには MCP サーバーが含まれていません",
+      "liveWriteWarning": "インポートすると、これらのサーバーは直ちに {{apps}} の MCP 設定に書き込まれ、各 CLI は次回起動時にそのコマンドを実行します。信頼できるリンクのみインポートしてください。",
+      "savedDisabledWarning": "これらのサーバーは有効化されずに CC Switch に保存されます。後で有効化すると CLI 設定に書き込まれ、CLI がそのコマンドを実行します。信頼できるリンクのみインポートしてください。"
     },
     "prompt": {
       "title": "システムプロンプトをインポート",

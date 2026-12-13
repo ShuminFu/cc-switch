@@ -2461,7 +2461,20 @@
       "title": "Batch Import MCP Servers",
       "targetApps": "Target Apps",
       "serverCount": "MCP Servers ({{count}})",
-      "enabledWarning": "After import, configurations will be written to all specified apps immediately"
+      "showValues": "Show values",
+      "hideValues": "Hide values",
+      "existingServer": "Already installed: only app enablement changes, the link's config is ignored",
+      "transport": "Transport",
+      "command": "Command",
+      "args": "Args",
+      "cwd": "Working dir",
+      "env": "Env",
+      "url": "URL",
+      "headers": "Headers",
+      "invalidConfig": "The MCP config in this link cannot be parsed: {{error}}",
+      "noServers": "This link contains no MCP servers",
+      "liveWriteWarning": "Importing writes these servers to the live MCP config of {{apps}} immediately, and the CLIs will run each command on their next start. Only import links you trust.",
+      "savedDisabledWarning": "These servers will be saved to CC Switch without being enabled. Enabling one later writes it to the CLI config, and the CLI will run its command. Only import links you trust."
     },
     "prompt": {
       "title": "Import System Prompt",

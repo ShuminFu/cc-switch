@@ -1,6 +1,7 @@
 use crate::deeplink::{
     import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
-    import_skill_from_deeplink, parse_deeplink_url, DeepLinkImportRequest,
+    import_skill_from_deeplink, parse_deeplink_url, preview_mcp_deeplink as preview_mcp,
+    DeepLinkImportRequest, McpDeeplinkPreview,
 };
 use crate::store::AppState;
 use tauri::State;
@@ -20,6 +21,16 @@ pub fn merge_deeplink_config(
 ) -> Result<DeepLinkImportRequest, String> {
     log::info!("Merging config for deep link request: {:?}", request.name);
     crate::deeplink::parse_and_merge_config(&request).map_err(|e| e.to_string())
+}
+
+/// Parse an MCP deep link with the same decoder as the import, for the
+/// confirmation dialog (servers, target apps, whether live configs are written).
+#[tauri::command]
+pub fn preview_mcp_deeplink(
+    state: State<AppState>,
+    request: DeepLinkImportRequest,
+) -> Result<McpDeeplinkPreview, String> {
+    preview_mcp(&state, &request).map_err(|e| e.to_string())
 }
 
 /// Import resource from a deep link request (unified handler)

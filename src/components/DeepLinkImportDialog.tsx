@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
@@ -30,6 +30,12 @@ export function DeepLinkImportDialog() {
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+  // MCP imports stay disabled until the backend preview parsed at least one server.
+  const [mcpPreviewValid, setMcpPreviewValid] = useState(false);
+  const handleMcpValidity = useCallback(
+    (valid: boolean) => setMcpPreviewValid(valid),
+    [],
+  );
 
   // 容错判断：MCP 导入结果可能缺少 type 字段
   const isMcpImportResult = (
@@ -243,7 +249,12 @@ export function DeepLinkImportDialog() {
   };
 
   const parsedConfig = useMemo((): ParsedConfig | null => {
-    if (!request?.config) return null;
+    // Only the provider view renders this; MCP previews are parsed by the backend.
+    if (
+      !request?.config ||
+      (request.resource && request.resource !== "provider")
+    )
+      return null;
     try {
       const decoded = b64ToUtf8(request.config);
       const parsed = JSON.parse(decoded) as Record<string, unknown>;
@@ -276,7 +287,7 @@ export function DeepLinkImportDialog() {
       console.error("Failed to parse config:", e);
       return null;
     }
-  }, [request?.config, request?.app]);
+  }, [request?.config, request?.app, request?.resource]);
 
   // Helper to mask sensitive values
   const maskValue = (key: string, value: string): string => {
@@ -335,7 +346,10 @@ export function DeepLinkImportDialog() {
                 <PromptConfirmation request={request} />
               )}
               {request.resource === "mcp" && (
-                <McpConfirmation request={request} />
+                <McpConfirmation
+                  request={request}
+                  onValidityChange={handleMcpValidity}
+                />
               )}
               {request.resource === "skill" && (
                 <SkillConfirmation request={request} />
@@ -719,7 +733,13 @@ export function DeepLinkImportDialog() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button onClick={handleImport} disabled={isImporting}>
+              <Button
+                onClick={handleImport}
+                disabled={
+                  isImporting ||
+                  (request.resource === "mcp" && !mcpPreviewValid)
+                }
+              >
                 {isImporting ? t("deeplink.importing") : t("deeplink.import")}
               </Button>
             </DialogFooter>

@@ -48,7 +48,10 @@ pub use commands::open_provider_terminal;
 pub use commands::*;
 pub use config::{get_claude_mcp_path, get_claude_settings_path, read_json_file};
 pub use database::{Database, Profile};
-pub use deeplink::{import_provider_from_deeplink, parse_deeplink_url, DeepLinkImportRequest};
+pub use deeplink::{
+    import_mcp_from_deeplink, import_provider_from_deeplink, parse_deeplink_url,
+    preview_mcp_deeplink, DeepLinkImportRequest,
+};
 pub use error::AppError;
 pub use mcp::{
     import_from_claude, import_from_codex, import_from_gemini, import_from_grokbuild,
@@ -1335,6 +1338,7 @@ pub fn run() {
             // Deep link import
             commands::parse_deeplink,
             commands::merge_deeplink_config,
+            commands::preview_mcp_deeplink,
             commands::import_from_deeplink_unified,
             update_tray_menu,
             // Environment variable management

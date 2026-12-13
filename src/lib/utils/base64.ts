@@ -13,7 +13,12 @@
 export function decodeBase64Utf8(str: string): string {
   try {
     // Clean up the input: replace spaces with + (URL parsing may convert + to space)
-    let cleaned = str.trim().replace(/ /g, "+");
+    // Accept URL-safe base64 ('-' and '_') like the backend's decoder does.
+    let cleaned = str
+      .trim()
+      .replace(/ /g, "+")
+      .replace(/-/g, "+")
+      .replace(/_/g, "/");
 
     // Try to decode with standard Base64 first
     try {

@@ -1,4 +1,5 @@
 import { invoke } from "./invoke";
+import type { McpServerSpec } from "@/types";
 
 export type ResourceType = "provider" | "prompt" | "mcp" | "skill";
 
@@ -58,6 +59,23 @@ export interface McpImportResult {
   }>;
 }
 
+/** One server from an MCP deep link, as parsed by the backend. */
+export interface McpDeeplinkPreviewServer {
+  id: string;
+  /** The spec carried by the link. Ignored on import when `existing` is true. */
+  server: McpServerSpec;
+  /** A server with this id is already installed; only app enablement changes. */
+  existing: boolean;
+}
+
+/** Backend-parsed preview of an MCP deep link (same decoder as the import). */
+export interface McpDeeplinkPreview {
+  servers: McpDeeplinkPreviewServer[];
+  targetApps: string[];
+  /** True when the import will write the live CLI configs (link has enabled=true). */
+  writesLiveConfig: boolean;
+}
+
 export type ImportResult =
   | { type: "provider"; id: string }
   | { type: "prompt"; id: string }
@@ -89,6 +107,16 @@ export const deeplinkApi = {
     request: DeepLinkImportRequest,
   ): Promise<DeepLinkImportRequest> => {
     return invoke("merge_deeplink_config", { request });
+  },
+
+  /**
+   * Parse an MCP deep link with the backend's decoder so the confirmation shows
+   * exactly what the import would write.
+   */
+  previewMcpDeeplink: async (
+    request: DeepLinkImportRequest,
+  ): Promise<McpDeeplinkPreview> => {
+    return invoke("preview_mcp_deeplink", { request });
   },
 
   /**
