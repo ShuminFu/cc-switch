@@ -69,6 +69,73 @@ jobs:
           path: coverage/lcov.info
           if-no-files-found: warn
 
+      # Production renderer build: catches missing assets and Vite/Rollup
+      # config errors that tsc cannot see.
+      - name: Build renderer
+        run: pnpm build:renderer
+
+      - name: Upload renderer dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: renderer-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  tauri-build:
+    name: Tauri Build (Linux, debug, no bundle)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          # version comes from package.json "packageManager"
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+          sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
+            || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
+
+      - name: Cache Cargo registry and build
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-tauri-build-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-tauri-build-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Runs beforeBuildCommand (vite build), validates tauri.conf.json and
+      # capabilities, checks the Tauri CLI npm/crate versions and compiles the
+      # app. No bundling, so no signing keys are needed.
+      - name: Tauri build
+        run: pnpm tauri build --debug --no-bundle
+
   backend:
     name: Backend Checks
     runs-on: ${{ matrix.os }}
@@ -80,10 +147,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # rust-toolchain.toml pins the channel and components (rustfmt, clippy).
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'
@@ -115,7 +184,7 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
